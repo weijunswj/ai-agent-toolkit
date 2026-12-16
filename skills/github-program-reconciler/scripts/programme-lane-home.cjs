@@ -14,11 +14,10 @@
 //   home lent (blocked, a borrower named)  -> BLOCKED, `lane lent to #<borrower>`; holds no lane
 //   borrower while its home stays lent      -> holds the lent lane like any held task, even while it is
 //                                              blocked itself (the lane stays idle; it is never lent on)
-//   home unblocks                           -> held again, the first pick (the lane goes back to it once the
-//                                              borrowed gate ends: a running gate is never stopped)
-//   borrower once its home is not lent      -> holds no lane; the first pick for the next free lane, ahead
-//                                              of every other held, paused or queued task (`Lane went back
-//                                              to #<home>`, or `Home task #<home> finished`, `retired`,
+//   home unblocks                           -> held again: the lane goes back to it once the borrowed gate
+//                                              ends (a running gate is never stopped)
+//   borrower once its home is not lent      -> holds no lane: it waits for a free one, which goes by queue
+//                                              number like every other (`Lane went back to #<home>`, or `Home task #<home> finished`, `retired`,
 //                                              `put on hold`, `set back to planned` or `has every row
 //                                              done`)
 //   borrower's next start                   -> on a free lane: the record is removed and the task is a home;
@@ -91,11 +90,6 @@ function backText(issue, lanes) {
   return ended ? `home task #${home} ${ended}` : `lane went back to #${home}`;
 }
 
-// The homes a borrowed lane is coming back to: each home a borrower names whose lane is no longer lent.
-function homesBack(lanes) {
-  return new Set([...(lanes?.borrowers || new Map()).values()].filter(home => !lanes.lent.has(home)));
-}
-
 // What a gate start does to the task's borrow record, or null for no change: `{ home }` to borrow that lent
 // home's lane, or `{ clear: true }` to remove a record whose home is no longer lent. `cap` is the lane cap
 // (a count, or anything else for no cap); `before` and `after` the lanes in use without and with the start;
@@ -117,4 +111,4 @@ function applyStart(doc, decision, now) {
   return { ...doc, private: { ...rest, lane_borrow: { home: decision.home, at: new Date(Date.parse(now)).toISOString() } } };
 }
 
-module.exports = Object.freeze({ borrowHome, borrowProblems, laneFacts, holdsBorrowed, wentBack, backText, homesBack, startDecision, applyStart });
+module.exports = Object.freeze({ borrowHome, borrowProblems, laneFacts, holdsBorrowed, wentBack, backText, startDecision, applyStart });

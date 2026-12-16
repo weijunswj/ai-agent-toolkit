@@ -401,7 +401,7 @@ test('governed rules hold only the GitHub governance parts: release lanes, recor
     /read https:\/\/github\.com\/weijunswj\/ai-agent-toolkit\/blob\/main\/repo\/contracts\/agent-rules\/global-rules\.md before planning/,
     /load the `n8n-safety-router` skill before any n8n work/,
     /Keep one open release PR per lane/,
-    /order work by priority\./,
+    /take work by queue number, lowest first\./,
     /Decision traces:[^\n]*Record each owner decision that changes scope, authority or the plan as one tagged comment[^\n]*other comments need no index entry[^\n]*`SUPERSEDES=<record ID>`/,
     /7-character short SHA[^\n]*Write the full 40-character SHA only in review verdicts, UAT results and merge summaries/,
     // Work and findings go on their area's open child; a new one only when none fits, saying why (a new child per review is what split the parent).

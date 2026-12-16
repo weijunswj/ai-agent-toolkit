@@ -112,7 +112,7 @@ test('a task waiting on the owner with a UAT still owed awaits that sign-off; a 
 
 // A small programme for the owner-step cases: one outcome per child, all committed and in order.
 function ownerFixture(changes) {
-  const outcomes = Object.keys(changes).map((issue, order) => ({ issue: Number(issue), class: 'COMMITTED', parent: 7, order }));
+  const outcomes = Object.keys(changes).map((issue, i) => ({ issue: Number(issue), class: 'COMMITTED', parent: 7, order: i + 1 }));
   const parent = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes });
   const children = new Map(outcomes.map(outcome => {
     const child = { ...state.newChild({ repository: 'acme/app', outcome }), lifecycle: 'ACTIVE' };
@@ -244,8 +244,8 @@ test('the gate route a Projects controller follows: each gate ends on its return
   assert.equal(board(), `BLOCKED | Blocked: ${TRAIN}`, 'an interrupted gate is not live');
 });
 
-test('CURRENT lists only tasks in flight: a task nobody is on is a hold and left out, whatever its priority', () => {
-  const outcomes = [{ issue: 2, class: 'COMMITTED', parent: 7, order: 0 }, { issue: 3, class: 'COMMITTED', parent: 7, order: 1 }];
+test('CURRENT lists only tasks in flight: a task nobody is on is a hold and left out, whatever its queue number', () => {
+  const outcomes = [{ issue: 2, class: 'COMMITTED', parent: 7, order: 1 }, { issue: 3, class: 'COMMITTED', parent: 7, order: 2 }];
   const parent = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes });
   const doc = (outcome, changes) => ({ ...state.newChild({ repository: 'acme/app', outcome }), lifecycle: 'ACTIVE', ...changes });
   const children = new Map([[2, doc(outcomes[0], { blockers: ['waits for #3'] })], [3, state.assignGate(doc(outcomes[1], {}), { assignment: 'g1-3', role: 'G1' })]]);
@@ -308,7 +308,7 @@ test('bands sort IN PROGRESS, AWAITING SIGN-OFF, PAUSED, BLOCKED, then QUEUED, a
   const ranks = order.map(issue => bands.indexOf(statusOf(issue)));
   assert.ok(ranks.every(rank => rank >= 0) && ranks.every((rank, i) => i === 0 || rank >= ranks[i - 1]), `bands in order: ${order.map(statusOf).join(', ')}`);
   assert.equal(statusOf(503), 'BLOCKED');
-  assert.match(t.graph(), /Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED \(each in queue order: by Queue #, else in work order\), then QUEUED \(tasks not started\) in work order/);
+  assert.match(t.graph(), /Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED, QUEUED, each by Queue #, lowest first/);
 });
 
 test('CURRENT agrees with the graph: a merged task waiting for its sign-off is a hold, not work in progress', () => {

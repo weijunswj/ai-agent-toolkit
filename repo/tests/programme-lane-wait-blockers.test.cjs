@@ -238,7 +238,7 @@ test('red-first (row 47): status --turn-end reads every BLOCKED task first, and 
     [[3, 'BLOCKED', false, ['unmet']], [2, 'WORKING · LANE HELD', true, ['lane']]]);
   out = ''; cli.main(['status', '--turn-end'], deps);
   assert.match(out, /^#3 BLOCKED: still blocked\n- unmet: task #1592: automation reruns/m);
-  assert.match(out, /^#2 WORKING · LANE HELD: UNBLOCKED: remove its blockers \(a blocker naming the task itself or the parent, or waiting for a build slot, a free lane or the pick order, is its lane's own wait: put that wait in next_action\) and resume it in its own lane when it waited only on its own pull request or its own lane, else in the next free lane\n- lane: task #2: PR 1960 landed/m);
+  assert.match(out, /^#2 WORKING · LANE HELD: UNBLOCKED: remove its blockers \(a blocker naming the task itself or the parent, or waiting for a build slot, a free lane or the pick order, is its lane's own wait: put that wait in next_action\) and resume it in its own lane when it waited only on its own pull request or its own lane, else at its own queue number\n- lane: task #2: PR 1960 landed/m);
   assert.ok(out.indexOf('#3 BLOCKED') < out.indexOf('#2 WORKING · LANE HELD'), 'blocked first');
 });
 

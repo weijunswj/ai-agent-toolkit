@@ -9,6 +9,7 @@ const state = require('../../skills/github-program-reconciler/scripts/programme-
 const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 const { gatedChild } = require('./toolkit-programme-fake-github.cjs');
+const { placed } = require('./support/queue-numbers.cjs');
 
 const SHA_A = 'a'.repeat(40);
 const SHA_B = 'b'.repeat(40);
@@ -26,7 +27,7 @@ const CATALOGUE = [
   { issue: 499, label: 'R1', class: 'COMMITTED', parent: null, order: 5 },
 ];
 
-function setup({ repository = 'acme/app', parentIssue = 421, outcomes = CATALOGUE, issues = null, version = '3.9.1', controller = writer, initialiseParent = true } = {}) {
+function setup({ repository = 'acme/app', parentIssue = 421, outcomes = CATALOGUE, issues = null, version = '3.9.1', controller = writer, initialiseParent = true, numbers = true } = {}) {
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   const binding = {
     schema: state.SCHEMA.binding, repository, parent_issue: parentIssue, record_prefix: 'INT-TK421-', writer_prefix: 'INT-TK421-',
@@ -44,7 +45,7 @@ function setup({ repository = 'acme/app', parentIssue = 421, outcomes = CATALOGU
   let clock = 0;
   const store = new state.StateStore({ transport: github, store: binding.store, now: () => `T${clock += 1}`, toolkitVersion: version });
   const parent = state.claimDocument(state.newParent({ repository, parentIssue, outcomes }), controller, {});
-  if (initialiseParent) store.write('parent', parentIssue, parent, { sha: null, previous: null });
+  if (initialiseParent) store.write('parent', parentIssue, numbers ? placed(parent) : parent, { sha: null, previous: null });
   const reconciler = (who = controller) => new state.Reconciler({
     store, reader: new state.ProgrammeGraphReader({ transport: github, repository }),
     mutator: new state.GitHubMutator({ transport: github, repository }), binding, writer: who, toolkitVersion: version,
@@ -1221,7 +1222,7 @@ test('parent and child blocks are rendered from the same state revision', () => 
   assert.match(childBlock.body, new RegExp(`child=423@${doc.revision} -->`));
   assert.ok(github.issues.get(421).body.includes('## CURRENT\nHand-written controller prose.\n'), 'hand-written text outside the blocks is kept');
   const rows = parentBlock.body.split('\n').map(line => /^\|[^|\n]*\|(#\d+)\|/.exec(line)?.[1]).filter(Boolean);
-  assert.deepEqual(rows, ['#423', '#467', '#469', '#470', '#499', '#425', '#459'], 'active rows by class, priority order and child number, then the latest completed work by close time');
+  assert.deepEqual(rows, ['#423', '#467', '#469', '#470', '#499', '#425', '#459'], 'active rows by queue number, the unplaced one last, then the latest completed work by close time');
   assert.match(parentBlock.body, /\n\n\[Retired \(1\)\]\(https:\/\/github\.com\/acme\/app\/issues\/421#issuecomment-\d+\)$/, 'retired work sits behind one link under the table');
 });
 
@@ -1337,7 +1338,7 @@ test('reclassifying an outcome keeps its identity, document and native link', ()
   store.mutate('parent', 421, { writer, change: doc => state.applyPatch('parent', doc, { outcomes: doc.outcomes.map(entry => (entry.issue === 423 ? { ...entry, class: 'OPTIONAL' } : entry)) }) });
   const report = reconciler().run({ apply: true });
   // The task page shows no class, so only the programme page is redrawn.
-  assert.deepEqual(kinds(report).sort(), ['reorder #423', 'replace_block #421']);
+  assert.deepEqual(kinds(report).sort(), ['replace_block #421']);
   const docAfter = store.read('child', 423).doc;
   assert.equal(docAfter.revision, docBefore.revision);
   assert.deepEqual(docAfter.fence, docBefore.fence);
@@ -1345,8 +1346,8 @@ test('reclassifying an outcome keeps its identity, document and native link', ()
   assert.match(state.findStateBlock(github.issues.get(423).body).block.body, /^<!-- Task status: QUEUED\b/m);
 });
 
-// A parent written by 3.12.0: `order` counted within each old class, so the old numbers tie across
-// classes and child number breaks the ties until the migration renumbers them.
+// A parent written by 3.12.0: `order` was Toolkit's own automatic order, never a number the controller gave, so
+// the same pass that converts the classes takes it away.
 const LEGACY_OUTCOMES = Object.freeze([
   { issue: 12, class: 'CORE', parent: 7, order: 0 },
   { issue: 9, class: 'CORE', parent: 7, order: 1 },
@@ -1355,7 +1356,7 @@ const LEGACY_OUTCOMES = Object.freeze([
   { issue: 10, class: 'COMPLETED', parent: 7, order: 0 },
 ]);
 const legacySetup = (options = {}) => setup({
-  repository: 'other/tool', parentIssue: 7, outcomes: LEGACY_OUTCOMES.map(outcome => ({ ...outcome })),
+  repository: 'other/tool', parentIssue: 7, numbers: false, outcomes: LEGACY_OUTCOMES.map(outcome => ({ ...outcome })),
   issues: gh => { for (const outcome of LEGACY_OUTCOMES) gh.addIssue(outcome.issue, { parent: outcome.parent, state: outcome.class === 'COMPLETED' ? 'closed' : 'open' }); },
   ...options,
 });
@@ -1366,20 +1367,18 @@ test('older classes are converted by the sweep itself, once, recorded, and a lat
   const first = reconciler().run({ apply: true });
   assert.deepEqual(first.holds, []);
   assert.equal(codes(first).includes('CLASS_LEGACY #7'), false, 'nothing is left for the controller to save by hand');
-  assert.equal(codes(first).some(code => code.startsWith('ORDER_TIE')), false, 'the renumbered order has no ties');
   const update = first.effects.find(effect => effect.kind === 'release_update');
   assert.equal(first.results.find(result => result.kind === 'release_update').outcome, 'DONE');
-  assert.match(update.text, /^Run the release data update legacy-task-classes on #7's state document, once, and record it$/);
+  assert.match(update.text, /^Run the release data updates legacy-task-classes, queue-numbers on #7's state document, once, and record it$/);
   const stored = store.read('parent', 7).doc;
   assert.deepEqual(stored.outcomes.map(entry => [entry.issue, entry.class, entry.order]),
-    [[12, 'COMMITTED', 0], [9, 'COMMITTED', 1], [8, 'COMMITTED', 2], [11, 'COMMITTED', 3], [10, 'COMPLETED', 0]]);
-  assert.deepEqual(Object.keys(stored.private.release_updates), ['legacy-task-classes']);
+    [[12, 'COMMITTED', 0], [9, 'COMMITTED', 0], [8, 'COMMITTED', 0], [11, 'COMMITTED', 0], [10, 'COMPLETED', 0]]);
+  assert.deepEqual(Object.keys(stored.private.release_updates).sort(), ['legacy-task-classes', 'queue-numbers']);
   assert.deepEqual({ ...stored.private.release_updates['legacy-task-classes'], first: 'set', last: 'set' }, { first: 'set', last: 'set', count: 1, toolkit: '3.9.1' });
 
-  // The native order follows the converted queue on the next pass: the old CORE, HARDENING, LATER
-  // sequence becomes the priority.
+  // Nothing is numbered for the controller: with no numbers the native order is by child number, finished last.
   reconciler().run({ apply: true });
-  assert.deepEqual(github.issues.get(7).subs, [12, 9, 8, 11, 10]);
+  assert.deepEqual(github.issues.get(7).subs, [8, 9, 11, 12, 10]);
   const revision = store.read('parent', 7).doc.revision;
   const later = reconciler().run({ apply: true });
   assert.equal(later.effects.some(effect => effect.kind === 'release_update' || effect.kind === 'reorder'), false, 'a later pass runs no update and moves nothing');
@@ -1395,7 +1394,7 @@ test('a dry run, a task-scoped pass and a parent file run no release update; the
   const { store, reconciler } = legacySetup();
   const before = store.read('parent', 7).doc;
   const dry = reconciler().run({ apply: false });
-  assert.deepEqual(dry.effects.filter(effect => effect.kind === 'release_update').map(effect => effect.text), ["Run the release data update legacy-task-classes on #7's state document, once, and record it"]);
+  assert.deepEqual(dry.effects.filter(effect => effect.kind === 'release_update').map(effect => effect.text), ["Run the release data updates legacy-task-classes, queue-numbers on #7's state document, once, and record it"]);
   const scoped = reconciler().run({ issue: 12, apply: true });
   assert.equal(scoped.effects.some(effect => effect.kind === 'release_update'), false);
   assert.match(codes(scoped).join(' '), /CLASS_LEGACY #7/, 'a scoped pass still reports the old classes');
@@ -1421,7 +1420,7 @@ test('a release update that fails is one RELEASE_UPDATE_FAILED finding while the
   const failed = ready.findings.filter(entry => entry.code === 'RELEASE_UPDATE_FAILED');
   assert.equal(failed.length, 1);
   assert.match(failed[0].detail, /always-fails failed on the programme's state document: broken on purpose/);
-  assert.deepEqual(Object.keys(store.read('parent', 7).doc.private.release_updates), ['legacy-task-classes'], 'a failed update is not recorded as run');
+  assert.deepEqual(Object.keys(store.read('parent', 7).doc.private.release_updates), state.RELEASE_UPDATES.map(entry => entry.id), 'a failed update is not recorded as run');
 });
 
 test('a moved PR head marks evidence STALE_HEAD and updates both projections together', () => {
@@ -1561,14 +1560,14 @@ test('a body that would reach the trace threshold is refused', () => {
 
 test('a second repository orders native sub-issues like the Programme Graph, including nested children', () => {
   const outcomes = [
-    { issue: 8, class: 'COMMITTED', parent: 7, order: 2 },
-    { issue: 9, class: 'COMMITTED', parent: 7, order: 1 },
+    { issue: 8, class: 'COMMITTED', parent: 7, order: 5 },
+    { issue: 9, class: 'COMMITTED', parent: 7, order: 2 },
     { issue: 10, class: 'RETIRED', parent: 7, order: 0 },
     { issue: 11, class: 'COMPLETED', parent: 7, order: 0 },
-    { issue: 12, class: 'OPTIONAL', parent: 7, order: 0 },
-    { issue: 13, class: 'COMMITTED', parent: 7, order: 0 },
-    { issue: 15, class: 'COMMITTED', parent: 7, order: 1 },
-    { issue: 14, class: 'COMMITTED', parent: 7, order: 1 },
+    { issue: 12, class: 'OPTIONAL', parent: 7, order: 4 },
+    { issue: 13, class: 'COMMITTED', parent: 7, order: 1 },
+    { issue: 15, class: 'COMMITTED', parent: 7, order: 0 },
+    { issue: 14, class: 'COMMITTED', parent: 7, order: 3 },
     { issue: 16, class: 'OPTIONAL', parent: 8, order: 0 },
     { issue: 17, class: 'COMMITTED', parent: 8, order: 99 },
   ];
@@ -1582,16 +1581,14 @@ test('a second repository orders native sub-issues like the Programme Graph, inc
   assert.equal(github.mutations(), 0);
   const report = reconciler().run({ apply: true });
   assert.deepEqual(report.holds, []);
-  assert.deepEqual(github.issues.get(7).subs, [13, 9, 14, 15, 8, 12, 11, 10], 'the queue by order and then child number, optional tasks last, then COMPLETED, then RETIRED');
+  assert.deepEqual(github.issues.get(7).subs, [13, 9, 14, 12, 8, 15, 11, 10], 'the queue by number, the unplaced task last, then COMPLETED, then RETIRED');
   assert.deepEqual(github.issues.get(8).subs, [17, 16]);
   const settled = reconciler().run();
   assert.equal(settled.summary, 'No changes');
-  assert.match(settled.next_action, /^Controller: decide on 4 finding\(s\) the reconciler does not change/, 'both priority ties and the completed task with no merged PR wait on the controller');
-  assert.deepEqual(settled.findings.filter(finding => finding.code === 'ORDER_TIE').map(finding => finding.detail.split(' share')[0]), ['#9, #14, #15', '#12, #16'], 'ties in queue order: other work, then the last step');
 });
 
-test('native sub-issues follow the status bands: a task in progress moves ahead of a queued task of higher priority', () => {
-  const outcomes = [{ issue: 8, class: 'COMMITTED', parent: 7, order: 0 }, { issue: 9, class: 'COMMITTED', parent: 7, order: 1 }];
+test('native sub-issues follow the status bands: a task in progress moves ahead of a queued task with a lower number', () => {
+  const outcomes = [{ issue: 8, class: 'COMMITTED', parent: 7, order: 1 }, { issue: 9, class: 'COMMITTED', parent: 7, order: 2 }];
   const { github, store, reconciler } = setup({ repository: 'other/tool', parentIssue: 7, outcomes,
     issues: gh => { for (const outcome of outcomes) gh.addIssue(outcome.issue, { parent: 7 }); } });
   reconciler().run({ apply: true });
@@ -1670,7 +1667,7 @@ test('G0 acceptance cannot stand in for the current G1 gate acceptance on a merg
 });
 
 // The setup create (init-parent --apply --setup) held by the reserved name, and the controller create (P1 to P3, P9, C2).
-const SETUP_OUTCOMES = [{ issue: 423, class: 'COMMITTED', parent: 421, order: 1 }];
+const SETUP_OUTCOMES = [{ issue: 423, class: 'COMMITTED', parent: 421, order: 0 }];
 const SETUP_FENCE = { epoch: 1, holder_prefix: 'INT-TK421-', holder_session: 'toolkit-setup' };
 const setupParentFixture = () => setup({ initialiseParent: false, outcomes: SETUP_OUTCOMES, issues: gh => gh.addIssue(423, { body: 'Task' }) });
 
@@ -2060,21 +2057,21 @@ test('a task governance setup files under a held parent is a net finding called 
   const callout = state.netCallout(f.store.read('parent', 1).doc.attention, f.now());
   assert.deepEqual(callout.entries.filter(entry => entry.code === 'SETUP_TASK_FILED').map(entry => [entry.ref, entry.hours]), [['#3', 0]]);
   const text = state.findingText(f.open('SETUP_TASK_FILED')[0]);
-  assert.match(text, /^SETUP_TASK_FILED #3: Controller: governance setup filed this task and the sweep added it to the catalogue; confirm its place in the queue/);
-  assert.doesNotMatch(text, /first in the queue/, 'nothing waits on it, so it is not put first');
+  assert.match(text, /^SETUP_TASK_FILED #3: Controller: governance setup filed this task and the sweep added it to the catalogue; give it its queue number/);
+  assert.doesNotMatch(text, /lowest queue number/, 'nothing waits on it, so it is not put first');
   // Still open on the next pass, which no longer sees the add, until the controller answers it.
   f.later(60 * 1000); assert.deepEqual(f.run().holds, []);
   assert.deepEqual(f.open('SETUP_TASK_FILED').map(entry => [entry.issue, entry.state]), [[3, 'new']]);
 });
 
-test('a filed task that a held setting waits on says first in the queue', () => {
+test('a filed task that a held setting waits on asks for the lowest queue number', () => {
   const f = refreshFixture();
   f.github.addIssue(3, { parent: 1, title: 'CI: Required check "build" has no job', body: weaknessBody(WEAKNESS, WAITS) });
   assert.deepEqual(f.run().holds, []);
   const [entry] = f.open('SETUP_TASK_FILED');
   assert.equal(entry.issue, 3);
   assert.deepEqual(entry.diagnostics, { waits: 'default-branch-protection' });
-  assert.match(state.findingText(entry), /^SETUP_TASK_FILED #3: Controller: governance setup filed this task, and default-branch-protection waits on it: put it first in the queue \(priority P0\)/);
+  assert.match(state.findingText(entry), /^SETUP_TASK_FILED #3: Controller: governance setup filed this task, and default-branch-protection waits on it: give it the lowest queue number /);
 });
 
 test('only an exact weakness marker line makes a setup task; look-alikes stay CHILD_ADDED', () => {

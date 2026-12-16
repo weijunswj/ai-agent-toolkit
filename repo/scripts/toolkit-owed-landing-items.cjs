@@ -4,6 +4,8 @@
 // cap's holds, pull requests whose head moved past their G2 PASS with no review running, and free build
 // slots. It reads only its arguments.
 
+const { startPicks } = require('../../skills/github-program-reconciler/scripts/programme-queue-numbers.cjs');
+
 const oneLine = (text, max = 80) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 
 // The pull requests an Assignment id names: its `pr<N>` parts (g2-1808-pr1974).
@@ -73,9 +75,9 @@ function reviewCapItems(landing) {
 // (programme-state.cjs buildLoad, landing-route.cjs openPrLoad): the open task pull requests from this turn
 // end's live landing read, plus the builds with no PR yet from the attention cache's lanes part (its
 // `builds`, programme-state.cjs buildTasks); G0 and fix rounds on an open PR take no slot. Each free slot
-// gets one pick: the next tasks in the pick order the cache holds (the free-lane check's order, leaving out a
-// task the sweep names to start stacked or whose own pull request waits for the owner's merge card), never
-// more than the free lanes where a lane cap is set. A ready pull request holds only its own task's next build
+// gets one pick: the lowest queue numbers that can start, as the cache holds them (leaving out a task the sweep
+// names to start stacked or whose own pull request waits for the owner's merge card). Where a lane cap is set, a
+// task that holds its own lane goes on in it and any other needs a free one (programme-queue-numbers.cjs startPicks). A ready pull request holds only its own task's next build
 // (INT-TK1467-1, landing-route.cjs loadReport `held`), so a task it holds is left out of the picks and the rest
 // are named beside it. With no free slot nothing is listed. The failure it prevents: on 11 Dec 2026 the check
 // named one task while 3 of the then 8 slots sat free, the free count shown only in the landing finder's load
@@ -84,8 +86,7 @@ function reviewCapItems(landing) {
 // landing-route.cjs loadReport over that count and `liveLanes()` the lane cap. Returns { items, notes, picked };
 // `picked` only when it named picks, so the free-lane item, which names a single pick, is left out only then:
 // at the cap, or with no pick to name, a merge waiting for the owner's card still names its free lane, which a G0,
-// G2 or fix round can take. The named tasks are the pick order's next ones; where the controller's own rules
-// rank or reserve slots differently, it picks by those.
+// G2 or fix round can take.
 function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover }) {
   const out = { items: [], notes: [], picked: false };
   if (!landing.read || !Array.isArray(landing.open)) return out;
@@ -108,14 +109,15 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover })
   let live = null;
   try { live = liveLanes(); } catch { live = null; }
   const lanesFree = Number.isInteger(live) ? Math.max(0, live - cache.lanes.in_use) : Infinity;
-  const chosen = cache.lanes.picks.filter(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr) && !held.has(entry.issue)).slice(0, Math.min(free, lanesFree)).map(entry => entry.issue);
+  const startable = cache.lanes.picks.filter(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr) && !held.has(entry.issue));
+  const chosen = startPicks(startable, { held: cache.lanes.held || [], lanesFree, limit: free }).map(entry => entry.issue);
   const waiting = chosen.filter(issue => cover?.build(issue));
   const picks = chosen.filter(issue => !waiting.includes(issue));
   if (!picks.length) return out;
   const already = waiting.length ? `; ${waiting.map(issue => `#${issue}`).join(', ')} already wait${waiting.length === 1 ? 's' : ''} to start at the owner's next message` : '';
-  const short = chosen.length < free ? `; ${lanesFree < free ? `only ${plural(lanesFree, 'lane')} free (${cache.lanes.in_use} of ${live} in use)` : 'the pick order names no more'}` : '';
+  const short = chosen.length < free ? `; ${lanesFree < free ? `only ${plural(lanesFree, 'lane')} free (${cache.lanes.in_use} of ${live} in use)` : 'no more tasks can start'}` : '';
   out.items.push({ key: `slots:${picks.join(',')}:${report.count}`, section: 'slots', daily: true,
-    text: `${report.line}. ${plural(free, 'build slot')} free, one start each: the pick order's next ${picks.length === 1 ? 'task is' : 'tasks are'} ${picks.map(issue => `#${issue}`).join(', ')} (held, then paused work first, then the queue; a controller chore is never the pick${held.size ? `, nor a task whose own ready PR waits to land` : ''})${already}${short}; where your own rules rank or reserve slots differently, pick by those` });
+    text: `${report.line}. ${plural(free, 'build slot')} free, one start each: the lowest queue ${picks.length === 1 ? 'number that can start is' : 'numbers that can start are'} ${picks.map(issue => `#${issue}`).join(', ')} (a task that waits, is at work or is a controller chore is skipped${held.size ? `, and so is one whose own ready PR waits to land` : ''})${already}${short}` });
   out.picked = true;
   return out;
 }

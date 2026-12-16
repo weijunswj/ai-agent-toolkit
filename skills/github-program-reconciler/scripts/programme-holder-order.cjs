@@ -26,6 +26,8 @@ const OPS = Object.freeze({
   dispose: { required: ['finding', 'reason'], optional: [] },
   update: { required: ['issue', 'patch'], optional: [] },
   'update-parent': { required: ['patch'], optional: [] },
+  // Queue numbers: `set` as the command line takes it (1467=1,1546=2).
+  number: { required: ['set', 'reason'], optional: ['shift'] },
   reopen: { required: ['issue', 'reason'], optional: ['assignment', 'for-pr'] },
   interrupt: { required: ['issue', 'reason'], optional: [] },
   assign: { required: ['issue', 'role', 'assignment'], optional: ['supersede', 'reason', 'for-pr'] },
@@ -73,9 +75,10 @@ function checkOp(op, at) {
   if (op.patch !== undefined && (!op.patch || typeof op.patch !== 'object' || Array.isArray(op.patch))) throw refuse(`write ${at + 1} needs its patch as a JSON object`);
   if (op.command === 'shape' && (typeof op.page !== 'string' || !op.page.trim() || op.page.length > 60000)) throw refuse(`write ${at + 1} (shape) needs page as text of at most 60000 characters`);
   if (op.command === 'rows' && (!op.rows || typeof op.rows !== 'object' || Array.isArray(op.rows))) throw refuse(`write ${at + 1} (rows) needs rows as a JSON object`);
-  for (const key of ['supersede', 'closed', 'seen', 'replace']) {
+  for (const key of ['supersede', 'closed', 'seen', 'replace', 'shift']) {
     if (op[key] !== undefined && typeof op[key] !== 'boolean') throw refuse(`write ${at + 1} needs ${key} as true or false`);
   }
+  if (op.set !== undefined && !text(op.set, 10000)) throw refuse(`write ${at + 1} needs set as <task>=<number>, comma-separated`);
   for (const key of ['reason', 'assignment', 'role', 'record', 'consume', 'verdict', 'at-head', 'next', 'due', 'host', 'host-session']) {
     if (op[key] !== undefined && !text(op[key], 500)) throw refuse(`write ${at + 1} needs ${key} as non-empty text`);
   }

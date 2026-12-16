@@ -1,13 +1,16 @@
 'use strict';
 
 // What a takeover inherits, read live from the evidence store: the gate chats the old controller left open
-// (with the ones it assigned and never started), and the build slots that are free. programme-takeover.cjs
-// reports both in its dry run and, read again after the claim, in its done line. Failures this prevents
+// (with the ones it assigned and never started), the build slots that are free, and the open tasks with no queue
+// number or a shared one, read from the live task list so a sweep that did not run hides none. programme-takeover.cjs
+// reports all three in its dry run and, read again after the claim, in its done line; the takeover is done only
+// once every open task has its own number. Failures this prevents
 // (seen 10 and 13 December 2026): gate chats left reporting to a chat nobody reads, launches nobody made,
 // and free slots nobody filled.
 //
 // The cost is fixed however many tasks there are: the state folder in one snapshot, the live gates'
-// checkpoint times in one batched read, the open pull requests, and the signed-in account. It writes nothing.
+// checkpoint times in one batched read, the open pull requests, the signed-in account, and the open issues (one
+// request per hundred). It writes nothing.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -15,6 +18,7 @@ const path = require('node:path');
 const state = require('./programme-state.cjs');
 const attentionCache = require('./programme-attention-cache.cjs');
 const { GATE_COMPUTER_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
+const { QueueNumberReader, dueText, problemText, startPicks } = require('./programme-queue-numbers.cjs');
 
 const HOSTS = Object.freeze(JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'repo', 'contracts', 'controller-kernel', 'gate-hosts.json'), 'utf8')).hosts);
 const hostOf = host => (host && Object.hasOwn(HOSTS, host) ? HOSTS[host] : null);
@@ -41,14 +45,20 @@ function launchComputer(context, host, deps = {}) {
   return { id, ...(name ? { name } : {}) };
 }
 
-// The tasks free lanes take next, in pick order, at most `limit`: [{ issue, pr }], pr the task's own open
-// pull request or null. `unreadable` tasks are never picked: nothing says whether one is at work. Shared with
-// the turn-end check's cache (programme.cjs laneFacts).
+// The next tasks to start, lowest queue number first: [{ issue, pr }], pr the task's own open pull request or null.
+// At most `limit` (one per build slot) of every task, and as many of the tasks that go on in their own lanes
+// (programme-state.cjs heldTasks), which can start with no lane free. `unreadable` tasks are never picked:
+// nothing says whether one is at work. Shared with the turn-end check's cache (programme.cjs laneFacts).
 function lanePicks(parent, docs, board, limit, unreadable = []) {
   const picks = [];
+  const held = new Set(state.heldTasks(parent, docs, board));
   const skip = new Set(unreadable);
-  for (let next = state.freeLanePick(parent, docs, board, { skip }); next !== null && picks.length < limit; next = state.freeLanePick(parent, docs, board, { skip })) {
+  const left = { any: limit, held: limit };
+  for (let next = state.freeLanePick(parent, docs, board, { skip }); next !== null && (left.any > 0 || left.held > 0); next = state.freeLanePick(parent, docs, board, { skip })) {
     skip.add(next);
+    if (left.any <= 0 && !held.has(next)) continue;
+    left.any -= 1;
+    if (held.has(next)) left.held -= 1;
     const pr = docs.get(next)?.pr;
     picks.push({ issue: next, pr: pr?.state === 'OPEN' && Number.isSafeInteger(pr.number) ? pr.number : null });
   }
@@ -111,15 +121,18 @@ class OpenGate {
 class TakeoverWork {
   // `here` is hereOf's answer; `records` this computer's own gate session records (readGateSessions), which
   // say what was launched from here when a document names no computer. `lanes` is the live-lane setting.
-  constructor({ store, transport, repository, now, here = { id: null }, records = [] }) {
-    Object.assign(this, { store, transport, repository, now, here, records: records || [] });
+  constructor({ store, transport, repository, binding, now, here = { id: null }, records = [] }) {
+    Object.assign(this, { store, transport, repository, binding, now, here, records: records || [] });
   }
 
   // { gates, slots, unreadable } as the records stand now; `unread` holds the reason for each of the two
   // that could not be read, else null, and `unreadable` the tasks whose document could not. A read that
   // fails never stops a takeover, and never reads as "none" or "free": it is said, and the controller reads it again.
   read(parent, { lanes = null } = {}) {
-    const work = { unread: { gates: null, slots: null }, unreadable: [], gates: [], slots: null };
+    // `numbers`: the live open tasks with no queue number or a shared one (numberProblems), null when there are none.
+    const work = { unread: { gates: null, slots: null, numbers: null }, unreadable: [], gates: [], slots: null, numbers: null };
+    try { work.numbers = new QueueNumberReader(this).read(parent).problems; }
+    catch (error) { if (!error.code) throw error; work.unread.numbers = error.code; }
     const reader = new state.BoardFactsReader({ store: this.store, now: this.now });
     let docs;
     let board;
@@ -131,7 +144,7 @@ class TakeoverWork {
       board = reader.facts(parent, docs);
     } catch (error) {
       if (!error.code) throw error;
-      return { ...work, unread: { gates: error.code, slots: error.code } };
+      return { ...work, unread: { ...work.unread, gates: error.code, slots: error.code } };
     }
     work.gates = this.openGates(parent, docs, reader.times);
     try { work.slots = this.slots(parent, docs, board, lanes, work.unreadable); }
@@ -203,8 +216,8 @@ class TakeoverWork {
     const ready = new Set(open.filter(pr => !pr.draft).map(pr => pr.number));
     const claims = state.referencedIssues(open, { repository: this.repository, account, recorded: recordedOn(issue => docs.get(issue)) });
     const picks = lanePicks(parent, docs, board, cap, unreadable).map(({ issue, pr }) => ({ issue, pr: [pr, ...(claims.get(issue) || [])].find(number => ready.has(number)) || null }));
-    const start = picks.filter(pick => !pick.pr).slice(0, lanesFree === null ? free : Math.min(free, lanesFree)).map(pick => pick.issue);
-    return { cap, in_use: inUse, unreadable, account_unread: !account.known, free, lanes_free: lanesFree, start, land: picks.filter(pick => pick.pr) };
+    const start = startPicks(picks.filter(pick => !pick.pr), { held: state.heldTasks(parent, docs, board), lanesFree: lanesFree ?? Infinity, limit: free }).map(pick => pick.issue);
+    return { cap, in_use: inUse, unreadable, account_unread: !account.known, free, lanes_free: lanesFree, start, land: picks.filter(pick => pick.pr).slice(0, cap) };
   }
 }
 
@@ -215,7 +228,7 @@ function slotsLine({ slots, unread }) {
   const used = `build slots: ${slots.in_use} of ${slots.cap} in use${notes.length ? ` (${notes.join('; ')})` : ''}`;
   if (!slots.free) return used;
   const short = slots.lanes_free !== null && slots.lanes_free < slots.free ? ` (${plural(slots.lanes_free, 'live lane')} free)` : '';
-  return `${used}, ${slots.free} free${short}: ${slots.start.length ? `start ${refs(slots.start)} now` : 'the pick order names no task to start'}`;
+  return `${used}, ${slots.free} free${short}: ${slots.start.length ? `start ${refs(slots.start)} now` : 'no task with a queue number can start'}`;
 }
 
 // The open gate chats in one line for the done line: "none" only when every document was read.
@@ -224,10 +237,21 @@ function gatesLine({ gates, unread, unreadable }) {
   return `open gate chats: ${[...unreadable.map(issue => `#${issue} (not read)`), ...gates.map(gate => gate.brief())].join(', ') || 'none'}`;
 }
 
+// Whether a takeover is done: every open task has its own queue number, and the live task list was read.
+const numbersSettled = work => !work.numbers && !work.unread.numbers;
+
+// The queue numbers in one line for the report and the done line.
+function numbersLine({ numbers, unread }) {
+  if (unread.numbers) return `queue numbers: not read (${unread.numbers})`;
+  return `queue numbers: ${numbers ? problemText(numbers) : 'every open task has its own'}`;
+}
+
 // What the records say is owed as soon as the claim stands, one line each. A takeover's dry run lists
 // nothing once the claim stands, so what was not read names the commands that still show it.
 function owedLines(work, { controller, commands, seen }) {
-  return [...(work.unread.gates ? [`The old controller's open gates were not read (${work.unread.gates}): before any new start, run ${commands.read('status --open')}, and for each task with a gate ${commands.read('show --issue <n> --include-private')}`] : []),
+  return [...(work.unread.numbers ? [`The live task list was not read (${work.unread.numbers}), so this takeover is not done until it shows every open task with its own queue number: run ${commands.read('number --check')}`] : []),
+    ...(work.numbers ? [`This takeover is not done until every open task has its own queue number: ${dueText(work.numbers, commands.write)}`] : []),
+    ...(work.unread.gates ? [`The old controller's open gates were not read (${work.unread.gates}): before any new start, run ${commands.read('status --open')}, and for each task with a gate ${commands.read('show --issue <n> --include-private')}`] : []),
     ...work.unreadable.map(issue => `#${issue}: its task document could not be read, so its gate is not listed and nothing is started on it: run ${commands.read(`show --issue ${issue} --include-private`)}`),
     ...work.gates.map(gate => `${gate.line()}: ${gate.step(controller, commands, seen)}`),
     ...(work.unread.slots ? [`The free build slots were not read (${work.unread.slots}): take the next tasks from ${commands.read('show --parent --queue')} (assign refuses a build past the cap)`] : []),
@@ -235,4 +259,4 @@ function owedLines(work, { controller, commands, seen }) {
     ...(work.slots?.start.length ? [`Start ${refs(work.slots.start)} now: ${plural(work.slots.free, 'build slot')} free, and a free slot never waits for an owner message.`] : [])];
 }
 
-module.exports = Object.freeze({ HOSTS, OpenGate, TakeoverWork, gatesLine, hereOf, lanePicks, launchComputer, owedLines, slotsLine });
+module.exports = Object.freeze({ HOSTS, OpenGate, TakeoverWork, gatesLine, hereOf, lanePicks, launchComputer, numbersLine, numbersSettled, owedLines, slotsLine });

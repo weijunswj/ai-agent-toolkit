@@ -25,6 +25,7 @@ const { spawnSync } = require('node:child_process');
 const { DEFAULT_THRESHOLD, INDEX_COMMENT_MARKER, DIRECTORY_COMMENT_MARKER, MAX_INDEX_COMMENTS, auditDecisionTraces, traceEntries, indexErrorText, indexRecoveryText, commentLink, issueUrl } = require('./decision-trace-audit.cjs');
 const { OTHER_COMMENTS } = require('./decision-tags.cjs');
 const { ProgrammeError, resolveExecutable } = require('./resolve-executable.cjs');
+const queueNumbers = require('./programme-queue-numbers.cjs');
 const SAFE_LIMIT = 55000;
 // The hold on a programme page that only the cloud sweep may archive (Reconciler.archiveReadOnly), when
 // the rows waiting for it would take the page to the size limit.
@@ -85,17 +86,10 @@ const PREFIX = /^[A-Za-z0-9._-]{1,40}$/;
 // Actions paths, Maven group:artifact). The dependency auto-merge workflow reads the same pattern.
 const HELD_PACKAGE = /^[A-Za-z0-9@][A-Za-z0-9@\/._~:-]{0,213}$/;
 const CLASSES = ['COMMITTED', 'OPTIONAL', 'COMPLETED', 'RETIRED'];
-// Work-order inputs on an outcome (queueStep): `priority` P0 or P1 (none is normal work) and the
-// controller's `size` judgement after evaluating the task (none is unknown, never guessed quick).
-const QUEUE_PRIORITIES = ['P0', 'P1'];
-const QUEUE_SIZES = ['S', 'M', 'L'];
-// Classes from before Now and Later, read as COMMITTED and sorted like any other task (in work
-// order, then child number). Each pass reports CLASS_LEGACY
-// with a patch that migrates them in one step, renumbering `order` in the old CORE, HARDENING,
-// LATER sequence; a write never adds one. Remove these once no parent document carries them.
+// Classes from before Now and Later, read as COMMITTED and sorted like any other task. Each pass reports
+// CLASS_LEGACY with a patch that migrates them in one step; a write never adds one. Remove these once no
+// parent document carries them.
 const LEGACY_CLASSES = ['CORE', 'HARDENING', 'LATER'];
-const LEGACY_RANK = Object.freeze({ CORE: 0, HARDENING: 1 });
-const legacyRank = outcome => LEGACY_RANK[outcome.class] ?? 2;
 const LIFECYCLES = ['PLANNED', 'ACTIVE', 'WAITING_OWNER', 'HOLD', 'DONE', 'RETIRED'];
 const GATE_ROLES = ['G0', 'G1', 'G2'];
 const GATE_STATES = ['ASSIGNED', 'ACTIVE', 'WAITING_OWNER', 'INTERRUPTED', 'SUBMITTED', 'RETIRED'];
@@ -138,10 +132,11 @@ const HEAD_BOUND_UAT = ['PASSED', 'UAT_RETAINED', 'UAT_PARTIAL_REQUIRED'];
 const DECIDED_REVIEW = ['PASSED', 'NOT_PASSED'];
 // UAT must be settled on record: an unrecorded UAT never counts as not required.
 const CLOSABLE_UAT = ['NOT_REQUIRED', 'PASSED', 'UAT_RETAINED'];
-const PATCHABLE_PARENT_FIELDS = ['outcomes', 'outcome', 'move', 'release_plan', 'private'];
+const PATCHABLE_PARENT_FIELDS = ['outcomes', 'outcome', 'release_plan', 'private'];
 // The catalogue fields a one-task `outcome` patch may set (applyOutcomePatch). The class, label,
-// parent, lane and owner stay with a whole `outcomes` patch.
-const OUTCOME_PATCH_FIELDS = ['name', 'description', 'order', 'last', 'priority', 'size', 'after'];
+// parent, lane and owner stay with a whole `outcomes` patch; the queue number (`order`) is set only with the
+// number command (programme-queue-numbers.cjs).
+const OUTCOME_PATCH_FIELDS = ['name', 'description', 'after'];
 const BLOCK_SOURCE = 'programme-state';
 const BLOCK_NAME = 'STATE';
 const TRACE_BLOCK_NAME = 'TRACE';
@@ -214,7 +209,8 @@ const SHAPES = {
   finding: { all: ['id', 'source', 'code', 'issue', 'head', 'state', 'first_seen', 'changed_at', 'diagnostics', 'kind', 'due'], optional: ['diagnostics', 'kind', 'due'] },
   fence: { all: ['epoch', 'holder_prefix', 'holder_session'] },
   effect: { all: ['intent_id', 'kind', 'target', 'state'] },
-  outcome: { all: ['issue', 'label', 'name', 'description', 'class', 'parent', 'order', 'lane', 'owner_prefix', 'last', 'priority', 'size', 'after'], optional: ['label', 'name', 'description', 'lane', 'owner_prefix', 'last', 'priority', 'size', 'after'] },
+  // RETIRED_FIELDS are read from a document an older Toolkit wrote until the queue-numbers release update clears them.
+  outcome: { all: ['issue', 'label', 'name', 'description', 'class', 'parent', 'order', 'lane', 'owner_prefix', 'after', ...queueNumbers.RETIRED_FIELDS], optional: ['label', 'name', 'description', 'lane', 'owner_prefix', 'after', ...queueNumbers.RETIRED_FIELDS] },
   release_plan: { all: ['record', 'comment_id'], optional: ['record', 'comment_id'] },
   gate: { all: ['role', 'state', 'session_id', 'assignment', 'route', 'returns'], optional: ['assignment'] },
   assignment: { all: ['id', 'role'] },
@@ -345,6 +341,7 @@ function validateParent(doc) {
   const errors = [];
   if (validateCommon(errors, doc, SCHEMA.parent)) {
     if (doc.sweep !== undefined) validateSweep(errors, doc.sweep);
+    errors.push(...queueNumbers.recordProblems(isObject(doc.private) ? doc.private.queue_numbers : undefined));
     const closeDue = isObject(doc.private) ? doc.private.close_due : undefined;
     check(errors, closeDue === undefined || (isObject(closeDue) && Object.entries(closeDue).every(([id, value]) => FINDING_ID.test(id) && isObject(value)
       && Object.keys(value).length === 2 && optional(value.host, host => GATE_SESSION_HOSTS.includes(host))
@@ -369,17 +366,12 @@ function validateParent(doc) {
       check(errors, CLASSES.includes(outcome.class) || LEGACY_CLASSES.includes(outcome.class), `${at}.class must be one of ${CLASSES.join(', ')}`);
       check(errors, optional(outcome.parent, value => isInt(value, 1)), `${at}.parent must be an issue number or null`);
       check(errors, outcome.parent !== outcome.issue, `${at}.parent cannot be the outcome itself`);
-      check(errors, isInt(outcome.order), `${at}.order must be a whole number`);
+      check(errors, isInt(outcome.order), `${at}.order must be a whole number: the task's queue number, or ${queueNumbers.NO_NUMBER} while it has none`);
       check(errors, optional(outcome.label, isText), `${at}.label must be text`);
       check(errors, optional(outcome.lane, isText), `${at}.lane must be text`);
       check(errors, optional(outcome.owner_prefix, value => PREFIX.test(value)), `${at}.owner_prefix must be a record prefix`);
       check(errors, optional(outcome.name, isText), `${at}.name must be text`);
       check(errors, optional(outcome.description, isText), `${at}.description must be text`);
-      check(errors, optional(outcome.last, value => value === true), `${at}.last must be true or left out`);
-      // Work-order inputs (queueStep): set by the controller, never derived.
-      check(errors, optional(outcome.priority, value => QUEUE_PRIORITIES.includes(value)), `${at}.priority must be ${QUEUE_PRIORITIES.join(' or ')}, or left out`);
-      check(errors, optional(outcome.size, value => QUEUE_SIZES.includes(value)), `${at}.size must be ${QUEUE_SIZES.join(', ')}, or left out`);
-      check(errors, outcome.priority === undefined || (outcome.last !== true && outcome.class !== 'OPTIONAL'), `${at}.priority cannot go with last or class OPTIONAL: a task is either priority or marked to go last`);
     }
     // Expected parents must be the programme parent or another outcome, and the tree must have no loop.
     const outcomes = new Map((Array.isArray(doc.outcomes) ? doc.outcomes : []).filter(isObject).map(entry => [entry.issue, entry]));
@@ -456,11 +448,11 @@ const FINDING_CODES = Object.freeze({
   CHILD_STATE_CONFLICT: { source: 'reconcile', catch_all: true, next_action: 'Controller: bring the state document and the issue in line' },
   CLOSED_WITHOUT_ACCEPTANCE: { source: 'reconcile', catch_all: true, next_action: 'Controller: record G2 and UAT, or confirm the close' },
   CHILD_REOPENED: { source: 'reconcile', catch_all: true, next_action: 'Controller: confirm the restored task lifecycle' },
-  CHILD_ADDED: { source: 'reconcile', catch_all: true, next_action: 'Controller: confirm the new task or move it in the catalogue' },
+  CHILD_ADDED: { source: 'reconcile', catch_all: true, next_action: 'Controller: confirm the new task and give it its queue number (number --set), or move it in the catalogue' },
   // In place of CHILD_ADDED for a task governance setup filed (setupTaskOf), so a controller that holds the parent
   // hears of it at its next turn even when setup ran in another chat. Its diagnostics name a setting
-  // that waits on it: then findingText puts it first in the queue.
-  SETUP_TASK_FILED: { source: 'reconcile', net: true, callout_now: true, next_action: 'Controller: governance setup filed this task and the sweep added it to the catalogue; confirm its place in the queue, or move it' },
+  // that waits on it: then findingText asks for the lowest queue number.
+  SETUP_TASK_FILED: { source: 'reconcile', net: true, callout_now: true, next_action: 'Controller: governance setup filed this task and the sweep added it to the catalogue; give it its queue number (QUEUE_NUMBER_DUE holds the command)' },
   PR_WITHOUT_TASK: { source: 'reconcile', catch_all: true, next_action: 'Controller: link the PR to a task or dispose with a reason' },
   PR_SCAN_HELD: { source: 'reconcile', catch_all: true, next_action: 'Controller: the sweep could not read whose pull requests are the programme\'s (an organisation\'s repository, or a failed read of the signed-in user), so it keeps the closed-PR watermark before the closes it could not judge. Run refresh from your own computer, signed in with gh: it judges them, moves the watermark and resolves this' },
   CLOSING_COMMENT_MISSING: { source: 'reconcile', catch_all: true, next_action: 'The closing agent posts the story with closing-comment; facts alone leave it waiting' },
@@ -484,7 +476,7 @@ const FINDING_CODES = Object.freeze({
   TRACE_SUPERSEDED_UNMARKED: { source: 'reconcile', catch_all: true, next_action: 'Controller: mark the superseded decision record' },
   TASK_IDLE: { source: 'reconcile', queue: true, next_action: 'Controller: hand the task to a lane, record what it waits on as a blocker (update --patch; a slot, lane or pick-order wait goes in next_action instead), put its decision on record or retire it; for a quiet gate, check its session and record it still working (gate-session --seen), paused or blocked' },
   TASK_MERGED_OPEN: { source: 'reconcile', queue: true, next_action: 'Controller: judge its done-when, then close it as completed, plan and hand out its next slice, record what it waits on as a blocker (update --patch; a slot, lane or pick-order wait goes in next_action instead), or mark it kept open on purpose with a new keep_open reason' },
-  UNBLOCKED: { source: 'reconcile', queue: true, next_action: 'Controller: every blocker this task lists is met now (it reads WORKING · LANE HELD, Ready): remove them with update --patch and resume the task in its own lane when it waited only on its own pull request, else in the next free lane' },
+  UNBLOCKED: { source: 'reconcile', queue: true, next_action: 'Controller: every blocker this task lists is met now (it reads WORKING · LANE HELD, Ready): remove them with update --patch and resume the task in its own lane when it waited only on its own pull request, else at its own queue number' },
   HANDOVER_STALE: { source: 'reconcile', net: true, ack_max_hours: 24, next_action: 'Controller: rewrite the file with the handover command (handover --issue <n> --apply; any session may), or acknowledge with the next step and a due time while the store cannot be written' },
   BLOCKER_DEAD: { source: 'reconcile', queue: true, next_action: 'Controller: a pull request this task waits on was closed unmerged, so that blocker can never be met: rewrite it for what the task waits on now (update --patch), or remove it' },
   // Blocker graph checks (#1808, INT-TK421-1721; programme-blocker-graph.cjs): waits that can never clear.
@@ -505,8 +497,10 @@ const FINDING_CODES = Object.freeze({
   JOURNAL_INVALID: { source: 'reconcile', catch_all: true, next_action: 'Controller: check the unusable checkpoint journal' },
   CLASS_LEGACY: { source: 'reconcile', catch_all: true, next_action: 'Controller: migrate the old classes with the patch from reconcile --json' },
   RELEASE_UPDATE_FAILED: { source: 'reconcile', catch_all: true, next_action: 'Controller: a release data update the sweep runs by itself failed on this document; read why, fix the document on the owner\'s word if it needs it, and the next pass runs the update again' },
-  ORDER_TIE: { source: 'reconcile', catch_all: true, next_action: 'Controller: give the tied tasks distinct priorities' },
-  DEPENDENCY_CYCLE: { source: 'reconcile', catch_all: true, next_action: 'Controller: these queued tasks each wait for another in a loop, so their `after` is ignored and they keep their place; remove the `after` entry that is wrong with update-parent' },
+  // The programme's open tasks that have no queue number, or share one (programme-queue-numbers.cjs): the controller's
+  // to settle, never the owner's, so it is a work-queue finding and is never disposed.
+  QUEUE_NUMBER_DUE: { source: 'reconcile', queue: true, no_dispose: true, next_action: 'Controller: give each task named its own queue number now, 1 first, with the number command: work is taken by it, and a task with none is never picked' },
+  DEPENDENCY_CYCLE: { source: 'reconcile', catch_all: true, next_action: 'Controller: these queued tasks each wait for another in a loop, so their `after` is ignored; remove the `after` entry that is wrong with update-parent' },
   DUPLICATE_HIERARCHY: { source: 'reconcile', catch_all: true, next_action: 'Controller: decide which registered parent owns the issue; nothing was moved' },
   // Drift: part of the programme fell behind its state with nothing to fix it (programme-drift.cjs).
   CHILD_NOT_NATIVE: { source: 'reconcile', catch_all: true, next_action: 'Controller: an open task PR names this closed issue, but it is not under the programme parent; attach it natively, mark it outside the programme, or dispose with a reason' },
@@ -591,7 +585,7 @@ function findingCodeProblems(codes) {
 // Codes a newer Toolkit removed, each with its old source. A stored parent may still hold such a
 // finding: it reads (validateAttention), never counts or lists as open (openFindings), and the
 // parent's next write drops it (dropRetiredFindings). Remove a code here once no governed store holds it.
-const RETIRED_FINDING_CODES = Object.freeze({ BATCH_NEXT: 'reconcile', QUEUED_BUT_MOVING: 'reconcile', CHILD_NO_NEAREST: 'reconcile' });
+const RETIRED_FINDING_CODES = Object.freeze({ BATCH_NEXT: 'reconcile', QUEUED_BUT_MOVING: 'reconcile', CHILD_NO_NEAREST: 'reconcile', ORDER_TIE: 'reconcile' });
 function dropRetiredFindings(doc) {
   if (Array.isArray(doc?.attention) && doc.attention.some(entry => Object.hasOwn(RETIRED_FINDING_CODES, entry?.code))) {
     doc.attention = doc.attention.filter(entry => !Object.hasOwn(RETIRED_FINDING_CODES, entry?.code));
@@ -905,7 +899,8 @@ function validateAttention(errors, attention) {
     else if (entry.code === 'FREEZE_HELD') {
       if (entry.diagnostics !== undefined) validateHeldDiagnostics(errors, entry.diagnostics, `${at}.diagnostics`);
     }
-    else check(errors, entry.diagnostics === undefined, `${at}.diagnostics belongs only to page findings, PASS_STOPPED, SETUP_TASK_FILED or FREEZE_HELD`);
+    else if (entry.code === 'QUEUE_NUMBER_DUE') check(errors, queueNumbers.problemsValid(entry.diagnostics), `${at}.diagnostics must list the tasks with no queue number (missing) or a shared one (shared)`);
+    else check(errors, entry.diagnostics === undefined, `${at}.diagnostics belongs only to page findings, PASS_STOPPED, SETUP_TASK_FILED, FREEZE_HELD or QUEUE_NUMBER_DUE`);
     check(errors, Boolean(known) && entry.source === known.source, `${at}.source must be the code's source`);
     check(errors, ISSUELESS_CODES.has(entry.code) ? entry.issue === null : isInt(entry.issue, 1), `${at}.issue must be an issue number${ISSUELESS_CODES.has(entry.code) ? ' or null' : ''}`);
     check(errors, HEAD_BOUND_CODES.has(entry.code) ? optional(entry.head, isSha) : entry.head === null, `${at}.head must be a full 40-character SHA for a head-bound code, otherwise null`);
@@ -1093,7 +1088,7 @@ function foldList(current, { source, seen = [], complete, now, hold = [], finish
     const issue = ISSUELESS_CODES.has(finding.code) ? null : finding.issue;
     if (!ISSUELESS_CODES.has(finding.code) && !isInt(issue, 1)) continue;
     add(finding.code, issue, HEAD_BOUND_CODES.has(finding.code) && isSha(finding.head) ? finding.head : null, typeof finding.since === 'string' ? finding.since : null,
-      [...PAGE_CODES, 'ARCHIVE_COMMENT_UNTRUSTED', 'ARCHIVE_SECTION_UNSAFE', 'PASS_STOPPED', 'SETUP_TASK_FILED', 'FREEZE_HELD'].includes(finding.code) ? finding.diagnostics : null,
+      [...PAGE_CODES, 'ARCHIVE_COMMENT_UNTRUSTED', 'ARCHIVE_SECTION_UNSAFE', 'PASS_STOPPED', 'SETUP_TASK_FILED', 'FREEZE_HELD', 'QUEUE_NUMBER_DUE'].includes(finding.code) ? finding.diagnostics : null,
       KIND_CODES.has(finding.code) ? finding.kind : null, FACT_TIME_CODES.has(finding.code) && typeof finding.fact_at === 'string' ? finding.fact_at : null);
   }
   // Held reasons stay only while every copy the binding allows reads them: below the gate they go from
@@ -1486,8 +1481,9 @@ function findingText(entry) {
     return `ARCHIVE_COMMENT_UNTRUSTED #${entry.issue}: a comment holding archived notes is ${entry.diagnostics.reason === 'missing' ? 'missing' : 'no longer as written'}; the notes are in the private store at page-copies/issue-${entry.issue}/${entry.diagnostics.copy}.md. Put them back on the page under \`## Archive\` for a fresh comment, or dispose of this finding`;
   }
   if (entry.code === 'SETUP_TASK_FILED' && entry.diagnostics?.waits) {
-    return `SETUP_TASK_FILED #${entry.issue}: Controller: governance setup filed this task, and ${entry.diagnostics.waits} waits on it: put it first in the queue (priority P0), then confirm it`;
+    return `SETUP_TASK_FILED #${entry.issue}: Controller: governance setup filed this task, and ${entry.diagnostics.waits} waits on it: give it the lowest queue number, ${queueNumbers.setCommand(`number --set ${entry.issue}=1 --reason <why> --shift`)}, then confirm it`;
   }
+  if (entry.code === 'QUEUE_NUMBER_DUE') return `QUEUE_NUMBER_DUE #${entry.issue}: ${queueNumbers.dueText(entry.diagnostics)}`;
   if (entry.code === 'FREEZE_HELD' && entry.diagnostics) return `FREEZE_HELD #${entry.issue}: ${freezer().heldText(entry.diagnostics)}`;
   const next = FINDING_CODES[entry.code]?.next_action || (unknownFinding(entry) ? `Controller: ${NEWER_TOOLKIT} to read its next step` : '');
   return `${entry.code}${refText(entry)}${entry.head ? ` at ${shortSha(entry.head)}` : ''}: ${entry.issue ? next.replace('issue-<n>', `issue-${entry.issue}`) : next}`;
@@ -1497,6 +1493,7 @@ function findingText(entry) {
 // step, except that a landing finding (LAND_DUE, TRAIN_BOARD_DUE) says first, while MAIN_RED is open, that
 // main is red and nothing lands on it until it is green, naming that finding. Null for an unknown code.
 function findingNextAction(entry, attention) {
+  if (entry.code === 'QUEUE_NUMBER_DUE') return queueNumbers.dueText(entry.diagnostics);
   const step = FINDING_CODES[entry.code]?.next_action ?? null;
   const red = LANDING_CODES.has(entry.code) ? (attention || []).find(row => row?.code === 'MAIN_RED' && ['new', 'acknowledged'].includes(row.state)) : null;
   return red ? `Controller: main is red${red.head ? ` at ${shortSha(red.head)}` : ''} (${red.id} MAIN_RED): fix main first and land nothing on it until it is green; then ${step.replace(/^Controller: /, '')}` : step;
@@ -2233,7 +2230,8 @@ function newParent({ repository, parentIssue, outcomes = [], releasePlan = null 
   };
 }
 
-function newOutcome({ issue, parent, order, ...more }) { return { issue, class: 'COMMITTED', parent, order, ...more }; } // a task nobody has ordered yet: found by the sweep, or filed by governance setup
+// A task nobody has placed yet, found by the sweep or filed by governance setup: it has no queue number.
+function newOutcome({ issue, parent, ...more }) { return { issue, class: 'COMMITTED', parent, order: queueNumbers.NO_NUMBER, ...more }; }
 function lifecycleForClass(cls) {
   if (cls === 'COMPLETED') return 'DONE';
   if (cls === 'RETIRED') return 'RETIRED';
@@ -2732,13 +2730,21 @@ function applyPatch(kind, doc, patch, { writer = null, parentDoc = null } = {}) 
       throw new ProgrammeError('ROLE_REFUSED', `Only the holder of the parent document (the controller) records ${[...records, ...(terminal ? ['a DONE or RETIRED lifecycle'] : [])].join(', ')}.`);
     }
   }
-  if (kind === 'parent' && ['outcomes', 'outcome', 'move'].filter(key => Object.hasOwn(patch, key)).length > 1) {
-    throw new ProgrammeError('PATCH_REFUSED', 'A parent patch changes the catalogue with one of outcomes, outcome or move, never two.');
+  if (kind === 'parent' && ['outcomes', 'outcome'].every(key => Object.hasOwn(patch, key))) {
+    throw new ProgrammeError('PATCH_REFUSED', 'A parent patch changes the catalogue with outcomes or outcome, never both.');
+  }
+  // Queue numbers and the record of who was placed when and why are set only by the number command.
+  if (kind === 'parent' && isObject(patch.private) && Object.hasOwn(patch.private, 'queue_numbers')) {
+    throw new ProgrammeError('PATCH_REFUSED', 'private.queue_numbers cannot be patched: the number command records why each task has its queue number.');
   }
   const next = clone(doc);
   for (const [key, value] of Object.entries(patch)) {
     if (kind === 'parent' && key === 'outcome') next.outcomes = applyOutcomePatch(next.outcomes, value);
-    else if (kind === 'parent' && key === 'move') next.outcomes = moveOutcome(next.outcomes, value);
+    else if (kind === 'parent' && key === 'outcomes' && Array.isArray(value)) {
+      const kept = queueNumbers.keepNumbers(next.outcomes, clone(value));
+      if (kept.refused) throw new ProgrammeError('PATCH_REFUSED', `${kept.refused}.`);
+      next.outcomes = kept.outcomes;
+    }
     // Lists and plain values are replaced whole; objects are merge-patched.
     else if (Array.isArray(value) || !isObject(value)) next[key] = clone(value);
     else next[key] = mergePatch(next[key], value, Object.hasOwn(SHAPES, key) ? SHAPES[key] : null);
@@ -2811,8 +2817,7 @@ function applyOutcomePatch(outcomes, patch) {
   if (!isObject(patch) || !isInt(patch.issue, 1)) throw new ProgrammeError('USAGE', "An outcome patch needs the task's issue number: { \"issue\": <n>, ...fields }.");
   const at = catalogueIndex(outcomes, patch.issue);
   const refused = Object.keys(patch).filter(key => key !== 'issue' && !OUTCOME_PATCH_FIELDS.includes(key));
-  if (refused.length) throw new ProgrammeError('PATCH_REFUSED', `An outcome patch cannot set ${keyNames(refused)}. It sets ${OUTCOME_PATCH_FIELDS.join(', ')}; change anything else with a whole outcomes patch.`);
-  if (patch.order === null) throw new ProgrammeError('PATCH_REFUSED', 'The order cannot be removed: every task has one.');
+  if (refused.length) throw new ProgrammeError('PATCH_REFUSED', `An outcome patch cannot set ${keyNames(refused)}. It sets ${OUTCOME_PATCH_FIELDS.join(', ')}; a queue number is set with the number command, and anything else with a whole outcomes patch.`);
   const next = outcomes.map(outcome => clone(outcome));
   for (const [key, value] of Object.entries(patch)) {
     if (key === 'issue') continue;
@@ -2820,33 +2825,6 @@ function applyOutcomePatch(outcomes, patch) {
     else next[at][key] = clone(value);
   }
   return next;
-}
-
-// A move: { issue, after } slots one catalogued task right after another in the hand order (`order`,
-// then issue number), so in the same band or queue step it sorts right after that task. The task
-// takes the next order after its new neighbour; a later task that would no longer sort after it is
-// renumbered one past the task before it, so only the tasks after the slot can change, and only
-// their order. A task already in that place keeps every order.
-function moveOutcome(outcomes, move) {
-  if (!isObject(move) || Object.keys(move).some(key => !['issue', 'after'].includes(key)) || !isInt(move.issue, 1) || !isInt(move.after, 1)) {
-    throw new ProgrammeError('USAGE', 'A move takes only issue and after, both issue numbers: { "issue": <n>, "after": <m> }.');
-  }
-  if (move.issue === move.after) throw new ProgrammeError('USAGE', `#${move.issue}: cannot move a task after itself.`);
-  catalogueIndex(outcomes, move.issue);
-  catalogueIndex(outcomes, move.after);
-  const hand = [...outcomes].sort((a, b) => a.order - b.order || a.issue - b.issue);
-  const rest = hand.filter(outcome => outcome.issue !== move.issue);
-  const slot = rest.findIndex(outcome => outcome.issue === move.after) + 1;
-  if (hand[slot]?.issue === move.issue && hand[slot - 1].issue === move.after) return outcomes.map(outcome => clone(outcome));
-  rest.splice(slot, 0, hand.find(outcome => outcome.issue === move.issue));
-  const orders = new Map();
-  let previous = rest[slot - 1].order;
-  for (const outcome of rest.slice(slot)) {
-    const order = outcome.issue === move.issue || outcome.order <= previous ? previous + 1 : outcome.order;
-    orders.set(outcome.issue, order);
-    previous = order;
-  }
-  return outcomes.map(outcome => (orders.has(outcome.issue) && orders.get(outcome.issue) !== outcome.order ? { ...clone(outcome), order: orders.get(outcome.issue) } : clone(outcome)));
 }
 
 // The catalogue position of a task, or OUTCOME_UNKNOWN.
@@ -2863,16 +2841,10 @@ function refuseNewLegacy(previous, next) {
   if (added.length) throw new ProgrammeError('PATCH_REFUSED', `${added.map(outcome => `#${outcome.issue} ${outcome.class}`).join(', ')}: ${LEGACY_CLASSES.join(', ')} are older class names kept only for migration; use ${CLASSES.join(', ')}.`);
 }
 
-// The update-parent patch that migrates older classes in one step: each becomes COMMITTED and every
-// open entry's order is renumbered in its current sequence (old class, then order, then issue), so
-// CORE, then HARDENING, then LATER work keeps its place. Finished entries are unchanged.
+// The update-parent patch that migrates older classes in one step: each becomes COMMITTED. Every queue number
+// stays as it is.
 function legacyMigrationPatch(parent) {
-  const open = parent.outcomes.filter(outcome => !['COMPLETED', 'RETIRED'].includes(outcome.class))
-    .sort((a, b) => legacyRank(a) - legacyRank(b) || a.order - b.order || a.issue - b.issue);
-  const order = new Map(open.map((outcome, at) => [outcome.issue, at]));
-  return { outcomes: parent.outcomes.map(outcome => (order.has(outcome.issue)
-    ? { ...outcome, class: LEGACY_CLASSES.includes(outcome.class) ? 'COMMITTED' : outcome.class, order: order.get(outcome.issue) }
-    : clone(outcome))) };
+  return { outcomes: parent.outcomes.map(outcome => (LEGACY_CLASSES.includes(outcome.class) ? { ...clone(outcome), class: 'COMMITTED' } : clone(outcome))) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2886,10 +2858,14 @@ function legacyMigrationPatch(parent) {
 // step for that reason). Statuses are never stored by an entry.
 const RELEASE_UPDATES = Object.freeze([
   // The older CORE, HARDENING and LATER classes, retired long ago: the same migration the
-  // CLASS_LEGACY patch made by hand, COMMITTED with the old sequence kept as the order.
+  // CLASS_LEGACY patch made by hand.
   Object.freeze({ id: 'legacy-task-classes', scope: 'parent', per_pass: 1,
     needed: doc => (doc.outcomes || []).some(outcome => LEGACY_CLASSES.includes(outcome.class)),
     apply: doc => ({ ...clone(doc), outcomes: legacyMigrationPatch(doc).outcomes }) }),
+  // The automatic orders and the priority, size and last fields an older Toolkit kept: a queue number is only
+  // ever one the controller gave, so a task without the number command's record has none (QUEUE_NUMBER_DUE
+  // names it). Remove it, with RETIRED_FIELDS, once no governed store holds one.
+  Object.freeze({ id: 'queue-numbers', scope: 'parent', per_pass: 1, needed: queueNumbers.needsClearing, apply: doc => queueNumbers.clearAutomatic(clone(doc)) }),
 ]);
 
 // Runs the scope entries of registry over docs at the running release. records is the parent's
@@ -3034,8 +3010,7 @@ function revisionLine(parent, children) {
 // its lane still holds it (laneHeld), and `WORKING · PAUSED` otherwise, with its reason. A finished outcome (class COMPLETED or RETIRED, or a DONE or RETIRED
 // lifecycle) is COMPLETED or RETIRED. A planned release names where the work merges; it does not change
 // the status. PRs, review and UAT are on the task's own page, which lists every PR. Rows sort by the
-// NOW bands (most recently updated first inside each), the queue in work order (ready rows before
-// blocked ones), then COMPLETED, then RETIRED (graphOrder).
+// NOW bands, then the queue, each in queue number order, then COMPLETED, then RETIRED (graphOrder).
 const NOW_IN_PROGRESS = 'WORKING · IN PROGRESS';
 const NOW_SIGN_OFF = 'WORKING · AWAITING SIGN-OFF';
 const NOW_PAUSED = 'WORKING · PAUSED';
@@ -3049,9 +3024,6 @@ const QUEUED = 'QUEUED';
 const IN_FLIGHT_BANDS = Object.freeze([NOW_IN_PROGRESS]);
 const NOW_BANDS = Object.freeze([NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED, NOW_BLOCKED]);
 const GRAPH_BANDS = Object.freeze([...NOW_BANDS, QUEUED]);
-// The bands whose tasks have a place in the pick order (pickOrder, the graph's Queue #); a task in any other
-// band, or a finished one, shows `-`.
-const PLACE_BANDS = Object.freeze([NOW_IN_PROGRESS, NOW_LANE_HELD, NOW_PAUSED, QUEUED]);
 // The status rule's windows. A gate session is at work while its current assignment wrote a checkpoint
 // journal in the last LIVE_WINDOW_HOURS (a usage-limit stop fits inside it), or for its first
 // LIVE_WINDOW_HOURS after launch before its first checkpoint; a returned gate is the lane's hand-off for
@@ -3172,37 +3144,24 @@ function sgtMinute(ms) {
   return new Date(ms + 8 * HOUR_MS).toISOString().slice(0, 16).replace('T', ' ');
 }
 
-// Started rows by status band (NOW_BANDS: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING ·
-// PAUSED, BLOCKED), each band in the queue's order, never by last updated (INT-TK421-1715): a band with places
-// (PLACE_BANDS) by its place in the pick order (pickOrder, the graph's Queue #), the others in work order
-// (queueKey), then by child issue number. Then the one queue in work order (queueOrder, ready rows before
-// blocked ones), so its top row starts next as a lane frees. Then every finished row, oldest completion first
-// and the most recent last (unknown times last). Nested children sort like any other row. The bands come from
-// taskBand with the board facts (`facts`), so the same documents and facts always give the same order, and a
-// task update alone never moves a row inside its band.
+// The programme graph's rows: by status (NOW_BANDS, then QUEUED), and inside each status by queue number, lowest
+// first (programme-queue-numbers.cjs byNumber: tasks with none last, then by issue), so no status ever shows its
+// numbers out of order. Then every finished row, oldest completion first and the most recent last (unknown
+// times last). Nested children sort like any other row. The bands come from taskBand with the board facts
+// (`facts`), so the same documents and facts always give the same order.
 function graphOrder(parent, children, issues, facts) {
   const finished = parent.outcomes.filter(outcome => isFinished(outcome, children.get(outcome.issue)));
   const active = parent.outcomes.filter(outcome => !finished.includes(outcome));
-  const bands = new Map(active.map(outcome => [outcome.issue, NOW_BANDS.indexOf(statusCell(outcome, children.get(outcome.issue), facts))]));
-  const band = outcome => bands.get(outcome.issue);
-  const places = queuePlaces(parent, children, facts);
-  // A band either places every row or none, so a row with no place only meets others with none.
-  const byPlace = (a, b) => (places.get(a.issue) ?? 0) - (places.get(b.issue) ?? 0);
-  const inFlight = active.filter(outcome => band(outcome) >= 0)
-    .sort((a, b) => band(a) - band(b) || byPlace(a, b) || byWork(a, b));
-  const queued = active.filter(outcome => band(outcome) < 0);
-  return [...inFlight, ...queueOrder(queued).rows, ...finishedOrder(finished, children, issues)];
+  const bands = new Map(active.map(outcome => [outcome.issue, GRAPH_BANDS.indexOf(statusCell(outcome, children.get(outcome.issue), facts))]));
+  return [...active.sort((a, b) => bands.get(a.issue) - bands.get(b.issue) || queueNumbers.byNumber(a, b)), ...finishedOrder(finished, children, issues)];
 }
 
-// The catalogue in the board's order without its session-dependent bands: started rows by `order`
-// and child number, then the queue in work order, then finished rows. Owner waits and owner steps list
-// in it: what they show is read from stored state alone, so they need no journal read.
+// The catalogue without the board's session-dependent statuses: the open tasks by queue number, then the
+// finished rows. Owner waits and owner steps list in it: what they show is read from stored state alone, so
+// they need no journal read.
 function storedOrder(parent, children, issues) {
   const finished = parent.outcomes.filter(outcome => isFinished(outcome, children.get(outcome.issue)));
-  const active = parent.outcomes.filter(outcome => !finished.includes(outcome));
-  const started = active.filter(outcome => graphClass(outcome, children.get(outcome.issue)) === 'NOW').sort((a, b) => a.order - b.order || a.issue - b.issue);
-  const queued = active.filter(outcome => !started.includes(outcome));
-  return [...started, ...queueOrder(queued).rows, ...finishedOrder(finished, children, issues)];
+  return [...parent.outcomes.filter(outcome => !finished.includes(outcome)).sort(queueNumbers.byNumber), ...finishedOrder(finished, children, issues)];
 }
 
 // Finished rows: COMPLETED, then RETIRED, each oldest completion first (unknown times last).
@@ -3218,80 +3177,6 @@ function finishedOrder(finished, children, issues) {
   const retired = finished.filter(outcome => isRetired(outcome, children.get(outcome.issue)));
   const completed = finished.filter(outcome => !retired.includes(outcome));
   return [...completed.sort(byCompletion), ...retired.sort(byCompletion)];
-}
-
-// The queued rows a free lane cannot take yet, as a set of issue numbers: a row whose state lists a
-// blocker, a row whose `after` names an open task already started (`started`, the NOW rows), and a
-// row whose `after` names a blocked queued row. Rows waiting on each other in a loop are blocked only
-// when one of them is (the least fixed point), so a loop alone never blocks.
-function queueBlocked(queued, children, started, parent = null) {
-  const unfinished = new Set(started.map(outcome => outcome.issue));
-  const holds = child => Boolean(child && holdingWaits(child, parent).length);
-  const blocked = new Set(queued.filter(outcome => holds(children.get(outcome.issue)) || (outcome.after || []).some(number => unfinished.has(number))).map(outcome => outcome.issue));
-  for (let grew = true; grew;) {
-    grew = false;
-    for (const outcome of queued) {
-      if (!blocked.has(outcome.issue) && (outcome.after || []).some(number => blocked.has(number))) { blocked.add(outcome.issue); grew = true; }
-    }
-  }
-  return blocked;
-}
-
-// The four work-order steps of the queue, in order: priority work (`priority` P0 or P1), then quick
-// wins (the controller sized the task S), then all other work (sized M or L, or not sized), then work
-// marked to go last (`last`, or class OPTIONAL). The validator refuses priority with last or OPTIONAL.
-const QUEUE_STEPS = Object.freeze(['priority', 'quick', 'other', 'last']);
-function queueStep(outcome) {
-  if (QUEUE_PRIORITIES.includes(outcome.priority)) return 'priority';
-  if (outcome.last === true || outcome.class === 'OPTIONAL') return 'last';
-  return outcome.size === 'S' ? 'quick' : 'other';
-}
-
-// A queued row's place before dependencies: its step; inside the priority step P0 before P1, then
-// size S, M, L, unsized; then `order`, lowest first. Rows with the same key tie (orderTies).
-function queueKey(outcome) {
-  const step = queueStep(outcome);
-  const inner = step === 'priority' ? [QUEUE_PRIORITIES.indexOf(outcome.priority), outcome.size ? QUEUE_SIZES.indexOf(outcome.size) : QUEUE_SIZES.length] : [];
-  return [QUEUE_STEPS.indexOf(step), ...inner, outcome.order];
-}
-const compareKeys = (a, b) => {
-  for (let at = 0; at < Math.max(a.length, b.length); at += 1) if (a[at] !== b[at]) return (a[at] ?? -1) - (b[at] ?? -1);
-  return 0;
-};
-// Two catalogue entries in work order: by queueKey, then child issue number.
-const byWork = (a, b) => compareKeys(queueKey(a), queueKey(b)) || a.issue - b.issue;
-
-// The queue in work order: { rows, moved, cycles }. Rows sort by queueKey, then child number. Then a
-// row whose `after` names a queued row below it moves to just after its last prerequisite (a hard
-// dependency outranks its step); a finished prerequisite is met already. A row waiting on something
-// (queueBlocked) keeps its place (INT-TK421-1473): the pick order skips it (pickOrder) and it rises on
-// its own once what it waits on clears. Rows waiting on each other in a loop (`cycles`, each a list of
-// issues) keep their key order and their `after` is set aside, so the sort always ends. `moved` maps
-// each moved row to the prerequisite it now follows.
-function queueOrder(queued) {
-  const sorted = [...queued].sort(byWork);
-  const inQueue = new Map(sorted.map(outcome => [outcome.issue, outcome]));
-  const cycles = dependencyCycles(sorted);
-  const looped = new Set(cycles.flat());
-  const needs = outcome => (looped.has(outcome.issue) ? [] : (outcome.after || []).filter(number => inQueue.has(number)));
-  const rows = [];
-  const placed = new Set();
-  const moved = new Map();
-  let waiting = [];
-  const place = outcome => {
-    rows.push(outcome);
-    placed.add(outcome.issue);
-    for (let ready = waiting.find(row => needs(row).every(number => placed.has(number))); ready; ready = waiting.find(row => needs(row).every(number => placed.has(number)))) {
-      waiting = waiting.filter(row => row !== ready);
-      moved.set(ready.issue, outcome.issue);
-      place(ready);
-    }
-  };
-  for (const outcome of sorted) {
-    if (needs(outcome).every(number => placed.has(number))) place(outcome);
-    else waiting.push(outcome);
-  }
-  return { rows, moved, cycles };
 }
 
 // The controller chores (INT-TK421-1529): a task whose next step is one of these is the controller's to-do
@@ -3315,49 +3200,36 @@ function controllerChore(outcome, child, facts) {
   return kind ? { kind, step: CONTROLLER_CHORES[kind] } : null;
 }
 
-// The order a free lane takes work (INT-TK421-1507, -1473, -1603, -1708, -1715): first every WORKING · IN
-// PROGRESS task in work order (queueKey), marked `working`: a lane is at work on it, so the pick skips it, but it
-// keeps its place so the graph's Queue # ranks the tasks being worked on too. Then a home whose lent lane comes back,
-// then the task that borrowed it (programme-lane-home.cjs), then every WORKING · LANE HELD task (its
-// lane goes back to it), then every WORKING · PAUSED task, in each band those whose
-// prerequisites cleared (an UNBLOCKED, `Ready`) first, each part in work order (queueKey); then the
-// QUEUED tasks in work order (queueOrder). A queued task that lists a blocker or waits for an unfinished
-// task (queueBlocked) keeps its place, marked `waits`, and the pick skips it. A paused task whose next
-// step is a controller chore (controllerChore) keeps its place, marked `chore`, and the pick skips it too
-// (INT-TK421-1529). Returns { rows: [{ outcome, band, waits, chore, working }], moved, cycles }; the next pick
-// is the first row that neither waits, is a chore nor is at work (nextPick).
+// The order work is taken in (INT-TK421-1744): every open task by its queue number, lowest first, and nothing
+// ahead of it: no status, size or priority. Each row says why it cannot start now, if it cannot, and keeps its
+// number: `working` (a session is at work on it), `waits` (blocked, awaiting sign-off, waiting on its own pull
+// request, or a queued task that lists a blocker or whose `after` names an unfinished task) or `chore` (its next
+// step is the controller's, controllerChore). `held` marks a task that goes on in its own lane (laneHeld). Queued
+// tasks whose `after` name each other in a loop (`cycles`) set those aside. Returns { rows: [{ outcome, number,
+// band, waits, chore, working, held }], cycles }; a task with no number has `number` null, sorts last and is never
+// picked (nextPick).
 function pickOrder(parent, children, facts) {
-  const active = parent.outcomes.filter(outcome => !isFinished(outcome, children.get(outcome.issue)));
-  const inBand = band => active.filter(outcome => statusCell(outcome, children.get(outcome.issue), facts) === band).sort(byWork);
-  // A task its lane holds comes before any other (INT-TK421-1603): its lane goes back to it before a new task.
-  const held = inBand(NOW_LANE_HELD);
-  const paused = inBand(NOW_PAUSED);
-  const working = inBand(NOW_IN_PROGRESS).map(outcome => ({ outcome, band: NOW_IN_PROGRESS, waits: false, chore: null, working: true }));
-  const ready = outcome => facts.unblocked.has(outcome.issue);
-  const queued = active.filter(outcome => graphClass(outcome, children.get(outcome.issue)) === QUEUED);
-  const blocked = queueBlocked(queued, children, active.filter(outcome => graphClass(outcome, children.get(outcome.issue)) === 'NOW'), parent.parent_issue);
-  const { rows, moved, cycles } = queueOrder(queued);
-  // A started task that waits on its own pull request keeps its place, marked `waits`: there is nothing to start
-  // while that PR moves, held by its lane or paused (on hold, or every row ticked; PR 1823 G2 L3).
-  const ownWaits = outcome => !ready(outcome) && blockerWaits(children.get(outcome.issue)).some(ownPrWait(children.get(outcome.issue), facts));
-  const started = band => outcome => ({ outcome, band, waits: ownWaits(outcome), chore: controllerChore(outcome, children.get(outcome.issue), facts) });
-  // A home whose lent lane comes back is its lane's next start, then the task that borrowed it (its lane
-  // went back) is the first pick for a free lane, ahead of every other held and paused task (INT-TK421-1708).
-  const back = laneHomes().homesBack(facts.lanes);
-  const went = outcome => Number.isSafeInteger(laneHomes().wentBack(outcome.issue, facts.lanes));
-  const first = [...held.filter(outcome => back.has(outcome.issue)).map(started(NOW_LANE_HELD)), ...paused.filter(went).map(started(NOW_PAUSED))];
-  const rest = list => list.filter(outcome => !first.some(row => row.outcome === outcome));
-  return {
-    rows: working.concat(first, [...rest(held).filter(ready), ...rest(held).filter(outcome => !ready(outcome))].map(started(NOW_LANE_HELD)))
-      .concat([...rest(paused).filter(ready), ...rest(paused).filter(outcome => !ready(outcome))].map(started(NOW_PAUSED)))
-      .concat(rows.map(outcome => ({ outcome, band: QUEUED, waits: blocked.has(outcome.issue), chore: null }))),
-    moved,
-    cycles,
-  };
+  const active = parent.outcomes.filter(outcome => !isFinished(outcome, children.get(outcome.issue))).sort(queueNumbers.byNumber);
+  const open = new Set(active.map(outcome => outcome.issue));
+  const cycles = dependencyCycles(queuedOutcomes(parent, children));
+  const loopOf = new Map(cycles.flatMap(loop => loop.map(issue => [issue, loop])));
+  const rows = active.map(outcome => {
+    const child = children.get(outcome.issue);
+    const band = statusCell(outcome, child, facts);
+    const working = band === NOW_IN_PROGRESS;
+    const queuedWaits = () => Boolean(child && holdingWaits(child, parent.parent_issue).length)
+      || (outcome.after || []).some(number => open.has(number) && !loopOf.get(outcome.issue)?.includes(number));
+    const ownWaits = () => !facts.unblocked.has(outcome.issue) && blockerWaits(child).some(ownPrWait(child, facts));
+    const waits = !working && (band === NOW_BLOCKED || band === NOW_SIGN_OFF || (band === QUEUED ? queuedWaits() : ownWaits()));
+    return { outcome, number: queueNumbers.numbered(outcome) ? outcome.order : null, band, waits, chore: working || waits ? null : controllerChore(outcome, child, facts), working, held: band === NOW_LANE_HELD };
+  });
+  return { rows, cycles };
 }
 
-// A row of the pick order a free lane may take: it neither waits, is a controller chore nor is at work.
-const nextPick = row => !row.waits && !row.chore && !row.working;
+// A row of the pick order that can start now: it neither waits, is a controller chore nor is at work. The next pick
+// also has a number: a task nobody has placed is never picked.
+const canStart = row => !row.waits && !row.chore && !row.working;
+const nextPick = row => row.number !== null && canStart(row);
 
 // Lanes in use (INT-TK421-1405, -1452, -1507): on each unfinished task a gate session is at work on
 // (workLive, a live gate rather than an agent UAT), its recorded gate sessions still open (no close
@@ -3383,19 +3255,14 @@ function lanesInUse(parent, docs, board) {
   return parent.outcomes.reduce((sum, outcome) => sum + lanesOf(outcome), 0);
 }
 
-// The task a free lane takes next, or null (INT-TK421-1526): one call. The pick order (pickOrder): paused
-// work first, then the queue; a row that waits or is a controller chore is skipped (nextPick,
-// INT-TK421-1529), and so is a task that is finished, has a live gate, is in `skip` (named elsewhere) or is
-// blocked: its page's blockers, a native blocked-by still open (`blockedBy`, when read), or an `after` task
-// still queued.
+// The task to start next, or null (INT-TK421-1526): the lowest queue number that can start (pickOrder, nextPick).
+// A task that is finished, has a live gate, is in `skip` (named elsewhere) or has a native blocked-by still open
+// (`blockedBy`, when read) is skipped. Whether it needs a free lane is startPicks' (programme-queue-numbers.cjs).
 function freeLanePick(parent, docs, board, { skip = new Set(), blockedBy = null } = {}) {
-  const status = number => { const dep = parent.outcomes.find(outcome => outcome.issue === number); return dep ? statusText(dep, docs.get(number)) : null; };
   const open = outcome => !['COMPLETED', 'RETIRED'].includes(statusText(outcome, docs.get(outcome.issue)));
   const natively = outcome => (blockedBy?.(outcome.issue) || []).length > 0;
-  const holds = outcome => Boolean(docs.get(outcome.issue) && holdingWaits(docs.get(outcome.issue), parent.parent_issue).length);
-  const blocked = outcome => holds(outcome) || natively(outcome) || (outcome.after || []).some(number => status(number) === 'QUEUED');
   const row = pickOrder(parent, docs, board).rows.find(entry => nextPick(entry) && !skip.has(entry.outcome.issue) && open(entry.outcome)
-    && !workLive(entry.outcome, docs.get(entry.outcome.issue), board) && (entry.band === QUEUED ? !blocked(entry.outcome) : !natively(entry.outcome)));
+    && !workLive(entry.outcome, docs.get(entry.outcome.issue), board) && !natively(entry.outcome));
   return row ? row.outcome.issue : null;
 }
 
@@ -3443,51 +3310,29 @@ function queuedOutcomes(parent, children) {
   return parent.outcomes.filter(outcome => graphClass(outcome, children.get(outcome.issue)) === QUEUED);
 }
 
-// Queued rows with the same work-order key (queueKey), so only the child number decides between
-// them: each list is one tie, lowest issue first, ties in queue order. Work in flight is left out,
-// since it is not picked from the queue.
-function orderTies(parent, children) {
-  const ties = new Map();
-  for (const outcome of queuedOutcomes(parent, children)) {
-    const key = queueKey(outcome).join(' ');
-    ties.set(key, [...(ties.get(key) || []), outcome]);
-  }
-  return [...ties.values()].filter(list => list.length > 1).map(list => list.sort((a, b) => a.issue - b.issue))
-    .sort((a, b) => compareKeys(queueKey(a[0]), queueKey(b[0])) || a[0].issue - b[0].issue);
-}
-
-// Why each row of the pick order (pickOrder) sits where it does, for `show --queue`: its place (1
-// first), band, step, the inputs read (priority, size, order, after, last, optional), the prerequisite it
-// was moved after, if any, whether it waits and which controller chore it is (the pick skips both). `next`
-// is the task a free lane takes, or null; `chores` lists the controller's to-do now, in pick order.
-// `cycles` lists any loop whose `after` was set aside. `facts` are the board facts.
-function explainQueue(parent, children, facts) {
-  const { rows: picks, moved, cycles } = pickOrder(parent, children, facts);
+// The queue for `show --queue` (pickOrder): each open task with its number, status and why it can or cannot start
+// now. `next` is the task to start, or null: the lowest number that can, where a task that holds no lane needs one
+// of the `lanesFree` (Infinity with no lane cap or where the lanes are not known). `chores` lists the
+// controller's to-do now, in number order, `problems` the tasks with no number or a shared one, and `cycles` any
+// loop whose `after` was set aside. `facts` are the board facts.
+function explainQueue(parent, children, facts, { lanesFree = Infinity } = {}) {
+  const { rows: picks, cycles } = pickOrder(parent, children, facts);
+  const startable = picks.filter(nextPick).map(row => ({ issue: row.outcome.issue }));
   return {
-    steps: [...QUEUE_STEPS],
-    next: picks.find(nextPick)?.outcome.issue ?? null,
+    next: queueNumbers.startPicks(startable, { held: picks.filter(row => row.held).map(row => row.outcome.issue), lanesFree, limit: 1 })[0]?.issue ?? null,
     chores: picks.filter(row => row.chore).map(({ outcome, chore }) => ({ issue: outcome.issue, ...chore })),
-    rows: picks.map(({ outcome, band, waits, chore, working }, index) => {
-      const home = laneHomes().wentBack(outcome.issue, facts.lanes);
-      const ended = Number.isSafeInteger(home) ? facts.lanes.ended?.get(home) : null;
+    rows: picks.map(({ outcome, number, band, waits, chore, working }) => {
       const reasons = [
-        working ? 'at work now, skipped by the pick' : null,
-        band === NOW_LANE_HELD && laneHomes().homesBack(facts.lanes).has(outcome.issue) ? 'home task, its lent lane comes back first' : null,
-        Number.isSafeInteger(home) ? `${ended ? `its borrowed lane's home #${home} ${ended}` : `its borrowed lane went back to #${home}`}, so it is the first pick for a free lane` : null,
-        band === NOW_LANE_HELD ? (facts.unblocked.has(outcome.issue) ? 'held by its lane, prerequisites met' : 'held by its lane') : null,
-        band === NOW_PAUSED ? (facts.unblocked.has(outcome.issue) ? 'paused, prerequisites met' : 'paused') : null,
-        outcome.priority ? `priority ${outcome.priority}` : null,
-        outcome.size ? `size ${outcome.size}` : null,
-        outcome.last === true ? 'marked last' : null,
-        outcome.class === 'OPTIONAL' ? 'optional' : null,
-        `order ${outcome.order}`,
-        outcome.after?.length ? `after ${outcome.after.map(number => `#${number}`).join(', ')}` : null,
-        moved.has(outcome.issue) ? `moved after #${moved.get(outcome.issue)}` : null,
-        waits ? `waits (${taskBand(outcome, children.get(outcome.issue), facts).reason}), skipped by the pick` : null,
-        chore ? `controller's to-do now (${chore.step}), skipped by the pick` : null,
+        number === null ? 'no queue number yet, never picked' : null,
+        working ? 'at work now' : null,
+        waits ? `waits (${taskBand(outcome, children.get(outcome.issue), facts).reason})` : null,
+        chore ? `controller's to-do now (${chore.step})` : null,
+        facts.unblocked.has(outcome.issue) ? 'prerequisites met' : null,
+        outcome.after?.length ? `after ${outcome.after.map(issue => `#${issue}`).join(', ')}` : null,
       ].filter(Boolean);
-      return { place: index + 1, issue: outcome.issue, band, waits, chore: chore?.kind ?? null, step: queueStep(outcome), why: reasons.join(', ') };
+      return { number, issue: outcome.issue, band, waits, chore: chore?.kind ?? null, why: reasons.join(', ') || 'can start' };
     }),
+    problems: queueNumbers.numberProblems(picks.map(row => row.outcome)),
     cycles,
   };
 }
@@ -3944,7 +3789,7 @@ function pausedReason(outcome, child, facts, { waits, met, ower }) {
   // A borrower whose lane went back to its home (or whose home finished or retired) waits for a free lane,
   // whatever its gate did last.
   const back = laneHomes().backText(outcome.issue, facts.lanes);
-  if (back) return lane(`${back[0].toUpperCase()}${back.slice(1)}; first pick for a free lane`);
+  if (back) return lane(`${back[0].toUpperCase()}${back.slice(1)}; waits for a free lane`);
   if (role && ['ASSIGNED', 'ACTIVE'].includes(gate.state)) {
     const state = gate.state.toLowerCase();
     if (!gateSessionOpen(child)) return lane(`${role} ${state}, session closed`);
@@ -4286,20 +4131,18 @@ function progressText(child) {
 }
 
 // One PROGRAMME GRAPH row, as { status, text }: the full pass draws every row with it and the row
-// painter (programme-row-paint.cjs) one task's. `at` is the row's update time in milliseconds, or null;
-// `place` the Queue # cell: the task's place in the pick order (queuePlaces), or null for `-`.
-function graphRow(outcome, child, issue, facts, at, place = null) {
+// painter (programme-row-paint.cjs) one task's. `at` is the row's update time in milliseconds, or null.
+function graphRow(outcome, child, issue, facts, at) {
   const { status, reason } = taskBand(outcome, child, facts);
   const progress = progressText(child);
   const cell = !progress ? reason : reason === '-' ? progress : `${progress}, ${reason}`;
-  return { status, text: `|${taskName(outcome, issue)}|#${outcome.issue}|${status}|${cell}|${at === null ? '-' : sgtMinute(at)}|${place ?? '-'}|` };
+  return { status, text: `|${taskName(outcome, issue)}|#${outcome.issue}|${status}|${cell}|${at === null ? '-' : sgtMinute(at)}|${queueCell(outcome, isFinished(outcome, child))}|` };
 }
 
-// Each task's place in the pick order (pickOrder), 1 first, as `programme.cjs show --queue` prints it
-// (explainQueue): tasks at work, lane-held, borrowed, paused and queued tasks (#1808 rows 42 and 56,
-// INT-TK421-1708, -1715), the bands in PLACE_BANDS. A task awaiting sign-off, blocked or finished has none.
-function queuePlaces(parent, children, facts) {
-  return new Map(pickOrder(parent, children, facts).rows.map(({ outcome }, index) => [outcome.issue, index + 1]));
+// The Queue # cell: an open task's queue number, whatever its status, or `-` for one with none and for a
+// finished one.
+function queueCell(outcome, finished) {
+  return !finished && queueNumbers.numbered(outcome) ? String(outcome.order) : '-';
 }
 
 // `issues` maps an issue number to what GitHub shows for it (title, close time). The Waiting on
@@ -4307,14 +4150,13 @@ function queuePlaces(parent, children, facts) {
 // `facts` are the board facts of this read (boardFacts).
 function renderParentBlockBody(parent, children, issues, comments, facts) {
   const updated = outcome => lastUpdatedAt(outcome, children.get(outcome.issue), issues.get(outcome.issue), comments.get(outcome.issue) || []);
-  const places = queuePlaces(parent, children, facts);
   const rows = graphOrder(parent, children, issues, facts)
-    .map(outcome => graphRow(outcome, children.get(outcome.issue), issues.get(outcome.issue), facts, updated(outcome), places.get(outcome.issue)).text);
+    .map(outcome => graphRow(outcome, children.get(outcome.issue), issues.get(outcome.issue), facts, updated(outcome)).text);
   return [
     revisionLine(parent, children),
     '# PROGRAMME GRAPH',
     '',
-    `State revision ${parent.revision}. Order: ${NOW_BANDS.join(', ')} (each in queue order: by Queue #, else in work order), then ${QUEUED} (tasks not started) in work order (priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for, and one waiting on another keeps its place), then the latest ${GRAPH_COMPLETED_SHOWN} COMPLETED (most recent last). Queue # is each task's place in the pick order. PRs, review and UAT are on each task page.`,
+    `State revision ${parent.revision}. Order: ${GRAPH_BANDS.join(', ')}, each by Queue #, lowest first, then the latest ${GRAPH_COMPLETED_SHOWN} COMPLETED (most recent last). Queue # is each open task's own number: it keeps it until it closes, only the controller gives or changes one, and a free slot takes the lowest number that can start (a task that cannot is skipped and keeps its number; \`-\` is a task not placed yet, or finished). PRs, review and UAT are on each task page.`,
     '',
     ...GRAPH_HEADER,
     ...rows,
@@ -8548,7 +8390,6 @@ class Reconciler {
     const additions = [];
     if (this.refreshFacts && !only) {
       const known = new Set([parent.parent_issue,...parent.outcomes.map(outcome => outcome.issue)]);
-      let order = Math.max(0,...parent.outcomes.map(outcome => outcome.order));
       for (const [nativeParent, subs] of subIssues) for (const sub of subs) {
         if (nativeParent !== parent.parent_issue && registeredParents(this.binding).includes(nativeParent)) continue;
         if (known.has(sub.number) || registeredParents(this.binding).includes(sub.number)) continue;
@@ -8556,7 +8397,7 @@ class Reconciler {
         const issue = read(sub.number);
         if (!issue || issue.is_pull_request || issue.parent !== nativeParent) continue;
         known.add(sub.number);
-        const outcome = newOutcome({ issue: sub.number, label: issue.title, parent: nativeParent, order: ++order });
+        const outcome = newOutcome({ issue: sub.number, label: issue.title, parent: nativeParent });
         additions.push(outcome); outcomes.push(outcome);
       }
     }
@@ -9699,7 +9540,7 @@ class Reconciler {
 
   // Blocked tasks are rechecked on every pass (INT-TK421-1425). For each started task that lists blockers
   // (programme-blockers.cjs clauses), a session at work on it or not (blockerRecheckDue): UNBLOCKED (work queue) when every entry is readable and
-  // met, so the controller resumes it in the next free lane; BLOCKED_RECHECK (net, acked for at most a
+  // met, so the controller resumes it at its own queue number; BLOCKED_RECHECK (net, acked for at most a
   // day) when an entry no check can read is listed, for a hand recheck each day. A fact this pass could
   // not read decides nothing: the task's open finding is carried as it stands. A task never started
   // (QUEUED) raises neither. Facts come from what the pass read, else one read each, kept for the pass.
@@ -11096,6 +10937,8 @@ class Reconciler {
       effects.push({kind:'add_native_children',target:{issue:parent.parent_issue},outcomes:observed.additions});
       parent = {...parent,outcomes:[...parent.outcomes,...observed.additions]};
     }
+    // The release data updates first, so everything this pass draws and reports reads the updated catalogue.
+    parent = this.planReleaseUpdates(parent, only, parentOverride, effects, findings) || parent;
     if (observed.prGraph?.advance) effects.push({kind:'advance_pr_watermark',target:{issue:parent.parent_issue},watermark:observed.prGraph.scanStarted});
     if (observed.closing) {
       const closing=observed.closing;
@@ -11183,12 +11026,16 @@ class Reconciler {
     this.diffCloseDue(parent, desiredDocs, observed, only, findings);
     this.diffFreeze(parent, desiredDocs, observed, only, effects, findings);
     if (!only) this.diffDrift(parent, projected, observed, effects, findings, holds);
-    const updated = this.planReleaseUpdates(parent, only, parentOverride, effects, findings);
-    const legacy = updated ? [] : parent.outcomes.filter(outcome => LEGACY_CLASSES.includes(outcome.class) && (!only || outcome.issue === only));
+    const legacy = parent.outcomes.filter(outcome => LEGACY_CLASSES.includes(outcome.class) && (!only || outcome.issue === only));
     if (legacy.length) findings.push({ code: 'CLASS_LEGACY', issue: parent.parent_issue, patch: legacyMigrationPatch(parent),
-      detail: `${legacy.map(outcome => `#${outcome.issue} ${outcome.class}`).join(', ')} read as COMMITTED and sort like any other task, in work order and then child number; to migrate, save this finding's patch (reconcile --json) and apply it whole with update-parent, which sets COMMITTED and renumbers order in the old CORE, HARDENING, LATER sequence` });
-    if (!only) for (const tie of orderTies(updated || parent, desiredDocs)) findings.push({ code: 'ORDER_TIE', issue: parent.parent_issue, detail: `${tie.map(outcome => `#${outcome.issue}`).join(', ')} share order ${tie[0].order} in the ${queueStep(tie[0])} step of the queue, so child number decides. Controller: set a distinct order with update-parent; if CLASS_LEGACY is reported too, migrate first, or set COMMITTED and the order in one update-parent patch` });
-    if (!only) for (const loop of queueOrder(queuedOutcomes(parent, desiredDocs)).cycles) findings.push({ code: 'DEPENDENCY_CYCLE', issue: parent.parent_issue, detail: `${loop.map(number => `#${number}`).join(', ')} wait for each other in a loop (after), so their after is set aside and they keep their place in the queue. Controller: remove the wrong after entry with update-parent` });
+      detail: `${legacy.map(outcome => `#${outcome.issue} ${outcome.class}`).join(', ')} read as COMMITTED and sort like any other task, by queue number; to migrate, save this finding's patch (reconcile --json) and apply it whole with update-parent, which sets COMMITTED` });
+    // Every open task's queue number, judged with the tasks this pass adds (the once-a-day check and the
+    // controller takeover judge the live task list themselves, programme-queue-numbers.cjs QueueNumberReader).
+    if (!only && newReadersReady(this.binding)) {
+      const problems = queueNumbers.numberProblems(parent.outcomes.filter(outcome => !isFinished(outcome, desiredDocs.get(outcome.issue)) && observed.issues.get(outcome.issue)?.state !== 'closed'));
+      if (problems) findings.push({ code: 'QUEUE_NUMBER_DUE', issue: parent.parent_issue, diagnostics: problems, detail: queueNumbers.dueText(problems) });
+    }
+    if (!only) for (const loop of dependencyCycles(queuedOutcomes(parent, desiredDocs))) findings.push({ code: 'DEPENDENCY_CYCLE', issue: parent.parent_issue, detail: `${loop.map(number => `#${number}`).join(', ')} wait for each other in a loop (after), so their after is set aside. Controller: remove the wrong after entry with update-parent` });
     const closedPrs = this.closedPrPages(parent, observed);
     this.planAttention(parent, projected, observed, only, Boolean(parentOverride), inventory, effects, findings, holds, resolutions, blockHolds, closedPrs);
     this.pass.planning();
@@ -11477,7 +11324,7 @@ class Reconciler {
               || outcome.parent !== parentNumber && registeredParents(this.binding).includes(outcome.parent)) {
               throw new ProgrammeError('GRAPH_FACT_STALE','Native membership changed after observation; refresh again.');
             }
-            next.outcomes.push({...outcome,label:fresh.title,order:Math.max(0,...next.outcomes.map(entry=>entry.order))+1});
+            next.outcomes.push({...outcome,label:fresh.title});
             added.push(setupTaskOf(fresh) || {code:'CHILD_ADDED',issue:outcome.issue});
           }
           // The catalogue entry and its notice commit together. A stale or failed add can never
@@ -12750,8 +12597,8 @@ module.exports = Object.freeze({
   REFRESH_MARK,
   SETUP_HOLDER, isSetupSession, newParent, newOutcome, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
   quietGate,
-  recordReturn, consumeReturn, readyTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, byWork, queueOrder, pickOrder, lanesInUse, freeLanePick, heldTasks, laneHeld, laneHome, laneVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, PLACE_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
-  graphRow, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
+  recordReturn, consumeReturn, readyTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, pickOrder, lanesInUse, freeLanePick, heldTasks, laneHeld, laneHome, laneVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
+  graphRow, queueCell, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
   RELEASE_UPDATES, runReleaseUpdates, SECRET_SHAPES, screenSecrets, keyNames, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ownerNext, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, cacheNet, findingText, attentionDigest, bodySizeDiagnostics,
@@ -12761,5 +12608,5 @@ module.exports = Object.freeze({
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
   SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, CHILD_REOPEN_PER_PASS, childReopenNotice, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, findingNextAction, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, workingGates, unseenReturns, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, heldLandings, buildTasks, buildLoad, BuildCapReader, reviewDueOf, fixDueOf, prBuilders,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
-  DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText, publicText, holdingWaits, laneParked, nextPick, ownerAsk,
+  DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText, publicText, holdingWaits, laneParked, canStart, ownerAsk,
 });

@@ -2531,7 +2531,7 @@
       "expect": {
         "decision": "deny",
         "context_contains": [
-          "Open task work: 2 of 9 (1 PR #2, 1 build with no PR yet on #30); new builds may start; 1 ready PR #2 (task #1) waits to land first, holding only its own task's next build. 7 build slots free, one start each: the pick order's next tasks are #6, #9 (held, then paused work first, then the queue; a controller chore is never the pick, nor a task whose own ready PR waits to land); the pick order names no more",
+          "Open task work: 2 of 9 (1 PR #2, 1 build with no PR yet on #30); new builds may start; 1 ready PR #2 (task #1) waits to land first, holding only its own task's next build. 7 build slots free, one start each: the lowest queue numbers that can start are #6, #9 (a task that waits, is at work or is a controller chore is skipped, and so is one whose own ready PR waits to land); no more tasks can start",
           "- LAND_DUE on PR #2: "
         ],
         "context_excludes": [

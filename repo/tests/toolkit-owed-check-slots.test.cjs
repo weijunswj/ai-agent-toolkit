@@ -45,15 +45,15 @@ function slotsCase(t, { prs, builds, picks = PICKS, net = [] }) {
 // 11 Dec 2026 (owner: "Not 8?", "Huh why wait till i ask to do it"): with 3 of 8 slots free the check named
 // one task, and the free count showed only in the landing finder's load line. Red on the parent: no section.
 // The cap is 9 since INT-TK1467-1.
-test('S-1 six of nine slots in use lists three picks, in pick order, with the load line', t => {
+test('S-1 six of nine slots in use lists three picks, lowest queue number first, with the load line', t => {
   // Five open task PRs, a build with no PR yet (#30) and a build whose PR is open (#40 tracks PR 25):
   // counted once, as its PR. Six of nine.
   const fx = slotsCase(t, { prs: [21, 22, 23, 24, 25], builds: [{ issue: 30, pr: null }, { issue: 40, pr: 25 }] });
   const first = fx.run();
   assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
   const slots = slotsOf(first);
-  assert.match(slots, /^Free build slots \(read live from GitHub\) \(1\):\n- Open task work: 6 of 9 \(5 PRs #21, #22, #23, #24, #25, 1 build with no PR yet on #30\); new builds may start\. 3 build slots free, one start each: the pick order's next tasks are #6, #9, #11 \(held, then paused work first, then the queue; a controller chore is never the pick\); where your own rules rank or reserve slots differently, pick by those\n/);
-  assert.match(slots, /Each free build slot is owed work: start one gate per free slot this turn, the named tasks unless your own rules rank or reserve slots differently/);
+  assert.match(slots, /^Free build slots \(read live from GitHub\) \(1\):\n- Open task work: 6 of 9 \(5 PRs #21, #22, #23, #24, #25, 1 build with no PR yet on #30\); new builds may start\. 3 build slots free, one start each: the lowest queue numbers that can start are #6, #9, #11 \(a task that waits, is at work or is a controller chore is skipped\)\n/);
+  assert.match(slots, /Each free build slot is owed work: start one gate per free slot this turn, the named tasks \(/);
   assert.doesNotMatch(first.output.reason, /#11, #14|Free lanes while/);
   assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'the same picks at the same load stop once');
   // One more build frees one slot less: a new entry with one pick.
@@ -61,7 +61,7 @@ test('S-1 six of nine slots in use lists three picks, in pick order, with the lo
   fx.net([]);
   const next = fx.run();
   assert.equal(next.outcome, 'BLOCK');
-  assert.match(slotsOf(next), /7 of 9 .*2 build slots free, one start each: the pick order's next tasks are #6, #9 \(/);
+  assert.match(slotsOf(next), /7 of 9 .*2 build slots free, one start each: the lowest queue numbers that can start are #6, #9 \(/);
 });
 
 test('S-2 nine of nine slots in use lists no picks and no free-lane pick', t => {
@@ -81,7 +81,7 @@ test('S-3 a ready pull request holds only its own task: the other picks are name
   const result = fx.run();
   assert.equal(result.outcome, 'BLOCK', JSON.stringify(result));
   const slots = slotsOf(result);
-  assert.match(slots, /^Free build slots \(read live from GitHub\) \(1\):\n- Open task work: 5 of 9 \(5 PRs #2, #21, #22, #23, #24, 0 builds with no PR yet\); new builds may start; 1 ready PR #2 \(task #9\) waits to land first, holding only its own task's next build\. 4 build slots free, one start each: the pick order's next tasks are #6, #11, #14, #15 \(held, then paused work first, then the queue; a controller chore is never the pick, nor a task whose own ready PR waits to land\); where your own rules rank or reserve slots differently, pick by those\n/);
+  assert.match(slots, /^Free build slots \(read live from GitHub\) \(1\):\n- Open task work: 5 of 9 \(5 PRs #2, #21, #22, #23, #24, 0 builds with no PR yet\); new builds may start; 1 ready PR #2 \(task #9\) waits to land first, holding only its own task's next build\. 4 build slots free, one start each: the lowest queue numbers that can start are #6, #11, #14, #15 \(a task that waits, is at work or is a controller chore is skipped, and so is one whose own ready PR waits to land\)\n/);
   assert.match(slots, /Each free build slot is owed work: start one gate per free slot this turn/);
   assert.doesNotMatch(slots, /held for that landing|land before new builds|#9,/);
   assert.match(result.output.reason, /- LAND_DUE on PR #2: /, 'the landing itself is listed by the landing rule');
@@ -90,17 +90,17 @@ test('S-3 a ready pull request holds only its own task: the other picks are name
   held.github.addPr(2, { head: 'a'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR), body: 'Refs #9' });
   held.github.addComment(2, { body: `Toolkit-G2: PASS ${'a'.repeat(40)} tier=NORMAL\n${ROUTE}\nLows: 0\nMediums: 0`, association: 'OWNER' });
   cache.writeCache(held.repository, { complete: true, ownerSteps: [], agentUats: [], builders: [], waits: [], lanes: held.lanes, heldLandings: [{ pr: 2, head: 'a'.repeat(40) }], net: [] }, { home: held.home, now: () => iso(NOW) });
-  assert.match(slotsOf(held.run()), /4 build slots free, one start each: the pick order's next tasks are #6, #9, #11, #14 \(held, then paused work first, then the queue; a controller chore is never the pick\)/);
+  assert.match(slotsOf(held.run()), /4 build slots free, one start each: the lowest queue numbers that can start are #6, #9, #11, #14 \(a task that waits, is at work or is a controller chore is skipped\)/);
 });
 
 test('S-4 picks skip a stacked start and never pass the free lanes', t => {
   const fx = slotsCase(t, { prs: [21, 22], builds: [], net: [{ code: 'MERGE_WAIT_IDLE', issue: 9, state: 'new', changed_at: iso(NOW - HOUR) }] });
   const result = fx.run();
-  assert.match(slotsOf(result), /2 of 9 .*7 build slots free, one start each: the pick order's next tasks are #6, #11, #14, #15, #17 \(held, then paused work first, then the queue; a controller chore is never the pick\); the pick order names no more/);
+  assert.match(slotsOf(result), /2 of 9 .*7 build slots free, one start each: the lowest queue numbers that can start are #6, #11, #14, #15, #17 \(a task that waits, is at work or is a controller chore is skipped\); no more tasks can start/);
   // A lane cap with two lanes free: two picks, and the reason the rest wait.
   const capped = slotsCase(t, { prs: [21, 22], builds: [] });
   capped.deps.liveLanes = () => 4;
-  assert.match(slotsOf(capped.run()), /7 build slots free, one start each: the pick order's next tasks are #6, #9 .*; only 2 lanes free \(2 of 4 in use\); where your own rules rank or reserve slots differently, pick by those/);
+  assert.match(slotsOf(capped.run()), /7 build slots free, one start each: the lowest queue numbers that can start are #6, #9 .*; only 2 lanes free \(2 of 4 in use\)/);
 });
 
 test('S-5 a cache with no builds (an older Toolkit wrote it) is a note, and no slot is listed', t => {
@@ -122,7 +122,7 @@ test('S-5 a cache with no builds (an older Toolkit wrote it) is a note, and no s
 });
 
 test('S-6 the cache keeps a pick per build slot and the builds, and refuses a malformed builds list whole', t => {
-  assert.equal(cache.LANE_PICKS, OPEN_PR_CAP, 'one pick per build slot');
+  assert.ok(cache.LANE_PICKS >= OPEN_PR_CAP, 'at least one pick per build slot, with spares for those left out');
   const fx = fixture(t);
   const deps = { home: fx.home, now: () => iso(NOW) };
   const write = lanes => { cache.writeCache(fx.repository, { complete: true, net: [], lanes }, deps); const read = cache.readCache(fx.repository, deps); return [read.lanes, read.lanes_unknown]; };
@@ -161,14 +161,14 @@ test('S-8 a merge waiting only for the owner keeps its free-lane pick when the s
   // P1: 3 of 9 in use; the landing holds only #6, so the slot picks start at #9 and the free lane's #9 is named once.
   const p1 = ownerWait(slotsCase(t, { prs: [21], builds: [{ issue: 30, pr: null }], picks }));
   assert.equal(p1.outcome, 'BLOCK', JSON.stringify(p1));
-  assert.match(slotsOf(p1), /3 of 9 .*; 1 ready PR #60 \(task #6\) waits to land first, holding only its own task's next build\. 6 build slots free, one start each: the pick order's next tasks are #9, #11, #14, #15, #17 \(/);
+  assert.match(slotsOf(p1), /3 of 9 .*; 1 ready PR #60 \(task #6\) waits to land first, holding only its own task's next build\. 6 build slots free, one start each: the lowest queue numbers that can start are #9, #11, #14, #15, #17 \(/);
   assert.equal(sectionOf(p1, LANES), '');
   assert.equal(p1.output.reason.match(/#9\b/g).length, 1, p1.output.reason);
   // P2: every build slot in use: no slot item, and the free lane still named.
   const p2 = ownerWait(slotsCase(t, { prs: [21, 22, 23, 24, 25, 26, 27, 28], builds: [], picks }));
   assert.equal(p2.outcome, 'BLOCK', JSON.stringify(p2));
   assert.equal(slotsOf(p2), '');
-  assert.match(sectionOf(p2, LANES), /PR #60 waits only for the owner's merge card: start #9, the next task in the pick order/);
+  assert.match(sectionOf(p2, LANES), /PR #60 waits only for the owner's merge card: start #9, the lowest queue number that can start/);
 });
 
 // PR 2011 G2 L3: the other side of S-8. A ready RISKY pull request waiting only for the owner's card, held on
@@ -182,7 +182,7 @@ test('S-9 a held owner-wait landing: the slot picks name the free lane\'s task o
   cache.writeCache(fx.repository, { complete: true, ownerSteps: [], agentUats: [], builders: [], waits: [], lanes: fx.lanes, heldLandings: [{ pr: 60, head: 'c'.repeat(40) }], net: [] }, { home: fx.home, now: () => iso(NOW) });
   const result = fx.run();
   assert.equal(result.outcome, 'BLOCK', JSON.stringify(result));
-  assert.match(slotsOf(result), /3 of 9 .*6 build slots free, one start each: the pick order's next tasks are #9, #11, #14, #15, #17 \(/);
+  assert.match(slotsOf(result), /3 of 9 .*6 build slots free, one start each: the lowest queue numbers that can start are #9, #11, #14, #15, #17 \(/);
   assert.equal(sectionOf(result, 'Free lanes while a merge waits for the owner'), '');
   assert.equal(result.output.reason.match(/#9\b/g).length, 1, result.output.reason);
 });
