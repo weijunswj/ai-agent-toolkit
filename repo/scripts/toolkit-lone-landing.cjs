@@ -13,7 +13,7 @@
 // It acts only where governance is on here with merge trains on, and only on pull requests that could
 // board: a merge train, one that already carries its own bump, a dependency update, another account's and
 // a LIGHT change with no review land by their own routes as before.
-// It reads GitHub and changes nothing. A read that fails or comes late refuses, with the reason and a retry,
+// It changes nothing on GitHub. A read that fails or comes late refuses, with the reason and a retry,
 // and never reads as "not ready" (LandingSurvey.unread). One call reads what judging every open pull request
 // takes (toolkit-landing-reads.cjs), and the answers about exact commits are kept for a retry, so the
 // check fits its hook's time on a busy computer; a read stopped at its time limit is said to be that.
@@ -71,7 +71,7 @@ class LoneLanding {
   #unread(subject, error, end) {
     const late = this.#facts?.outOfTime;
     return `whether ${subject} may land alone could not be read (${late ? OUT_OF_TIME : error.message})${end} ${late
-      ? 'Retry it; a retry keeps what was already read about the same commits. GitHub refused nothing: this computer was too busy to finish the reads in time.'
+      ? 'Retry it; a retry keeps what was already read about the same commits. The reads were too slow for this check\'s time, as on a busy computer.'
       : 'Retry it; if this repeats, run gh auth status.'}`;
   }
 

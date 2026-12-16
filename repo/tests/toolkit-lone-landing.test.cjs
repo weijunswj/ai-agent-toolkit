@@ -171,7 +171,7 @@ test('a GitHub read that fails refuses the merge and the bump with its reason, a
   assert.equal(calls.length, 2, 'no read starts with no time left');
 });
 
-// The merge hold reads GitHub one call at a time inside its own deadline. Red before: each pull request still
+// When GitHub refuses the one batched read, the merge hold reads one call at a time inside its own deadline. Red before: each pull request still
 // in review cost five reads (its checks too), so eight of them took a lone merge to 52 and near its time.
 test('a pull request still in review costs the check two reads, so a busy repository does not run it out of time', t => {
   const f = fixture(t);

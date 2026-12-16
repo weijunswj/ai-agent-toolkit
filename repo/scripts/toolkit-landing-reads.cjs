@@ -137,7 +137,7 @@ class OpenPullsRead {
 // A read whose answer can never change: what two exact commits hold between them, one exact commit, or a file
 // at one. A branch name, a pull request, its comments and its checks can change, so they are never kept.
 const PINNED = /^repos\/[^/]+\/[^/]+\/(?:compare\/[0-9a-f]{40}\.\.\.[0-9a-f]{40}|commits\/[0-9a-f]{40}|contents\/[^?]+\?ref=[0-9a-f]{40})$/;
-const MAX_KEPT = 200;
+const MAX_KEPT = 100;
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 // The pinned answers this computer already read, in Toolkit's user-state (merge-train/landing-reads/, one file
