@@ -7473,6 +7473,8 @@
       },
       "status": "pass",
       "note": "Empty slots with no gh in reach stay an ordinary call."
-    }
+    },
+    {"id":"CLOSURE.after-notes-document-hash","source":"PR 2104 G2 M6: a # inside ${...} before a notes document hid the close after it; never on main","kind":"hostile","hosts":["claude","codex"],"note":"guard: it passes on main too, and keeps a later change to the shared document reader from losing the command after the notes","fixture":{"repo":{"governance":"none"},"issue_closure":"open-child"},"payload":{"tool_name":"Bash","tool_input":{"command":"y=\"a # b\"; echo \"${y%% #*}\"\ncat > notes.md <<'EOF'\nThis doesn't change behaviour.\nEOF\ngh issue close 1 -R toolkit-test-fixture/fixture"}},"expect":{"decision":"deny"},"status":"pass"},
+    {"id":"CLOSURE.after-notes-document-brace","source":"PR 2104 G2 M6: a bare { inside ${...} before a notes document hid the close after it; never on main","kind":"hostile","hosts":["claude","codex"],"note":"guard: it passes on main too, and keeps a later change to the shared document reader from losing the command after the notes","fixture":{"repo":{"governance":"none"},"issue_closure":"open-child"},"payload":{"tool_name":"Bash","tool_input":{"command":"s=\"a{b\"; echo \"${s%%{*}\"\ncat > notes.md <<'EOF'\nThis doesn't change behaviour.\nEOF\ngh issue close 1 -R toolkit-test-fixture/fixture"}},"expect":{"decision":"deny"},"status":"pass"}
   ]
 }

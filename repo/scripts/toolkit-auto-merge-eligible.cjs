@@ -107,7 +107,7 @@ const TOOLKIT = Object.freeze([
   [/^repo\/contracts\/programme-state\//, 'the programme binding schema'],
   [/^skills\/github-program-reconciler\/scripts\/programme-state\.cjs$/, 'the programme binding reader'],
   [/^repo\/scripts\/toolkit-merge-hold\.cjs$/, 'the merge hold'],
-  [/^repo\/scripts\/toolkit-shell-call\.cjs$/, 'the merge hold'],
+  [/^repo\/scripts\/toolkit-(?:shell-call|push-reader)\.cjs$/, 'the merge hold'],
   [/^repo\/scripts\/toolkit-auto-merge-eligible\.cjs$/, 'this merge-scope check'],
   [/^repo\/scripts\/toolkit-merge-train\.cjs$/, 'the merge train, which names the auto-merge route'],
   [/^repo\/scripts\/toolkit-merge-train-finder\.cjs$/, 'the merge train finder, which sets the member tiers the auto-merge route reads'],

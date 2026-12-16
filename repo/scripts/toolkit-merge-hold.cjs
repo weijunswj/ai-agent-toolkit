@@ -261,6 +261,7 @@ const MAX_PROMPT_CHARS = 8000;
 const MAX_COMMAND_CHARS = 1024 * 1024;
 
 const { STORE_PUSH_MESSAGE, braceBudget, githubSlug, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, plainGitLine, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
+const { readPushes } = require('./toolkit-push-reader.cjs');
 // A connector's merge or auto-merge tool, whatever its server is called (a claude.ai connector's
 // server name is a UUID): the tool name ends in one of these after a _ or -.
 const AUTO_MERGE_NAME = 'enable[_-]?(?:pr[_-]?|pull[_-]?request[_-]?)?auto[_-]?merge';
@@ -1957,13 +1958,20 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
       return refuse('this API call merges or moves a branch in a way an approval cannot cover (GraphQL merges, the merge queue, branch merges or a ref write to the default branch), so it is refused. Use `gh pr merge <number> --match-head-commit <sha>` after the user approves, or ask the user to do it.');
     }
   }
-  const reasons = [...new Set([...pushReasons(segments(text), cwd, { registryOptions, shell }), ...pushReasons(sharedParts, cwd, { registryOptions, shell })])];
+  const reasons = [...new Set([...pushReasons(segments(text), cwd, { registryOptions, shell }), ...pushReasons(sharedParts, cwd, { registryOptions, shell }), ...readReasons(text, cwd, { registryOptions, shell })])];
   if (reasons.length) return refuse(reasons.join(' Also: '));
   // The folders are read with carets dropped too, as cmd.exe reads them (stateWords).
   const folders = new ToolkitFolders(registryOptions);
   return folders.reaches(text, cwd, shell) || (text.includes('^') && folders.reaches(withoutCarets(text), cwd, shell)) ? refuse(STATE_FOLDER_MESSAGE) : '';
 }
 
+// The reasons the pushes the closed reader finds are refused, beside the two readings above. A line it
+// cannot read is refused by the push guard.
+function readReasons(text, cwd, { registryOptions, shell }) {
+  const targets = new Map();
+  const pushes = readPushes(text, { folder: cwd, shell }).readings.flat().filter(({ sub, stored }) => sub === 'push' && !stored);
+  return pushes.map(({ args, folder }) => defaultPushRefusal(args, folder, null, registryOptions, targets)).filter(Boolean);
+}
 // The text with quotes, backticks and backslash escapes dropped, so the user-state words cannot hide
 // behind `"user"-state` or `user\-state` in the whole-text check (stateWords).
 function unescaped(text) { return String(text).replace(/\\(.)/gs, '$1').replace(/['"`]/g, ''); }

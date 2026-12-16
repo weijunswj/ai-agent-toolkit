@@ -11,6 +11,9 @@ const { FORCE_MESSAGE, attributionRefusal, attributionDecision, forceRefusal, ME
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const trailer = 'Co-Authored-By: Claude <noreply@anthropic.com>';
+// The refusal of a push or pull request line the closed reader does not wholly understand
+// (toolkit-push-reader.cjs, whose own tests hold the shapes).
+const UNREAD = /^Toolkit could not work out exactly what the push or pull request in this command line would send/;
 
 function messageFiles(t) {
   const scratch = path.join(repoRoot, '.tmp');
@@ -208,7 +211,7 @@ test('gh pr new, the alias of gh pr create, is read as gh pr create', () => {
 test('nested scripts share the command line\'s one brace budget', () => {
   const nested = Array(10000).fill(`bash -c 'git status ${'{,}'.repeat(12)}'`).join('; ');
   const started = Date.now();
-  assert.match(attributionDecision({ tool_name: 'Bash', cwd: os.tmpdir(), tool_input: { command: nested } }).hookSpecificOutput?.permissionDecisionReason || '', /brace expansions/);
+  assert.match(attributionDecision({ tool_name: 'Bash', cwd: os.tmpdir(), tool_input: { command: nested } }).hookSpecificOutput?.permissionDecisionReason || '', /brace (?:expansions|lists)/);
   assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
 });
 
@@ -249,9 +252,8 @@ test('a stop-parsing --% word does not hide gh pr create, edit or merge from the
   for (const { id, text } of require('./support/hostile-inputs.cjs').variants(`git status\ngh --% pr create --title x --body "${trailer}"`)) {
     assert.equal(attributionRefusal(text, dir), MESSAGE, id);
   }
-  // The push and credential check reads the same pull request.
-  assert.deepEqual(outgoingChanges('gh --% pr create --base release --head owner:topic --title x', dir), [{ folder: dir, pullRequest: true, base: 'release', sources: ['topic'] }]);
-  assert.deepEqual(outgoingChanges("gh '--%' pr create --base release", dir), []);
+  // The push and credential check refuses the same pull request, since PowerShell does not read what follows.
+  assert.match(outgoingRefusal('gh --% pr create --base release --head owner:topic --title x', dir, quiet()), UNREAD);
 });
 
 test('trailers accept colon or equals separators with optional spaces', () => {
@@ -394,7 +396,6 @@ test('force pushes are refused in governed and guarded repositories and to evide
     'git push origin +main',
     'git push origin +HEAD:main',
     'git push --mirror',
-    'bash -c "git push --force origin main"',
   ];
   for (const root of [repos.governed, repos.guarded, repos.store]) {
     for (const command of forced) assert.equal(forceRefusal(command, root), FORCE_MESSAGE, `${path.basename(root)}: ${command}`);
@@ -404,72 +405,60 @@ test('force pushes are refused in governed and guarded repositories and to evide
     assert.equal(forceRefusal(command, repos.store), '', command);
   }
   for (const command of forced) assert.equal(forceRefusal(command, repos.plain), '', `plain repository: ${command}`);
+  // In another shell's script the push is not read, so it is refused anywhere.
+  for (const root of Object.values(repos)) assert.match(forceRefusal('bash -c "git push --force origin main"', root), UNREAD, path.basename(root));
 });
 
-test('location options still move the separate force-push check to its target', (t) => {
+test('a folder command moves the separate force-push check to its target, and one that cannot be followed refuses the push', (t) => {
   const repos = guardRepos(t);
-  const forms = ['Set-Location -LiteralPath', 'Set-Location -Path', 'cd -P', 'cd -L', 'cd -e -@', 'cd /d', 'pushd', 'chdir', 'sl -Path'];
-  for (const form of forms) {
+  for (const [form, shell] of [['cd', 'posix'], ...['cd', 'Set-Location', 'Push-Location', 'pushd', 'chdir', 'sl'].map((word) => [word, 'powershell'])]) {
     for (const target of ['../governed', repos.governed]) {
-      assert.equal(forceRefusal(form + ' "' + target + '"; git push --force origin feature', repos.plain), FORCE_MESSAGE, form);
+      assert.equal(forceRefusal(form + ' "' + target + '"; git push --force origin feature', repos.plain, { shell }), FORCE_MESSAGE, form);
     }
-    assert.equal(forceRefusal(form + ' "' + repos.plain + '"; git push --force origin feature', repos.governed), '', form);
+    assert.equal(forceRefusal(form + ' "' + repos.plain + '"; git push --force origin feature', repos.governed, { shell }), '', form);
   }
-  assert.equal(forceRefusal('Set-Location -LiteralPath ../governed -PassThru; git push --force', repos.plain), FORCE_MESSAGE);
+  // Where the shell is not known both readings are judged, so a folder only one of them moves to counts.
+  assert.equal(forceRefusal('Set-Location "../governed"; git push --force origin feature', repos.plain), FORCE_MESSAGE);
+  assert.equal(forceRefusal('Set-Location "' + repos.plain + '"; git push --force origin feature', repos.governed), FORCE_MESSAGE);
+  for (const form of ['Set-Location -LiteralPath', 'Set-Location -Path', 'cd -P', 'cd -L', 'cd -e -@', 'cd /d', 'sl -Path']) {
+    for (const [from, to] of [[repos.plain, repos.governed], [repos.governed, repos.plain]]) assert.match(forceRefusal(form + ' "' + to + '"; git push --force origin feature', from), UNREAD, form);
+  }
 });
 
 test('only a whole plain git line marks an unknown-folder push safe for checking every HEAD', () => {
   const folder = os.tmpdir();
+  const unconfirmed = (command) => outgoingChanges(command, folder, { folderConfirmed: false });
   for (const command of ['git push', 'git push origin HEAD', 'git push origin feature', 'git.exe push origin HEAD']) {
-    assert.deepEqual(outgoingChanges(command, folder, 0, [], false), [{
+    assert.deepEqual(unconfirmed(command), [{
       folder, remote: command.includes('origin') ? 'origin' : '', sources: command.includes('HEAD') ? ['HEAD'] : command.includes('feature') ? ['feature'] : [],
       plainGit: true, folderConfirmed: false,
     }], command);
   }
-  const forms = ['cd', 'pushd', 'popd', 'chdir', 'Set-Location', 'sl', 'Push-Location', 'Pop-Location'];
-  const wrappers = ['', '& ', '&', '. ', '(', '{', 'env ', 'pwsh -Command "'];
-  const commands = [
-    "& 'Set-Location' -LiteralPath .\\other; git push origin HEAD:feature",
-    'Set-Location -LiteralPath ./other -PassThru; git push origin HEAD',
-    'cd -P ./other; git push origin HEAD', 'cd /d ./other; git push origin HEAD',
-    'git status; git push origin HEAD', 'echo "cd"; git push origin HEAD',
-    "echo 'sl other'; git push origin HEAD", 'git push origin HEAD; echo done',
-    'git push origin HEAD; git push origin HEAD',
-    'git push -o "$(run)" origin HEAD',
-    'git push origin HEAD %NAME%',
-  ];
-  for (const form of forms) {
-    for (const wrapper of wrappers) {
-      const end = wrapper === '(' ? ')' : wrapper === '{' ? '}' : wrapper.includes('pwsh') ? '"' : '';
-      commands.push(wrapper + form + ' -LiteralPath ./other' + end + '; git push origin HEAD');
-    }
+  for (const command of ['cd ./other; git push origin HEAD', 'Set-Location ./other; git push origin HEAD', 'env cd ./other; git push origin HEAD',
+    'git status; git push origin HEAD', 'echo "cd"; git push origin HEAD', "echo 'sl other'; git push origin HEAD", 'git push origin HEAD; echo done',
+    'git push origin HEAD; git push origin HEAD', 'git push origin HEAD %NAME%']) {
+    const targets = unconfirmed(command);
+    assert.ok(targets.length, command);
+    for (const target of targets) assert.deepEqual([target.folderConfirmed, target.plainGit], [false, false], command);
   }
-  for (const command of commands) {
-    const [target] = outgoingChanges(command, folder, 0, [], false);
-    assert.equal(target?.folderConfirmed, false, command);
-    assert.equal(target?.plainGit, false, command);
-    assert.equal(Object.hasOwn(target, 'folderMoved'), false, 'superseded location flag is gone');
+  // A folder change the reader cannot follow, in any wrapper, refuses the push.
+  const commands = ["& 'Set-Location' -LiteralPath .\\other", 'Set-Location -LiteralPath ./other -PassThru', 'cd -P ./other', 'cd /d ./other', 'popd', 'Pop-Location'];
+  for (const form of ['cd', 'pushd', 'popd', 'chdir', 'Set-Location', 'sl', 'Push-Location', 'Pop-Location']) {
+    for (const [start, end] of [['', ''], ['& ', ''], ['&', ''], ['. ', ''], ['(', ')'], ['{', '}']]) commands.push(`${start}${form} -LiteralPath ./other${end}`);
   }
-  assert.equal(outgoingChanges('pwsh -Command "git push origin HEAD"', folder, 0, [], false)[0]?.plainGit, false, 'nested script cannot become a plain whole line');
+  for (const command of commands) assert.match(outgoingRefusal(`${command}; git push origin HEAD`, folder, { ...quiet(), folderConfirmed: false }), UNREAD, command);
+  for (const command of ['git push -o "$(run)" origin HEAD', 'pwsh -Command "git push origin HEAD"']) assert.match(outgoingRefusal(command, folder, { ...quiet(), folderConfirmed: false }), UNREAD, command);
 });
 
-test('absolute folder confirmation and host-confirmed calls keep their existing paths', () => {
+test('an absolute folder confirms where a push runs, and a host-confirmed call carries no mark', () => {
   const folder = os.tmpdir();
-  for (const command of ['cd "' + folder + '"; git push origin HEAD', 'git -C "' + folder + '" push origin HEAD',
-    '& sl other; cd "' + folder + '"; git push origin HEAD']) {
-    assert.deepEqual(outgoingChanges(command, folder, 0, [], false), [
-      { folder, remote: 'origin', sources: ['HEAD'] },
-    ], command);
+  for (const [command, shell] of [['cd "' + folder + '"; git push origin HEAD', null], ['git -C "' + folder + '" push origin HEAD', null], ['sl other; cd "' + folder + '"; git push origin HEAD', 'powershell']]) {
+    assert.deepEqual(outgoingChanges(command, folder, { folderConfirmed: false, shell }), [{ folder, remote: 'origin', sources: ['HEAD'] }], command);
   }
-  for (const shell of ['posix', 'powershell']) {
-    const assignment = shell === 'posix' ? "d='" + folder + "'" : "$d = '" + folder + "'";
-    assert.deepEqual(outgoingChanges(assignment + '; Set-Location $d; git push', folder, 0, [], false, shell), [
-      { folder, remote: '', sources: [] },
-    ], shell);
+  for (const [command, shell] of [["d='" + folder + "'; cd \"$d\"; git push", 'posix'], ["$d = '" + folder + "'; Set-Location $d; git push", 'powershell']]) {
+    assert.deepEqual(outgoingChanges(command, folder, { folderConfirmed: false, shell }), [{ folder, remote: '', sources: [] }], shell);
   }
-  assert.deepEqual(outgoingChanges('& sl other; git push origin HEAD', folder), [
-    { folder, remote: 'origin', sources: ['HEAD'] },
-  ]);
+  assert.deepEqual(outgoingChanges('git status; git push origin HEAD', folder), [{ folder, remote: 'origin', sources: ['HEAD'] }]);
 });
 
 test('N3: a governed repository is protected by its merged state or its working-tree binding, never by a governed block alone', (t) => {
@@ -503,7 +492,7 @@ test('N3: a governed repository is protected by its merged state or its working-
   const undecided = repo('undecided');
   for (const [root, refused] of [[enabled, true], [boundUnread, true], [boundDisabled, false], [brokenBinding, true],
     [disabledWithBlock, false], [undecidedWithBlock, false], [undecided, false]]) {
-    assert.equal(forceRefusal('git push --force origin main', root, 0, registryOptions), refused ? FORCE_MESSAGE : '', path.basename(root));
+    assert.equal(forceRefusal('git push --force origin main', root, { registryOptions }), refused ? FORCE_MESSAGE : '', path.basename(root));
   }
 });
 
@@ -612,34 +601,31 @@ test('push check: credentials are refused everywhere, plain-text findings are le
 // Named failure (#1005, PR 1865 G2 L5): `g"it" push` runs git push, but the push reader skipped any line
 // whose raw text had no plain `git` word, so a credential went out unchecked on both hosts.
 const quotes = require('./support/hostile-inputs.cjs').POWERSHELL_QUOTES;
-const GIT_SPELLINGS = ['g"it"', "g'it'", 'gi""t', "g''it", 'G"IT"', 'g"it".exe', 'g\\it', 'gi\\t', "$'git'",
-  `g${quotes['left-double']}it${quotes['right-double']}`, `g${quotes['low-single']}it${quotes['reversed-single']}`];
+const GIT_SPELLINGS = ['g"it"', "g'it'", 'gi""t', "g''it", 'G"IT"', 'g"it".exe', 'g\\it', 'gi\\t', "$'git'"];
+// PowerShell takes these marks for quotes and bash for letters, so neither reading passes them.
+const MARKED_SPELLINGS = [`g${quotes['left-double']}it${quotes['right-double']}`, `g${quotes['low-single']}it${quotes['reversed-single']}`];
 
-test('push check: a git word spelled with quotes, escapes or PowerShell quote marks is still read as git', (t) => {
-  const { repos } = pushFixtures();
-  const repo = repos['settings-secret'];
-  // Each check runs git, so every spelling gets the top-level and nested forms and one gets them all.
-  for (const [at, word] of GIT_SPELLINGS.entries()) {
-    const forms = [`${word} push origin feature`, `pwsh -Command "${word.replace(/"/g, "'")} push"`];
-    if (at === 0) forms.push(`${word} push`, `${word} -C . push`, `git status; ${word} push`);
-    for (const command of forms) {
-      assert.match(outgoingRefusal(command, repo, quiet()), /GitHub token/, command);
-    }
-    // The hook entry under both tool names, once per spelling (each call runs git, so not per form).
+test('push check: a git word spelled with quotes or escapes is read as git in bash, and refused where it is not read', (t) => {
+  const repo = pushFixtures().repos['settings-secret'];
+  // Only the reading is at stake, so past the first line a stand-in answers for the check of what is sent.
+  assert.match(outgoingRefusal('g"it" push origin feature', repo, { ...quiet(), shell: 'posix' }), /GitHub token/);
+  const check = () => ({ refusal: 'judged' });
+  const refusal = (command, shell = null) => outgoingRefusal(command, repo, { shell, check });
+  for (const word of GIT_SPELLINGS) assert.equal(refusal(`${word} push origin feature`, 'posix'), 'judged', word);
+  for (const command of ['g"it" push', 'g"it" -C . push', 'git status; g"it" push', ...['p"ush"', 'pu\\sh', "$'push'"].map((sub) => `git ${sub} origin feature`)]) assert.equal(refusal(command, 'posix'), 'judged', command);
+  for (const word of [...GIT_SPELLINGS, ...MARKED_SPELLINGS]) {
+    // The hook entry under both tool names.
     for (const tool_name of ['Bash', 'PowerShell']) {
-      assert.equal(attributionDecision({ tool_name, tool_input: { command: `${word} push origin feature` }, cwd: repo }, { host: 'claude' }).hookSpecificOutput?.permissionDecision, 'deny', `${tool_name}: ${word}`);
+      assert.equal(attributionDecision({ tool_name, tool_input: { command: `${word} push origin feature` }, cwd: repo }, { host: 'claude', check }).hookSpecificOutput?.permissionDecision, 'deny', `${tool_name}: ${word}`);
     }
-    assert.equal(outgoingChanges(`bash -c "${word.replace(/"/g, "'")} push origin feature"`, repo).length, 1, `nested: ${word}`);
+    for (const shell of ['bash -c', 'pwsh -Command']) assert.match(refusal(`${shell} "${word.replace(/"/g, "'")} push origin feature"`), UNREAD, `${shell}: ${word}`);
   }
-  // The subcommand word is read the same way (git pu\sh runs git push in bash).
-  for (const sub of ['p"ush"', 'pu\\sh', "$'push'", `p${quotes['left-single']}ush${quotes['right-single']}`]) {
-    assert.match(outgoingRefusal(`git ${sub} origin feature`, repo, quiet()), /GitHub token/, sub);
-  }
+  for (const command of [...MARKED_SPELLINGS.map((word) => `${word} push origin feature`), `git p${quotes['left-single']}ush${quotes['right-single']} origin feature`]) for (const shell of ['posix', 'powershell', null]) assert.match(refusal(command, shell), UNREAD, command);
   const forced = guardRepos(t);
-  for (const word of GIT_SPELLINGS) assert.equal(forceRefusal(`${word} push --force origin feature`, forced.governed), FORCE_MESSAGE, word);
+  for (const word of GIT_SPELLINGS) assert.equal(forceRefusal(`${word} push --force origin feature`, forced.governed, { shell: 'posix' }), FORCE_MESSAGE, word);
   // Controls: another program that ends in git, a quoted git word in data, and a read stay as they were.
-  for (const command of ['"legit" push origin feature', 'di"git" push origin feature', 'echo "g\\"it\\" push"', 'g"it" status', "Write-Output 'g\"it\" push'"]) {
-    assert.equal(outgoingRefusal(command, repo, quiet()), '', command);
+  for (const [command, shell] of [['"legit" push origin feature', null], ['echo "g\\"it\\" push"', 'posix'], ['g"it" status', null], ["Write-Output 'g\"it\" push'", 'powershell']]) {
+    assert.equal(refusal(command, shell), '', command);
   }
 });
 
@@ -663,17 +649,20 @@ test('the attribution and credential checks read git and gh words as the shell r
   }
   // Controls: the same spellings without attribution pass.
   for (const command of ['gi\\t commit -m "Fix"', "$'\\x67h' pr create --title x --body y", 'g\\h pr edit 5 --body-file sub/body.md']) assert.equal(attributionRefusal(command, dir), '', command);
-  const shapes = [["$'\\x67it' push origin feature", 'push'], ["$'\\147it' push origin feature", 'push'], ['gi\\\nt push origin feature', 'push'],
-    ['/usr/bin/gi\\t push origin feature', 'push'], ['{git,push} origin feature', 'push'], ["git pus$'\\x68' origin feature", 'push'],
-    ['g\\h pr create --base main', 'pr'], ["$'gh' pr create --base main", 'pr'], ["$'\\x67h' pr create --base main", 'pr'], ['/usr/bin/g\\h pr create --base main', 'pr']];
+  const shapes = [['gi\\\nt push origin feature', 'push'], ['/usr/bin/gi\\t push origin feature', 'push'],
+    ['g\\h pr create --base main', 'pr'], ["$'gh' pr create --base main", 'pr'], ['/usr/bin/g\\h pr create --base main', 'pr']];
   for (const [command, kind] of shapes) {
-    const found = outgoingChanges(command, dir);
+    const found = outgoingChanges(command, dir, { shell: 'posix' });
     assert.equal(found.length, 1, command);
     assert.equal(Boolean(found[0].pullRequest), kind === 'pr', command);
   }
   for (const command of ['"{git,push}" origin feature', 'git pu{ll,} origin', 'gi\\t status', "$'\\x67h' pr view 5"]) assert.deepEqual(outgoingChanges(command, dir), [], command);
   const repo = pushFixtures().repos['settings-secret'];
-  for (const command of ["$'\\x67it' push origin feature", 'g\\h pr create --base main']) assert.match(outgoingRefusal(command, repo, quiet()), /GitHub token/, command);
+  assert.match(outgoingRefusal('g\\h pr create --base main', repo, { ...quiet(), shell: 'posix' }), /GitHub token/);
+  // A name spelled with a character code or a brace list is refused, not read.
+  for (const command of ["$'\\x67it' push origin feature", "$'\\147it' push origin feature", '{git,push} origin feature', "git pus$'\\x68' origin feature", "$'\\x67h' pr create --base main", 'git {pu,x}sh origin feature']) {
+    for (const shell of ['posix', 'powershell', null]) assert.match(outgoingRefusal(command, repo, { ...quiet(), shell }), UNREAD, command);
+  }
 });
 
 test('push check: every command form finds the folder, remote and branch it sends', () => {
@@ -682,13 +671,13 @@ test('push check: every command form finds the folder, remote and branch it send
   const name = path.basename(repo);
   const forms = [
     ['git push', repo], ['git push -u origin feature', repo], [`git -C ${name} push`, dir], [`cd ${name} && git push`, dir],
-    [`Set-Location ${name}; git push origin feature`, dir], [`git -C ${name} \`\n  push`, dir], [`bash -c "cd ${name} && git push"`, dir],
-    [`pwsh -Command "git -C ${name} push"`, dir], ['gh pr create --title x --body y', repo], [`cd ${name}; gh pr create --fill`, dir],
+    [`Set-Location ${name}; git push origin feature`, dir], ['gh pr create --title x --body y', repo], [`cd ${name}; gh pr create --fill`, dir],
   ];
   for (const [command, cwd] of forms) {
     assert.match(outgoingRefusal(command, cwd, quiet()), /GitHub token/, command);
     assert.equal(attributionDecision({ tool_input: { command }, cwd }, quiet()).hookSpecificOutput?.permissionDecision, 'deny', command);
   }
+  for (const command of [`git -C ${name} \`\n  push`, `bash -c "cd ${name} && git push"`, `pwsh -Command "git -C ${name} push"`]) assert.match(outgoingRefusal(command, dir, quiet()), UNREAD, command);
   assert.match(outgoingRefusal('gh pr create --title x', repo, quiet()), /^Toolkit checked what this pull request would send/);
   for (const command of ['git status', 'git push --delete origin feature', 'git push origin -d feature', 'git push origin :feature', 'gh pr view', 'git fetch && git log']) {
     assert.equal(outgoingRefusal(command, repo, quiet()), '', command);
@@ -714,16 +703,15 @@ test('fetch repository URLs are reads, while local refspec writes are retained',
   }
 });
 
-test('two quotings: each reading keeps its own earlier steps, and a nested script read both ways adds each step once', () => {
+test('each shell reading keeps its own earlier steps, and a commit in a nested script counts as one before the push', () => {
   const folder = os.tmpdir();
   // A merge after the push in both readings never counts as before it.
   const targets = [];
   outgoingRefusal('git push uat HEAD; echo "a\\b"; git merge main', folder, { check: (target) => { targets.push(target); return {}; } });
   assert.deepEqual(targets, [{ folder, remote: 'uat', sources: ['HEAD'] }]);
-  // A commit in a PowerShell script read both ways is one earlier step for the push after it.
   targets.length = 0;
   outgoingRefusal('pwsh -Command "git commit -m x\\y"; git push uat HEAD', folder, { check: (target) => { targets.push(target); return {}; } });
-  assert.deepEqual(targets, [{ folder, remote: 'uat', sources: ['HEAD'], preceding: [{ folder, sub: 'commit' }] }]);
+  assert.ok(targets.length && targets.every(({ preceding }) => preceding?.length && preceding.every((step) => step.folder === folder && step.sub === 'commit')), JSON.stringify(targets));
 });
 
 test('outgoing changes retain earlier git mutations and leave reads out', () => {
@@ -1028,93 +1016,73 @@ test('push check: git is run by absolute path, never from the pushed folder, PAT
 // #1467 row 68: shell redirections and the background `&` are never a push's branch names. Read as one,
 // the gate chat check refused a builder's own push, and the credential check, unable to read the
 // "branch", checked nothing at all, so a committed credential went out with `2>&1` after the push.
-test('a push reads no shell redirection or background & as a branch, in every shell reading', () => {
+test('a push reads no shell redirection as a branch, in every shell that has it, and is refused where it does not', () => {
   const { outgoingTargets } = require('../scripts/toolkit-attribution-guard.cjs');
   const folder = path.resolve(os.tmpdir(), 'row-68');
   const P = ['git', 'push'].join(' ');
   const read = (command, shell) => outgoingTargets(command, folder, shell).map(target => target.destinations);
-  for (const shell of ['posix', 'powershell', null]) {
-    for (const [command, branches] of [
-      [`${P} origin feat 2>&1`, ['feat']],
-      [`${P} -u origin feat 2>&1 | tail -3`, ['feat']],
-      [`${P} origin feat > push.log 2>&1`, ['feat']],
-      [`${P} origin feat >> push.log`, ['feat']],
-      [`${P} origin feat 2> err.log`, ['feat']],
-      [`${P} origin feat 2>err.log`, ['feat']],
-      [`${P} origin feat &> push.log`, ['feat']],
-      [`${P} origin feat *> push.log`, ['feat']],
-      [`${P} origin feat < /dev/null`, ['feat']],
-      [`${P} origin feat 2>&-`, ['feat']],
-      [`${P} 2>&1 origin feat`, ['feat']],
-      [`${P} origin feat>push.log`, ['feat']],
-      [`${P} origin feat2>&1`, ['feat2']],
-      [`${P} origin "feat">push.log`, ['feat']],
-      [`${P} origin feat >& push.log`, ['feat']],
-    ]) assert.deepEqual(read(command, shell), [branches], `${shell}: ${command}`);
-    // Bash expands braces first: every word of the group is read, and a group as a target is dropped whole.
-    if (shell === 'posix') {
-      assert.deepEqual(read(`${P} origin {a,b}>push.log`, shell), [['a', 'b']], 'braces before a redirection');
-      assert.deepEqual(read(`${P} origin feat > {x,y}.log`, shell), [['feat']], 'braces as a target');
-    }
-    // Quoted, the same characters are the program's own word, as the shell passes it.
+  const refused = (command, shell) => assert.match(outgoingRefusal(command, folder, { ...quiet(), shell }), UNREAD, `${shell}: ${command}`);
+  const both = ['posix', 'powershell'];
+  for (const [command, shells, branches = ['feat']] of [
+    [`${P} origin feat 2>&1`, both],
+    [`${P} -u origin feat 2>&1 | tail -3`, both],
+    [`${P} origin feat > push.log 2>&1`, both],
+    [`${P} origin feat >> push.log`, both],
+    [`${P} origin feat 2> err.log`, both],
+    [`${P} origin feat 2>err.log`, both],
+    [`${P} 2>&1 origin feat`, both],
+    [`${P} origin feat &> push.log`, ['posix']],
+    [`${P} origin feat *> push.log`, ['powershell']],
+    [`${P} origin feat < /dev/null`, ['posix']],
+    [`${P} origin feat 2>&-`, ['posix']],
+    [`${P} origin feat>push.log`, ['posix']],
+    [`${P} origin feat2>&1`, ['posix'], ['feat2']],
+    [`${P} origin "feat">push.log`, ['posix']],
+    [`${P} origin feat >& push.log`, []],
+    // Braces are refused before a redirection and in its target.
+    [`${P} origin {a,b}>push.log`, []],
+    [`${P} origin feat > {x,y}.log`, []],
+    // A background & is refused, and so is PowerShell's call operator.
+    [`${P} origin feat & ${P} origin other`, []],
+    [`${P} origin feat &`, []],
+    ['& git push origin feat', []],
+  ]) {
+    for (const shell of both) if (shells.includes(shell)) assert.deepEqual(read(command, shell), [branches], `${shell}: ${command}`); else refused(command, shell);
+    if (shells === both) assert.deepEqual(read(command, null), [branches], `unknown shell: ${command}`); else refused(command, null);
+  }
+  // Quoted, the same characters are the program's own word, as the shell passes it.
+  for (const shell of [...both, null]) {
     assert.deepEqual(read(`${P} origin feat '2>&1'`, shell), [['feat', '2>&1']], `${shell}: quoted`);
     assert.deepEqual(read(`${P} origin 'a>b'`, shell), [['a>b']], `${shell}: quoted inside`);
-    // A background & ends the command: each push on either side is read on its own.
-    assert.deepEqual(read(`${P} origin feat & ${P} origin other`, shell), [['feat'], ['other']], `${shell}: background`);
-    assert.deepEqual(read(`${P} origin feat &`, shell), [['feat']], `${shell}: trailing background`);
-    assert.deepEqual(read(`& git push origin feat`, shell), [['feat']], `${shell}: call operator`);
   }
 });
 
-// #1467 row 112 (PR 2064 G2 L1): bash runs a backtick span as one command substitution, so a redirection
-// target written as one (`> \`echo push.log\``) is a single word however many words are inside it. Read
-// with the backtick as an escape, its inner words were read as branches, the credential check could not
-// resolve them and checked nothing. Where PowerShell may run the line, its own reading (the backtick an
-// escape, the words after the target pushed) is read too.
-test('a backtick redirection target is one word in the bash reading (#1467 row 112)', () => {
+// #1467 row 112 (PR 2064 G2 L1, PR 2089 G2 M1): bash runs a backtick span as a command of its own, and
+// PowerShell takes a backtick for an escape. Read one way, the span's words were taken for branches; read
+// the other, a span hid a push that bash runs. A backtick outside plain quoted text refuses the line.
+test('a backtick anywhere in a push line refuses it, so a span can neither hide a push nor add a branch', () => {
   const { outgoingTargets } = require('../scripts/toolkit-attribution-guard.cjs');
   const folder = path.resolve(os.tmpdir(), 'row-112');
   const P = ['git', 'push'].join(' ');
   const B = String.fromCharCode(96);
-  const read = (command, shell) => outgoingTargets(command, folder, shell).map(target => target.destinations);
-  for (const [command, branches] of [
-    [`${P} origin feat > ${B}echo push.log${B}`, ['feat']],
-    [`${P} origin feat >${B}echo push.log${B}`, ['feat']],
-    [`${P} origin feat 2> ${B}echo err${B}.log`, ['feat']],
-    [`${P} origin feat > ${B}echo a b${B} other`, ['feat', 'other']],
-    [`${P} origin feat > ${B}echo a ${String.fromCharCode(92)}${B}b${B} other`, ['feat', 'other']],
-    [`${P} origin feat > ${B}echo unclosed`, ['feat']],
-  ]) assert.deepEqual(read(command, 'posix')[0], branches, command);
-  // Where PowerShell may run it, both readings are taken: bash's as above, and PowerShell's, where the
-  // backtick escapes and every word after the target goes to git.
-  const both = read(`${P} origin feat > ${B}x other`, null);
-  assert.deepEqual(both[0], ['feat'], 'bash reading');
-  assert.ok(both.slice(1).some(branches => branches.includes('other')), 'PowerShell reading still reads other');
-  // Controls: a backtick span that is not a target stays one word, read as written, and a plain target
-  // drops only itself.
-  assert.deepEqual(read(`${P} origin feat ${B}echo a b${B}`, 'posix')[0], ['feat', `${B}echo a b${B}`]);
-  assert.deepEqual(read(`${P} origin feat > push.log other`, 'posix'), [['feat', 'other']]);
-});
-
-// PR 2089 G2 M1: the span reading alone hid a push bash runs. A push inside a backtick span runs as a
-// command substitution, and an ANSI-C quote holds a backtick as text where the span reading opened a span
-// that swallowed a top-level push. A line with a backtick is read with the backtick as an escape too, so
-// each push is still read on the bash-only Claude Code Bash tool.
-test('a push a backtick span would hide is still read on the bash-only reading (PR 2089 G2 M1)', () => {
-  const { outgoingTargets } = require('../scripts/toolkit-attribution-guard.cjs');
-  const folder = path.resolve(os.tmpdir(), 'row-112-m1');
-  const P = ['git', 'push'].join(' ');
-  const B = String.fromCharCode(96);
   const Q = String.fromCharCode(39);
   const BS = String.fromCharCode(92);
-  const pushes = (command) => outgoingTargets(command, folder, 'posix').filter((target) => target.destinations?.includes('feature'));
   for (const command of [
+    `${P} origin feat > ${B}echo push.log${B}`,
+    `${P} origin feat >${B}echo push.log${B}`,
+    `${P} origin feat 2> ${B}echo err${B}.log`,
+    `${P} origin feat > ${B}echo a b${B} other`,
+    `${P} origin feat > ${B}echo a ${BS}${B}b${B} other`,
+    `${P} origin feat > ${B}echo unclosed`,
+    `${P} origin feat > ${B}x other`,
+    `${P} origin feat ${B}echo a b${B}`,
     `echo ${B}x; ${P} origin feature; y${B}`,
     `echo ${B}x\n${P} origin feature\ny${B}`,
     `echo ${B}x; ${P} --force origin feature; y${B}`,
     `echo $${Q}${BS}${Q}${B}${Q} ; ${P} origin feature ; echo ${Q}${B}${Q}`,
     `echo $${Q}${BS}${Q}${B}${Q} ; ${P} --force origin feature ; echo ${Q}${B}${Q}`,
-  ]) assert.ok(pushes(command).length, command);
-  // Control: a backtick span with no push in it adds no push.
-  assert.deepEqual(outgoingTargets(`echo ${B}date${B}`, folder, 'posix'), []);
+  ]) for (const shell of ['posix', 'powershell', null]) assert.match(outgoingRefusal(command, folder, { ...quiet(), shell }), UNREAD, `${shell}: ${command}`);
+  // Controls: a span with no push is not read here, and one in plain quoted text is data.
+  assert.equal(outgoingRefusal(`echo ${B}date${B}`, folder, { ...quiet(), shell: 'posix' }), '');
+  assert.deepEqual(outgoingTargets(`echo ${Q}use ${B}x${B}${Q}; ${P} origin feat > push.log other`, folder, 'posix').map(target => target.destinations), [['feat', 'other']]);
 });
