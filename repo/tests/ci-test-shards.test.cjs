@@ -641,7 +641,8 @@ function assertValidateGuard(WORKFLOW) {
     ['a gate command that is not a repository script', WORKFLOW.replace('          node repo/scripts/audit-fallback-risk.cjs\n', '          npx some-tool\n')],
     ['a gate command with a shell expansion', WORKFLOW.replace('          node repo/scripts/audit-fallback-risk.cjs\n', '          node repo/scripts/audit-fallback-risk.cjs $(echo --skip)\n')],
     ['an unnamed step before Run validation', WORKFLOW.replace('      # The one gate list', '      - run: echo hi\n\n      # The one gate list')],
-    ['the diff base removed', WORKFLOW.replace('          DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}\n', '')],
+    ['the diff base removed', WORKFLOW.replace(/ {10}DIFF_BASE: .*\n/, '')],
+    ['the diff base read from the event', WORKFLOW.replace(/( {10}DIFF_BASE: ).*\n/, '$1${{ github.event.pull_request.base.sha || github.event.before }}\n')],
     ['a shallow checkout in validate', WORKFLOW.replace(/(\n  validate:\n[\s\S]*?)fetch-depth: 0/, '$1fetch-depth: 1')],
     ['an extra env value on the gate step', WORKFLOW.replace('          TEST_LEGS: ${{ steps.legs.outputs.legs }}\n', '          TEST_LEGS: ${{ steps.legs.outputs.legs }}\n          NODE_OPTIONS: --require ./x.cjs\n')],
     // A column-0 comment does not end a job in YAML, so lines after it still belong to the step or job.

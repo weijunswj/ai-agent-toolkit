@@ -26,7 +26,8 @@
 //   - it kept every summary artifact the workflow names its tested commit by (each leg's summary for
 //     Toolkit Tests, the clock-ahead summary for Validate) whose name ends with one tested commit, not
 //     expired: this run's own (GITHUB_SHA, the pull request merge commit), or an older merge commit
-//     of the same head into a base commit that today's base still contains. Both rulesets on main
+//     of the same head into a base commit that today's base still contains. Today's base is the first
+//     parent of this run's own merge commit; the base the event names can be older. Both rulesets on main
 //     require the checks strictly, so a head behind the base merges only after an update (a new
 //     head and a full run), and no later run at the head tested anything else, so reusing them
 //     after a body edit adds no untested code, while the edit's own run checks the body and the
@@ -68,7 +69,7 @@ function readEvent(env) {
 }
 
 // What the event allows: a light run only for a pull request title or body edit with no base change.
-// Returns { light: false, reason } or { light: true, head, headRepository, tested, baseSha }.
+// Returns { light: false, reason } or { light: true, head, headRepository, tested }.
 function eventVerdict(env, event) {
   if (env.GITHUB_EVENT_NAME !== 'pull_request') return { light: false, reason: `a ${env.GITHUB_EVENT_NAME || 'unknown'} event always runs in full` };
   if (!event || typeof event !== 'object') return { light: false, reason: 'the event could not be read' };
@@ -79,9 +80,8 @@ function eventVerdict(env, event) {
   const head = pr.head && pr.head.sha;
   const headRepository = pr.head && pr.head.repo && pr.head.repo.full_name;
   const tested = env.GITHUB_SHA;
-  const baseSha = pr.base && pr.base.sha;
   if (!SHA.test(head || '') || !SLUG.test(headRepository || '') || !SHA.test(tested || '')) return { light: false, reason: 'the event does not name the head, its repository or the tested commit' };
-  return { light: true, head, headRepository, tested, ...(SHA.test(baseSha || '') ? { baseSha } : {}) };
+  return { light: true, head, headRepository, tested };
 }
 
 function apiClient(env, fetchImpl) {
@@ -138,18 +138,25 @@ function reuseProblem({ run, jobs, artifacts, want, manifest, profile = shards.W
   return { problem: null, legs, tested: [...common][0], olderBase: true };
 }
 
-// Why the tested commit `tested` of an earlier run cannot stand for this run, or null: it must be
-// the head merged into a base commit that this run's base (`want.baseSha`) still contains.
-async function olderBaseProblem(call, tested, want) {
-  if (!want.baseSha) return 'the event does not name the base commit';
-  const commit = await call(`commits/${tested}`);
+// The base commit the merge commit `merge` was built on: its first parent, or null when the commit is
+// not `head` merged into a base commit.
+async function baseOfMerge(call, merge, head) {
+  const commit = await call(`commits/${merge}`);
   const parents = Array.isArray(commit && commit.parents) ? commit.parents.map((parent) => parent && parent.sha) : [];
-  if (parents.length !== 2 || !parents.every((sha) => SHA.test(sha || '')) || parents[1] !== want.head) return `its tested commit ${tested.slice(0, 12)} is not this head merged into a base commit`;
-  const base = parents[0];
-  if (base === want.baseSha) return null;
-  const compared = await call(`compare/${base}...${want.baseSha}`);
+  return parents.length === 2 && SHA.test(parents[0] || '') && parents[1] === head ? parents[0] : null;
+}
+
+// Why the tested commit `tested` of an earlier run cannot stand for this run, or null: it must be
+// the head merged into a base commit that this run's base still contains.
+async function olderBaseProblem(call, tested, want) {
+  const base = await baseOfMerge(call, tested, want.head);
+  if (!base) return `its tested commit ${tested.slice(0, 12)} is not this head merged into a base commit`;
+  const today = await baseOfMerge(call, want.tested, want.head);
+  if (!today) return `this run's commit ${want.tested.slice(0, 12)} is not this head merged into a base commit`;
+  if (base === today) return null;
+  const compared = await call(`compare/${base}...${today}`);
   const mergeBase = compared && compared.merge_base_commit && compared.merge_base_commit.sha;
-  if (!compared || compared.status !== 'ahead' || mergeBase !== base) return `its tested base ${base.slice(0, 12)} is not inside today's base ${want.baseSha.slice(0, 12)}`;
+  if (!compared || compared.status !== 'ahead' || mergeBase !== base) return `its tested base ${base.slice(0, 12)} is not inside today's base ${today.slice(0, 12)}`;
   // The gate checks the summaries against today's test files and workflow, so a base move that
   // changed what runs (a test file, the shard manifest, the workflows or the dependencies) cannot
   // reuse them. GitHub lists at most 300 files per compare; a longer list is not read as complete.
