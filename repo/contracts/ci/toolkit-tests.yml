@@ -32,9 +32,10 @@ concurrency:
 # The tests-gate job runs after every leg, also when one failed: it fails on any test file, test
 # config, test tool or CI test step no runner piece claims, on any test file over its time budget,
 # and unless the summaries prove that each system ran every test unit exactly once with at least one
-# test and no failure, on this run's commit. The tests job is the required check: it runs after the
-# tests-gate job, also when that failed, and fails unless the tests-gate job succeeded (TEST_LEGS:
-# toJSON(needs)), so it never passes while a job it needs failed.
+# test and no failure, on this run's commit. The tests job is the required check: it fails unless the
+# tests-gate job succeeded (TEST_LEGS: toJSON(needs)), and it runs always(), so a cancelled run fails
+# it, because GitHub counts a skipped required check as passed. It only checks that result, because
+# GitHub lets a running always() job finish after a cancel and the next run waits for it.
 jobs:
   route:
     runs-on: ubuntu-latest
@@ -55,7 +56,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
@@ -83,7 +84,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
@@ -118,7 +119,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
@@ -152,7 +153,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
@@ -185,7 +186,7 @@ jobs:
 
   tests:
     needs: [tests-gate]
-    if: ${{ !cancelled() }}
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -196,7 +197,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
