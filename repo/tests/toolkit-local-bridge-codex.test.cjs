@@ -150,7 +150,7 @@ test('hook report tells user to run setup toolkit when Codex native plugin cache
   assert.equal(result.status, 0, result.stderr);
   // The same action-required result writes no new report, but the session still hears about it.
   assert.doesNotMatch(result.stdout, /Toolkit local bridge sync complete\./);
-  assert.match(result.stdout, /^Toolkit: action needed \(2 session starts in a row since \d{4}-\d{2}-\d{2}\): enable Codex plugin auto-refresh in setup, or run setup toolkit\. Update report: toolkit-update-[\d-]+\.md in the Toolkit update-report folder\. Tell the owner before other work\.$/m);
+  assert.match(result.stdout, /^Toolkit: action needed \(2 session starts in a row since \d{4}-\d{2}-\d{2}\): Toolkit did not update, because its own folder is missing or not set up the way it expects\. There is more than one problem; the details list them all\. Update report: toolkit-update-[\d-]+\.md in the Toolkit update-report folder\. Tell the owner before other work\.$/m);
   const repeatedState = readJson(path.join(hub, 'state.json'));
   assert.equal(repeatedState.last_update_report_path, report.reportPath);
   assert.equal(repeatedState.last_update_report_signature, report.state.last_update_report_signature);

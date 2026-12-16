@@ -23,6 +23,7 @@ const { samePath } = require('./toolkit-canonical-path.cjs');
 const { accountCopyBehind, claudeAccountPluginFolders } = require('./toolkit-claude-account-copy.cjs');
 const { whileTreeMoves } = require('./toolkit-update-marker.cjs');
 const { updateNotice } = require('./toolkit-update-notice.cjs');
+const { OpenProblems, REPO_ERRORS, lookedAt, problemsIn, reportTop, successText } = require('./toolkit-update-report-causes.cjs');
 const { afterUpdateLine } = require('./toolkit-memory-tidy-tombstones.cjs');
 const updateLock = require('./toolkit-update-lock.cjs');
 const { releaseLock, lockOwnerLiveness, releaseRecoveryMarker } = updateLock;
@@ -568,10 +569,9 @@ function controlRootOf(args = {}) {
 
 // A move that another session start's reader held off for the whole wait; the update runs at the next
 // start, so it is one plain line and no update report, never a failure the owner must act on.
-const READERS_BUSY_ERROR = 'readers busy';
 const READERS_BUSY_MESSAGE = "another session start was still reading Toolkit's files after 15 seconds; the update runs at the next session start";
 function throwIfReadersBusy(moved, details) {
-  if (!moved) throw repoUpdateError('skipped', READERS_BUSY_MESSAGE, { ...details, error: READERS_BUSY_ERROR });
+  if (!moved) throw repoUpdateError('skipped', READERS_BUSY_MESSAGE, { ...details, error: REPO_ERRORS.READERS_BUSY });
   return moved;
 }
 
@@ -616,38 +616,38 @@ function validateAndUpdateRepo(state, args = {}) {
   const expectedRemote = state.repo_remote || DEFAULT_REPO_REMOTE;
   if (!state.repo_path) {
     throw repoUpdateError('skipped', 'repo auto-update enabled but repo_path is not configured', {
-      error: 'repo_path not configured'
+      error: REPO_ERRORS.NOT_CONFIGURED
     });
   }
   if (!fs.existsSync(repoPath) || !fs.statSync(repoPath).isDirectory()) {
     throw repoUpdateError('skipped', `configured repo_path does not exist: ${repoPath}`, {
-      error: 'repo_path does not exist'
+      error: REPO_ERRORS.PATH_MISSING
     });
   }
   const inside = gitCommand(repoPath, ['rev-parse', '--is-inside-work-tree']);
   if (!inside.ok || inside.stdout.trim() !== 'true') {
     throw repoUpdateError('skipped', `configured repo_path is not a git worktree: ${repoPath}`, {
-      error: 'not a git repo'
+      error: REPO_ERRORS.NOT_GIT
     });
   }
   const currentBranch = requireGit(repoPath, ['rev-parse', '--abbrev-ref', 'HEAD'], 'read current branch');
   const remoteResult = gitCommand(repoPath, ['remote', 'get-url', '--all', 'origin']);
   if (!remoteResult.ok) {
     throw repoUpdateError('skipped', `could not read origin remote: ${commandOutput(remoteResult)}`, {
-      error: 'origin remote missing'
+      error: REPO_ERRORS.REMOTE_MISSING
     });
   }
   const actualRemotes = remoteResult.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   const expectedComparable = normalizeRemoteForCompare(expectedRemote);
   if (!actualRemotes.some((remote) => normalizeRemoteForCompare(remote) === expectedComparable)) {
     throw repoUpdateError('skipped', `origin remote does not match configured Toolkit repo remote: ${expectedRemote}`, {
-      error: 'remote mismatch'
+      error: REPO_ERRORS.REMOTE_MISMATCH
     });
   }
   const dirty = requireGit(repoPath, ['status', '--porcelain'], 'check working tree');
   if (dirty) {
     throw repoUpdateError('skipped', 'configured repo working tree is dirty; refusing auto-update', {
-      error: 'dirty working tree'
+      error: REPO_ERRORS.DIRTY
     });
   }
   let branchSwitchedFrom = '';
@@ -655,7 +655,7 @@ function validateAndUpdateRepo(state, args = {}) {
     const switchResult = throwIfReadersBusy(whileTreeMoves(controlRootOf(args), () => gitCommand(repoPath, ['switch', branch], { timeout: 120000 })), {});
     if (!switchResult.ok) {
       throw repoUpdateError('skipped', `git switch ${branch} failed: ${commandOutput(switchResult)}`, {
-        error: 'branch switch failed'
+        error: REPO_ERRORS.SWITCH_FAILED
       });
     }
     branchSwitchedFrom = currentBranch;
@@ -673,7 +673,7 @@ function validateAndUpdateRepo(state, args = {}) {
       throw repoUpdateError('skipped', `git fetch origin ${branch} failed: ${fetchError}${credentialHint}`, {
         fromCommit,
         branchSwitchedFrom,
-        error: 'fetch failed'
+        error: REPO_ERRORS.FETCH_FAILED
       });
     }
     const fetchedCommit = requireGit(repoPath, ['rev-parse', `${fetchRef}^{commit}`], 'read fetched commit');
@@ -683,7 +683,7 @@ function validateAndUpdateRepo(state, args = {}) {
         fromCommit,
         toCommit: fetchedCommit,
         branchSwitchedFrom,
-        error: 'not fast-forward'
+        error: REPO_ERRORS.NOT_FAST_FORWARD
       });
     }
     if (fromCommit !== fetchedCommit) {
@@ -693,7 +693,7 @@ function validateAndUpdateRepo(state, args = {}) {
           fromCommit,
           toCommit: fetchedCommit,
           branchSwitchedFrom,
-          error: 'fast-forward failed'
+          error: REPO_ERRORS.MERGE_FAILED
         });
       }
     }
@@ -846,7 +846,7 @@ function normalizedState(raw) {
   state.last_repo_update_error = state.last_repo_update_error || '';
   state.last_update_report_path = state.last_update_report_path || '';
   state.last_update_report_signature = state.last_update_report_signature || '';
-  state.open_action_report = normalizedOpenActionReport(state.open_action_report);
+  state.open_action_report = new OpenProblems(state.open_action_report).value();
   state.update_report_enabled = state.update_report_enabled !== false;
   state.legacy_update_report_open_migrated = raw?.update_report_open_enabled === true
     || raw?.legacy_update_report_open_migrated === true;
@@ -1659,16 +1659,11 @@ function shouldConsiderUpdateReport(args, state) {
   );
 }
 
+// A run needs action exactly when the cause table names a problem in it.
 function classifyUpdateReport(context) {
   const repoStatus = context.repo?.status || '';
   const cacheStatus = context.nativePluginCache?.status || '';
-  const installStatus = context.installCheck?.status || '';
-  const actionable = installStatus === 'action-required'
-    || repoStatus === 'validation-failed'
-    || repoStatus === 'sync-delegation-failed'
-    || (repoStatus === 'skipped' && Boolean(context.repo?.error) && context.repo.error !== READERS_BUSY_ERROR)
-    || ['stale', 'refresh-failed'].includes(cacheStatus)
-    || Boolean(context.warning);
+  const actionable = problemsIn(context).length > 0;
   const successfulActivity = Boolean(context.repo?.branchSwitchedFrom)
     || repoStatus === 'updated'
     || Boolean(context.repo?.externalAdvanceDetected)
@@ -1677,6 +1672,7 @@ function classifyUpdateReport(context) {
   return {
     meaningful: actionable || successfulActivity,
     actionable,
+    successfulActivity,
     kind: actionable ? 'action-required' : (successfulActivity ? 'successful-activity' : 'no-op'),
   };
 }
@@ -1687,64 +1683,30 @@ function shortCommit(value) {
   return text.slice(0, 8);
 }
 
-function repoTldr(repo, previousCommit, commit, warning) {
+function repoTldr(repo, previousCommit, commit, error) {
   if (repo.branchSwitchedFrom && repo.status === 'up-to-date') return `auto-switched to ${inlineCode(repo.branch || 'configured branch')}; already up to date`;
   if (repo.branchSwitchedFrom && repo.status === 'updated') return `auto-switched to ${inlineCode(repo.branch || 'configured branch')}; updated from ${shortCommit(previousCommit)} to ${shortCommit(commit)}`;
   if (repo.status === 'updated') return `updated from ${shortCommit(previousCommit)} to ${shortCommit(commit)}`;
   if (repo.externalAdvanceDetected) return 'already updated before this hook run';
   if (repo.status === 'validation-failed') return `updated to ${shortCommit(commit)}, but validation failed`;
   if (repo.status === 'sync-delegation-failed') return 'updated, but the hub sync from the updated checkout failed';
-  if (repo.status === 'skipped' && isDirtyWorkingTreeWarning(warning)) return 'skipped (configured Toolkit source checkout is dirty)';
-  if (repo.status === 'skipped') return warning ? `skipped (${warning})` : 'skipped safely';
+  if (repo.status === 'skipped' && error === REPO_ERRORS.DIRTY) return 'skipped (configured Toolkit source checkout is dirty)';
+  if (repo.status === 'skipped') return error ? `skipped (${error})` : 'skipped safely';
   if (repo.status === 'up-to-date') return 'already up to date';
   return 'not updated in this run';
 }
-function branchMismatchSuggestion(warning) {
-  return /branch mismatch/i.test(String(warning || ''))
-    ? 'switch the Toolkit repo back to `main`, then restart Codex or rerun setup/sync'
-    : '';
-}
 
-function isDirtyWorkingTreeWarning(warning) {
-  return /dirty working tree/i.test(String(warning || ''));
-}
-
-// A dirty source checkout blocks every later update too, so say where it is and that nothing
-// retries past it, instead of promising a retry that cannot succeed.
-function dirtyWorkingTreeSuggestion(warning, repoPath = '') {
-  if (!isDirtyWorkingTreeWarning(warning)) return '';
-  const where = repoPath ? ` (${inlineCode(repoPath)})` : '';
-  return `the configured Toolkit source checkout${where} has uncommitted changes, so startup updates stay skipped until it is clean: commit or stash them there, or run \`setup toolkit\` to use a dedicated clean \`main\` checkout`;
-}
-
-function warningSuggestion(warning, repoPath = '') {
-  return branchMismatchSuggestion(warning) || dirtyWorkingTreeSuggestion(warning, repoPath);
-}
-
-function actionTldr({ repo, nativePluginCache, installCheck, warning, state }) {
-  if (installCheck?.status === 'action-required') return 'see Install check below';
-  // A dirty source outranks a stale plugin cache: the cache refresh cannot pick up an update the
-  // skipped source never received.
-  if (isDirtyWorkingTreeWarning(warning)) return dirtyWorkingTreeSuggestion(warning, state.repo_path);
-  if (nativePluginCache.status === 'stale') {
-    if (state.codex_plugin_auto_refresh_enabled) {
-      return 'Codex auto-refresh is enabled and will retry on the next hook run';
-    }
-    return 'enable Codex plugin auto-refresh in setup, or run `setup toolkit`';
-  }
-  if (nativePluginCache.status === 'refresh-failed') return 'run `setup toolkit` to refresh the Codex plugin cache manually';
-  if (repo.status === 'validation-failed') return 'check hook-light validation';
-  if (repo.status === 'sync-delegation-failed') return 'check the hub sync from the updated checkout';
-  const suggestion = warningSuggestion(warning, state.repo_path);
-  if (suggestion) return suggestion;
-  if (warning) return `check: ${warning}`;
-  return 'none';
-}
+// The app whose session start ran, by its sync source; a manual or repo run has none.
+const APP_NAMES = Object.freeze({ 'codex-plugin': 'Codex', 'claude-plugin': 'Claude Code' });
 
 function triggeredFromTldr(syncSource) {
-  if (syncSource === 'claude-plugin') return `Claude Code plugin hook (${inlineCode('claude-plugin')})`;
-  if (syncSource === 'codex-plugin') return `Codex plugin hook (${inlineCode('codex-plugin')})`;
-  return `manual or repo run (${inlineCode(syncSource || 'repo')})`;
+  const app = APP_NAMES[syncSource];
+  return app ? `${app} plugin hook (${inlineCode(syncSource)})` : `manual or repo run (${inlineCode(syncSource || 'repo')})`;
+}
+
+function runProblems(args, state, context) {
+  return problemsIn(context, { app: args.syncSource, appName: APP_NAMES[args.syncSource], retries: state.codex_plugin_auto_refresh_enabled === true,
+    folder: state.repo_path ? ` (${inlineCode(state.repo_path)})` : '' });
 }
 
 const PLUGIN_VERSION_LABELS = Object.freeze({ 'codex-plugin': 'Recorded Codex plugin version', 'claude-plugin': 'Recorded Claude plugin version' });
@@ -1754,27 +1716,26 @@ function pluginVersionRow(syncSource, state) {
   return label ? [`- ${label}: ${inlineCode(state.bridge_versions_by_source[syncSource] || 'not recorded')}`] : [];
 }
 
-function buildUpdateReport({ args, state, checksum, context }) {
+function buildUpdateReport({ args, state, checksum, context, problems, reportPath }) {
   const repo = context.repo || {};
   const nativePluginCache = context.nativePluginCache || {};
   const installCheck = context.installCheck || null;
   const cleanup = context.cleanup || state.last_update_report_cleanup || {};
-  const warning = repo.error || context.warning || '';
-  const suggestion = warningSuggestion(warning, state.repo_path);
+  const dirty = problems.find((problem) => problem.id === 'dirty');
+  const hints = [...new Set(problems.map((problem) => problem.hint))];
   const commit = repo.externalAdvanceToCommit || repo.toCommit || currentToolkitCommit(state);
   const previousCommit = repo.externalAdvanceFromCommit || repo.fromCommit || 'none';
   const validationStatus = repo.validationStatus || repo.validation?.status || 'not run';
   const lines = [
     '# AI Agent Toolkit Update',
     '',
-    '## TL;DR',
+    ...reportTop({ problems, success: successText(context, { appName: APP_NAMES[args.syncSource] }), reportPath }),
+    '',
+    '## Details for your AI agent',
     '',
     `- Triggered from: ${triggeredFromTldr(args.syncSource)}.`,
-    `- Repo: ${repoTldr(repo, previousCommit, commit, warning)}.`,
-    `- Action needed: ${actionTldr({ repo, nativePluginCache, installCheck, warning, state })}.`,
-    '',
-    '## Details',
-    '',
+    `- Repo: ${repoTldr(repo, previousCommit, commit, repo.error || '')}.`,
+    ...(hints.length ? hints : ['none']).map((hint) => `- Action needed: ${hint}.`),
     `- Time (SGT): ${inlineCode(reportTimestampSgt(context.timestamp || timestamp()))}`,
     `- Running bridge source: ${inlineCode(args.syncSource)}`,
     `- Running bridge version: ${inlineCode(BRIDGE_VERSION)}`,
@@ -1864,18 +1825,16 @@ function buildUpdateReport({ args, state, checksum, context }) {
     for (const error of nativePluginCache.errors || []) lines.push(`  - ${inlineCode(error)}`);
   }
   lines.push(`- checksum: ${inlineCode(checksum)}`);
-  if (warning) {
-    lines.push(`- warning/error: ${inlineCode(warning)}`);
-    if (suggestion) lines.push(`- Suggested fix: ${suggestion}.`);
+  if (repo.error) {
+    lines.push(`- warning/error: ${inlineCode(repo.error)}`);
+    if (dirty) lines.push(`- Suggested fix: ${dirty.hint}.`);
   }
   return `${lines.join('\n')}\n`;
 }
 
-function writeUpdateReportFile(markdown) {
-  const reportPath = nextUpdateReportPath();
+function writeUpdateReportFile(markdown, reportPath) {
   fs.mkdirSync(path.dirname(reportPath), { recursive: true });
   fs.writeFileSync(reportPath, markdown, 'utf8');
-  return reportPath;
 }
 
 function updateReportSignature({ args, checksum, context }) {
@@ -1922,65 +1881,52 @@ function updateReportSignature({ args, checksum, context }) {
   return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
 
-// The action-required report still open: { path, cause, since, sessions }, or null. It stays open,
-// and every hook run says so, until a run that is not action-required clears it.
-function normalizedOpenActionReport(value) {
-  if (!value || typeof value !== 'object' || typeof value.path !== 'string' || !value.path) return null;
-  const sessions = Number.isSafeInteger(value.sessions) && value.sessions > 0 ? value.sessions : 1;
-  const since = typeof value.since === 'string' && Number.isFinite(Date.parse(value.since)) ? value.since : '';
-  return { path: value.path, cause: String(value.cause || '').slice(0, 300), since, sessions, signature: String(value.signature || '') };
+// The reports a person may still need: cleanup never deletes these, whatever their age.
+function openReportPaths(state) { return new OpenProblems(state.open_action_report).paths(); }
+
+// Which of the open problems this run looked at. Only an app's own session start checks its install.
+function runLookedAt(args, state, context) {
+  return lookedAt(context, { app: args.syncSource, checksInstall: args.hook === true && Boolean(APP_NAMES[args.syncSource]), lastRepoStatus: state.last_repo_update_status });
 }
 
-// The action-required cause in one plain line, without Markdown or paths.
-function actionCause(args, state, context) {
-  const repo = context.repo || {};
-  const warning = repo.error || context.warning || '';
-  const action = actionTldr({ repo, nativePluginCache: context.nativePluginCache || {}, installCheck: context.installCheck || null, warning, state });
-  const firstInstallAction = (context.installCheck?.actions || [])[0];
-  const text = action === 'see Install check below' && firstInstallAction ? `install check: ${firstInstallAction}` : action;
-  return sanitizeOutputMessage(String(text || 'see the update report').replace(/`/g, '')).replace(/\s+/g, ' ').trim().slice(0, 300);
-}
-
-function maybeWriteUpdateReport({ args, hubPath, state, checksum, context, writeReport = writeUpdateReportFile, openReport = openUpdateReport }) {
-  const classification = classifyUpdateReport(context);
+// Writes the run's report when there is something new to say, and opens it once per problem. The path is
+// picked first, because the report names its own file in the line to paste.
+function maybeWriteUpdateReport({ args, hubPath, state, checksum, context, nextReportPath = nextUpdateReportPath, writeReport = writeUpdateReportFile, openReport = openUpdateReport }) {
   if (!shouldConsiderUpdateReport(args, state)) return { state, reportPath: '' };
-  // A run that needs no action clears an open action-required report; the caller saves the state.
-  const cleared = !classification.actionable && Boolean(state.open_action_report);
-  if (cleared) state.open_action_report = null;
-  if (!classification.meaningful) return { state, reportPath: '', ...(cleared ? { stateChanged: true } : {}) };
   const reportContext = {
     cleanup: state.last_update_report_cleanup || {},
     ...context,
     timestamp: context.timestamp || timestamp()
   };
+  const classification = classifyUpdateReport(context);
+  const found = runProblems(args, state, reportContext);
+  const open = new OpenProblems(state.open_action_report);
+  const solved = open.solved(found, runLookedAt(args, state, context));
+  open.close(solved);
+  state.open_action_report = open.value();
+  const changed = solved.length ? { stateChanged: true } : {};
+  if (!classification.meaningful) return { state, reportPath: '', ...changed };
+
+  const problems = open.ranked(found, reportContext.timestamp);
+  const unwritten = args.openUpdateReport ? problems : open.unwritten(problems, fs.existsSync);
+  const opens = args.openUpdateReport || open.opensFor(problems);
   const signature = updateReportSignature({ args, checksum, context: reportContext });
-  const open = classification.actionable ? normalizedOpenActionReport(state.open_action_report) : null;
-  if (!args.openUpdateReport && state.last_update_report_signature === signature) {
-    // The same action-required result as last time: no new file, but the session still hears about it.
-    if (open && open.signature === signature && fs.existsSync(open.path)) {
-      state.open_action_report = { ...open, sessions: open.sessions + 1 };
-      return { state, reportPath: '', actionRequired: state.open_action_report, stateChanged: true };
-    }
-    if (!classification.actionable) return { state, reportPath: '', ...(cleared ? { stateChanged: true } : {}) };
+  // What a run refreshed is reported once, also while an older problem is still open.
+  const refreshed = classification.successfulActivity && state.last_update_report_signature !== signature;
+  const write = args.openUpdateReport || unwritten.length > 0 || refreshed;
+  let reportPath = '';
+  if (write) {
+    reportPath = nextReportPath();
+    writeReport(buildUpdateReport({ args, state, checksum, context: reportContext, problems, reportPath }), reportPath);
+    state.last_update_report_path = reportPath;
+    state.last_update_report_signature = signature;
+    if (opens) openReport(reportPath);
   }
-  const markdown = buildUpdateReport({ args, state, checksum, context: reportContext });
-  const reportPath = writeReport(markdown);
-  state.last_update_report_path = reportPath;
-  state.last_update_report_signature = signature;
-  if (classification.actionable) {
-    // A changed action-required result keeps counting from the first one still unresolved.
-    state.open_action_report = {
-      path: reportPath,
-      cause: actionCause(args, state, reportContext),
-      since: open?.since || reportContext.timestamp,
-      sessions: (open?.sessions || 0) + 1,
-      signature
-    };
-  }
-  if (args.openUpdateReport || classification.actionable) {
-    openReport(reportPath);
-  }
-  return { state, reportPath, ...(classification.actionable ? { actionRequired: state.open_action_report } : {}) };
+  if (!classification.actionable) return { state, reportPath, ...changed };
+  // Every session start that meets a problem hears about it, also when its report is already written.
+  open.meet(problems, { now: reportContext.timestamp, written: unwritten, path: reportPath });
+  state.open_action_report = open.value();
+  return { state, reportPath, actionRequired: open.notice(problems), stateChanged: true };
 }
 
 const OUTPUT_PATH_PLACEHOLDER = '<private-path>';
@@ -2117,16 +2063,16 @@ function sanitizeOutputMessage(message) {
   return output + input.slice(copyFrom);
 }
 
-// One line per hook run: while an action-required report is open it names the cause, how many
-// session starts in a row have seen it and that the owner hears first; otherwise "sync complete" when
-// a report was written. Never a full path: the report is named by its file name.
+// One line per hook run: a run that needs action names the cause, how many session starts in a row
+// have met it and that the owner hears first; otherwise "sync complete" when a report was written.
+// Never a full path: the report is named by its file name.
 function printUpdateReportLine(args, report) {
   const value = typeof report === 'string' ? { reportPath: report } : (report || {});
   const open = value.actionRequired;
   if (open) {
     const since = open.since ? ` since ${String(open.since).slice(0, 10)}` : '';
     const count = open.sessions > 1 ? `${open.sessions} session starts in a row${since}` : 'this session start';
-    console.log(`Toolkit: action needed (${count}): ${open.cause || 'see the update report'}. Update report: ${path.basename(open.path)} in the Toolkit update-report folder. Tell the owner before other work.`);
+    console.log(`Toolkit: action needed (${count}): ${open.cause}. Update report: ${path.basename(open.path)} in the Toolkit update-report folder. Tell the owner before other work.`);
     return;
   }
   if (!value.reportPath) return;
@@ -3102,10 +3048,13 @@ class LocalBridgeRun {
   // A session start whose checkout already matches the remote skips the update and the hub write.
   // The install check still runs (it copies only what is stale), and a result that needs a person
   // goes through the usual report path, without the update.
-  #unchangedStart() {
+  #unchangedStart(state) {
     const check = sessionStartInstallCheck(this.#args, this.#hubPath, this.#codexGlobalRules);
-    // A check that refreshed something (helpers, global rules, Antigravity copies) still gets its report.
-    if (!check || (check.status === 'passed' && !(check.checks || []).some((entry) => entry.updated === true))) return { status: 0, audit: null };
+    // A check that refreshed something (helpers, global rules, Antigravity copies) still gets its report,
+    // and one that no longer finds an open problem still closes it.
+    const updated = (check?.checks || []).some((entry) => entry.updated === true);
+    const solved = new OpenProblems(state.open_action_report).solved([], runLookedAt(this.#args, state, { installCheck: check })).length > 0;
+    if (!check || (check.status === 'passed' && !updated && !solved)) return { status: 0, audit: null };
     this.#installCheck = check;
     this.#checkoutCurrent = true;
     return null;
@@ -3115,7 +3064,7 @@ class LocalBridgeRun {
   #cleanupReports(state) {
     const args = this.#args;
     const cleanupResult = args.write
-      ? cleanupUpdateReports({ retentionDays: state.update_report_retention_days, keepPaths: [state.open_action_report?.path] })
+      ? cleanupUpdateReports({ retentionDays: state.update_report_retention_days, keepPaths: openReportPaths(state) })
       : (state.last_update_report_cleanup || {
           retention_days: state.update_report_retention_days,
           report_log_directory: updateReportDir(),
@@ -3248,7 +3197,7 @@ class LocalBridgeRun {
       return { status: 0, audit: null };
     }
     if (shouldRunRepoAutoUpdate(args, existingState) && checkoutAlreadyCurrent(args, existingState)) {
-      const unchanged = this.#unchangedStart();
+      const unchanged = this.#unchangedStart(existingState);
       if (unchanged) return unchanged;
     }
     this.#codexGlobalRules = maybeRefreshCodexGlobalRules(args, existingState);
@@ -3351,6 +3300,7 @@ module.exports = {
   recordHookSkip,
   clearHookSkips,
   updateReportDir,
+  openReportPaths,
   isUpdateReportPath,
   cleanupUpdateReports,
   sanitizeOutputMessage,
