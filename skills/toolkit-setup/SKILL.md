@@ -105,6 +105,11 @@ Write `<home folder>` as the real resolved path, for example `C:/Users/Jo Smith`
 
 On Codex, setup writes outside the chat's folder (the managed checkout, `~/.codex` and `~/.ai-agent-toolkit`), so the workspace sandbox blocks it. Run the setup command with escalated permissions (outside the sandbox) from the first call and ask for that one approval up front; never retry it inside the sandbox.
 
+**Bash comes first.** Setup looks for Bash, which comes with Git for Windows, before anything else and does not finish without it. When it stops with `SETUP STOPPED` and exit code `24`, do what its text says:
+
+- **Bash is missing:** ask the owner the question it prints. Only on their yes, run the command it prints: the same setup line with `--install-git-bash`, in the background or with a limit of at least 20 minutes. Never add that flag without their yes, and never install Git another way. On a no, say setup is unfinished and give the install link it prints.
+- **It asks for a restart:** Bash is there, but the app cannot see it until the owner quits the app fully and opens it again. Pass on that line and stop; they then say `setup toolkit`.
+
 The orchestrator discovers current state, shows one consolidated upfront setup question bank, pauses before preference or target writes, then runs to completion unless a real safety blocker appears.
 
 Treat exit code `23` as an intentional pause only after the managed child emits exactly one complete bank on stdout and the delegating parent acknowledges that it forwarded the bank visibly. In a chat host, show the bank as the relay rule under "Relay the question bank" says, as ordinary visible text, then stop until setup has finished. When the user says `explain 1.2`, run the same setup command with `--execute` replaced by `--plan --explain 1.2`, keeping `--host`, `--profile` and `--repo-root`, and show its output: the full text of that question under the same bank reference. Hidden tool output, an internal summary, or a statement that the bank exists does not count. A blanket recommended-default action is allowed only in the same visible response as every consequential current outcome, recommendation, effect, and choice. Never say `shown above` or equivalent unless the complete bank is in that same payload. Missing, partial, duplicate, misordered, wrong-stream, timed-out, signalled, failed, recursive, or invalid-identity managed output fails closed in one execution without retry, fallback, approval, or writes. Do not rerun with `--yes-recommended` unless the user explicitly asked to use the displayed recommended choices in the current turn.
@@ -157,13 +162,13 @@ Allowed later blockers include dirty managed checkout, unexpected remote, fetch/
 
 4. Start other bridge requests with a dry-run or audit command, usually:
 
-```powershell
+```bash
 node repo/scripts/toolkit-local-bridge.cjs --audit
 ```
 
 The audit reports new-format owned staging generations separately from historical unmarked or unrelated matching directories. Never delete staging from its name, age, or dead PID alone. For one safely attributable generation reported as reconcilable, preview and then run only the exact approved generation:
 
-```powershell
+```bash
 node repo/scripts/toolkit-local-bridge.cjs --reconcile-staging <generation-id>
 node repo/scripts/toolkit-local-bridge.cjs --reconcile-staging <generation-id> --write
 ```
@@ -217,7 +222,7 @@ Plain skill installs for OpenCode, AG2/Antigravity, or other folder-based target
 
 For bridge or setup-surface changes, prefer targeted checks first:
 
-```powershell
+```bash
 node repo/scripts/validate-toolkit.cjs
 node --test repo/tests/toolkit-local-bridge-hook-light.test.cjs
 node repo/scripts/validate-toolkit.cjs

@@ -36,6 +36,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
+const { GitBash } = require('./toolkit-git-bash.cjs');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue, knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
 const { contextProblems, expectErrors, expectationChanges, explainedRows } = require('./toolkit-hook-pack-expectations.cjs');
@@ -380,13 +381,9 @@ function shellFor(host, platform = process.platform) {
 
 let gitBashPath;
 function gitBash() {
-  if (gitBashPath) return gitBashPath;
-  const found = spawnSync('git', ['--exec-path'], { encoding: 'utf8', windowsHide: true });
-  // <Git>/mingw64/libexec/git-core -> <Git>/bin/bash.exe
-  const candidate = found.status === 0 ? path.resolve(found.stdout.trim(), '..', '..', '..', 'bin', 'bash.exe') : '';
-  if (!candidate || !fs.existsSync(candidate)) throw new Error('The hook pack needs Git Bash on Windows to start Claude Code hooks the way Claude Code does.');
-  gitBashPath = candidate;
-  return candidate;
+  gitBashPath ||= new GitBash().find().bash;
+  if (!gitBashPath) throw new Error('The hook pack needs Git Bash on Windows to start Claude Code hooks the way Claude Code does.');
+  return gitBashPath;
 }
 
 // The decision a host acts on from one hook process: { decision, reason } where reason names the

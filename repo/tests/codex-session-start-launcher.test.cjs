@@ -69,6 +69,7 @@ function createRealBridgePluginFixture(root) {
     'repo/scripts/toolkit-n8n-official-skills.cjs',
     'repo/scripts/claude-process-launch.cjs',
     'repo/scripts/toolkit-claude-plugin-registry.cjs',
+    'repo/scripts/toolkit-git-bash.cjs',
     'repo/scripts/toolkit-claude-account-copy.cjs',
     'repo/scripts/toolkit-update-marker.cjs',
     'repo/scripts/toolkit-update-lock.cjs',

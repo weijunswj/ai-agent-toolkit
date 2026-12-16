@@ -10,7 +10,7 @@ Skills and working rules for AI coding agents. Toolkit installs them into Codex 
 
 ## Install
 
-You need Git, Node.js and Codex or Claude Code on a Windows computer.
+You need [Git for Windows](https://git-scm.com/install/windows) (it brings Bash), Node.js and Codex or Claude Code on a Windows computer. Setup checks for Bash and offers to install Git for Windows when it is missing.
 
 1. Clone this repository: `git clone https://github.com/weijunswj/ai-agent-toolkit`.
 2. Open the folder in Codex or Claude Code and say `setup toolkit`.

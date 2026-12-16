@@ -84,7 +84,7 @@ Read `repo/docs/agent-playbooks/baseline-workflow.md` only when the task is broa
 
 ## Match: Windows Command, Log, Or Localhost Hygiene
 
-Triggers: Windows shell file inspection, PowerShell `Get-Content`, command timeouts or stalls, log reads or live tails, localhost dev-server restarts, duplicate watchers, occupied ports, or foreground server commands that should have completed.
+Triggers: Windows shell file inspection, command timeouts or stalls, log reads or live tails, localhost dev-server restarts, duplicate watchers, occupied ports, or foreground server commands that should have completed.
 
 Read: `repo/docs/agent-playbooks/windows-command-hygiene.md`.
 
