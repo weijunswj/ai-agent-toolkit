@@ -117,6 +117,8 @@ class GitBash {
   }
 }
 
+// What a session start says when Bash is missing.
+const MISSING_LINE = "Toolkit: Bash (part of Git for Windows) is missing on this computer. Say `setup toolkit` and it offers to install it. Toolkit's safety checks stay on. Tell the owner before other work.";
 const RESTART = 'Quit this app fully, open it again, then say `setup toolkit`.';
 const BY_HAND = `To install it by hand, get Git for Windows from ${INSTALL_PAGE}, then say \`setup toolkit\`.`;
 
@@ -170,4 +172,4 @@ class GitBashSetup {
   }
 }
 
-module.exports = { GitBash, GitBashSetup, INSTALL_FLAG };
+module.exports = { GitBash, GitBashSetup, INSTALL_FLAG, MISSING_LINE };
