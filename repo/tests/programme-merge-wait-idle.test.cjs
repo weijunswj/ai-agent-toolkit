@@ -205,6 +205,24 @@ test('L10 a task after a train member\'s task is named while that RISKY train wa
   assert.match(fx.detail(report, 10), /^waits on #6, whose PR #60 rides train #80, which is ready and waits only for the owner's merge card .* stacked on branch toolkit-train\/one/);
 });
 
+// The note says what the merge check does with a train (toolkit-train-owner.cjs): it waits for the owner
+// where a member is RISKY, whatever the train's own body says, and not for the version bump's files. Red
+// before: the train's tier came from its own `Tier:` line and its own changed files.
+test('a train waits for the owner by its members\' own tiers, not by its body\'s tier line or its bump', () => {
+  const train = (tier, files, named) => {
+    const fx = fixture({ tier, files: ['src/a.js'], live: 5 });
+    fx.github.riskTiersText = `${JSON.stringify({ schema: 'toolkit-risk-tiers/v1', risky: ['version.json'], normal: [], light: [] })}\n`;
+    fx.github.addPr(80, { head: sha('8'), contexts: GREEN, branch: 'toolkit-train/one', files,
+      body: `## Merge train\n\n| Member | Reviewed head | Tier | Review |\n|---|---|---|---|\n| #60 | \`${sha('6')}\` | ${named} | x |\n\nTier: ${named}\nUAT: NOT_REQUIRED (internal)\n` });
+    const report = fx.pass();
+    return [fx.open('MERGE_WAIT_IDLE'), fx.detail(report, 10) || ''];
+  };
+  const [open, detail] = train('RISKY', ['src/a.js'], 'NORMAL');
+  assert.deepEqual(open, [10], 'a body that says NORMAL hides nothing');
+  assert.match(detail, /RISKY members wait for the owner's merge card: #60/);
+  assert.deepEqual(train('NORMAL', ['src/a.js', 'version.json'], 'NORMAL')[0], [], 'an all-NORMAL train with its bump is the controller\'s own merge');
+});
+
 // I5 and I2 (INT-TK421-1507, -1516, -1520): a lane is a session at work. A finished task's leftover gate
 // takes none (2 Dec: 26 finished Toolkit tasks held a live-looking gate). A gate whose session has not
 // checkpointed for a day still reads IN PROGRESS until the controller confirms it (-1520), but confirming it

@@ -263,6 +263,13 @@ test('hostile shapes beside an unread landing never let it through, and the read
     const result = hostile.timing(text => decide(ctx, BASH[0], text), size => piece.repeat(Math.floor(size / piece.length)), { maxSize: 1 << 17, runs: 1 });
     assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
   }
+  // The same beside what makes the reader look for a hidden word: a write to a filled-in path, or a command
+  // that is all holes. Red before: these took four times as long for twice the text, since each git or gh
+  // read every option after it again (only long commands show it, so the sizes start large).
+  for (const [lead, piece] of [['W=merge; gh api -X PUT repos/o/a/$W ', 'git -x;'], ['$G $P $V ', 'gh -x;']]) {
+    const result = hostile.timing(text => decide(ctx, BASH[0], text), size => lead + piece.repeat(Math.floor(size / piece.length)), { startSize: 1 << 16, maxSize: 1 << 18, runs: 1 });
+    assert.ok(result.ok, `${JSON.stringify(lead + piece)}: ${result.message}`);
+  }
   // The screens read it too. Red before: a run of redirections after pr took twice as long for each one more.
   for (const screen of [landing.landingWords, command => codex.flagged({ tool_name: 'Bash', tool_input: { command } })]) for (const piece of ['<&>', '>|', 'pr ', 'pr >&1 ', '1']) {
     const result = hostile.timing(screen, size => `merge pr ${piece.repeat(Math.floor(size / piece.length))}`, { maxSize: 1 << 17, runs: 1 });
