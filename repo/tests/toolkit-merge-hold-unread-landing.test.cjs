@@ -263,6 +263,11 @@ test('hostile shapes beside an unread landing never let it through, and the read
     const result = hostile.timing(text => decide(ctx, BASH[0], text), size => piece.repeat(Math.floor(size / piece.length)), { maxSize: 1 << 17, runs: 1 });
     assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
   }
+  // The screens read it too. Red before: a run of redirections after pr took twice as long for each one more.
+  for (const screen of [landing.landingWords, command => codex.flagged({ tool_name: 'Bash', tool_input: { command } })]) for (const piece of ['<&>', '>|', 'pr ', 'pr >&1 ', '1']) {
+    const result = hostile.timing(screen, size => `merge pr ${piece.repeat(Math.floor(size / piece.length))}`, { maxSize: 1 << 17, runs: 1 });
+    assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
+  }
 });
 
 // Red before: with no merge word in it, such a landing passed once the command was too long to read.

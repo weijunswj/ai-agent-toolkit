@@ -299,10 +299,10 @@ const HOLD_ROUTES = [
 const LANDING_WORD = /(?:\b|\\[nrt])(?:merge|sync|api|alias)(?![\w.-])/i;
 // A landing with a word filled in (`gh pr $V`, `$G pr merge`, `& ('g'+'h') pr merge`) or another name for gh
 // (`hub pr merge 5`). One spelling may show a word and another keep the mark beside it (`g"h" pr $V`), so each
-// fact is looked for in all of the text's readings.
+// fact is looked for in all of the text's readings. A redirection's & or | (`pr <&0 merge`) ends no command.
 function filledLanding(readings) {
   const some = (pattern) => readings.some((reading) => pattern.test(reading));
-  return (/[$@(`%!]/.test(readings[0]) && (some(/\bgh\b/i) || (some(LANDING_WORD) && some(/\b(?:pr|repo|api|alias)(?![\w.-])/i)))) || some(/\bpr\s(?:[<>][&|]|&>|[^;|&\n]){0,200}\bmerge\b/i);
+  return (/[$@(`%!]/.test(readings[0]) && (some(/\bgh\b/i) || (some(LANDING_WORD) && some(/\b(?:pr|repo|api|alias)(?![\w.-])/i)))) || readings.some((reading) => /\bpr\s[^;|&\n]{0,200}\bmerge\b/i.test(reading.replace(/[<>][&|]|&>/g, '>')));
 }
 const RUNNER_WORDS = /\b(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|iex|invoke-expression)\b/gi;
 const REREAD_WORDS = /\b(?:eval|iex|invoke-expression|pwsh|powershell|cmd)\b/gi;
