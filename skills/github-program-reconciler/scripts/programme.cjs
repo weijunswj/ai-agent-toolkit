@@ -108,6 +108,7 @@ const { ReadCache } = require('./programme-read-cache.cjs');
 const holderOrder = require('./programme-holder-order.cjs');
 const { OrderQueue } = require('./programme-order-queue.cjs');
 const takeoverRun = require('./programme-takeover.cjs');
+const takeoverWork = require('./programme-takeover-work.cjs');
 const { takeLock, lockState, lockMinutes, LOCK_STALE_MS, LOCK_ABANDONED_MS } = require('./programme-lock.cjs');
 
 const { ProgrammeError } = state;
@@ -925,13 +926,7 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
 function laneFacts(context, parentDoc, docs, deps) {
   try {
     const board = new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs);
-    const picks = [];
-    const skip = new Set();
-    for (let next = state.freeLanePick(parentDoc, docs, board); next !== null && picks.length < attentionCache.LANE_PICKS; next = state.freeLanePick(parentDoc, docs, board, { skip })) {
-      skip.add(next);
-      const pr = docs.get(next)?.pr;
-      picks.push({ issue: next, pr: pr?.state === 'OPEN' && Number.isSafeInteger(pr.number) ? pr.number : null });
-    }
+    const picks = takeoverWork.lanePicks(parentDoc, docs, board, attentionCache.LANE_PICKS);
     // The builds the open-PR cap counts (buildTasks, as assign counts them); a list past the cache's limit
     // is unknown (null), never cut short, since a short list would free slots that are taken.
     const { builds } = state.buildTasks(docs);
@@ -1757,7 +1752,8 @@ const commands = {
 
   // One controller takeover of the parent (programme-takeover.cjs); its context is opened there too.
   takeover(args, context, deps = {}) {
-    return takeoverRun.takeover(args, context, { attention: doc => showAttention(doc, args, deps), git: deps.toolkitGit });
+    return takeoverRun.takeover(args, context, { attention: doc => showAttention(doc, args, deps), git: deps.toolkitGit, here: takeoverWork.hereOf(context, deps),
+      gateRecords: deps.originUrl && !deps.attentionDir ? [] : attentionCache.readGateSessions(context.repository, deps) });
   },
 
   // A lane controller's fence on the one task the catalogue delegates to it.
@@ -1840,7 +1836,8 @@ const commands = {
     try {
       result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => state.recordGateSession(doc, {
         assignment: args.assignment, host: args.host || null, session: args['host-session'] || null, closed: Boolean(args.closed), seen: Boolean(args.seen),
-        readersReady: require('./programme-readers.cjs').readersReady(context.binding), replace: Boolean(args.replace), reason: args.reason || null, now: nowText(deps), controllerSessions }) });
+        readersReady: require('./programme-readers.cjs').readersReady(context.binding), replace: Boolean(args.replace), reason: args.reason || null, now: nowText(deps), controllerSessions,
+        computer: takeoverWork.launchComputer(context, args.host, deps) }) });
     } catch (error) {
       // A close the task's state can no longer take (#1467 row 73): this computer's own open record of it
       // is closed, so the owed check stops listing it, and the answer says nothing more is needed.
