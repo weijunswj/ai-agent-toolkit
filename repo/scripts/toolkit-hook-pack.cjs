@@ -38,7 +38,7 @@ const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue, knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
-const { expectErrors, expectationChanges, explainedRows } = require('./toolkit-hook-pack-expectations.cjs');
+const { contextProblems, expectErrors, expectationChanges, explainedRows } = require('./toolkit-hook-pack-expectations.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -448,15 +448,6 @@ function hookContext(host, event, result) {
     const output = JSON.parse(result.stdout);
     return typeof output.hookSpecificOutput?.additionalContext === 'string' ? output.hookSpecificOutput.additionalContext : '';
   } catch { return ''; }
-}
-
-function contextProblems(expect, context = '') {
-  const problems = [];
-  for (const text of expect.context_contains || []) {
-    if (context.split(text).length !== 2) problems.push('required context absent or duplicated');
-  }
-  for (const text of expect.context_excludes || []) if (context.includes(text)) problems.push('excluded context present');
-  return problems;
 }
 
 // ---- Plugin copies ----
