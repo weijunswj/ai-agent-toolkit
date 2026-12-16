@@ -84,8 +84,9 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 // --delete-branch, the API endpoint, connector auto-merge and any other repository still need a typed
 // approval. So does a pull request another GitHub account opened, or any while the signed-in login
 // cannot be read (one controller per GitHub account, own-account.cjs): the final pass reads the login
-// once and judges the pull request the closure check reads (otherAccountMerge). The other gate conditions (review, CI, testing) are the controller's to check before it
-// merges; this hold cannot read them.
+// once and judges the pull request the closure check reads (otherAccountMerge). So does a merge train that
+// lands a RISKY pull request, or whose members or tiers cannot be read (toolkit-train-owner.cjs). The other
+// gate conditions (review, CI, testing) are the controller's to check before it merges; this hold cannot read them.
 // `node repo/scripts/toolkit-merge-hold.cjs check` reports the standing checks through the hook's
 // native session context. The hook stops that shell call after reporting; it writes nothing and
 // consumes no approval. Outside a hook, the command has no native session context.
@@ -1628,6 +1629,13 @@ function otherAccountMerge(merge, pr, account, repository) {
   return deny(`task auto-merge is on for ${repository}, but ${name} was opened by ${opener}, not ${account.login}. Task auto-merge lands only pull requests this account opened (one controller per GitHub account), so this merge of another account's pull request needs the user's typed approval. Say in the merge summary that ${opener} opened it.`);
 }
 
+// The refusal for a train on the standing answer that waits for the owner (toolkit-train-owner.cjs), or null.
+function riskyTrain(merge, pr, { root, base, repository }, transport, deadline) {
+  const { TrainOwner } = require('./toolkit-train-owner.cjs');
+  const why = new TrainOwner({ cwd: root, base: base(), repository, transport, deadline }).reason({ number: merge.pr, body: pr?.body }, merge.sha.toLowerCase());
+  return why ? deny(`task auto-merge is on for ${repository}, but ${why}`) : null;
+}
+
 // ---- merge card -------------------------------------------------------------------------------
 
 const CARD_TOOL = 'AskUserQuestion';
@@ -2298,15 +2306,15 @@ function standingAnswer(input, cwd, { environment = process.env, registryOptions
   // One scope per repository, base and head for the whole hook call (`scopeProofs`, which the hook
   // shares between its pre-pass and final pass), so a refresh's copy proof runs once; the proof stops
   // short of the call's deadline, leaving time for the closure reads after it.
+  const baseOf = () => { const branch = pushTarget(root, 'origin', registryOptions)?.default; return branch ? mergeScope.commitOf(root, `refs/remotes/origin/${branch}`) : null; };
   const scope = head => {
-    const branch = pushTarget(root, 'origin', registryOptions)?.default;
-    const base = branch ? mergeScope.commitOf(root, `refs/remotes/origin/${branch}`) : null;
+    const base = baseOf();
     if (!base) return null;
     const key = `${root}\n${base}\n${head}`;
     if (!scopeProofs.has(key)) scopeProofs.set(key, require('./toolkit-copies-proof.cjs').scopeWithProof(root, base, head, { registryOptions, deadline: deadline - PROOF_RESERVE_MS }));
     return scopeProofs.get(key);
   };
-  return { eligible: true, reason: null, checks, repository, scope };
+  return { eligible: true, reason: null, checks, repository, root, base: baseOf, scope };
 }
 
 // Whether standing task auto-merge waits for the governance setup of the repository at `root`. A copy
@@ -2738,9 +2746,10 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     // Task auto-merge lands only this account's own pull requests (one controller per GitHub
     // account): another account's, or any while the signed-in login is unread, waits for the user's own
     // approval; the refusal names that account. The pull request is the one the closure check just read. A
-    // proved Toolkit refresh is exempt: its content is Toolkit's own render, whoever opened it.
+    // proved Toolkit refresh is exempt: its content is Toolkit's own render, whoever opened it. A merge
+    // train with a RISKY member, or one that cannot be read in full, waits for that approval too.
     if (byStanding && !standing.scope(merge.sha)?.proved_refresh) {
-      const other = otherAccountMerge(merge, read.pr, ownAccount(), standing.repository);
+      const other = otherAccountMerge(merge, read.pr, ownAccount(), standing.repository) || riskyTrain(merge, read.pr, standing, github, deadline);
       if (other) {
         const cloud = cloudCard(other, merge, environment);
         return cloud !== other ? cloud : withCardFirst(other, cardOffer(merge, input, { environment: environment || {}, registryOptions, now, host, continuation }));

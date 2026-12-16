@@ -319,7 +319,22 @@ test('land checks live heads, main and RISKY owner OKs before it names the one m
   fs.writeFileSync(noOk, JSON.stringify(boarded));
   fs.writeFileSync(live, JSON.stringify(facts));
   refused = train.run(['land', '--manifest', noOk, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
-  assert.ok(refused.problems.some(problem => /#2 is RISKY and has no owner merge OK/.test(problem)), refused.problems.join('\n'));
+  assert.deepEqual(refused.problems, ['#2 is RISKY and has no owner merge OK recorded']);
+  // The exact next step: the merge card for this train and head, what to record, and the command again. The
+  // merge is never named before the OK.
+  const card = `{"questions":[{"question":"Merge example/repo#50 at ${result.head.slice(0, 7)}?"`;
+  assert.equal(refused.next.length, 1);
+  assert.ok(refused.next[0].startsWith("give the owner this train's external effects, naming RISKY #2, and show them Toolkit's merge card once"), refused.next[0]);
+  assert.ok(refused.next[0].includes(card), refused.next[0]);
+  assert.ok(refused.next[0].includes(`type "merge 50 at ${result.head}"`), refused.next[0]);
+  assert.ok(refused.next[0].includes(`set "owner_ok" on #2 in ${noOk} to a link to that answer, then run node "`), refused.next[0]);
+  assert.ok(refused.next[0].endsWith(`land --manifest "${noOk.replace(/\\/g, '/')}" --pr 50 --head ${result.head}`), refused.next[0]);
+  assert.doesNotMatch(refused.next[0], /gh pr merge/);
+  assert.ok(train.render(refused).includes(`\nNext:\n- ${refused.next[0]}\n`), 'the plain output prints it');
+  // With another problem open, that comes first: an OK is for one head only.
+  fs.writeFileSync(live, JSON.stringify({ ...facts, 1: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
+  refused = train.run(['land', '--manifest', noOk, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
+  assert.match(refused.next[0], /^clear the other problems first, since an OK is for one head only; then give the owner/);
 
   f.git('switch', '--quiet', 'main');
   f.write('main-moved.txt', 'later\n');
@@ -513,7 +528,7 @@ test('the controller, the changelog guide and the repo map describe the train th
   assert.match(roles, /`land` route `auto` \(task auto-merge on, clean scope and UAT line, no RISKY member\) merges with no ask, then posts the notice; `owner`: \[`land`'s merge step\]\(\.\.\/docs\/changelog\.d\/README\.md#merge-trains\), never a GitHub click\. The train's merge ask goes up where `land` and the merge run, never relayed/);
   assert.match(guide, /so the merging agent merges with no ask and posts the notice after \(gate rules, task auto-merge\)\./);
   // One home for the owner-route merge step: the changelog guide's Land bullet, linked from the roles page.
-  assert.match(guide, /for `owner`, where a merge guard is known to run, run the named merge command \(a merge commit at the exact head\) yourself after giving its external effects, with no question of your own: the guard refuses it and asks the owner with its card \(else the typed line it names\)\. Where none is known to run, or task auto-merge is on and the guard may let it through unasked, ask the owner "Merge PR N\?" with the external effects and run the command on their yes\. Never tell the owner to click Merge on GitHub/);
+  assert.match(guide, /for `owner`, where a merge guard is known to run, run the named merge command \(a merge commit at the exact head\) yourself after giving its external effects, with no question of your own: the guard refuses it and asks the owner with its card \(else the typed line it names\)\. The guard asks for a train with a RISKY member with task auto-merge on too\. Where none is known to run, ask the owner "Merge PR N\?" with the external effects and run the command on their yes\. Never tell the owner to click Merge on GitHub/);
   assert.match(roles, /Trains run only while governance is ENABLED and `task_prs\.merge_train` is not `off`; otherwise `build`, `catchup` and `land` refuse and each ready PR merges alone\./);
   assert.match(read('repo/contracts/claude-projects/web-controller-projects/reference/cloud-hook-parity.md'), /A merge train's merge thread is the train thread: it posts the card for the train PR at its head and runs `land` and the merge itself[\s\S]*Fallback: the owner types `merge PR N at <full SHA> as a merge commit` in the train thread\./);
   assert.match(roles, /At boarding, copy each member's `Pack changes` lines into its manifest entry \(`pack_changes`\)/);
