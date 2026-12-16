@@ -987,13 +987,17 @@ class ToolkitGovernanceCli {
     // Step 6: read back each time; shown once, then "Not done yet" after a done that did not read back.
     const six = journey.permissionsLines(view.permissions, { cloud: this.#cloud(), shown: (answers.shown || []).includes('permissions') });
     if (!six.done) {
-      records.keep(id, { shown: [...new Set([...(answers.shown || []), 'permissions'])] });
+      records.keep(id, { shown: [...new Set([...(answers.shown || []).filter(step => step !== 'permissions-done'), 'permissions'])] });
       this.#print(false, {}, [...six.lines, '', governanceBank.agentsSummary()]);
       return 0;
     }
-    // Said once, as the run passes it: steps never jump from 5 to 7 (owner test 30 Nov 2026). Once step 7
-    // was shown or its sweep started, later runs start at step 7.
-    if (!(answers.shown || []).includes('app') && !answers.sweep_started) this.#print(false, {}, [...six.lines, '']);
+    // Said once, as the run passes it: steps never jump from 5 to 7 (owner test 30 Nov 2026). Later runs start
+    // at step 7, whatever it stopped on.
+    if (!(answers.shown || []).includes('permissions-done')) {
+      this.#print(false, {}, [...six.lines, '']);
+      records.keep(id, { shown: [...(answers.shown || []), 'permissions-done'] });
+      answers = records.answers(id);
+    }
     // Step 7: the App read back with every permission Toolkit asks for, then the parent drawn. An App that
     // GitHub would refuse stops here with the owner's steps, and a sweep it already failed is forgotten, so
     // the next run after the owner's steps starts a fresh one (a permission added to Toolkit's list after the

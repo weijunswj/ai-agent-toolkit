@@ -173,6 +173,26 @@ test('a base or head this computer does not have exits 2 and names the exact fet
     repo.git('update-ref', '-d', ref);
   }
   assert.equal(check('origin/main', repo.docs).exit, 0);
+  // A base that already holds the head shows no change, so it answered yes for a CI change the merge hold
+  // refuses (PR 2138 G2 L1): the pull request's own branch, its own commit, or a name shaped like a commit ID.
+  repo.git('update-ref', 'refs/remotes/origin/ci', repo.ci);
+  repo.git('branch', 'abcdef1', repo.ci);
+  repo.git('tag', 'abcdef2', repo.ci);
+  unread('origin/ci', repo.ci, 'origin/main');
+  for (const base of [repo.ci, 'abcdef1', 'abcdef2']) unread(base, repo.ci, 'already holds the head');
+  // The own branch as it stood before its last push holds the CI change too, so only the default branch counts.
+  repo.git('checkout', '-q', 'ci');
+  fs.writeFileSync(path.join(repo.root, 'c.md'), 'c\n');
+  repo.git('add', '-A');
+  repo.git('commit', '-q', '-m', 'c');
+  unread('origin/ci', repo.git('rev-parse', 'HEAD'), 'origin/main');
+  // The default branch is the one origin names, whatever it is called.
+  repo.git('update-ref', 'refs/remotes/origin/trunk', repo.main);
+  unread('origin/trunk', repo.docs, 'git remote set-head origin --auto');
+  repo.git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
+  assert.equal(check('origin/trunk', repo.docs).exit, 0);
+  unread('origin/main', repo.docs, 'origin/trunk');
+  repo.git('symbolic-ref', '-d', 'refs/remotes/origin/HEAD');
   assert.equal(eligible.eligibilityOf(repo.root, 'origin/main', repo.docs), null, 'other callers keep the strict reader');
 });
 

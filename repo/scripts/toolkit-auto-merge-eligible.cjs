@@ -11,8 +11,8 @@
 // load graph (toolkit-hook-graph.cjs) at the merge base, the base tip and the head; the full check also reads whether the repository's
 // governance setup is complete (toolkit-governance-ready.cjs) and waits while it is not.
 //
-//   node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit|origin/branch> --head <commit> --body-file <file|-> [--json]
-//   node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit|origin/branch> --head <commit> --scope-only [--json]
+//   node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit|origin/default-branch> --head <commit> --body-file <file|-> [--json]
+//   node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit|origin/default-branch> --head <commit> --scope-only [--json]
 //
 // --body-file is the pull request body as GitHub has it now, saved by whoever runs the check (`gh pr
 // view N --json body --jq .body`, or a connector read), or - for standard input. --scope-only reads
@@ -396,10 +396,18 @@ function commitOf(cwd, ref) {
   return /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
 }
 
-// The command line's --base as a commit ID: one given as such, or origin/<branch>, the form Toolkit's
-// landing steps print, read as this folder's copy of that branch, which is what the merge hold reads.
-// { commit } or { problem }. No other name counts: a local branch may already hold the pull request's own
-// commits, and git itself would pick a tag or a local branch called origin/<branch> before origin's.
+// Origin's default branch as this clone records it, read as the merge hold reads it: the branch origin/HEAD
+// names, else main or master; null when none is here.
+function defaultBranch(cwd) {
+  const named = (git(cwd, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']) || '').trim().replace(/^refs\/remotes\/origin\//, '');
+  return named || ['main', 'master'].find(name => commitOf(cwd, `refs/remotes/origin/${name}`)) || null;
+}
+
+// The command line's --base as a commit ID: one given as such, or origin/<default branch>, the form
+// Toolkit's landing steps print, read as this folder's copy of that branch, which is what the merge hold
+// reads. { commit } or { problem }. No other name counts: the pull request's own branch, here or on origin,
+// already holds its commits, so a change to the merge rules would not show, and git itself would pick a tag
+// or a local branch called origin/<branch> before origin's.
 function commandBase(cwd, base) {
   if (SHA.test(base)) return { commit: base };
   const branch = /^origin\/([\w./-]+)$/.exec(base)?.[1];
@@ -407,16 +415,22 @@ function commandBase(cwd, base) {
   const twin = [`refs/tags/${base}`, `refs/heads/${base}`].find(ref => commitOf(cwd, ref));
   if (twin) return { problem: `${base} names more than one thing here: ${twin} has the same name as origin's branch. Give --base as a commit ID.` };
   const commit = commitOf(cwd, `refs/remotes/${base}`);
-  return commit ? { commit } : { problem: `${base} is not on this computer. Run git fetch origin ${branch}:refs/remotes/${base}` };
+  if (!commit) return { problem: `${base} is not on this computer. Run git fetch origin ${branch}:refs/remotes/${base}` };
+  const main = defaultBranch(cwd);
+  return branch === main ? { commit } : { problem: `${base} is not origin's default branch, which this computer has as ${main || 'unknown'}. Give --base as origin/${main || '<default branch>'}; if the default branch changed on GitHub, run git remote set-head origin --auto first.` };
 }
 
-// Why git could not read the changes from `base` (a commit ID) to `head`, with what fixes it.
+// Whether `base` already holds `head`. Then every change is in the base and none would show.
+const holdsHead = (cwd, base, head) => SHA.test(head) && git(cwd, ['merge-base', '--is-ancestor', head, base]) !== null;
+
+// Why the changes from `base` (a commit ID) to `head` were not read, with what fixes it.
 function unreadReason(cwd, base, head) {
   if (!SHA.test(head)) return `--head ${head} is not a commit ID: give the pull request's full commit ID.`;
   for (const [name, commit] of [['base', base], ['head', head]]) {
     if (commitOf(cwd, commit)) continue;
     return commit.length < 40 ? `--${name} ${commit} names no single commit on this computer: give its full commit ID.` : `The ${name} commit is not on this computer. Run git fetch origin ${commit}`;
   }
+  if (holdsHead(cwd, base, head)) return 'The base already holds the head, so no change can be read: give the default branch, as origin/<default branch>, for a pull request that is not merged yet.';
   if ((git(cwd, ['rev-parse', '--is-shallow-repository']) || '').trim() === 'true') return 'This clone is shallow, so the two share no commit here. Run git fetch --unshallow origin';
   return 'Git could not compare the base and the head: check that both are in this repository.';
 }
@@ -668,8 +682,8 @@ function readBody(file, cwd, stdin) {
   } catch { return null; }
 }
 
-const USAGE = 'Usage: node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit|origin/branch> --head <commit> --body-file <file|-> [--json]\n'
-  + '   or: node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit|origin/branch> --head <commit> --scope-only [--json]\n'
+const USAGE = 'Usage: node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit|origin/default-branch> --head <commit> --body-file <file|-> [--json]\n'
+  + '   or: node repo/scripts/toolkit-auto-merge-eligible.cjs --base <commit|origin/default-branch> --head <commit> --scope-only [--json]\n'
   + '--body-file is the pull request body, read for its UAT line. --scope-only reads the merge scope alone and grants no merge readiness.\n'
   + 'With --json, "ready" is the answer; "eligible" is the merge scope alone; "uat.mergeable" says whether the UAT line lets it merge, and "uat.ready" whether the owner owes nothing (false for an owner test after the merge).\n';
 const SCOPE_WAITS = 'Waits for the owner\'s typed merge: this pull request changes the merge rules.';
@@ -699,7 +713,7 @@ function main(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = pro
   const head = value('--head');
   if (!base || !head || scopeOnly === withBody || (withBody && (!bodyFile || (bodyFile !== '-' && bodyFile.startsWith('--'))))) { stderr.write(USAGE); return 2; }
   const from = commandBase(cwd, base);
-  const scope = from.commit ? eligibilityOf(cwd, from.commit, head) : null;
+  const scope = from.commit && !holdsHead(cwd, from.commit, head) ? eligibilityOf(cwd, from.commit, head) : null;
   if (!scope) { stderr.write(`The pull request's changes could not be read from git, so nothing was decided about its merge.\n${from.problem || unreadReason(cwd, from.commit, head)}\nFix that, then run this check again before any merge.\n`); return 2; }
   const scopeLines = scope.eligible ? [] : [SCOPE_WAITS, ...scope.reasons.map(entry => `- ${entry.path}: ${entry.why}`)];
   if (scopeOnly) {

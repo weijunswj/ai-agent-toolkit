@@ -4,10 +4,11 @@
 // workflow of that repository mints its short-lived tokens from. GitHub counts its hourly allowance
 // per App installation, so one App per repository gives each repository its own allowance and a busy
 // repository never slows another. Turning governance on shows the owner how to set it up, and the
-// governance check (toolkit-governance.cjs check) keeps reporting it. The check reads only the names of
-// the variable and the secret, so it cannot tell whether two repositories share one App. Toolkit prints
-// the owner's setup steps and reads whether the repository's variable and secret exist (names only); it
-// never creates or installs an App or a key. The one change is the turn-off's step 2, on the owner's
+// governance check (toolkit-governance.cjs check) keeps reporting it. Both read, and never write: whether
+// the repository's variable and secret exist, the App's Client ID from that variable, and what its
+// installation may do, compared with the permission list below (access); never the key, and never whether
+// two repositories share one App. Toolkit prints the owner's setup steps; it never creates or installs an
+// App or a key. The one change is the turn-off's step 2, on the owner's
 // Remove it (toolkit-governance-turnoff.cjs): this repository taken off the App's installation, and its
 // variable and secret deleted. The App itself is never uninstalled or deleted by Toolkit.
 const childProcess = require('node:child_process');
@@ -69,7 +70,12 @@ function ghReader(args, { spawn = childProcess.spawnSync } = {}) {
     result = spawn(resolvePathExecutable('gh'), ['api', ...args], { encoding: 'utf8', timeout: 15000, maxBuffer: 1024 * 1024, windowsHide: true, shell: false });
   } catch { return { ok: false, reason: 'gh-unavailable' }; }
   if (!result || result.error) return { ok: false, reason: 'gh-unavailable' };
-  if (result.status !== 0) return { ok: false, reason: /HTTP 404/.test(String(result.stderr || '')) ? 'repository-not-visible' : 'gh-request-failed' };
+  if (result.status !== 0) {
+    const text = String(result.stderr || '');
+    if (/HTTP 404/.test(text)) return { ok: false, reason: 'repository-not-visible' };
+    // A 403 for a rate limit or a sign-in rule of the organisation says nothing about who may read it.
+    return { ok: false, reason: /HTTP 403/.test(text) && !/SAML|OAuth App access restrictions|rate limit/i.test(text) ? 'forbidden' : 'gh-request-failed' };
+  }
   try { return { ok: true, value: JSON.parse(result.stdout) }; } catch { return { ok: false, reason: 'gh-output-invalid' }; }
 }
 
@@ -114,24 +120,28 @@ const isName = value => typeof value === 'string' && /^[A-Za-z0-9-]{1,100}$/.tes
 //   unsettled      `add` is not accepted, and the App's own settings could not be read
 //   suspended      the installation is suspended, so GitHub refuses every sign-in
 //   not-installed  the organisation has no installation of this App
-//   unread         `reason`: personal-account, not-shown, too-many, client-id, unread-owner or offline
-// with `settingsPage` and `installationPage`, the two GitHub pages the owner's steps are on. Only an
+//   unread         `reason`: personal-account, not-shown, too-many (LASTING: a rerun reads the same), or
+//                  client-id, list-unread, unread-owner or offline
+// with `settingsPage` and `installationPage`, the two GitHub pages the owner's steps are on, and `account`,
+// `type` and `app` ({ id, name }), which say who can do them and for which App. Only an
 // organisation's owner can read its installations (orgs/<org>/installations). For a personal account
 // GitHub gives them only to the App itself or a token made for it, never to the gh sign-in, so there the
 // first sweep is the proof (toolkit-governance-steps.cjs sweepRefusedPermission).
 function access(slug, { reader = ghReader, offline = false } = {}) {
   if (offline) return { state: 'unread', reason: 'offline' };
-  const ask = url => { try { const got = reader([url]); return got && got.ok === true && got.value ? got.value : null; } catch { return null; } };
+  let refused = null;
+  const ask = url => { try { const got = reader([url]); refused = got?.reason; return got && got.ok === true && got.value ? got.value : null; } catch { refused = null; return null; } };
   const type = ownerType(slug, { reader });
   if (!type) return { state: 'unread', reason: 'unread-owner' };
-  const pages = accountPages(slug, type);
+  const org = slug.split('/')[0];
+  const clientId = ask(`repos/${slug}/actions/variables/${APP.variable}`)?.value;
+  const id = /^[\w.-]{1,64}$/.test(String(clientId || '').trim()) ? String(clientId).trim() : null;
+  const pages = { ...accountPages(slug, type), account: org, type, app: { id, name: appName(slug) } };
   const unread = reason => ({ state: 'unread', reason, ...pages });
   if (type === 'User') return unread('personal-account');
-  const clientId = ask(`repos/${slug}/actions/variables/${APP.variable}`)?.value;
   if (typeof clientId !== 'string' || !clientId.trim()) return unread('client-id');
-  const org = slug.split('/')[0];
   const list = ask(`orgs/${org}/installations?per_page=${PAGE}`);
-  if (!Array.isArray(list?.installations)) return unread('not-shown');
+  if (!Array.isArray(list?.installations)) return unread(['forbidden', 'repository-not-visible'].includes(refused) ? 'not-shown' : 'list-unread');
   // GitHub signs an App in by its Client ID or its App ID, so either may be saved.
   const found = list.installations.find(item => item && [item.client_id, String(item.app_id)].includes(clientId.trim()));
   if (!found) return list.total_count > list.installations.length ? unread('too-many') : { state: 'not-installed', ...pages };
@@ -168,7 +178,7 @@ const acceptStep = page => `accept the new permissions on the App's installation
 function accessProblem(state) {
   if (!state || state.state === 'complete' || state.state === 'unread') return null;
   if (state.state === 'suspended') return { problem: 'the App\'s installation is suspended, so GitHub refuses its sign-in', steps: [`unsuspend it on the App's installation page${pageOf(state.installationPage)}`] };
-  if (state.state === 'not-installed') return { problem: 'the App saved here is not installed on this organisation', steps: [`install it from its own settings${pageOf(state.settingsPage)}: open the App, then Install App, and pick this repository and its evidence store`] };
+  if (state.state === 'not-installed') return { problem: 'the App saved here is not installed on this organisation', steps: [`install it from its own settings${pageOf(state.settingsPage)}: open ${whichApp(state)}, then Install App, and pick this repository and its evidence store`] };
   const waiting = state.accept.length ? `${named(state.accept)} ${state.accept.length === 1 ? 'waits' : 'wait'} to be accepted` : '';
   if (state.state === 'waiting') return { problem: `the App cannot use every permission Toolkit asks for: ${waiting}`, steps: [acceptStep(state.installationPage)] };
   const missing = `${named(state.add)} ${state.add.length === 1 ? 'is' : 'are'} missing`;
@@ -176,8 +186,21 @@ function accessProblem(state) {
     steps: [addStep(`${state.state === 'unsettled' ? 'unless already there, ' : ''}add ${state.add.length === 1 ? 'it' : 'them'}`, named(state.add), state.settingsPage), acceptStep(state.installationPage)] };
 }
 
+// Who can open the App's pages on GitHub, and which App it is: the pages list every App of the account, so
+// the saved ID and the name Toolkit gives it say which one. Only an ID shaped like one is ever printed.
+const ownerOf = state => (state?.type === 'Organization' ? `an owner of the ${state.account} organisation` : state?.type === 'User' ? `the GitHub account ${state.account}` : 'the GitHub account the App is on');
+function whichApp(state) {
+  const named = state?.app?.name ? ` (named ${state.app.name} unless its name was changed)` : '';
+  const id = state?.app?.id;
+  return id ? `the App with ${/^\d+$/.test(id) ? 'App' : 'Client'} ID ${id}${named}` : `this repository's App${named}`;
+}
+
 // The steps after GitHub refused a sign-in for a permission it did not name: every one on the list.
-const refusedSteps = state => [addStep('add any that are not there', permissionText(), state?.settingsPage), acceptStep(state?.installationPage)];
+const refusedSteps = state => [addStep(`as ${ownerOf(state)}, find ${whichApp(state)} and add any that are not there`, permissionText(), state?.settingsPage),
+  `accept the new permissions on the same App's installation page${pageOf(state?.installationPage)}`];
+
+// Reasons that stay as they are however often this sign-in reads: the first sweep is the proof there.
+const LASTING = Object.freeze(['personal-account', 'not-shown', 'too-many']);
 
 // Why an App's permissions could not be read, and where the owner sees them: [why, look], or null when
 // they were read (or this run reads nothing from GitHub).
@@ -188,7 +211,7 @@ function accessUnread(state) {
     'too-many': `the organisation has more than ${PAGE} Apps installed`,
     'client-id': `the ${APP.variable} variable could not be read` }[state.reason] || 'GitHub could not be read just now';
   return [`The App's permissions could not be checked: ${why}`,
-    `To look yourself, check that the App's own settings${pageOf(state.settingsPage)} and its installation${pageOf(state.installationPage)} both list ${permissionText()}`];
+    `${ownerOf(state)[0].toUpperCase()}${ownerOf(state).slice(1)} can look: find ${whichApp(state)}, then check that its own settings${pageOf(state.settingsPage)} and its installation${pageOf(state.installationPage)} both list ${permissionText()}`];
 }
 
 const set = state => state.variable === 'found' && state.secret === 'found';
@@ -290,8 +313,8 @@ function appFinding(stateName, slug, store, state, others) {
     if (set(state)) {
       const lines = setupLines(slug, store, state);
       if (accessProblem(state.access)) return finding('GOVERNANCE_APP_BLOCKED', 'drift', lines);
-      // A personal account's permissions can never be read here, so that is said but never asks for a rerun.
-      if (accessUnread(state.access) && state.access.reason !== 'personal-account') return finding('GOVERNANCE_APP_UNVERIFIED', 'unverified', lines);
+      // What this sign-in can never read is said, with who can look, but never asks for a rerun.
+      if (accessUnread(state.access) && !LASTING.includes(state.access.reason)) return finding('GOVERNANCE_APP_UNVERIFIED', 'unverified', lines);
       return finding('GOVERNANCE_APP_SET', 'info', lines);
     }
     return finding(unknown(state) ? 'GOVERNANCE_APP_UNVERIFIED' : 'GOVERNANCE_APP_NOT_SET_UP', unknown(state) ? 'unverified' : 'info', setupLines(slug, store, state));

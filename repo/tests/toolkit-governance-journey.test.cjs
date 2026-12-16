@@ -891,11 +891,14 @@ for (const [label, own, said, steps] of [
   assert.equal((stopped.out.match(/^\d\. /gm) || []).length, steps, stopped.out);
   assert.deepEqual([world.seeds, world.starts], [0, 0], 'nothing is written or started for an App GitHub would refuse');
   assert.deepEqual(journey.ownerTextProblems(stopped.out), []);
+  // Step 6 is said once, as the run passes it, not again on each run the App still stops (PR 2138 G2 L5).
+  assert.deepEqual(headings(stopped.out), [6, 7]);
+  assert.deepEqual(headings((await setupRun(ctx, world.readers())).out), [7]);
   const accepted = await setupRun(ctx, world.readers(appOnGitHub()));
   assert.match(accepted.out, /^Running: the first sweep is drawing parent issue #3\./m);
   assert.doesNotMatch(accepted.out, /could not be checked/);
   assert.deepEqual([world.seeds, world.starts], [1, 1]);
-  assert.deepEqual(headings(accepted.out).filter(step => step < 6), [], 'no earlier step runs again');
+  assert.deepEqual(headings(accepted.out), [7], 'no earlier step runs again');
 });
 
 test('a setup whose first sweep already failed for the permission starts a fresh sweep as soon as it is accepted', async t => {
@@ -917,8 +920,8 @@ test('a personal account says its permissions were not checked, and a sweep GitH
   const world = sweepWorld(appOnGitHub({ type: 'User' }));
   const started = await setupRun(ctx, world.readers());
   assert.match(started.out, /^The App's permissions could not be checked: GitHub shows a personal account's App permissions only on its own pages\.$/m);
-  assert.equal(started.out.split('\n').find(line => line.startsWith('To look yourself')),
-    `To look yourself, check that the App's own settings (https://github.com/settings/apps) and its installation (https://github.com/settings/installations) both list ${permissionText()}.`);
+  assert.equal(started.out.split('\n').find(line => line.includes(' can look: ')),
+    `The GitHub account example-owner can look: find the App with Client ID Iv23fixtureClientId0 (named example-repo-governance unless its name was changed), then check that its own settings (https://github.com/settings/apps) and its installation (https://github.com/settings/installations) both list ${permissionText()}.`);
   assert.equal(world.starts, 1, 'the first sweep is the proof');
   assert.deepEqual(journey.ownerTextProblems(started.out), []);
   world.run = failedRun();
@@ -926,9 +929,9 @@ test('a personal account says its permissions were not checked, and a sweep GitH
   const refused = await setupRun(ctx, world.readers());
   assert.equal(refused.code, 2);
   assert.match(refused.out, /^Stopped: GitHub refused the first sweep's sign-in, because the App's installation has not accepted every permission Toolkit asks for \(https:[^)]+\/runs\/7\)\./m);
-  assert.match(refused.out, /^1\. Add any that are not there [^\n]*Actions read-only[^\n]*\n2\. Accept the new permissions/m);
+  assert.match(refused.out, /^1\. As the GitHub account example-owner, find the App with Client ID Iv23fixtureClientId0 [^\n]* and add any that are not there [^\n]*Actions read-only[^\n]*\n2\. Accept the new permissions on the same App's installation page/m);
   assert.deepEqual(journey.ownerTextProblems(refused.out), []);
-  await setupRun(ctx, world.readers());
+  assert.deepEqual(headings((await setupRun(ctx, world.readers())).out), [7], 'a run after the refused sweep does not repeat step 6');
   assert.equal(world.starts, 2, 'done starts a fresh sweep');
   // Another failure keeps its own line, and still says the permissions were not checked.
   world.run = failedRun();

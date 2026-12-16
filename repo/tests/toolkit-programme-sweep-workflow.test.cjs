@@ -240,6 +240,7 @@ test('action: a mint GitHub refuses for a permission the installation lacks fail
   // every one on the App's list and both owner steps in order, and the install check comes last.
   assert.deepEqual(result.failures, [action().PERMISSION_FAILURE]);
   assert.match(result.failures[0], /^Programme Sweep failed: the governance GitHub App most likely lacks a permission this sweep asks for\./);
+  assert.match(result.failures[0], /for an owner of the organisation \(or the personal account\) and for the App whose Client ID the TOOLKIT_GOVERNANCE_APP_CLIENT_ID variable holds\./, 'who fixes it, and which App');
   assert.ok(result.failures[0].includes(require('../scripts/toolkit-governance-app.cjs').permissionText()));
   assert.match(result.failures[0], /First add any .*Permissions & events, then Save changes.*, then accept the new permissions on the App's installation page .*check that the App is installed on this repository\.$/);
   assert.equal(result.refreshes.length, 0, 'no pass runs on a refused mint');

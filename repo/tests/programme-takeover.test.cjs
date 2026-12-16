@@ -500,7 +500,7 @@ const SETUP = { session: 'toolkit-setup', prefix: PREFIX };
 const turned = (fx, governance) => fx.github.putFile('.github/toolkit-programme.json', { governance }, `Set repository governance ${governance}`);
 const chat = fx => { for (let n = 0; n < 1001; n += 1) fx.github.addComment(423, { body: 'chat' }); };
 
-test('a fresh parent past 1,000 comments starts at 001: setup still holds it, and every comment since governance was first turned on was read', () => {
+test('a fresh parent past 1,000 comments starts at 001: setup still holds it, and every comment in the repository was read', () => {
   const fx = fixture({ holder: SETUP });
   chat(fx);
   turned(fx, 'enabled');
@@ -541,16 +541,50 @@ test('a parent past 1,000 comments that may have an earlier record refuses and s
   held.github.addComment(421, { body: `Newest record: ${PREFIX}007` });
   held.wait(11);
   assert.equal(held.takeover().result?.record.record_id, `${PREFIX}008`, 'the way out it names works');
-  // Governance off and on again: setup drew a new parent document, but the earlier time left a record.
-  const off = fixture({ holder: SETUP });
-  turned(off, 'enabled');
-  off.github.addComment(423, { body: `${PREFIX}007 OWNER-DECISION: from the earlier time` });
-  turned(off, 'disabled');
-  chat(off);
-  turned(off, 'enabled');
-  assert.ok(refuses(off, 'an earlier time with governance on').includes(`If there is none, comment "No record yet: ${PREFIX}000"`));
-  off.github.addComment(421, { body: `No record yet: ${PREFIX}000` });
-  assert.equal(off.takeover().result?.record.record_id, `${PREFIX}001`);
+  // A parent no controller ever held, with a record anywhere in the repository's comments: its number is named,
+  // and never given out again (PR 2138 G2 M2: each of these started at 001).
+  const named = (why, records, { login, association } = {}, off = false) => {
+    const fx = fixture({ holder: SETUP });
+    if (off) turned(fx, 'enabled');
+    for (const number of records) fx.github.addComment(421, { body: `${PREFIX}${number} OWNER-DECISION: earlier`, ...(login ? { login, association } : {}) });
+    if (off) turned(fx, 'disabled');
+    return { fx, why, top: `${PREFIX}${records.at(-1)}`, login };
+  };
+  const before = named('records from before the programme file', ['001', '002', '007']);
+  chat(before.fx);
+  turned(before.fx, 'enabled');
+  const during = named('a record posted while the turn-on pull request was open', ['001']);
+  chat(during.fx);
+  turned(during.fx, 'enabled');
+  const offOn = named('governance off and on again', ['007'], {}, true);
+  chat(offOn.fx);
+  turned(offOn.fx, 'enabled');
+  const left = fixture({ holder: SETUP });
+  chat(left);
+  turned(left, 'enabled');
+  left.github.addComment(421, { body: `${PREFIX}005 OWNER-DECISION: by an account since removed`, login: 'left', association: 'NONE' });
+  // The same account with few comments, all of them read at once.
+  const few = named('a record by an account that left, few comments', ['005'], { login: 'left', association: 'NONE' });
+  for (const { fx, why, top, login } of [before, during, offOn, { fx: left, why: 'a record by an account that left', top: `${PREFIX}005`, login: 'left' }, few]) {
+    const said = refuses(fx, why);
+    assert.ok(said.includes(`comment "Newest record: ${top}" on #421, then run takeover again`), `${why}: ${said}`);
+    if (login) assert.ok(said.includes(`by ${login}`), said);
+    assert.ok(said.includes(`comment "No record yet: ${PREFIX}000" there instead`), said);
+    fx.github.addComment(421, { body: `Newest record: ${top}` });
+    assert.equal(fx.takeover().result?.record.record_id, `${PREFIX}${String(Number(top.slice(PREFIX.length)) + 1).padStart(3, '0')}`, `${why}: the way out works`);
+  }
+  // The comments could not be read to the end: refused, never guessed.
+  const older = /issues\/comments\?.*&page=(\d+)$/;
+  const cut = fixture({ holder: SETUP });
+  chat(cut);
+  cut.github.intercept(call => (Number(older.exec(call.path)?.[1]) > 10 ? { status: 502, json: { message: 'no' }, headers: {} } : undefined));
+  const broken = cut.takeover();
+  assert.equal(broken.error?.code, 'GH_FAILED');
+  wroteNothing(cut, broken, 'an older page that could not be read');
+  const endless = fixture({ holder: SETUP });
+  const page = Array.from({ length: 100 }, (_, id) => ({ id: id + 1, body: 'chat', author_association: 'OWNER', user: { login: 'x' }, created_at: '2026-10-01T00:00:00Z', issue_url: 'https://api.github.com/repos/acme/app/issues/423' }));
+  endless.github.intercept(call => (older.test(call.path) ? { status: 200, json: page, headers: {} } : undefined));
+  assert.ok(refuses(endless, 'more comments than are read').includes(`If there is none, comment "No record yet: ${PREFIX}000"`));
   // Each trace of an earlier controller on the parent itself refuses, however far back the comments were read.
   for (const [why, change] of [
     ['a retired holder', doc => { doc.private.retired_holders = ['desk-controller-0']; }],
@@ -563,10 +597,6 @@ test('a parent past 1,000 comments that may have an earlier record refuses and s
     turned(fx, 'enabled');
     refuses(fx, why);
   }
-  // Nothing says when governance was first turned on.
-  const blank = fixture({ holder: SETUP });
-  chat(blank);
-  refuses(blank, 'no commit of the programme file');
 });
 
 // --- The closure matrix ---

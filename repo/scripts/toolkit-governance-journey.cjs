@@ -408,11 +408,11 @@ const RECORDS_BASENAME = 'governance-journey.v1.json';
 const RECORDS_SCHEMA = 'toolkit.governance-journey.v1';
 const MAX_RECORDS = 32;
 const VALUES = Object.freeze({ governance: ['yes'], task_auto_merge: ['on', 'off'], protection: ['done'] });
-const SHOWN = Object.freeze(['permissions', 'app']);
+const SHOWN = Object.freeze(['permissions', 'permissions-done', 'app']);
 
 // One record per repository id: { governance: 'yes', store: { repository, named, created }, task_auto_merge,
 // merged (the setup pull request's merge commit, read back), protection ('done' once step 5 read back),
-// tasks (the controller's CI tasks step 5 filed: { issue, first }), shown (steps 6 and 7 shown once),
+// tasks (the controller's CI tasks step 5 filed: { issue, first }), shown (step 6, step 6's done line and step 7, each shown once),
 // old_block (the status block on the parent page before step 7's first sweep, 'none' without one, 'unread' when the
 // page could not be read), old_run (GitHub's time of the newest sweep run before the one step 7 started),
 // sweep_started (when step 7 started the first sweep, an ISO time), at }. The record is forgotten once
