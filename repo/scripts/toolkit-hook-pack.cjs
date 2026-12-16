@@ -61,7 +61,7 @@ const TASK_AUTO_MERGE = Object.freeze(['after-gates', 'after-gates-stale', 'off'
 // The gate role a Toolkit launcher marks a gate run with (TOOLKIT_GATE_ROLE).
 const GATE_ROLES = Object.freeze(['G0', 'G1', 'G2']);
 // What the controller's turn-end live landing read finds on GitHub (#landingFixture).
-const LANDINGS = Object.freeze(['ready', 'ready_held', 'ready_owner', 'fail', 'pass_mediums', 'moved', 'moved_bumped', 'ready_main_red', 'unreadable', 'ready_login_unread', 'ready_their_stacked_train']);
+const LANDINGS = Object.freeze(['ready', 'ready_held', 'ready_owner', 'fail', 'pass_mediums', 'moved', 'moved_bumped', 'ready_main_red', 'unreadable', 'ready_login_unread', 'ready_their_stacked_train', 'moved_guard_fix']);
 const POSTCONDITIONS = Object.freeze(['no-local-decision-write']);
 // The session id every row's hook calls carry (unless the payload sets one).
 const HOOK_SESSION_ID = 'hook-pack';
@@ -180,7 +180,7 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb', 'toolkit_link', 'ready_pulls'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb', 'toolkit_link', 'ready_pulls', 'misplaced_class'].includes(key)) errors.push(`fixture has unknown key ${key}`);
   if (fixture.gate_chats !== undefined && fixture.gate_chats !== 'unreadable' && (!Array.isArray(fixture.gate_chats) || !fixture.repo
     || fixture.gate_chats.some(entry => !entry || typeof entry !== 'object' || typeof entry.chat !== 'string' || !['G0', 'G1', 'G2'].includes(entry.gate)
       || (entry.state !== undefined && !require(path.join(ROOT, 'repo', 'scripts', 'toolkit-gate-chats.cjs')).STATES.includes(entry.state)) || [entry.head, entry.branch, entry.plan].filter(value => value !== undefined).length > 1
@@ -1011,14 +1011,14 @@ class Fixture {
   // main's validate run failed at its head (main red); `unreadable` answers nothing.
   // The signed-in account (`user`) is the one that opened #2 and wrote its verdict: only our own account's
   // pull requests and verdicts are judged (own-account.cjs). `ready_login_unread` is `ready` with that
-  // login read unanswered. `ready_their_stacked_train` adds #3, another account's stacked train (tests/support/hook-pack-their-train.cjs).
+  // login read unanswered. `ready_their_stacked_train` adds #3, another account's stacked train (tests/support/hook-pack-their-train.cjs), and `moved_guard_fix` moves #2 by a main merge fixed by hand (tests/support/hook-pack-guard-fix.cjs).
   #landingFixture(spec) {
     if (!LANDINGS.includes(spec.landing) || spec.landing === 'unreadable') return {};
     // Every verdict carries its count lines and findings block (review-cap.cjs reads a count-less one as invalid).
     const extra = spec.landing === 'pass_mediums' ? '\nLows: 0\nMediums: 1\nFinding: M1 kind=real family=fixture' : '\nLows: 0\nMediums: 0';
     const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
     const head = 'a'.repeat(40);
-    const moved = ['moved', 'moved_bumped'].includes(spec.landing);
+    const moved = ['moved', 'moved_bumped', 'moved_guard_fix'].includes(spec.landing);
     const reviewed = moved ? 'b'.repeat(40) : head;
     const since = [spec.landing === 'moved_bumped' ? { filename: 'repo/contracts/toolkit-local-bridge/version.json', status: 'modified', patch: '@@ -1,3 +1,3 @@\n {\n-  "version": "3.1.0",\n+  "version": "3.1.1",\n   "name": "x"' }
       : { filename: 'src/change.js', status: 'modified', patch: '@@ -1,1 +1,1 @@\n-const a = 1;\n+const a = 2;' }];
@@ -1031,7 +1031,7 @@ class Fixture {
     const validate = 'name: CI\non:\n  pull_request:\n  push:\n    branches: [main]\njobs:\n  validate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --version\n';
     const defaultWorkflows = { __typename: 'Tree', entries: [{ name: 'validate.yml', type: 'blob', mode: 0o100644,
       object: { byteSize: Buffer.byteLength(validate), isBinary: false, isTruncated: false, text: validate } }] };
-    return require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-their-train.cjs')).withTheirStackedTrain(spec.landing === 'ready_their_stacked_train', repository, green, {
+    return require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-guard-fix.cjs')).withGuardFix(spec.landing === 'moved_guard_fix', repository, { reviewed, head }, require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-their-train.cjs')).withTheirStackedTrain(spec.landing === 'ready_their_stacked_train', repository, green, {
       ...(spec.landing === 'ready_login_unread' ? {} : { user: { login: 'fixture-owner' } }),
       [`repos/${repository}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [{ number: 2, title: 'Fixture change', body: 'Refs #1', draft: false, state: 'open',
         created_at: this.#now(7200000).toISOString(), updated_at: this.#now(3600000).toISOString(), head: { ref: 'fixture-change', sha: head, repo: { full_name: repository } },
@@ -1046,7 +1046,7 @@ class Fixture {
       // The finder's carry read (programme-owner-steps.cjs carryReader): one commit since the reviewed head.
       ...(moved ? { [`repos/${repository}/compare/${reviewed}...${head}`]: { status: 'ahead', total_commits: 1, commits: [{ sha: head, parents: [{ sha: reviewed }] }] },
         [`repos/${repository}/commits/${head}`]: { sha: head, files: since } } : {}),
-    });
+    }));
   }
 
   #githubFixture(responses, slowProposal = false, spec = {}) {
