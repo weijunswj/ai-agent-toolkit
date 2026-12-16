@@ -14,6 +14,7 @@ const test = require('node:test');
 const ROOT = path.resolve(__dirname, '..', '..');
 const HOOK = path.join(ROOT, 'repo', 'scripts', 'toolkit-owed-check-hook.cjs');
 const hook = require(HOOK);
+const liveReads = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-owed-live-reads.cjs'));
 const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
 const state = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs'));
 const support = require('./toolkit-governed-fixture-support.cjs');
@@ -21,7 +22,7 @@ const hostile = require('./support/hostile-inputs.cjs');
 const { LAUNCHER_MARKERS } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governed-repo.cjs'));
 
 const { SESSION, PARENT, SELF, CHILD, NOW, HOUR, iso, finding, fixture, finished, SIDE_CLI, SIDE_ENDED, turnRows, writeSide, PUSH, SAVE, GREEN_RUN,
-  READY_HEAD, READY_ENDED, builderCli, returnText, readyTurn, builderDoc, sectionOf } = require('./support/owed-check-fixture.cjs');
+  READY_HEAD, READY_ENDED, builderCli, returnText, readyTurn, builderDoc, sectionOf, ready, noMemory } = require('./support/owed-check-fixture.cjs');
 
 test('O-1 a controller turn with a finding new for 4 hours is stopped once, with the steps', t => {
   const fx = fixture(t).controller().writeTranscript().net([{ code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]).desktop();
@@ -740,12 +741,6 @@ function routeSaysGate(text) {
 // #1430 row 5 (INT-TK421-1443): a ready pull request left waiting against the landing rule is named at
 // the same turn end, from a live read, not when the attention cache next refreshes. Red on the parent
 // (67b33a5): the check read only the cache, so a ready pull request with main free was named nowhere.
-function ready(fx, number, head) {
-  fx.github.addPr(number, { head, contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR) });
-  fx.github.addComment(number, { body: `Toolkit-G2: PASS ${head} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
-  return fx;
-}
-
 test('O-37 a ready pull request left waiting with main free stops the controller\'s turn once per pull request and head, with the find step', t => {
   const fx = fixture(t).controller().writeTranscript().desktop().net([]);
   fx.github.mainContexts = GREEN_RUN;
@@ -910,46 +905,6 @@ Route: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`,
   const moved = fx.run();
   assert.equal(moved.outcome, 'BLOCK');
   assert.match(moved.output.reason, /- LAND_DUE on PR #2: ready at bbbbbbb/);
-});
-
-test('O-38 a live read that fails or runs out of time is one note, never a stop; other owed entries still stop the turn', t => {
-  const failing = { request() { throw new (require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs')).ProgrammeError)('GH_FAILED', 'gh could not run: the read deadline passed'); } };
-  const fx = fixture(t).controller().writeTranscript().desktop().net([]);
-  fx.deps.landingTransport = failing;
-  const first = fx.run();
-  assert.equal(first.outcome, 'NOTE', JSON.stringify(first));
-  assert.match(first.output.systemMessage, /the live read of the open pull requests did not finish \(GH_FAILED\), so ready pull requests left waiting were not checked here/);
-  assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null }, 'the same note is not shown again');
-  // With the cache's landing finding kept, and another entry owed, the turn is still stopped.
-  const busy = fixture(t).controller().writeTranscript().desktop().net([{ id: 'aaaaaaaaaaaa', code: 'LAND_DUE', issue: 2, state: 'new', changed_at: iso(NOW - HOUR) }]);
-  busy.deps.landingTransport = failing;
-  const stop = busy.run();
-  assert.equal(stop.outcome, 'BLOCK');
-  assert.match(stop.output.reason, /Findings due \(1\):\n- LAND_DUE on PR #2 \(aaaaaaaaaaaa\), new for 1 h/);
-  assert.match(stop.output.reason, /Toolkit could not read everything: the live read of the open pull requests did not finish/);
-  // An unreadable programme file is a note too.
-  const bad = fixture(t).controller().writeTranscript().desktop().net([]);
-  fs.writeFileSync(path.join(bad.work, '.github', 'toolkit-programme.json'), '{ not json');
-  ready(bad, 2, 'a'.repeat(40));
-  assert.equal(bad.run().outcome, 'NOT_GOVERNED', 'an unreadable programme file is no governed repository');
-});
-
-test('O-38 an unread GitHub login is a failed live read: a held landing finding still stops the turn', t => {
-  // Every read answers but the signed-in user's (a deadline hit there, or a token that cannot read /user).
-  const busy = () => {
-    const fx = fixture(t).controller().writeTranscript().desktop().net([{ id: 'aaaaaaaaaaaa', code: 'LAND_DUE', issue: 2, state: 'new', changed_at: iso(NOW - HOUR) }]);
-    fx.github.mainContexts = GREEN_RUN;
-    ready(fx, 2, 'a'.repeat(40));
-    return fx;
-  };
-  assert.equal(busy().run().outcome, 'BLOCK', 'with the login read, the ready pull request is owed');
-  const fx = busy();
-  const real = fx.github;
-  fx.deps.landingTransport = { request: (method, route, ...rest) => (route === 'user' ? { status: 502, json: null } : real.request(method, route, ...rest)) };
-  const stop = fx.run();
-  assert.equal(stop.outcome, 'BLOCK', JSON.stringify(stop));
-  assert.match(stop.output.reason, /LAND_DUE on PR #2 \(aaaaaaaaaaaa\)/);
-  assert.match(stop.output.reason, /your GitHub login could not be read \(reading the signed-in user failed \(502\)\), so ready pull requests left waiting were not checked here/);
 });
 
 test('O-39 gate, helper and non-controller sessions make no live read and are never stopped for a ready pull request', t => {
@@ -1494,7 +1449,6 @@ const owners = (fx, steps, opts) => fx.net([], steps, opts);
 const installed = (fx, version) => { fx.deps.installedVersion = () => version; return fx; };
 const ownerFx = (t, version = '3.213.4') => installed(fixture(t).controller().writeTranscript().desktop(), version);
 // A plain file where the check's memory folder goes (in the fixture's own temp home), as O-14 does.
-const noMemory = fx => { const folder = path.join(fx.home, '.ai-agent-toolkit', 'user-state'); fs.mkdirSync(folder, { recursive: true }); fs.writeFileSync(path.join(folder, 'owed-check'), 'not a folder'); };
 // The owner's line is compared as text: the last line of the message, right after the note.
 const endsWithLine = (message, note) => { const lines = message.split('\n'); assert.equal(lines.at(-1), LINE); assert.match(lines.at(-2), note); };
 
@@ -2094,11 +2048,15 @@ test('O-48b the cache lanes part holds numbers only and is refused whole when ma
   const write = lanes => { cache.writeCache(fx.repository, { complete: true, net: [], lanes }, deps); const read = cache.readCache(fx.repository, deps); return [read.lanes, read.lanes_unknown]; };
   const none = { items: [], count: 0 };
   const good = { in_use: 2, picks: [{ issue: 9, pr: null }, { issue: 6, pr: 60 }], chores: { items: [{ issue: 3, kind: 'merge' }], count: 4 } };
-  // A lanes part with no held list or builds (an older writer) reads them as unknown, never as none.
-  assert.deepEqual(write(good), [{ ...good, held: null, builds: null }, null]);
+  // A lanes part with no held list, builds or working chats (an older writer) reads them as unknown, never as none.
+  assert.deepEqual(write(good), [{ ...good, held: null, builds: null, working: null }, null]);
   const held = { ...good, held: [3, 9] };
-  assert.deepEqual(write(held), [{ ...held, builds: null }, null]);
-  assert.deepEqual(write({ ...good, held: null }), [{ ...good, held: null, builds: null }, null]);
+  assert.deepEqual(write(held), [{ ...held, builds: null, working: null }, null]);
+  assert.deepEqual(write({ ...good, held: null }), [{ ...good, held: null, builds: null, working: null }, null]);
+  // The chats at work: a task and a session hash each, once, never a session's own ID.
+  const chat = { issue: 3, session: cache.gateSessionHash('a') };
+  assert.deepEqual(write({ ...good, working: [chat] }), [{ ...good, held: null, builds: null, working: [chat] }, null]);
+  for (const bad of [chat, [chat, chat], [{ ...chat, session: CHILD(1) }], [{ session: chat.session }]]) assert.deepEqual(write({ ...good, working: bad }), [null, 'MALFORMED'], JSON.stringify(bad));
   // The held list is issue numbers only, lowest first, each once, at most LANES_HELD_LIMIT.
   for (const bad of [[9, 3], [3, 3], ['3'], [0], 3, Array.from({ length: cache.LANES_HELD_LIMIT + 1 }, (_, i) => i + 1)]) {
     assert.deepEqual(write({ ...good, held: bad }), [null, 'MALFORMED'], JSON.stringify(bad));
@@ -2328,9 +2286,10 @@ test('S6-2 the prerequisite read: a failed read is a note, an older cache is a n
   refused.github.addIssue(30, { state: 'closed' });
   refused.github.prerequisitesRefused = true;
   refused.net([]);
+  assert.deepEqual([refused.run().outcome, refused.run().outcome], ['NOTHING_OWED', 'NOTHING_OWED'], 'one or two failed reads are no news');
   const note = refused.run();
   assert.equal(note.outcome, 'NOTE', JSON.stringify(note));
-  assert.match(note.output.systemMessage, /the live read of the prerequisites tasks wait on did not finish \(refused\), so tasks freed since the last sweep were not checked/);
+  assert.match(note.output.systemMessage, /the live read of the prerequisites tasks wait on did not finish \(GitHub answered HTTP 502\), so tasks freed since the last sweep were not checked/);
   // A cache an older Toolkit wrote holds no waits: said once, never a stop.
   const older = fixture(t).controller().writeTranscript().desktop();
   cache.writeCache(older.repository, { complete: true, net: [], ownerSteps: [], agentUats: [], builders: [] }, { home: older.home, now: () => iso(NOW) });
@@ -2365,17 +2324,17 @@ test('S6-3 red-first: the unblock read and the parent re-check share one gh dead
   const made = [];
   const gh = { resolveExecutable: () => 'gh', GitHubTransport: class { constructor(options) { made.push(options); } } };
   const deps = {};
-  const first = hook.recheckTransport(gh, deps);
-  assert.equal(hook.recheckTransport(gh, deps), first, 'one transport, so one deadline, for both reads in a turn end');
+  const first = liveReads.recheckTransport(gh, deps);
+  assert.equal(liveReads.recheckTransport(gh, deps), first, 'one transport, so one deadline, for both reads in a turn end');
   assert.equal(made.length, 1);
-  assert.notEqual(hook.recheckTransport(gh, {}), first, 'the next turn end starts its own deadline');
+  assert.notEqual(liveReads.recheckTransport(gh, {}), first, 'the next turn end starts its own deadline');
   const given = { request: () => null };
-  assert.equal(hook.recheckTransport(gh, { landingTransport: given }), given, 'a given transport is used as it is');
+  assert.equal(liveReads.recheckTransport(gh, { landingTransport: given }), given, 'a given transport is used as it is');
   // Every deadline a turn end starts, in total, leaves the hook at least 10 s of its timeout for the rest.
   const hooks = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin', 'hooks', 'hooks.json'), 'utf8')).hooks;
   const entry = hooks.Stop.flatMap(group => group.hooks).find(item => item.command.includes('toolkit-owed-check-hook.cjs'));
-  const total = Object.values(hook.LIVE_READ_DEADLINES_MS).reduce((sum, ms) => sum + ms, 0);
-  assert.deepEqual(Object.keys(hook.LIVE_READ_DEADLINES_MS).sort(), ['landing', 'recheck']);
+  const total = Object.values(liveReads.LIVE_READ_DEADLINES_MS).reduce((sum, ms) => sum + ms, 0);
+  assert.deepEqual(Object.keys(liveReads.LIVE_READ_DEADLINES_MS).sort(), ['landing', 'recheck']);
   assert.ok(total + 10000 <= entry.timeout * 1000, `${total} ms of live reads against a ${entry.timeout} s timeout`);
 });
 

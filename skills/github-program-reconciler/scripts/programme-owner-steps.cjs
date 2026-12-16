@@ -150,7 +150,10 @@ const blocksMeet = (a, b) => a.some(x => b.some(y => x.start <= y.end && y.start
 // Gives true or false, or 'unknown' when a read fails or GitHub cuts a list short or leaves a patch out.
 // mergeHeld counts 'unknown' as held, since a reminder the controller checks beats a merge the owner never
 // hears of; a reader that would act on a carried verdict must read 'unknown' as not carried. GitHub reads
-// only, a few per held merge, and each pair is read once per reader. `reader.resolution(from, to)` gives
+// only, a few per held merge, and each pair is judged and each answer fetched once per reader (the failure it
+// prevents: pull requests that merged the same main, and one merge's own comparisons, asked for the same thing
+// again and the turn-end read ran out of time). A read that fails is never kept: `unread: true` on an UNKNOWN
+// says GitHub gave no answer, as against one it cut short. `reader.resolution(from, to)` gives
 // the same answer as a class: { verdict: CARRY (true), SHORT (false, but every commit since is a main
 // merge or a bump and only hand-fixed files hold lines to check, listed in `files`: [{ file, lines }]),
 // FULL (false otherwise) or UNKNOWN ('unknown') }. A listing over MAX_SHORT_LINES is FULL.
@@ -160,9 +163,19 @@ const MAX_SHORT_LINES = 200;
 function carryReader({ transport, repository }) {
   const memo = new Map();
   let defaultBranch = null;
+  const answers = new Map();
+  const answerOf = apiPath => {
+    if (answers.has(apiPath)) return answers.get(apiPath);
+    let response;
+    try { response = transport.request('GET', apiPath); } catch { /* unread, as below */ }
+    const good = response?.status === 200 && response.json && typeof response.json === 'object';
+    if (!good && response?.status !== 404) throw Object.assign(new Error('unread'), { unread: true });
+    answers.set(apiPath, response);
+    return response;
+  };
   const get = apiPath => {
-    const response = transport.request('GET', apiPath);
-    if (response?.status !== 200 || !response.json || typeof response.json !== 'object') throw new Error('unreadable');
+    const response = answerOf(apiPath);
+    if (response.status !== 200) throw new Error('unreadable');
     return response.json;
   };
   const shaOf = entry => String(entry?.sha || '').toLowerCase();
@@ -207,9 +220,9 @@ function carryReader({ transport, repository }) {
   // A file's text at a commit: its text, null when it is not there, or a throw ('unknown') when the read
   // fails or GitHub sends no content.
   const text = (ref, file) => {
-    const response = transport.request('GET', `repos/${repository}/contents/${file.split('/').map(encodeURIComponent).join('/')}?ref=${ref}`);
-    if (response?.status === 404) return null;
-    const json = response?.status === 200 ? response.json : null;
+    const response = answerOf(`repos/${repository}/contents/${file.split('/').map(encodeURIComponent).join('/')}?ref=${ref}`);
+    if (response.status === 404) return null;
+    const { json } = response;
     if (!json || json.encoding !== 'base64' || typeof json.content !== 'string') throw new Error('unreadable');
     return Buffer.from(json.content, 'base64').toString('utf8');
   };
@@ -324,7 +337,7 @@ function carryReader({ transport, repository }) {
     const key = `${from}...${to}`;
     if (!memo.has(key)) {
       let result;
-      try { result = SHA.test(String(from)) && SHA.test(String(to)) ? carried(from, to) : { verdict: 'FULL' }; } catch { result = { verdict: 'UNKNOWN' }; }
+      try { result = SHA.test(String(from)) && SHA.test(String(to)) ? carried(from, to) : { verdict: 'FULL' }; } catch (error) { result = { verdict: 'UNKNOWN', ...(error.unread ? { unread: true } : {}) }; }
       memo.set(key, Object.freeze(result));
     }
     return memo.get(key);

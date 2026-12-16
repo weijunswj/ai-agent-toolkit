@@ -151,14 +151,15 @@ class TakeoverWork {
       if (!doc) continue;
       const gate = doc.gate || {};
       const live = !state.isFinished(outcome, doc) && state.LIVE_GATE_STATES.includes(gate.state) ? gate.assignment?.id || null : null;
-      const due = new Set(state.closeDueOf(doc).map(item => item.entry));
+      // A chat with one assignment due has no live work, so its every other one is finished too, not kept.
+      const due = new Set(state.closeDueOf(doc).map(item => item.entry.session || item.entry));
       const open = sessions(doc).filter(entry => !entry.closed_at);
       const add = (entry, kind, journal = null) => rows.push(new OpenGate({ issue: outcome.issue, role: entry.role, assignment: entry.assignment, kind, state: kind === 'live' ? gate.state : null,
         host: entry.host || null, session: entry.session || null, ...this.place(outcome.issue, entry, names, Boolean(journal) || gate.state !== 'ASSIGNED'), seen: newest([entry.seen_at, journal, ...(entry.host ? [entry.at] : [])]) }));
       for (const entry of open) {
         if (entry.assignment === live) add(entry, 'live', times.get(`${outcome.issue}:${live}`));
         // A run that ended with its process, or an old assignment no launch was recorded for, has no chat.
-        else if (entry.host && !hostOf(entry.host)?.ends_with_run) add(entry, due.has(entry) ? 'finished' : 'kept');
+        else if (entry.host && !hostOf(entry.host)?.ends_with_run) add(entry, due.has(entry.session || entry) ? 'finished' : 'kept');
       }
       // A live gate with no open entry: one an older Toolkit issued, or whose chat was closed while it ran.
       // Nothing says whether the first was ever started, so it is never called unstarted.
