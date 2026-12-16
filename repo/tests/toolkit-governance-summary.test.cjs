@@ -1173,7 +1173,8 @@ const CI = 'name: CI\non: [pull_request]\njobs:\n  validate:\n    runs-on: ubunt
 // `ci` is the repository's own workflow file; `noForcePush` false starts with no no-force-push
 // ruleset, which the yes then adds.
 function ownRulesetGitHub(t, { requiredChecks, ci = CI, noForcePush = true, dependencyUpdates = null, files = {}, ownRules = OWN_SQAG_RULES() }) {
-  const ctx = fixture(t, { quiet: true, requiredChecks, dependencyUpdates, commitFiles: { ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/workflows/ci.yml': ci, '.github/dependabot.yml': DEPENDABOT, ...files } });
+  const commitFiles = Object.fromEntries(Object.entries({ ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/workflows/ci.yml': ci, '.github/dependabot.yml': DEPENDABOT, ...files }).filter(([, text]) => text !== null));
+  const ctx = fixture(t, { quiet: true, requiredChecks, dependencyUpdates, commitFiles });
   const binding = { status: 'ok', text: fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8') };
   const own = { id: 7, name: 'protect-main', target: 'branch', source_type: 'Repository', enforcement: 'active', bypass_actors: [], conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } }, rules: ownRules };
   const github = { toolkit: null, writes: [], noForcePush };
@@ -1349,9 +1350,10 @@ const SQAG_OWN_RULES = () => [
   { type: 'pull_request', parameters: { required_approving_review_count: 0, allowed_merge_methods: ['merge'] } },
   { type: 'required_status_checks', parameters: { strict_required_status_checks_policy: true, required_status_checks: ['plain-text', 'validate'].map(context => ({ context, integration_id: 15368 })) } },
 ];
-function sqagAutoMergeGitHub(t, { ci }) {
+// `merged` gives the auto-merge workflow the merged commit holds (null for none).
+function sqagAutoMergeGitHub(t, { ci, merged = text => text }) {
   const security = require(path.join(scripts, 'toolkit-governance-security.cjs'));
-  const workflow = fs.readFileSync(path.join(scripts, '..', '..', security.WORKFLOW_TEMPLATE_REL), 'utf8');
+  const workflow = merged(fs.readFileSync(path.join(scripts, '..', '..', security.WORKFLOW_TEMPLATE_REL), 'utf8'));
   const made = ownRulesetGitHub(t, { requiredChecks: ['plain-text', 'validate'], ci, dependencyUpdates: { auto_merge: 'patch-minor', github_actions: 'owner' }, ownRules: SQAG_OWN_RULES(), files: { [security.WORKFLOW_REL]: workflow } });
   const settings = { allow_auto_merge: false };
   const read = made.ctx.cli.securityReader;
@@ -1477,12 +1479,11 @@ test('on GitHub Free (private), dependency auto-merge is not on the plan: no dri
 // names dependency auto-merge as not available. Red before: S7 had no protection line to name GitHub Free from.
 test('on GitHub Free (private), dependency auto-merge is named as not available even while its workflow is missing or older', async t => {
   const security = require(path.join(scripts, 'toolkit-governance-security.cjs'));
-  for (const [name, change] of [
-    ['missing', file => fs.rmSync(file)],
-    ['an older copy', file => fs.writeFileSync(file, `${fs.readFileSync(file, 'utf8')}# an older Toolkit copy\n`)],
+  for (const [name, merged] of [
+    ['missing', () => null],
+    ['an older copy', text => `${text}# an older Toolkit copy\n`],
   ]) {
-    const free = onGitHubFree(sqagAutoMergeGitHub(t, { ci: CI }));
-    change(path.join(free.ctx.repo, ...security.WORKFLOW_REL.split('/')));
+    const free = onGitHubFree(sqagAutoMergeGitHub(t, { ci: CI, merged }));
     const shown = await run(free.ctx, ['setup']);
     assert.equal(shown.code, 0, shown.err || shown.out);
     assert.ok(shown.out.includes(`${security.WORKFLOW_REL} ${name === 'missing' ? 'is missing' : 'is an older Toolkit copy'}`), `${name}: the workflow drift is still shown\n${shown.out}`);

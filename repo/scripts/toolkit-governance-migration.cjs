@@ -622,6 +622,7 @@ class GovernanceMaintenance {
     const read = this.#protectionFor(row);
     return security.dependencySecurity(row.root, {
       protectionResult: read ? read.result : null,
+      commit: row.state.merged?.commit,
       ...(this.#securityReader ? { reader: this.#securityReader } : {}),
     });
   }

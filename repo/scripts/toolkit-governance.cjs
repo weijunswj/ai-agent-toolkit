@@ -415,6 +415,7 @@ class ToolkitGovernanceCli {
     const protectionOptions = this.#protectionReader ? { reader: this.#protectionReader } : {};
     const requiredChecks = governance.bindingRequiredChecks(state.root, this.#registryOptions);
     const read = () => security.dependencySecurity(state.root, {
+      commit: state.merged?.commit,
       protectionResult: requiredChecks ? protection.defaultBranchProtection(state.root, { requiredChecks, commit: state.merged?.commit, ...protectionOptions }) : null,
       ...(this.#securityReader ? { reader: this.#securityReader } : {}),
     });

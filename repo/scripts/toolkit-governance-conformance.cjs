@@ -171,6 +171,7 @@ function settingsReads(state, options = {}, toolkitRoot = ROOT) {
     securityResult = security.dependencySecurity(state.root, {
       offline: options.offline === true,
       protectionResult,
+      commit: state.merged?.commit,
       toolkitRoot,
       ...(options.securityReader ? { reader: options.securityReader } : {}),
     });

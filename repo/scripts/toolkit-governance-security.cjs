@@ -29,7 +29,7 @@
 // the owner's answer. Unreadable counts as unanswered: no auto-merge. The invariant model and closure matrix are in toolkit-governance-security.test.cjs.
 //
 // S1, S2, S4-S7 ask GitHub through the signed-in `gh` CLI; S3 and the workflow file are read from the
-// checkout. `--offline` checks only those files. Nothing here writes, except `applySecurity` (through
+// merged commit, or from the checkout where git cannot read one. `--offline` checks only those files. Nothing here writes, except `applySecurity` (through
 // `ghSecurityWriter` and `writeSecurityFiles`), which `toolkit governance security` and `migrate` call
 // for an ENABLED repository: the owner's yes to governance covers the free settings, the only ones
 // Toolkit writes. Nothing is written when GitHub cannot be read.
@@ -89,9 +89,48 @@ function readSmall(file) {
   } catch { return null; }
 }
 
+// The repository's files, as the checks below read them: { has(rel), read(rel), folders (the names directly
+// inside the root), workflows (whether .github/workflows holds one) }. Either this working tree, or one
+// commit (committedFiles). The failure the second prevents (INT-TK421-1738 point 9): right after the setup
+// pull request merged, the checkout setup ran in did not hold its files yet, so the security row said the
+// merged Dependabot file and auto-merge workflow were missing, and step 5 wrote them there again.
+function workingFiles(root) {
+  const at = rel => path.join(root, ...rel.split('/'));
+  const entries = rel => { try { return fs.readdirSync(at(rel), { withFileTypes: true }); } catch { return []; } };
+  return {
+    has: rel => isFile(at(rel)), read: rel => readSmall(at(rel)),
+    folders: entries('.').filter(entry => entry.isDirectory()).map(entry => entry.name),
+    workflows: entries('.github/workflows').some(entry => /\.ya?ml$/i.test(entry.name)),
+  };
+}
+
+// The files at `commit`, the merged commit the programme file was read from, or null when git cannot list
+// them there. Local only: the refresh fetched that commit.
+const COMMIT_LIST_BYTES = 64 * 1024 * 1024;
+function committedFiles(root, commit, { runGit = require('./toolkit-governance-binding.cjs').defaultRunGit } = {}) {
+  if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(String(commit || ''))) return null;
+  const git = args => { try { return runGit(args, { cwd: root, timeout: 20000, maxBuffer: COMMIT_LIST_BYTES }); } catch { return null; } };
+  const listed = git(['ls-tree', '-r', '-z', '--name-only', commit]);
+  if (!listed || listed.status !== 0) return null;
+  const names = new Set(String(listed.stdout).split('\0').filter(Boolean));
+  return {
+    has: rel => names.has(rel),
+    read: rel => {
+      if (!names.has(rel)) return null;
+      const shown = git(['cat-file', 'blob', `${commit}:${rel}`]);
+      return shown && shown.status === 0 && Buffer.byteLength(shown.stdout) <= MAX_FILE_BYTES ? String(shown.stdout) : null;
+    },
+    folders: [...new Set([...names].filter(name => name.includes('/')).map(name => name.slice(0, name.indexOf('/'))))],
+    workflows: [...names].some(name => /^\.github\/workflows\/[^/]+\.ya?ml$/i.test(name)),
+  };
+}
+// A folder's path stands for its working tree.
+const filesOf = source => (typeof source === 'string' ? workingFiles(source) : source);
+
 // Map(ecosystem -> sorted Dependabot directories such as "/" or "/webapp"), from the repository
 // root and the folders directly inside it (hidden and build folders skipped).
-function detectEcosystems(root) {
+function detectEcosystems(source) {
+  const files = filesOf(source);
   const found = new Map();
   const add = (ecosystem, directory) => {
     if (!found.has(ecosystem)) found.set(ecosystem, new Set());
@@ -99,19 +138,15 @@ function detectEcosystems(root) {
   };
   const scan = (folder, directory) => {
     for (const [ecosystem, names] of Object.entries(ECOSYSTEM_FILES)) {
-      if (names.some(name => isFile(path.join(folder, name)))) add(ecosystem, directory);
+      if (names.some(name => files.has(`${folder}${name}`))) add(ecosystem, directory);
     }
   };
-  scan(root, '/');
-  let entries = [];
-  try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { entries = []; }
-  for (const entry of entries) {
-    if (!entry.isDirectory() || entry.name.startsWith('.') || SKIP_DIRECTORIES.has(entry.name)) continue;
-    scan(path.join(root, entry.name), `/${entry.name}`);
+  scan('', '/');
+  for (const name of files.folders) {
+    if (name.startsWith('.') || SKIP_DIRECTORIES.has(name)) continue;
+    scan(`${name}/`, `/${name}`);
   }
-  try {
-    if (fs.readdirSync(path.join(root, '.github', 'workflows')).some(name => /\.ya?ml$/i.test(name))) add('github-actions', '/');
-  } catch { /* no workflows */ }
+  if (files.workflows) add('github-actions', '/');
   return new Map([...found.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([ecosystem, dirs]) => [ecosystem, [...dirs].sort()]));
 }
 
@@ -121,16 +156,18 @@ function unquote(value) {
   return text;
 }
 
-// The dependabot config file present in `root` (relative path), or null.
-function dependabotFile(root) {
-  return DEPENDABOT_NAMES.find(rel => isFile(path.join(root, ...rel.split('/')))) || null;
+// The dependabot config file present there (relative path), or null.
+function dependabotFile(source) {
+  const files = filesOf(source);
+  return DEPENDABOT_NAMES.find(rel => files.has(rel)) || null;
 }
 
 // Map(ecosystem -> [directories]) from a dependabot.yml or .yaml, or null when it is missing or
 // unreadable. It reads the plain block style GitHub's examples use; inline lists are understood too.
-function readDependabotConfig(root) {
-  const rel = dependabotFile(root);
-  const text = rel === null ? null : readSmall(path.join(root, ...rel.split('/')));
+function readDependabotConfig(source) {
+  const files = filesOf(source);
+  const rel = dependabotFile(files);
+  const text = rel === null ? null : files.read(rel);
   if (text === null) return null;
   const entries = new Map();
   let current = null;
@@ -223,8 +260,8 @@ function workflowTemplate(toolkitRoot = ROOT) {
 }
 
 // 'current' | 'outdated' (Toolkit's, older) | 'foreign' (someone else's file at that path) | 'missing'.
-function workflowState(root, toolkitRoot = ROOT) {
-  const text = readSmall(path.join(root, ...WORKFLOW_REL.split('/')));
+function workflowState(source, toolkitRoot = ROOT) {
+  const text = filesOf(source).read(WORKFLOW_REL);
   if (text === null) return 'missing';
   let template;
   try { template = workflowTemplate(toolkitRoot); } catch { return 'foreign'; }
@@ -794,17 +831,19 @@ function sameValues(a, b) {
 // policy_source, pending_policy, settings, missing_ecosystems, fixes, files, unread (why GitHub could not be
 // read, or null) } for the repository at
 // `root`. Options: `offline`, `reader(slug)` (tests), `protectionResult` (the default-branch
-// verdict, for S7), `toolkitRoot`.
-function dependencySecurity(root, { offline = false, reader = ghSecurityReader, protectionResult = null, toolkitRoot = ROOT } = {}) {
+// verdict, for S7), `commit` (the merged commit its files are read at; this working tree's where git
+// cannot read one), `toolkitRoot`.
+function dependencySecurity(root, { offline = false, reader = ghSecurityReader, protectionResult = null, commit = null, toolkitRoot = ROOT } = {}) {
   let identity;
   try { identity = governance.readIdentity(root); } catch { return verdict('unverified', 'identity-unreadable'); }
   if (governance.UNREADABLE_REPOSITORY.includes(identity.reason)) return verdict('unverified', 'identity-unreadable');
   const slug = identity.valid ? governance.remoteSlug(identity.remote) : null;
   if (!identity.valid || identity.remote.host !== 'github.com' || !slug) return verdict('not-applicable', 'not-a-github-repository');
-  const detected = detectEcosystems(root);
-  const config = readDependabotConfig(root);
+  const tree = committedFiles(root, commit) || workingFiles(root);
+  const detected = detectEcosystems(tree);
+  const config = readDependabotConfig(tree);
   const missingEcosystems = uncoveredEcosystems(detected, config);
-  const workflow = workflowState(root, toolkitRoot);
+  const workflow = workflowState(tree, toolkitRoot);
   let read = null;
   if (!offline) {
     try { read = reader(slug); } catch { read = { ok: false, reason: 'reader-failed' }; }
@@ -829,7 +868,7 @@ function dependencySecurity(root, { offline = false, reader = ghSecurityReader, 
     S3: missingEcosystems.length === 0
       ? { status: 'ok', details: [] }
       : (() => {
-        const file = dependabotFile(root) || DEPENDABOT_REL;
+        const file = dependabotFile(tree) || DEPENDABOT_REL;
         const details = missingEcosystems.map(item => `${file} has no "${item.ecosystem}" entry for ${item.directory}`);
         return { status: 'drift', details, findings: details.map(detail => ({ kind: 'dependabot-ecosystem', check: null, file, detail, unverified: false })) };
       })(),
@@ -910,7 +949,7 @@ function dependencySecurity(root, { offline = false, reader = ghSecurityReader, 
     delete_branch_on_merge: read.delete_branch_on_merge === 'disabled',
   } : null;
   const files = {
-    dependabot: dependabotFile(root) === null && detected.size > 0,
+    dependabot: dependabotFile(tree) === null && detected.size > 0,
     workflow: policy.auto_merge === 'patch-minor' && ['missing', 'outdated'].includes(workflow),
   };
   const settings = online ? Object.fromEntries(SNAPSHOT_KEYS.map(key => [key, read[key]])) : null;

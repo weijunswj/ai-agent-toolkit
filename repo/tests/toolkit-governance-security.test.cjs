@@ -284,6 +284,27 @@ test('SE-03 (MATRIX): the verdict for every row of the closure matrix', async (t
   }
 });
 
+// INT-TK421-1738 point 9: the Dependabot file and the auto-merge workflow are read at the merged commit,
+// so a checkout that does not hold the merge yet is never drift. Red on 8901718: both read as missing.
+test('red-first: the files are read at the merged commit, not from a checkout that is behind it', (t) => {
+  const root = repo(t, { 'app/package.json': '{}', '.github/dependabot.yml': 'version: 2\nupdates:\n  - package-ecosystem: npm\n    directory: /app\n  - package-ecosystem: github-actions\n    directory: /\n' });
+  security.writeSecurityFiles(root, { workflow: true });
+  const git = args => require('node:child_process').execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', windowsHide: true }).trim();
+  git(['init', '--quiet']);
+  git(['-c', 'core.autocrlf=false', 'add', '--all']);
+  git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'merged']);
+  const commit = git(['rev-parse', 'HEAD']);
+  for (const file of [security.WORKFLOW_REL, '.github/dependabot.yml']) fs.rmSync(path.join(root, ...file.split('/')));
+  const read = reader({ binding: merged(PATCH_MINOR) });
+  const here = security.dependencySecurity(root, { reader: read, protectionResult: CONFORMANT, commit });
+  assert.deepEqual([here.checks.S3.status, here.checks.S7.status, here.files], ['ok', 'ok', { dependabot: false, workflow: false }], JSON.stringify(here.checks));
+  // Control: files the merged commit does not hold are still missing, whatever the checkout has.
+  git(['rm', '--quiet', '--cached', security.WORKFLOW_REL]);
+  git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'without the workflow']);
+  security.writeSecurityFiles(root, { workflow: true });
+  assert.equal(security.dependencySecurity(root, { reader: read, protectionResult: CONFORMANT, commit: git(['rev-parse', 'HEAD']) }).files.workflow, true);
+});
+
 test('SE-04: a repository on another host is not-applicable', (t) => {
   assert.equal(security.dependencySecurity(repo(t, {}, 'https://gitlab.com/a/b.git')).status, 'not-applicable');
 });
