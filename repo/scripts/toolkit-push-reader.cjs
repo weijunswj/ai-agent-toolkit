@@ -9,7 +9,7 @@
 // form to use. Nothing is read "as far as possible" and passed, so a new shape is refused until a rule
 // here and a test row add it. Any error while reading refuses too.
 //
-// Read: plain, quoted and backslash-joined words and $'...' with no escape; `git -C <folder>`, harmless
+// Read: plain, quoted and backslash-escaped words and $'...' with no escape; `git -C <folder>`, harmless
 // `-c` settings and --no-pager before push; newlines, `;`, `&&`, `||`, pipes, comments and simple
 // redirections; NAME=value, export NAME=value and PowerShell $name = 'value' at the latest value;
 // `cd <folder>`; $(...) up to three deep, as text that is not known; here-documents with a plain end
@@ -24,6 +24,10 @@
 // Shells: 'posix' reads as bash and 'powershell' as PowerShell. For any other value the shell is not
 // known, so the line must be readable both ways and the pushes of both readings are judged. Only bash
 // and PowerShell are covered; zsh, which some hosts run as their Bash tool, was not tested.
+//
+// A variable's value and the folder are used only while every step since they were set is one known to
+// leave them alone (PushReader.forget). After any other step they are not known, and a push that needs
+// them is refused.
 //
 // Limits: 1 MB of text with every value put in, three nested $(...), folders of 4,096 characters. One
 // pass, so time grows with the length of the line.
@@ -45,6 +49,8 @@ const MAX_OPEN_TEXT_DEPTH = 2;
 const MAX_FOLDER_CHARS = 4096;
 // Pushes times git commands: each push is judged with the git commands before it.
 const MAX_PUSH_STEPS = 1000 * 1000;
+// Each join copies the line once.
+const MAX_JOINS = 1000;
 
 // ---- the screens: which lines are read at all --------------------------------------------------
 
@@ -66,8 +72,9 @@ const namesOutgoing = (text) => namesPush(text) || namesCreate(text);
 
 // ---- what the set holds ------------------------------------------------------------------------
 
-// Variables that change which program, folder, repository, remote or settings a later command uses.
-const STEERING = /^(?:PATH|PATHEXT|ENV|IFS|CDPATH|SHELLOPTS|HOME|HOMEDRIVE|HOMEPATH|USERPROFILE|XDG_CONFIG_HOME|BASH.*|LD_.*|DYLD_.*|PS[A-Z0-9].*|GIT_(?!TERMINAL_PROMPT$|PAGER$).*|GH_(?!PAGER$|PROMPT_DISABLED$|NO_UPDATE_NOTIFIER$).*)$/i;
+// Variables that change which program, folder, repository, remote or settings a later command uses, or
+// how bash reads the rest of the line. Git and gh run the editor and browser ones as commands.
+const STEERING = /^(?:PATH|PATHEXT|EDITOR|VISUAL|BROWSER|LESSOPEN|LESSCLOSE|POSIXLY_CORRECT|ENV|IFS|CDPATH|SHELLOPTS|HOME|HOMEDRIVE|HOMEPATH|USERPROFILE|XDG_CONFIG_HOME|BASH.*|LD_.*|DYLD_.*|PS[A-Z0-9].*|GIT_(?!TERMINAL_PROMPT$|PAGER$).*|GH_(?!PAGER$|PROMPT_DISABLED$|NO_UPDATE_NOTIFIER$).*)$/i;
 // Variables the shell itself changes, so a value set here is not the value read later.
 const SHELL_OWNED = /^(?:_|S?RANDOM|SECONDS|LINENO|EPOCH\w+|OLDPWD|PWD|COLUMNS|LINES|DIRSTACK|GROUPS|FUNCNAME|PIPESTATUS|REPLY|OPT\w+|E?UID|PPID|HIST\w+|COMP_\w+|COPROC|MAPFILE|HOSTNAME|HOSTTYPE|MACHTYPE|OSTYPE|SHLVL)$/;
 const POWERSHELL_OWNED = /^(?:_|args|input|matches|error|host|home|pid|pwd|psitem|this|true|false|null|event\w*|sender|lastexitcode|executioncontext|shellid|stacktrace|nestedpromptlevel|myinvocation|foreach|switch|profile|ofs|is\w+)$/i;
@@ -84,6 +91,18 @@ const POWERSHELL_FOLDER = /^(?:cd|chdir|sl|set-location|push-location|pushd|pop-
 const LISTED = new Set(('echo printf grep rg cat head tail wc sort uniq cut tr jq ls gh git node python python3 npm npx diff cmp tee sed awk test [ cd rm cp mv mkdir '
   + 'stat file curl touch true false pwd : sleep dirname basename realpath export set').split(' '));
 const POWERSHELL_LISTED = /^(?:write-(?:output|host)|select-string|get-content|gc|select-object|where-object|sort-object|out-null|out-file|out-string|set-content|add-content|set-location|sl|test-path|copy-item|remove-item|new-item|get-childitem|measure-object)$/i;
+// PowerShell cmdlets that read or print, so they leave the line's variables and folder alone. Any other may
+// be given a variable's name (`-SessionVariable b`), write one as if it were a file (`variable:b`) or move
+// the folder, and a script may do all three.
+const POWERSHELL_READS = /^(?:write-(?:output|host|error|warning|verbose)|select-(?:string|object)|(?:where|sort|measure|compare|foreach|group)-object|get-(?!variable|psbreakpoint)[a-z]+|test-path|(?:split|join|resolve)-path|out-(?:null|string|host|default)|format-(?:table|list|wide)|convert(?:to|from)-json|start-sleep)$/i;
+// PowerShell's own short names for those others, in both its versions. A short name that is not here is a
+// reading one or a program, which cannot change the line's variables or folder.
+const POWERSHELL_WRITES = /^(?:ac|asnp|clc|clp|cnsn|copy|cpi?|cpp|curl|dbp|del|dnsn|ebp|epal|epcsv|epsn|erase|etsn|exsn|gbp|gv|ihy|ii|ipcsv|ipsn|irm|iwmi|iwr|md|mi|mkdir|move|mp|mv|ni|nmo|nsn|r|rbp|rcjb|rcsn|rd|rdr|ri|rjb|rm|rmdir|rmo|rnp|rp|rsn|rsnp|rujb|rwmi|sajb|saps|sasv|sbp|sc|shcm|sp|spjb|spps|spsv|start|sujb|swmi|tee|trcm|wget)$/i;
+// A word that cannot name a variable as a file: an exact one is looked at itself (POWERSHELL_SETS), and any
+// other starts as a path on a disk and is no list.
+const namesNoVariable = (word) => word.known || (/^(?:[a-z]:|\.{1,2})?[\\/]/i.test(word.text.slice(0, word.sure)) && !word.text.includes(','));
+// A `%n` in a printf format writes a variable. `%%` is a percent sign.
+const writesCount = (format) => /%[^A-Za-z%(]*[hlLjzt]*n/.test(format.replace(/%%/g, ''));
 // The git commands a word holding push text may be given to: none runs its arguments.
 const GIT_LISTED = new Set(('stash log diff show add commit grep status checkout switch fetch rm mv ls-files ls-tree ls-remote cat-file blame restore branch merge tag rev-parse rev-list reset '
   + 'apply worktree clone init diff-tree merge-base check-ignore check-attr hash-object archive describe shortlog reflog cherry-pick revert pull remote config symbolic-ref').split(' '));
@@ -119,7 +138,7 @@ function folderFrom(folder, word) {
   return to.length > MAX_FOLDER_CHARS ? refuse('a folder path that is too long (over 4,096 characters)') : to;
 }
 
-const plainForm = 'Run the push on its own in one of these forms: `git push -u origin <branch>` or `git -C <folder> push origin <branch>`, with the branch written out (`git push origin HEAD` pushes the current branch). For a pull request, run `gh pr create --title "<title>" --body-file <file>` on its own.';
+const plainForm = 'Run the push on its own in one of these forms: `git push -u origin <branch>` or `git -C <folder> push origin <branch>`, with the branch written out (`git push origin HEAD` pushes the current branch). For a pull request, run `gh pr create --title "<title>" --body-file <file>` on its own. If this line pushes nothing, split it, or write the loop to a script file and run that.';
 const unreadableMessage = (reason) => `Toolkit could not work out exactly what the push or pull request in this command line would send, because of ${reason}, so it refused the whole line. ${plainForm}`;
 
 // ---- the open reading of stored text -----------------------------------------------------------
@@ -168,18 +187,20 @@ function openEntry(words, place) {
 
 // The entries that text nothing in this line runs spells out as commands: a here-document's body, or
 // a script given to a shell. Read with every quoting its own shell may use, so it is never read more
-// narrowly than a check that does not know which shell will run it. `braces` is the one brace budget
-// every stored text of a command line shares, so many small scripts cannot each spend a whole one.
+// narrowly than a check that does not know which shell will run it. `braces` holds a brace budget for each
+// quoting, which every stored text of a command line shares, so many small scripts cannot each spend a
+// whole one and a text read in two quotings is not refused at half its length.
+const braceBudgets = (text) => ({ plain: braceBudget(text), spans: braceBudget(text), powershell: braceBudget(text) });
 function openText(text, place, { shell, braces }, depth = 0) {
   if (!says(GIT_OR_GH, text)) return [];
-  const quotings = [{}];
-  if (text.includes('`')) quotings.push({ backtickSpans: true });
-  if (shell !== 'posix' && /[\\`]/.test(text)) quotings.push({ powershell: true });
+  const quotings = [{ braces: braces.plain }];
+  if (text.includes('`')) quotings.push({ backtickSpans: true, braces: braces.spans });
+  if (shell !== 'posix' && /[\\`]/.test(text)) quotings.push({ powershell: true, braces: braces.powershell });
   return quotings.flatMap((quoting) => {
     const entries = [];
     const variables = new Map();
     const here = { ...place };
-    for (const command of shellCommands(text, { ...quoting, braces })) {
+    for (const command of shellCommands(text, quoting)) {
       const assigned = assignmentOf(command.words);
       if (assigned) { assignVariable(variables, assigned); continue; }
       const words = withoutRedirections(command.words.map((word) => folderWord(word, variables, shell)));
@@ -211,15 +232,19 @@ class PushReader {
     this.at = 0;
     this.powershell = powershell;
     this.shell = shell;
-    this.braces = braceBudget(text);
+    this.braces = braceBudgets(text);
     this.entries = [];
     // Where the line is now: its folder, or not `known` after a move Toolkit cannot follow.
     this.place = { folder, confirmed, known: true };
+    // The variables whose latest value is certain. One that is not here is not known.
     this.values = new Map();
     // The length of every value put in so far, which counts toward the limit as if it were typed.
     this.expanded = 0;
-    // Old values to put back when a $(...) ends, since a subshell changes nothing outside it.
+    // Old values to put back when a bash $(...) ends, since a subshell changes nothing outside it.
     this.undo = [];
+    // How often a value changed or stopped being certain, and whether the current pipeline's own words did it.
+    this.shifts = 0;
+    this.shifting = false;
     // What a `&&` may have skipped: variable names, and whether the folder moved.
     this.skippable = new Set();
     this.skippableMove = false;
@@ -227,10 +252,15 @@ class PushReader {
     this.depth = 0;
     this.quotedDepth = 0;
     this.documents = [];
+    // Up to where join() has dropped line breaks, and how often it did.
+    this.joinedTo = 0;
+    this.joins = 0;
     // A program that could run a here-document of the current line has been given the line.
     this.unlisted = false;
     // Push text was printed or stored, so from here only listed programs may run.
     this.said = false;
+    // Push text was put in a variable.
+    this.held = false;
     // Git's settings or remotes were changed.
     this.settings = false;
     this.push = namesPush(this.text);
@@ -264,6 +294,22 @@ class PushReader {
       else if (char === '\\' && this.peek(1) === '\n' && !this.powershell) { this.joinedLine(); this.at += 2; } else break;
     }
     if (ODD_SPACE.test(this.peek() ?? ' ')) refuse('an unusual white-space character');
+  }
+
+  // Bash drops a backslash and the line break after it before it reads anything, so `$F\` + line break + `X`
+  // is `$FX`. This is the one place that drops them inside words: from here to the next blank, quote mark,
+  // bracket or operator, before any of that is read. (blanks() passes the ones between words.)
+  join() {
+    if (this.powershell || this.at < this.joinedTo) return;
+    const piece = this.match(/(?:[^\s\\'"`();|&<>]|\\[^])*/y)[0];
+    const whole = piece.replace(/\\([^])/g, (pair, next) => (next === '\n' ? '' : pair));
+    if (whole !== piece) {
+      this.joinedLine();
+      this.joins += 1;
+      if (this.joins > MAX_JOINS) refuse('more words parted by a backslash and a line break than Toolkit reads in one line');
+      this.text = this.text.slice(0, this.at) + whole + this.text.slice(this.at + piece.length);
+    }
+    this.joinedTo = this.at + whole.length;
   }
 
   // A newline inside a word or joined by a backslash, while a here-document waits for its body.
@@ -314,16 +360,39 @@ class PushReader {
     this.skippableMove = false;
   }
 
+  // Sets a variable to a value this step is certain to leave in it, or to null for one that is not known.
   setValue(name, value) {
     const owned = this.powershell ? POWERSHELL_OWNED : SHELL_OWNED;
-    if (this.depth) this.undo.push([name, this.values.get(name)]);
-    this.values.set(name, this.joiner === '||' || owned.test(name) ? null : value);
+    // A $(...) is a shell of its own in bash. In PowerShell it runs in the line's, whenever that word is read.
+    if (this.depth && !this.powershell) this.undo.push([name, this.values.get(name)]);
+    if (typeof value !== 'string' || this.joiner === '||' || owned.test(name) || (this.depth && this.powershell)) this.values.delete(name);
+    else this.values.set(name, value);
     if (this.joiner === '&&') this.skippable.add(name);
+    this.shifts += 1;
+  }
+
+  // The one rule for values and the folder: each is the latest only while every step since is one known to
+  // leave it alone. After any other step nothing is certain, so a push that needs one is refused.
+  forget({ folder = false } = {}) {
+    for (const name of [...this.values.keys()]) this.setValue(name, null);
+    if (folder) this.place = { ...this.place, known: false };
+  }
+
+  // Whether a command, named '' when it is a file run by its path, is known to leave every variable alone,
+  // apart from those it plainly sets. Bash's own commands that do not are refused (BASH_REFUSED, builtin()),
+  // and other programs cannot change them.
+  leavesValues(name, words) {
+    if (this.powershell) return POWERSHELL_FOLDER.test(name) || (/^\w[\w.]*$/.test(name) && !/\.psm?1$/i.test(name) ? !POWERSHELL_WRITES.test(name) : POWERSHELL_READS.test(name)) || (this.listed(name) && name !== 'curl' && words.every(namesNoVariable));
+    if (name === 'printf') { const format = words[words[1]?.text === '--' ? 2 : 1]; return !format || (format.known && !writesCount(format.text)); }
+    // `[ $x ]` is `[ -v a[B=5] ]` when $x holds that. A number or an exit code cannot.
+    if (name === '[' || name === 'test') return words.every((word) => word.known || word.quoted || /^\$[?#]$/.test(word.source));
+    return true;
   }
 
   // One pipeline; returns the `&&` or `||` after it, or ''.
   pipeline() {
     const stages = [];
+    const before = this.shifts;
     let joiner = '';
     for (;;) {
       this.blanks();
@@ -338,10 +407,13 @@ class PushReader {
       this.lineBreak();
     }
     if (this.powershell && (joiner || this.joiner) && stages.some((command) => command.assigns)) refuse('a PowerShell value set inside a `&&` or `||` chain');
+    this.shifting = this.shifts !== before && this.powershell;
     let document = false;
     for (const command of stages) {
       document ||= command.documents > 0;
       this.run(command, { piped: stages.length > 1, document });
+      // A value set in front of a command is that command's own, but stays for some (`B=x export B`).
+      if (command.words.length > command.settings) for (const name of command.names) this.setValue(name, null);
     }
     return joiner;
   }
@@ -353,7 +425,8 @@ class PushReader {
 
   // One simple command: { words, documents, assigns }, its redirections read and dropped.
   simple() {
-    const command = { words: [], documents: 0, assigns: null, settings: 0, names: new Set() };
+    // `mayFail`: it opens a file, and a command whose redirection fails does not run.
+    const command = { words: [], documents: 0, assigns: null, settings: 0, names: new Set(), mayFail: false };
     let redirected = false;
     const assigned = this.powershell && this.match(/\$(env:)?([A-Za-z_]\w*)[ \t]*=(?!=)[ \t]*/iy);
     if (assigned) {
@@ -372,6 +445,8 @@ class PushReader {
         if (this.peek(1) !== '>' || this.powershell) break;
         this.at += 1;
       }
+      this.join();
+      if (!this.powershell && this.match(/\{[^\s{}]+\}[<>]/y)) refuse('a file number kept in a variable');
       if (this.match(this.powershell ? /[1-6*]?>/y : /\d*[<>]/y)) { this.redirection(command); redirected = true; continue; }
       const word = this.word(command);
       if (!this.powershell && command.words.length === command.settings && /^[A-Za-z_]\w*\+?=/.test(word.text)) {
@@ -407,7 +482,12 @@ class PushReader {
     if (this.peek() === '|') refuse('`>|`');
     this.blanks();
     if (this.powershell && !/[\w.\\/~$'"-]/.test(this.peek() ?? '')) refuse('an unusual redirection');
-    this.word(command);
+    const file = this.word(command);
+    if (file.known ? file.text === '/dev/null' : this.powershell && /^\$null$/i.test(file.source)) return;
+    command.mayFail = true;
+    // PowerShell can write a variable as if it were a file.
+    if (this.powershell && POWERSHELL_SETS.test(file.text)) refuse('a PowerShell command that writes a variable');
+    if (this.powershell && !file.known) this.forget();
   }
 
   // The bodies of the here-documents this line started.
@@ -444,6 +524,7 @@ class PushReader {
   // of an unquoted NAME=value. `quoted` says part of it is quoted, `string` that it starts with a quote.
   // `drive` is an unquoted `C:\a\b` as written, where the shell is not known.
   word(command) {
+    this.join();
     const from = this.at;
     const word = { text: '', known: true, quoted: false, string: /["']/.test(this.peek() ?? ''), tilde: false, variable: false, setting: this.match(/([A-Za-z_]\w*)\+?=/y)?.[1] ?? null, sure: 0 };
     const alone = WORD_END.test(this.peek(1) ?? ' ');
@@ -455,6 +536,7 @@ class PushReader {
       word.text += part.text;
     };
     for (;;) {
+      this.join();
       const char = this.peek();
       if (char === undefined || WORD_END.test(char)) break;
       if (char === '<' || char === '>') { if (this.powershell) refuse('a `>` inside a word'); break; }
@@ -490,7 +572,7 @@ class PushReader {
       } else if (char === '\\') {
         const next = this.peek(1);
         if (next === undefined) refuse('a backslash at the end');
-        if (next === '\n') this.joinedLine(); else quote(next);
+        quote(next);
         this.at += 2;
         continue;
       }
@@ -528,6 +610,7 @@ class PushReader {
     let known = true;
     this.at += 1;
     for (;;) {
+      this.join();
       const char = this.peek();
       if (char === undefined) refuse('a quote that is not closed');
       if (char === '`') refuse('a backtick');
@@ -540,8 +623,8 @@ class PushReader {
         if (this.powershell && this.peek() === '"') refuse('a quote mark inside a quoted PowerShell word');
         return { text, known };
       }
-      if (char === '\\' && !this.powershell && '"$`\\\n'.includes(this.peek(1) ?? ' ')) {
-        if (this.peek(1) === '\n') this.joinedLine(); else text += this.peek(1);
+      if (char === '\\' && !this.powershell && '"$`\\'.includes(this.peek(1) ?? ' ')) {
+        text += this.peek(1);
         this.at += 2;
         continue;
       }
@@ -596,16 +679,21 @@ class PushReader {
     this.depth += 1;
     this.list(true);
     this.depth -= 1;
-    for (const [name, value] of this.undo.splice(mark).reverse()) this.values.set(name, value);
+    const moved = this.place !== outer.place;
+    for (const [name, value] of this.undo.splice(mark).reverse()) { if (value === undefined) this.values.delete(name); else this.values.set(name, value); }
     Object.assign(this, outer);
+    if (this.powershell && moved) this.place = { ...this.place, known: false };
   }
 
   // ---- commands
 
+  listed(name) { return LISTED.has(name) || (this.powershell && POWERSHELL_LISTED.test(name)); }
+
   run(command, { piped, document }) {
     let { words } = command;
+    const certain = !piped && !command.mayFail;
     if (command.assigns) {
-      if (this.assign(command, piped)) { if (this.names(spoken(words))) this.said = true; return; }
+      if (this.assign(command, certain)) return;
     } else if (this.powershell && (words[0]?.variable || (words[0]?.string && !/^(?:git|gh)(?:\.exe)?$/i.test(words[0].text)))) {
       // A value on its own, printed or piped on.
       if (words.length > 1) refuse('a PowerShell expression');
@@ -617,11 +705,12 @@ class PushReader {
     for (const word of env) {
       const [start, name, plus] = /^(\w+)(\+?)=/.exec(word.text);
       if (STEERING.test(name)) refuse('a setting that changes what git runs or reads');
-      if (!words.length) this.setValue(name, word.known && !word.tilde && !piped && !plus ? word.text.slice(start.length) : null);
+      if (!words.length) this.setValue(name, word.known && !word.tilde && certain && !plus ? word.text.slice(start.length) : null);
     }
     if (env.length && this.names(spoken(env))) {
       if (words.length) refuse('push text in a setting for another command');
       this.said = true;
+      this.held = true;
     }
     if (!words.length) return;
     const [head] = words;
@@ -631,15 +720,16 @@ class PushReader {
     if (this.powershell && /^\w+=/.test(head.text)) refuse('NAME=value, which PowerShell runs as a command');
     if (this.powershell ? !/^[A-Za-z][\w.:~\\/-]*$/.test(head.text) || POWERSHELL_REFUSED.test(head.text) : BASH_REFUSED.has(head.text)) refuse('a shell word that changes how the rest of the line runs (a loop, condition, function, `eval` and the like)');
     if (this.powershell && !/^(?:git|gh)$/i.test(name) && words.some((word) => POWERSHELL_SETS.test(word.text) || (/^tee(?:-object)?$/i.test(name) && /^-v/i.test(word.text)))) refuse('a PowerShell command that writes a variable');
-    const listed = (LISTED.has(name) || (this.powershell && POWERSHELL_LISTED.test(name))) && (!byPath || /^(?:git|gh|node)$/i.test(name));
+    if (!this.leavesValues(byPath && !/^(?:git|gh|node)$/i.test(name) ? '' : name, words)) this.forget({ folder: this.powershell && !this.listed(name) });
+    const listed = this.listed(name) && (!byPath || /^(?:git|gh|node)$/i.test(name));
     if (!listed || (document && /^git$/i.test(name) && !this.message(words))) {
       if (this.said) refuse('a program that runs after push text was printed or stored');
       if (this.documents.length) this.unlisted = true;
     }
     if (/^git$/i.test(name)) { this.git(words, command, document); return; }
     if (/^gh$/i.test(name)) { this.gh(words); return; }
-    if (!this.powershell && this.builtin(head.text, words, piped)) return;
-    if (this.powershell ? POWERSHELL_FOLDER.test(head.text) : head.text === 'cd') this.move(words, piped);
+    if (!this.powershell && this.builtin(head.text, words, certain)) return;
+    if (this.powershell ? POWERSHELL_FOLDER.test(head.text) : head.text === 'cd') this.move(words, piped, certain);
     if (this.names(spoken(words))) {
       if (!listed) refuse('push text given to a program that may run it');
       this.said = true;
@@ -656,22 +746,29 @@ class PushReader {
   }
 
   // A PowerShell `$name = ...`: true when its right side is a value, false when it is a command.
-  assign({ assigns, words }, piped) {
+  assign({ assigns, words }, certain) {
     const [value] = words;
-    const literal = words.length === 1 && !piped && value.known && value.string;
+    const literal = words.length === 1 && certain && value.known && value.string;
     if (!assigns.environment) this.setValue(assigns.name, literal ? value.text : null);
     if (words.length > 1 && (value.string || value.variable)) refuse('a PowerShell expression');
-    return value.string || value.variable || /^-?\d/.test(value.text);
+    if (!value.string && !value.variable && !/^-?\d/.test(value.text)) return false;
+    if (this.names(spoken(words))) {
+      if (assigns.environment) refuse('push text in a variable that other programs read');
+      this.said = true;
+    }
+    return true;
   }
 
   // Bash's own commands that set values: true when the command needs no more reading.
-  builtin(name, words, piped) {
+  builtin(name, words, certain) {
     if (name === 'export') {
       for (const word of words.slice(1)) {
         const set = /^([A-Za-z_]\w*)(=?)/.exec(word.text.slice(0, word.sure));
         if (!set || (!set[2] && set[0] !== word.text)) refuse('an `export` that is not NAME or NAME=value');
         if (STEERING.test(set[1])) refuse('a setting that changes what git runs or reads');
-        if (set[2]) this.setValue(set[1], word.known && !word.tilde && !piped ? word.text.slice(set[0].length) : null);
+        const value = set[2] ? word.text.slice(set[0].length) : this.values.get(set[1]);
+        if (this.names(value ?? '') || (this.held && !(set[2] ? word.known : value !== undefined))) refuse('push text in a variable that other programs read');
+        if (set[2]) this.setValue(set[1], word.known && !word.tilde && certain ? value : null);
       }
       if (this.names(spoken(words))) this.said = true;
       return true;
@@ -680,15 +777,23 @@ class PushReader {
       if (!words.slice(1).every((word) => word.known && /^(?:[-+][euxo]+|pipefail)$/.test(word.text))) refuse('a `set` that changes how the line runs');
       return true;
     }
-    if ((name === 'printf' || name === 'wait') && words.length > 1 && (!words[1].sure || /^-[vp]/.test(words[1].text))) refuse(`a \`${name}\` that may write a variable`);
+    if (name === 'printf' && words.length > 1 && (!words[1].sure || /^-v/.test(words[1].text))) refuse('a `printf` that may write a variable');
+    if (name === 'wait' && !words.slice(1).every((word) => word.known && /^(?:-[nf]+|\d+)$/.test(word.text))) refuse('a `wait` that may write a variable');
+    // A name with a subscript is worked out as arithmetic, which can set values and run commands: in
+    // `[ -v 'a[...]' ]`, whatever word turns out to be the -v, and in what a printf `%n` writes to.
+    if (name === '[' || name === 'test') {
+      const text = words.slice(1).map((word) => (word.known ? word.text : `$${word.text}`)).join(' ');
+      if (/(?:^|[\s$])-v\s+(?!(?:[A-Za-z_]\w*|\]|-[ao])(?:\s|$))|(?:^|\s)\$\S*\s+\$?[A-Za-z_]\w*\[/.test(text) || (this.held && words.some((word) => !word.known))) refuse('a test that works out a variable name');
+    }
+    if (name === 'printf' && !this.leavesValues(name, words) && this.names(spoken(words.slice(words[1].text === '--' ? 3 : 2)))) refuse('push text given to a program that may run it');
     return false;
   }
 
   // cd and its PowerShell kin. A folder that cannot be followed leaves the place not known.
-  move(words, piped) {
+  move(words, piped, certain) {
     if (piped && !this.powershell) return;
     const [, to] = words;
-    const followed = !piped && words.length === 2 && this.joiner !== '||' && /^(?:cd|chdir|sl|set-location|push-location|pushd)$/i.test(words[0].text)
+    const followed = certain && words.length === 2 && this.joiner !== '||' && /^(?:cd|chdir|sl|set-location|push-location|pushd)$/i.test(words[0].text)
       && this.folder(to) !== null && !/^[-+]/.test(to.text) && !(this.powershell && /[*?[\]]/.test(to.text));
     if (this.joiner === '&&') this.skippableMove = true;
     if (!followed) { this.place = { ...this.place, known: false }; return; }
@@ -746,6 +851,7 @@ class PushReader {
       if (this.settings) refuse('a change to git settings or remotes before the push in the same line');
       if (this.depth) refuse('a push inside $(...)');
       if (document) refuse('a here-document given to a push');
+      if (this.shifting) refuse('a value set inside the same command as the push');
       if (!place.known) refuse('a folder that is worked out when the line runs');
       for (const word of args) if (!this.exact(word)) refuse('a push word that is worked out when the line runs');
       this.entries.push(entry);
@@ -819,7 +925,7 @@ class PushReader {
 // Refuses a git or gh line that no screen says names a push but whose words, joined, spell one
 // (`git {pu,x}sh`). The screens test whole text; this reads each command's words.
 function hiddenOutgoing(text, place, shell) {
-  if (openText(text, place, { shell, braces: braceBudget(text) }).some(({ kind, sub }) => kind === 'pullRequest' || sub === 'push')) refuse('a command name spelled in pieces');
+  if (openText(text, place, { shell, braces: braceBudgets(text) }).some(({ kind, sub }) => kind === 'pullRequest' || sub === 'push')) refuse('a command name spelled in pieces');
 }
 
 // What a command line sends, as the shell that runs it reads it: { readings, refusal }. `readings` holds

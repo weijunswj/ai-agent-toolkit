@@ -1958,28 +1958,20 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
       return refuse('this API call merges or moves a branch in a way an approval cannot cover (GraphQL merges, the merge queue, branch merges or a ref write to the default branch), so it is refused. Use `gh pr merge <number> --match-head-commit <sha>` after the user approves, or ask the user to do it.');
     }
   }
-  const reasons = [...new Set([...pushReasons(segments(text), cwd, { registryOptions, shell }), ...pushReasons(sharedParts, cwd, { registryOptions, shell }), ...readReasons(text, cwd, { registryOptions, shell })])];
+  const reasons = [...new Set([...pushReasons(segments(text), cwd, { registryOptions, shell, read: readPushes(text, { folder: cwd, shell }).readings.flat().filter(({ sub, stored }) => sub === 'push' && !stored) }), ...pushReasons(sharedParts, cwd, { registryOptions, shell })])];
   if (reasons.length) return refuse(reasons.join(' Also: '));
   // The folders are read with carets dropped too, as cmd.exe reads them (stateWords).
   const folders = new ToolkitFolders(registryOptions);
   return folders.reaches(text, cwd, shell) || (text.includes('^') && folders.reaches(withoutCarets(text), cwd, shell)) ? refuse(STATE_FOLDER_MESSAGE) : '';
 }
 
-// The reasons the pushes the closed reader finds are refused, beside the two readings above. A line it
-// cannot read is refused by the push guard.
-function readReasons(text, cwd, { registryOptions, shell }) {
-  const targets = new Map();
-  const pushes = readPushes(text, { folder: cwd, shell }).readings.flat().filter(({ sub, stored }) => sub === 'push' && !stored);
-  return pushes.map(({ args, folder }) => defaultPushRefusal(args, folder, null, registryOptions, targets)).filter(Boolean);
-}
-// The text with quotes, backticks and backslash escapes dropped, so the user-state words cannot hide
-// behind `"user"-state` or `user\-state` in the whole-text check (stateWords).
+// The text with no quotes, backticks or backslash escapes, which could hide the user-state words (stateWords).
 function unescaped(text) { return String(text).replace(/\\(.)/gs, '$1').replace(/['"`]/g, ''); }
 
 // The reasons each default-branch push in a reading of the command (its segments, each as words) is
 // refused, each once: a command that pushes both a default branch and a bound store gets the pull
-// request advice and the store-command message.
-function pushReasons(parts, cwd, { registryOptions, shell }) {
+// request advice and the store-command message. `read` holds the closed push reader's pushes, judged beside them.
+function pushReasons(parts, cwd, { registryOptions, shell, read = [] }) {
   const variables = new Map();
   const reasons = [];
   // The folders the command could be in at each point: usually one, more after a `cd -` whose
@@ -2063,7 +2055,7 @@ function pushReasons(parts, cwd, { registryOptions, shell }) {
       }
     }
   }
-  return reasons;
+  return [...reasons, ...read.map(({ args, folder }) => defaultPushRefusal(args, folder, null, registryOptions, targets)).filter(Boolean)];
 }
 
 // A GIT_DIR value a segment may set for the commands after it, or null: export, declare, typeset,

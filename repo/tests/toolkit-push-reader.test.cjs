@@ -12,7 +12,7 @@ const test = require('node:test');
 const { outgoingChanges } = require('../scripts/toolkit-attribution-guard.cjs');
 const { readPushes } = require('../scripts/toolkit-push-reader.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
-const { hasPowerShell, parsePowerShellLines, runBashLines } = require('./support/push-lines.cjs');
+const { bashBuiltins, hasPowerShell, parsePowerShellLines, powershellAliases, runBashLines } = require('./support/push-lines.cjs');
 
 const HOME = path.resolve(os.tmpdir(), 'push-reader-start');
 const B = '`';
@@ -136,6 +136,111 @@ test('a variable in a push is read at its latest value, and refused when the lin
     ['git push origin $b?x', 'a variable name that is not plain letters, digits and _'],
     ['git push origin -a.b', unsettled],
   ]);
+});
+
+// Named failure: `F=x; FX=--force; git push $F\` + line break + `X` pushed with --force and was read as `xX`.
+test('a backslash and a line break are dropped before a word, a name, a quote or a brace list is read', () => {
+  const J = '\\\n';
+  const FORCE = ['--force', ...FEATURE];
+  reads('posix', [
+    [`F=x; FX=--force; git push $F${J}X origin feature`, FORCE],
+    [`F=x; FX=--force; git push "$F${J}X" origin feature`, FORCE],
+    [`F=--force; git push "$${J}F" origin feature`, FORCE],
+    [`F=--force; git push "$${J}{F}" origin feature`, FORCE],
+    [`F=--force; git push "it's" $${J}{${J}F} origin feature`, ["it's", ...FORCE]],
+    [`F=x; F1=--force; git push 'a'$F${J}${J}1 origin feature`, ['a--force', ...FEATURE]],
+    [`B=a; B${J}=feature; git push origin $B`, FEATURE],
+    [`git push origin feature 2${J}>log`, FEATURE],
+    [`gi${J}t pu${J}sh ori${J}gin feature`, FEATURE],
+    // An escaped backslash, a comment, single quotes and a here-document keep theirs.
+    [`git commit -m "a \\\\\nb"; git push origin feature`, FEATURE],
+    [`# note ${J}git push origin feature`, FEATURE],
+    [`echo "$(echo 'a${J}b')" # it's${J}git push origin feature`, FEATURE],
+    [`${document("cat > notes.md <<'EOF'", `a${J}b`)}\ngit push origin feature`, FEATURE],
+  ]);
+  refuses('posix', [
+    [`git push --forc{e.${J}.f} origin feature`, 'a brace list'],
+    [`echo "$${J}(git push --force origin feature)"`, 'a push inside $(...)'],
+    [`echo {B${J}}>log; git push`, 'a file number kept in a variable'],
+    [`git push ${`a${J}b `.repeat(1001)}`, 'more words parted by a backslash and a line break'],
+  ]);
+  reads('posix', [
+    [`git push ${J}  -u origin ${J}feature`, ['-u', ...FEATURE]],
+    [`git push${J} origin feature${J}; git status`, FEATURE],
+    [`git add x &&${J}git push origin feature`, FEATURE],
+    [`git commit -m "one ${J}two${J} three"; git push origin feature`, FEATURE],
+    [`git commit -m 'one${J}two'; git push origin feature`, FEATURE],
+  ]);
+});
+
+// Named failures: `$f = '-v'; Write-Output $($f = '--force'); git push $f` and `B=feature; B=main export B;
+// git push origin $B` were read at the old value. One rule holds for both shells: a value, and the folder,
+// is known only past steps known to leave it alone.
+test('a value or folder that a step may have changed unseen is not known', () => {
+  const unsettled = 'a push word that is worked out when the line runs';
+  const folder = 'a folder that is worked out when the line runs';
+  const push = 'git push origin $B';
+  refuses('posix', [
+    ...['B=main export B', 'B=main export X=1', 'B=main :', 'B=main git status', 'B=main cd .', "printf 'a%n' B", "printf -- '%5n' B", "printf '%%%n' B", "printf 'x'$FORMAT B", '[ $X ]', 'test $X', 'export B=main >no/log'].map((step) => [`B=feature; ${step}; ${push}`, unsettled]),
+    ['cd lane >no/log; git push', folder],
+    ...['{B}>log', '{a[0]}>log', '{B}<log'].map((to) => [`B=feature; echo ${to}; ${push}`, 'a file number kept in a variable']),
+    ...["[ -v 'a[B=5]' ]", "test -v 'a[B=5]'", "[ ! -v 'a[B=5]' ]", "V=-v; [ $V 'a[B=5]' ]", "[ \"$X\" 'a[B=5]' ]", "X='-v a[B=5]'; [ $X ]", '[ -v "$X" ]'].map((step) => [`B=feature; ${step}; ${push}`, 'a test that works out a variable name']),
+    ...['wait -n -p B', 'wait -p B', 'wait "$X"'].map((step) => [`B=feature; ${step}; ${push}`, 'a `wait` that may write a variable']),
+    [`POSIXLY_CORRECT=1; B=feature; B=main :; ${push}`, 'a setting that changes what git runs or reads'],
+  ]);
+  refuses('powershell', [
+    ...["Write-Output $($B = 'main')", "Write-Output \"$($B = 'main')\"", "git commit -m \"$($b = 'main')\"", '$x = "$($B = git branch)"', 'Invoke-WebRequest x -SessionVariable B', 'irm x -ResponseHeadersVariable B', 'iwr x -SessionVariable B', 'curl x -SessionVariable B', 'tools/build.ps1', 'tools/build', 'build.ps1', 'Set-Content $path main', 'Copy-Item a* $path', 'Set-Content C:\\log,variable:B main', 'Write-Output main > $path', '$x = Invoke-Build'].map((step) => [`$B = 'feature'; ${step}; git -C "${path.join(HOME, 'lane')}" push origin $B`, unsettled]),
+    ...['$s = "$(cd ../guarded; git rev-parse HEAD)"', 'Write-Output $(Set-Location lane)', 'tools/build.ps1', 'Invoke-Build x'].map((step) => [`${step}; git push origin feature`, folder]),
+    ["$B = 'feature'; Write-Output main > variable:B; git push origin $B", 'a PowerShell command that writes a variable'],
+    ["$B = 'feature'; git push origin $B > \"$($B = 'main')\"", 'a value set inside the same command as the push'],
+  ]);
+  reads('posix', [
+    ...['printf "%s\\n" B', "printf '%%n' B", '[ -n "$X" ]', '[ $? -eq 0 ]', '[ -v B ]', "[ \"$X\" = 'a[1]' ]", 'wait', 'wait 12', 'node build.js', 'echo $B', 'echo ${B}>log', 'export B', 'B=other | cat; B=feature', 'X=1 git status', 'export B=feature 2>/dev/null'].map((step) => [`B=feature; ${step}; ${push}`, FEATURE]),
+    ['cd lane >/dev/null 2>&1; git push', ['in lane']],
+  ]);
+  reads('powershell', [
+    ...['Write-Output $B', 'Get-Content x | Select-Object -First 2', 'npm test', 'Write-Output "$(Get-Date)"', 'Set-Content log.txt done', 'Copy-Item C:\\out\\* C:\\kept', 'Copy-Item ./out/* C:\\kept\\$x', 'timeout 5 node x.js', 'docker ps', 'python3.11 x.py', 'Write-Output done > $null', '$x = git status'].map((step) => [`$B = 'feature'; ${step}; ${push}`, FEATURE]),
+    ['cd lane; Get-ChildItem; Copy-Item a* $path; git push', ['in lane']],
+  ]);
+});
+
+test('no short name of PowerShell itself leaves a value known unless it only reads', { skip: !process.env.CI && !hasPowerShell() && 'PowerShell 7 (pwsh) is not installed here' }, () => {
+  const aliases = powershellAliases();
+  assert.ok(aliases.length > 60, `${aliases.length} names`);
+  const harmless = /^(?:Get-(?!Variable|PSBreakpoint)\w+|(?:Select|Where|Sort|Compare|Group|Measure|ForEach)-Object|Select-String|Convert-Path|Resolve-Path|Format-\w+|Out-\w+|Write-Output|Wait-Job|Start-Sleep|Clear-(?:Host|History)|Stop-Process|help)$/;
+  const kept = aliases.filter(([name]) => !read(`$B = 'feature'; ${name} $x; git push origin $B`, 'powershell').refusal);
+  assert.deepEqual(kept.filter(([, command]) => !harmless.test(command)), []);
+});
+
+// Keeps the rule complete: a command bash runs itself is refused, or is one checked here to leave values alone.
+test('no command of bash itself leaves a value known unless it is one that cannot change it', () => {
+  const builtins = bashBuiltins();
+  assert.ok(builtins.length > 50, `${builtins.length} commands`);
+  const harmless = [':', '[', 'cd', 'echo', 'exit', 'export', 'false', 'help', 'logout', 'printf', 'pwd', 'test', 'true', 'type'];
+  const kept = builtins.filter((name) => !read(`B=feature; ${name} B; git push origin $B`, 'posix').refusal);
+  assert.deepEqual(kept.filter((name) => !harmless.includes(name)), []);
+});
+
+// Named failures: `[ -v 'a[$(git push --force origin feature)]' ]` runs the push, and git runs what
+// EDITOR or VISUAL holds. Both went out unread.
+test('push text in a test, a count or a variable that other programs read is refused', () => {
+  const push = 'git push --force origin feature';
+  const read = 'push text in a variable that other programs read';
+  refuses('posix', [
+    ...[`[ -v 'a[$(${push})]' ]`, `test -v 'a[$(${push})]'`, `[ x -o -v 'a[$(${push})]' ]`, `X='a[$(${push})]'; [ -v "$X" ]`, `true || X='a[$(${push})]'; [ -v "$X" ]`, `X='-v a[$(${push})]'; [ $X ]`, `true || X='-v a[$(${push})]'; [ $X ]`].map((line) => [line, 'a test that works out a variable name']),
+    [`printf '%n' 'a[$(${push})]'`, 'push text given to a program that may run it'],
+    ...['EDITOR', 'VISUAL', 'BROWSER', 'GIT_EDITOR'].flatMap((name) => [`export ${name}='${push} #'; git commit`, `${name}='${push} #'; git commit`, `${name}='${push} #' git commit`]).map((line) => [line, 'a setting that changes what git runs or reads']),
+    ...[`export PAGER='${push} #'; git log`, `X='${push}'; export X; git log`, `true || X='${push}'; export X`, `true || X='${push}'; export Y="$X"`].map((line) => [line, read]),
+  ]);
+  refuses('powershell', [[`$env:EDITOR = '${push} #'; git commit`, 'a setting that changes what git runs or reads'], [`$env:PAGER = '${push} #'; git log`, read]]);
+  for (const line of [`[ "$X" = "${push}" ]`, `X='${push}'; echo "$X"`, `X='${push}'; [ -n "$X" ]`, 'export PAGER=cat; git push origin feature']) assert.equal(readPushes(line, { folder: HOME, shell: 'posix' }).refusal, '', line);
+});
+
+// Named failure: notes as JSON that hold backticks were read twice on one brace budget, so they were refused
+// at half the length.
+test('a document read in two quotings has a brace budget for each', () => {
+  const notes = (count) => JSON.stringify(Array.from({ length: count }, (_, at) => ({ replace: `- [ ] Row ${at} starts`, line: `- [ ] ${B}docs/${at}.md${B} names the workflows (guard, push scan, sweep), as git does, and the check reports no gaps.` })));
+  for (const count of [4, 8, 12]) assert.equal(read(document("cat > notes.json <<'EOF'", notes(count)), 'posix').refusal, '', `${count} notes`);
 });
 
 test('a push line outside the stated set is refused with its reason', () => {
@@ -295,7 +400,7 @@ test('push text is never handed on to something that could run it', () => {
     [document("git push origin feature <<'EOF'", 'x'), 'a here-document given to a push'],
     [`cat <<'EOF' $(git status)\nx\nEOF\ngit push`, 'a $(...) after the start of a here-document'],
     [`cat <<'EOF' \\\nx\nEOF\ngit push`, 'a line break inside a command that starts a here-document'],
-    ['export X="git push"; $X', 'a command name that is worked out when the line runs'],
+    ['X="git push"; $X', 'a command name that is worked out when the line runs'],
   ]);
   refuses('powershell', [["'git push origin main' > run.ps1; tools/run.ps1", after], ['echo "git push"; Start-Job run', after]]);
 });
@@ -371,6 +476,7 @@ test('the refusal names the plain form and never quotes the line', () => {
     const { refusal } = read(line, null);
     assert.match(refusal, /^Toolkit could not work out exactly what the push or pull request in this command line would send, because of .+, so it refused the whole line\. Run the push on its own in one of these forms: `git push -u origin <branch>` or `git -C <folder> push origin <branch>`/);
     assert.match(refusal, /`git push origin HEAD` pushes the current branch/);
+    assert.match(refusal, /If this line pushes nothing, split it, or write the loop to a script file and run that\.$/);
     assert.ok(!refusal.includes(token.slice(0, 12)), 'no part of the line');
   }
 });
@@ -401,6 +507,8 @@ test('no repeated piece makes the reader or the push check slow', () => {
     'folders in a document': document("cat > run.sh <<'EOF'", `${many('cd a\n')}${PUSH}`), 'folder options in printed text': `echo git ${many('-C a ')}push`,
     'a value that grows': `x=a; ${many('x=${x}a; ')}git push origin $x`, 'a value that doubles': `x=a; ${many('x=$x$x; ', 60)}git push origin $x`,
     'steps and pushes': many(`git add x; ${PUSH}; `), 'steps and printed pushes': many('git add x; echo git push; '),
+    'joined words': `${many('echo a\\\nb; ', 1000)}${many('echo a; ', 50000)}${PUSH}`, 'one long joined word': `echo ${many('a\\\n', 100000)}; ${PUSH}`,
+    'values that stop being known': `${Array.from({ length: 20000 }, (_, at) => `v${at}=x; printf 'a%n' b; `).join('')}${PUSH}`, 'values in front of a command': `${many('a=1 true; ', 50000)}${PUSH}`,
   };
   for (const [name, line] of Object.entries(lines)) {
     for (const shell of ['posix', null]) {

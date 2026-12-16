@@ -26,14 +26,15 @@ const BASH = {
     "git $'push' origin x", 'git push origin feature # note', "git push origin feature # it's", 'git push origin feature 2>&1 | tail -3', 'git push origin feature >out 2>&1',
     'git push \\\n  origin feature', 'git push origin feature && git status', 'git push $X origin feature', 'git push --dry-run origin feature\\ ', '"git" push origin x',
     'git push origin $(echo feature)', 'git push origin `echo x`', 'git push origin {a,b}', 'git push origin a{b', 'git push origin fe*', 'git push origin ~', 'git push origin "a b"', 'git push origin a\\\nb',
-    'A=$B git push origin $B', 'git push origin 12>&1 x', "git push origin $''"],
+    'A=$B git push origin $B', 'git push origin 12>&1 x', "git push origin $''", 'git push $B\\\nX origin', 'git push "$B\\\nX" origin', 'git push "$\\\nB" origin', 'git push --forc{e.\\\n.f} origin', 'git push "a \\\nb"', 'git push $B origin {B}>f', 'git push $B origin 2\\\n>f'],
   others: ['', 'B=main', 'B=feature', 'export B=other', 'export B', 'B=feature; B=$(echo x)', 'false && B=main', 'true || B=main', 'B=a git status', 'B=old; B=main X=$B', 'B=main | cat', '(B=main)', 'X=--force', "X=''", 'cd sub', 'cd "sub"',
     'cd sub || exit 1', 'set -e', 'set -euo pipefail', 'set +e', "echo it's", "echo a # it's", "# it's", "echo 'x", 'echo "a', 'echo "a # b"', 'echo a#b', 'echo $#', 'echo ${#B}', 'echo ${B#x}', 'echo $((1+1))',
     'echo $((1<<2))', 'echo \\', "echo \\'", 'echo "\\"', "echo $'a\\'b'", 'echo $"x"', 'git config alias.p push', 'git status', 'true', 'false', 'test -f x', '[ -f x ]', 'if true; then', 'for i in 1 2; do', 'f() {', '{', '(',
     'case x in', 'x)', 'alias git=echo', 'eval', 'exec', 'bash -c', "bash <<'EOF'", "cat <<'EOF'", 'cat <<EOF', 'cat <<-EOF', "cat <<'E OF'", 'cat <<\\EOF', "cat <<'EOF' | bash", "cat <<'EOF' > f", 'cat <<A <<B',
     "git commit -m \"$(cat <<'EOF'", "git commit -F - <<'EOF'", 'echo "$(cat <<EOF', 'cat <<< x', 'cat < f', 'echo > "f f"', 'echo git push origin z', "printf 'git push\\n' > s.sh", 'printf -v B main', '. ./s.sh', 'echo git push origin z | bash',
     'xargs git', 'while read l; do', 'read B', 'time', '!', 'command', 'env', 'sudo', 'nohup', 'timeout 5', 'EOF', 'EOF\n)"', '\tEOF', 'EOF ', ' EOF', 'EOF)"', ')"', 'A\nB', 'E OF', 'fi', 'done', 'esac', ';;', '}', ')', "'", '"',
-    'echo done', 'git p origin x', 'cat f', '# end'],
+    'echo done', 'git p origin x', 'cat f', '# end', 'BX=--force', 'B=main export B', 'B=main export BX', 'B=main :', 'POSIXLY_CORRECT=1', 'echo {B}>f', 'echo {a[0]}>f', 'echo ${B}>f', "printf 'a%n' B", "printf '%%n' B", 'printf "$B" B', "[ -v 'a[B=5]' ]", "test -v 'a[B=5]'", "B='-v a[B=5]'", '[ $B ]', '[ -n "$B" ]',
+    'wait -n -p B', 'export B=other >no/f', 'B=other >no/f', 'cd sub >no/f', 'cd sub 2>/dev/null', 'echo "$\\\n(git push origin z)"', "[ -v 'a[$(git push origin z)]' ]", "printf '%n' 'a[$(git push origin z)]'"],
   joints: [...SHARED_JOINTS, ' \\\n'],
   characters: ['"', "'", '\\', '$', '(', ')', '#', ' ', '\n', ';', '&', '|', '<', '>', '{', '}', '`', '\t', '!', '*', '=', '$(', '"$(', ')"', "$'", 'EOF', '<<EOF\n', '~', '[', ']', '\r', '1', ','],
 };
@@ -48,7 +49,7 @@ const POWERSHELL = {
     "$B = 'a','b'", "$B='main'", 'false && $B', "$B = 'x'; $B = $null", 'Set-Location sub', 'cd sub', "cd 'sub'", 'cd..', "echo 'x", 'echo "a', "echo it's", "echo a # it's", "# it's", '<# a', '#>', "@'", "'@", '@"', '"@', "$x = @'",
     'echo $("a', 'echo `"', "echo 'a''b'", 'echo "a""b"', `echo ${Q['left-single']}a`, `echo ${Q['left-double']}a`, 'if ($true) {', '}', '{', '(', ')', 'foreach ($i in 1) {', 'function git {', 'Set-Alias git echo', 'Invoke-Expression',
     'iex', "'git push' | iex", 'echo git push origin z', "echo 'git push' > f.txt", 'Get-Content f.txt', '. ./f.ps1', '& { git push origin q }', 'git status', 'try {', '} catch {}', 'return', 'exit', 'echo ${B}', 'echo $B[0]', 'echo $($B)',
-    'echo --%', 'Write-Output x', 'Write-Output main -OutVariable B', 'Set-Variable B main'],
+    'echo --%', 'Write-Output x', 'Write-Output main -OutVariable B', 'Set-Variable B main', "Write-Output $($B = 'main')", '"$(cd sub)"', 'Invoke-WebRequest x -SessionVariable B', 'Write-Output main > variable:B'],
   joints: [...SHARED_JOINTS, ' `\n'],
   characters: ['"', "'", '`', '$', '(', ')', '#', ' ', '\n', ';', '&', '|', '<', '>', '{', '}', '@', '\t', '!', ',', '=', '$(', '"$(', ')"', "''", '""', '\\', '[', ']', '.', '-', '%', Q['right-single'], Q['right-double'], String.fromCodePoint(0x2013), String.fromCodePoint(0xa0)],
 };
@@ -95,6 +96,8 @@ function bashProgram() {
   if (process.platform !== 'win32') return '/usr/bin/bash';
   return path.resolve(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '..', '..', '..', 'usr', 'bin', 'bash.exe');
 }
+// The names of every command bash runs itself, which are the ones that can change its variables or folder.
+const bashBuiltins = () => execFileSync(bashProgram(), ['--noprofile', '--norc', '-c', 'compgen -b'], { encoding: 'utf8', windowsHide: true }).split('\n').filter(Boolean);
 const posixPath = (file) => file.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, drive) => `/${drive.toLowerCase()}`);
 
 const STAND_IN = (name) => `#!/usr/bin/bash\n{ printf '%s\\037${name}' "\${PWD#"$LINE_FOLDER"}"; printf '\\037%s' "$@"; printf '\\036'; } >> "$LINE_LOG"\n`;
@@ -158,6 +161,8 @@ async function runBashLines({ seed, count, jobs = Math.max(2, Math.min(8, os.ava
 
 // ---- PowerShell --------------------------------------------------------------------------------
 
+// PowerShell's own short names for its commands: [name, command].
+const powershellAliases = () => execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', "Get-Alias | ForEach-Object { $_.Name + '=' + $_.Definition }"], { encoding: 'utf8', windowsHide: true }).split(/\r?\n/).filter(Boolean).map((line) => line.split('='));
 const hasPowerShell = () => spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Version'], { encoding: 'utf8', windowsHide: true }).status === 0;
 
 // Parses `count` accepted PowerShell lines and returns { lines, pushed, missed }: how many pushes
@@ -197,4 +202,4 @@ function parsePowerShellLines({ seed, count }) {
   } finally { fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }); }
 }
 
-module.exports = Object.freeze({ hasPowerShell, parsePowerShellLines, runBashLines });
+module.exports = Object.freeze({ bashBuiltins, hasPowerShell, parsePowerShellLines, powershellAliases, runBashLines });
