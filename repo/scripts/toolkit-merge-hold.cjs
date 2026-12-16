@@ -20,7 +20,7 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 // backticks around the line ("`merge 618`", the way hosts show a suggested reply). Any other line,
 // "618 merge", "ok to merge #618", "merge 618 if CI is green" and "merge 618?" included, approves
 // nothing, and the chat is told the shape (recordPromptNote); no line inside a fenced code block
-// (``` or ~~~) counts. Plain text may put other prose on separate lines, including comparisons such
+// (``` or ~~~) counts, nor does a line the reader's length limit cuts (readApprovals). Plain text may put other prose on separate lines, including comparisons such
 // as "Tests took < 2 seconds". Element tags (including unfinished tags), encoded tags, and embedded
 // or malformed wakes refuse the whole plain prompt; keep approval lines free of host or agent frame
 // markup. Bare text is recorded only
@@ -68,9 +68,9 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 // distinguish a user reconnect from an agent resume. A resume carrying the variable revokes standing
 // for this id, even after later starts without it. Repeated starts never raise origin or clear restrictions.
 // Forks and unknown or automation origins have no standing; launcher and host-session checks must
-// still pass. Nor has a Claude desktop chat that another session started (a side session; the app's
-// own record, toolkit-claude-desktop-chat.cjs startedBySession, noted in the session mark at start
-// and read again here), nor one whose record cannot be read: the user's typed line and the merge
+// still pass. Nor has a Claude desktop chat that another session (a side session) or a scheduled task
+// started (the app's own record, toolkit-claude-desktop-chat.cjs startedBySession, noted in the
+// session mark at start and read again here), nor one whose record cannot be read: the user's typed line and the merge
 // card still approve there (owner decision of 13 Dec 2026). The merge must run in that repository's own folder, for that repository, as a plain
 // merge commit pinned to the full 40
 // character head SHA: `gh pr merge N --merge --match-head-commit <sha>`, or a connector merge tool
@@ -177,6 +177,9 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 //     remote or a gh default repository other than its own, unless --repo or a URL names it. A push
 //     run through another shell or expression runner (bash -c, pwsh -Command, cmd /c, eval) is
 //     refused whatever branch it names; encoded PowerShell commands are refused unread;
+//   - refused, whatever program runs it: any of these landings (pushes aside) left once the plain ones
+//     are read, its words spelled another way, filled in by the shell (a variable, a substitution,
+//     xargs) or behind another name for gh, so the hold cannot read it whole (toolkit-landing-reader.cjs);
 //   - refused, as a tripwire against an agent approving for itself: a command that starts a Claude
 //     or Codex session and holds the letters "merge" anywhere, branch upkeep such as `git merge`
 //     included, or that sets or clears TOOLKIT_HOST_SESSION (assignment,
@@ -231,8 +234,8 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 // are refused), a fully forged top-level Projects wake with the right labels,
 // plain text containing an approval line, scripts or programs
 // that call git or the GitHub API themselves, curl and other HTTP clients, a sha= field put in a
-// comment or an echo on purpose, git and shell aliases,
-// commands inside files, pushes through a second remote or a non-shell wrapper, GH_REPO set outside the command
+// comment or an echo on purpose, a gh, git or shell alias set outside the command, a landing with every
+// word hidden and none of them in the text, commands inside files, pushes through a second remote or a non-shell wrapper, GH_REPO set outside the command
 // (an env file, a profile or a long-lived shell), direct commits to the default branch through the
 // Contents API, GraphQL createCommitOnBranch or the connector's file-write tools (push_files,
 // create_or_update_file; a repository rule that requires a pull request refuses these), cloud
@@ -248,6 +251,7 @@ const gate = require('./toolkit-governance-gate.cjs');
 const mergeScope = require('./toolkit-auto-merge-eligible.cjs');
 const projectsCloud = require('./toolkit-projects-cloud.cjs');
 const bindingCache = require('./toolkit-governance-binding.cjs');
+const { UNREAD_LANDING, alwaysRefusedApi, landingWords, mayHoldUnreadLanding, prMergeAt } = require('./toolkit-landing-reader.cjs');
 const { validateRemoteIdentity, repositoryIdForCanonicalRemote } = require('./toolkit-repository-identity.cjs');
 const { GitHubTransport, IssueClosureGuard, closureRows } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
@@ -319,10 +323,8 @@ const LIST_MARKER = /^\s*(?:[-*+\u2022]|\[[ x]?\]|\(\d{1,4}\)|\d{1,4}[.):](?!\d)
 const GH_PR_MERGE = /\bgh(?:\.exe)?["']?\s+pr\s+((?:(?:-R|--repo)(?:=|\s+)\S+\s+)*)merge\b([^\n;&|]*)/gi;
 const GH_API = /\bgh(?:\.exe)?\s+api\b([^\n;&|]*)/gi;
 const PULL_MERGE_PATH = /\brepos\/([A-Za-z0-9._-]+|\{owner\}|:owner)\/([A-Za-z0-9._-]+|\{repo\}|:repo)\/pulls\/(\d+)\/merge\b/;
-const ALWAYS_REFUSED_API = /\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch|updateRefs?)\b|\brepos\/[^\s/]+\/[^\s/]+\/merges\b/;
 const PR_URL = /github\.com\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/pull\/(\d+)/i;
 const GH_REPO_SYNC = /\bgh(?:\.exe)?\s+repo\s+sync\b/i;
-const GH_ALIAS_MERGE = /\bgh(?:\.exe)?\s+alias\s+(?:set|import)\b[^\n;&|]*merge/i;
 // Toolkit's user-state files, and any setting or clearing of the session variable that tells a
 // session another one started it. Searching for its bare name is fine; PowerShell variable and
 // environment-provider references are refused too, including reads.
@@ -1059,13 +1061,21 @@ function shapeApprovals(line) {
 
 // The approvals in one typed message, and whether a line outside a fence held merge and a number
 // without being the shape: { found: [{ repository|null, pr, sha|null }], missed }. Only the first
-// MAX_PROMPT_CHARS characters are read, and no line inside a fenced code block counts, so pasted
-// output in a fence carries no approval; a fence left open runs to the end of the message.
+// MAX_PROMPT_CHARS characters are read, and a line that limit cuts ("merge 618" to "merge 61") approves
+// nothing. No line inside a fenced code block counts, so pasted output in a fence carries no approval; a
+// fence left open runs to the end of the message.
 function readApprovals(prompt) {
   const found = [];
   let missed = false;
   let fence = null;
-  for (const raw of String(prompt || '').slice(0, MAX_PROMPT_CHARS).split(PROMPT_LINES)) {
+  const text = String(prompt || '');
+  const lines = text.slice(0, MAX_PROMPT_CHARS).split(PROMPT_LINES);
+  if (text.length > MAX_PROMPT_CHARS && !PROMPT_LINES.test(text[MAX_PROMPT_CHARS])) {
+    const start = MAX_PROMPT_CHARS - lines.pop().length;
+    const cut = text.slice(start, MAX_PROMPT_CHARS + MAX_APPROVAL_LINE).split(PROMPT_LINES)[0];
+    missed = /merge/i.test(cut) && /\d/.test(cut);
+  }
+  for (const raw of lines) {
     // A fence is looked for under every list marker, however many, and zero-width characters do
     // not hide it.
     let fenceText = raw;
@@ -1127,8 +1137,8 @@ function sessionChecks(sessionId, environment, registryOptions, now, nativeHost 
 // readable earlier mark for its id says so: nothing then shows who started the chat.
 // Neither Projects delivery nor prompt text can establish origin. An unmarked session whose host
 // record proves it continues an earlier one says why it still has no mark (continuationRefused).
-// Standing alone also needs a chat no other session started (owner decision of 13 Dec 2026: a side
-// session keeps the typed line and the card, never task auto-merge), from the session mark or the
+// Standing alone also needs a chat the user started, not another session or a scheduled task (owner
+// decision of 13 Dec 2026: such a chat keeps the typed line and the card, never task auto-merge), from the session mark or the
 // host's record read now (standingAnswer), and a host record that can be read where one should be.
 function sessionBlock(checks, standing = false) {
   if (!checks.sessionMarked) return checks.continuationRefused || 'no-session-mark';
@@ -1157,7 +1167,7 @@ function unrecordedNote(entries, reason) {
 
 // What the chat is told when a plain message has a line with merge and a number but no line in the
 // approval shape: nothing was approved, the shape, and that the merge card is the normal way.
-const SHAPE_NOTE = `Toolkit recorded no merge approval from this message: ${SHAPE_TEXT}, and nothing else on the line. The merge card is the normal way to approve (the hold shows it when the merge runs); a typed line is the fallback. Do not ask the user to type it again unless they want to approve.`;
+const SHAPE_NOTE = `Toolkit recorded no merge approval from this message: ${SHAPE_TEXT}, and nothing else on the line, whole within the message's first 8,000 characters. The merge card is the normal way to approve (the hold shows it when the merge runs); a typed line is the fallback. Do not ask the user to type it again unless they want to approve.`;
 
 // Keeps the approvals a typed message carries: { count, note }. count is how many were kept; note
 // is '' or one line naming approvals read in a plain message that this session could not record,
@@ -1245,23 +1255,6 @@ function sharedSegment(command) {
   const lead = source.slice(0, at);
   if (lead.some(word => /^\$|^[+*/%?-]?=$/.test(word))) return source;
   return [...lead.filter(word => /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)), ...program];
-}
-
-// Where words run `gh pr merge`: { gh, at } (the gh word's and the merge word's places), or null. Each
-// word is read as the shell runs it (commandWord, runsProgram: g"h", g\h, $'\x67h', /usr/bin/g\h), so
-// a gh path counts too.
-function prMergeAt(words) {
-  const plain = at => commandWord(words[at] ?? '');
-  let index = 0;
-  while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index])) index += 1;
-  if (!runsProgram(words[index], 'gh')) return null;
-  const gh = index;
-  index += 1;
-  while (index < words.length && plain(index).startsWith('-')) index += /^(?:-R|--repo)$/.test(plain(index)) ? 2 : 1;
-  if (plain(index) !== 'pr') return null;
-  index += 1;
-  while (index < words.length && plain(index).startsWith('-')) index += /^(?:-R|--repo)$/.test(plain(index)) ? 2 : 1;
-  return plain(index) === 'merge' ? { gh, at: index } : null;
 }
 
 // The refusal for a `gh pr merge` the shell runs that the merge reader (GH_PR_MERGE, which reads raw
@@ -1946,19 +1939,17 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
   // codex as a word, as written or with the shell's quote and escape marks dropped (cl"aude").
   if (mergeLetters(text) && ((shared || []).some(command => startsHost(sharedSegment(command)) || startsHost(command.words)) || ((shared === null || unread.cut) && launchReadings(text).some(reading => HOST_NAMED.test(reading))))) return refuse(LAUNCH_REFUSAL);
   const sharedParts = (shared || []).filter(command => !command.unreadableGh).map(sharedSegment).filter(words => words.length > 0);
-  if (GH_ALIAS_MERGE.test(text)) return refuse('a gh alias would hide a merge from Toolkit\'s check, so it is refused.');
   if (GH_REPO_SYNC.test(text)) return refuse('`gh repo sync` writes to a default branch without a pull request, so it is refused. Ask the user to run it themselves.');
   const unjudged = unjudgedMerge(text, shell);
   if (unjudged) return refuse(unjudged);
   // Checked across the whole command, so a GraphQL query or path on a later line still counts.
-  if (/\bgh(?:\.exe)?\s+api\b/i.test(text)) {
-    const branch = defaultBranchOf(cwd);
-    if (ALWAYS_REFUSED_API.test(text) || new RegExp(`\\bgit\\/refs\\/heads\\/(?:${branch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|main|master)\\b`).test(text)) {
-      return refuse('this API call merges or moves a branch in a way an approval cannot cover (GraphQL merges, the merge queue, branch merges or a ref write to the default branch), so it is refused. Use `gh pr merge <number> --match-head-commit <sha>` after the user approves, or ask the user to do it.');
-    }
-  }
+  const api = /\bgh(?:\.exe)?\s+api\b/i.test(text);
+  const alwaysRefused = alwaysRefusedApi(() => defaultBranchOf(cwd));
+  if (api && alwaysRefused(text)) return refuse('this API call merges or moves a branch in a way an approval cannot cover (GraphQL merges, the merge queue, branch merges or a ref write to the default branch), so it is refused. Use `gh pr merge <number> --match-head-commit <sha>` after the user approves, or ask the user to do it.');
   const reasons = [...new Set([...pushReasons(segments(text), cwd, { registryOptions, shell }), ...pushReasons(sharedParts, cwd, { registryOptions, shell })])];
   if (reasons.length) return refuse(reasons.join(' Also: '));
+  // Any landing left once those judged as approvals (shellMerges) are out; only unjudgedMerge compares targets.
+  if (mayHoldUnreadLanding(text, { judged: [{ pattern: GH_PR_MERGE, keep: 2 }, ...(api ? [{ pattern: PULL_MERGE_PATH }] : [])], commands: shared || [], alwaysRefused, branchOf: () => defaultBranchOf(cwd) })) return refuse(UNREAD_LANDING);
   // The folders are read with carets dropped too, as cmd.exe reads them (stateWords).
   const folders = new ToolkitFolders(registryOptions);
   return folders.reaches(text, cwd, shell) || (text.includes('^') && folders.reaches(withoutCarets(text), cwd, shell)) ? refuse(STATE_FOLDER_MESSAGE) : '';
@@ -2363,7 +2354,7 @@ function standingReason(reason) {
     'start-record-lost': `this session has no recorded user-started origin: ${RECORD_LOST}; once the app reopens this chat it records no approval`,
     'resumed-without-user-started-origin': 'this resumed session has no recorded user-started origin',
     'user-started-origin-required': 'this session has no recorded user-started origin',
-    'spawned-by-session': 'another session started this chat (the app records it as a side session), and task auto-merge never runs in a session an agent started; the user\'s typed merge line or the merge card still approves here',
+    'spawned-by-session': 'another session or a scheduled task started this chat (the app\'s own record of it says so), and task auto-merge runs only in a chat the user started; the user\'s typed merge line or the merge card still approves here',
     'chat-record-unreadable': 'the app\'s own record of this chat could not be read or trusted, so nothing shows that the user, not another session, started it; the user\'s typed merge line or the merge card still approves here',
   }[reason] || 'the standing answer is unavailable';
 }
@@ -2590,7 +2581,7 @@ function decide(input, options = {}) {
 function unreadableMayGuard(call, registryOptions) {
   const text = call.text.replace(/[\\`^]\r?\n/g, ' ').replace(STOP_PARSING, '$1');
   const tight = call.text.replace(/[\\^]\r?\n/g, '').replace(/`\r?\n/g, ' ').replace(STOP_PARSING, '$1');
-  return mentions(/merge|push|\.ai-agent-toolkit\b/i, text) || [text, tight].some(reading => stateWords(reading) || stateWords(unescaped(reading))) || MOVES_TARGET.test(text) || new ToolkitFolders(registryOptions).holds(call.folder);
+  return mentions(/merge|push|\.ai-agent-toolkit\b/i, text) || landingWords(text) || landingWords(tight) || [text, tight].some(reading => stateWords(reading) || stateWords(unescaped(reading))) || MOVES_TARGET.test(text) || new ToolkitFolders(registryOptions).holds(call.folder);
 }
 function decideCall(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, startedBySession = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs = new Map(), closureGuard, transport, loneLanding = null, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
   deadline ??= globalThis.performance.now() + (host ? HOOK_CALL_MS : deadlineMs);
@@ -2832,7 +2823,7 @@ function mayMerge(input) {
   let json, raw;
   try { json = JSON.stringify(args); raw = stringValues(args); } catch { json = raw = String(args); }
   for (const text of [json, raw]) {
-    if (mentions(/\bgh\b[\s\S]*\b(?:merge|sync|alias|api)\b/i, text) || mentions(/\bgit\b[\s\S]*\bpush\b/i, text) || stateWords(text) || stateWords(unescaped(text)) || mentions(HOOK_FEED, text) || mentions(HOST_NAMED, text)) return true;
+    if (landingWords(text) || mentions(/\bgit\b[\s\S]*\bpush\b/i, text) || stateWords(text) || stateWords(unescaped(text)) || mentions(HOOK_FEED, text) || mentions(HOST_NAMED, text)) return true;
   }
   // A command in Toolkit's own folder is guarded too (ToolkitFolders); a folder that cannot be read
   // here is not, as before.

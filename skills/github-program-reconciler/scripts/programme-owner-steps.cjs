@@ -131,8 +131,9 @@ const blocksMeet = (a, b) => a.some(x => b.some(y => x.start <= y.end && y.start
 //   fixed by hand to exactly both sides' changes, each applied at its own place (INT-TK421-1647 and -1649:
 //   a fix that only keeps both sides' lines carries with no review). That is read from the file's text at
 //   the merge base, both parents and the merge (toolkit-review-carry.cjs mergeLines, inPlace): changes
-//   that only touch apply in place, while two sides changing the same lines, or inserting at one place
-//   (whose order nobody wrote), never carry. A fix that differs is a short resolution review: `resolution`
+//   that only touch apply in place when one only removes lines or changes one line for one line, while two
+//   sides changing the same lines, or that may both hold a new line where they touch (whose order nobody
+//   wrote, however many lines each replaces), never carry. A fix that differs is a short resolution review: `resolution`
 //   lists, per file, the lines that differ from that in-place merge (or, with none, from main's text);
 // - the merge changes, against each parent, the lines the other side changed since the merge base: against
 //   its second parent the branch's lines, and against its first parent main's lines. Each is compared per
@@ -245,7 +246,7 @@ function carryReader({ transport, repository }) {
   // The files where the two sides met that were fixed by hand: [] when each is exactly both sides' changes
   // applied in place, else [{ file, lines }] for a short review, or 'unknown' when a text cannot be read or
   // compared here. `lines` are the merge's differences (`- ` dropped, `+ ` added) from the in-place merge,
-  // or from main's text where the sides changed the same lines or inserted at one place.
+  // or from main's text where the sides changed the same lines or may both add lines at one place.
   const handFixes = (files, { base, first, second, merge }) => {
     const carry = require('../../../repo/scripts/toolkit-review-carry.cjs');
     const short = [];

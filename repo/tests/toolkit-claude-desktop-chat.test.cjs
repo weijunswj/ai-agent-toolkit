@@ -188,16 +188,20 @@ test('hostile ids in the record or the environment never prove a Rewind', t => {
   }
 });
 
-// #1807 S4: whether another session started this chat, from the app's own record (spawnedFrom). A
-// side chat the user opened (userFork) and the owner's own chat are not; anything the reader cannot
-// trust is 'unreadable', never an owner chat.
-test('the started-by reader says spawned only for a record naming another session, and unreadable for anything it cannot trust', t => {
+// #1807 S4: whether another session (spawnedFrom) or a scheduled task (scheduledTaskId, PR 2096 G2
+// L2) started this chat, from the app's own record. A side chat the user opened (userFork) and the
+// owner's own chat are not; anything the reader cannot trust is 'unreadable', never an owner chat.
+test('the started-by reader says spawned only for a record naming another session or a scheduled task, and unreadable for anything it cannot trust', t => {
   const from = { sessionId: OTHER_CHAT, taskId: 'task_1', title: 'Fixture', sideSession: true, name: 'fixture' };
   // [name, environment, files ([content, options]), expected]
   const rows = [
     ['a side session another session started', ENV, [[record({ spawnedFrom: from })]], 'spawned'],
     ['a side chat the user opened', ENV, [[record({ spawnedFrom: { ...from, userFork: true, btw: true } })]], null],
     ['the owner\'s own chat', ENV, [[record()]], null],
+    ['a scheduled run', ENV, [[record({ scheduledTaskId: 'fixture-task' })]], 'spawned'],
+    ['a scheduled run the user carried on', ENV, [[record({ scheduledTaskId: 'fixture-task', scheduledRunContinued: true })]], 'spawned'],
+    ['a scheduled run that also names the user\'s fork', ENV, [[record({ scheduledTaskId: 'fixture-task', spawnedFrom: { ...from, userFork: true } })]], 'spawned'],
+    ...[null, '', 7, true, {}, ['fixture-task']].map(scheduledTaskId => [`scheduledTaskId ${JSON.stringify(scheduledTaskId)}`, ENV, [[record({ scheduledTaskId })]], 'unreadable']),
     ['no desktop chat id (a terminal or IDE chat)', {}, [[record({ spawnedFrom: from })]], null],
     ['a chat id not in the app form', { CLAUDE_CODE_HOST_SESSION_ID: CHAT.toUpperCase() }, [[record({ spawnedFrom: from })]], null],
     ['userFork that is not true', ENV, [[record({ spawnedFrom: { ...from, userFork: 'true' } })]], 'spawned'],
