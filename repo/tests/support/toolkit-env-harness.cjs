@@ -41,14 +41,16 @@ function commandFor(binding) {
 // tty, enters (true for a fresh Enter) and clipboard stand in for the terminal and the clipboard used by show.
 // passphrases answer the backup passphrase prompts in order (each prompt is recorded in asked); the key
 // backup lives in the temp home at the test scrypt cost, and privateFiles lists each file it made private.
-function harness(t, { values = {}, answers = [], hidden = [], enters = [], passphrases = [], feeders = [], corruptReadBack = [], opener, environment = {}, tty = { stdin: true, stdout: true }, clipboard, scriptPath, clock, helpers = [], startHelper, findApp, cleanCopies, privateFile } = {}) {
+// askPassphrase replaces those answers (a real PassphraseReader on a test terminal); alive and lockWaitMs say
+// which processes the backup's lock finds running and how long a command waits for it.
+function harness(t, { values = {}, answers = [], hidden = [], enters = [], passphrases = [], feeders = [], corruptReadBack = [], opener, environment = {}, tty = { stdin: true, stdout: true }, clipboard, scriptPath, clock, helpers = [], startHelper, findApp, cleanCopies, privateFile, askPassphrase, alive, lockWaitMs } = {}) {
   const home = tempHome(t);
   const paths = new EnvPaths({ homeDir: home, environment: {} });
   const store = new FakeEnvStore({ values, corruptReadBack });
   const asked = [];
   const now = clock ? () => new Date(clock.ms) : () => new Date();
   const privateFiles = [];
-  const backup = new EnvKeyBackup({ file: paths.keyBackup, now, kdf: TEST_KDF, environment: {}, privateFile: privateFile || ((file) => { privateFiles.push(file); return true; }) });
+  const backup = new EnvKeyBackup({ file: paths.keyBackup, now, kdf: TEST_KDF, environment: {}, privateFile: privateFile || ((file) => { privateFiles.push(file); return true; }), ...(alive ? { alive } : {}), ...(lockWaitMs ? { lockWaitMs } : {}) });
   const env = new ToolkitEnv({
     environment,
     now,
@@ -68,7 +70,7 @@ function harness(t, { values = {}, answers = [], hidden = [], enters = [], passp
     paths,
     ask: async (question, effect) => { asked.push(effect ? `${question} [${effect}]` : question); return answers.shift() ?? ''; },
     askHidden: async (question) => { asked.push(question); return hidden.shift() ?? ''; },
-    askPassphrase: async (prompt) => { asked.push(prompt); return passphrases.shift() ?? ''; },
+    askPassphrase: askPassphrase || (async (prompt) => { asked.push(prompt); return passphrases.shift() ?? ''; }),
     backup,
     commandFor,
   });

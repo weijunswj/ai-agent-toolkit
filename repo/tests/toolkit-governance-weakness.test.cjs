@@ -42,6 +42,7 @@ test('a CI weakness is filed once as a child task under the programme parent, wi
   const filed = github.issues.find(issue => issue.number === 102);
   assert.equal(filed.title, 'CI: Required check "Quote Basis click budget" can be skipped and still count as passed (.github/workflows/ci.yml)');
   for (const part of ['**File:** `.github/workflows/ci.yml`', '**Job (required check):** `Quote Basis click budget`', '**Why it matters:**', '**The fix:** Run the job with `if: always()`', '## DONE WHEN\n\n- [ ] ', 'Nearest child:', `<!-- toolkit-weakness:${keyOf(SKIPPABLE)} -->`]) assert.ok(filed.body.includes(part), part);
+  assert.doesNotMatch(filed.body, /!cancelled/, 'the advice is the one shape a cancelled run cannot pass');
   assert.deepEqual(github.links, [[1, 9102]], 'a native sub-issue of the parent');
   assert.equal(filedWords(result), ' Filed as #102 under #1.');
 });

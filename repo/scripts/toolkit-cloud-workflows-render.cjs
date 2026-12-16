@@ -29,7 +29,7 @@ const MARKER = /^# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED ([a-z-]+) toolkit=(
 // (repo/contracts/cloud-workflows-layout.json). Copies run Toolkit main, so main must keep serving
 // this layout and the previous one; a change that stops it bumps this number (the contract test says
 // so).
-const LAYOUT = 1;
+const LAYOUT = 2;
 const TOOLKIT_REF = "${{ vars.TOOLKIT_REF || 'main' }}";
 const SHA = /^[0-9a-f]{40}$/;
 const NOTE = '# A copy of the Toolkit\'s own workflow, rendered at the Toolkit commit above. It runs Toolkit main, or the commit this repository\'s TOOLKIT_REF variable pins. Do not edit it here: refresh the repository rules to update it.';
