@@ -301,6 +301,11 @@ test('#2069: a later real start with the same Assignment line clears a refusal u
   assert.deepEqual(run([['X at sha1', OPENINGS.go[0], 2, true, brief('g1-7-s1 (issue #7)', 'X at sha1')], ['X at sha2', started, 1, false, brief('g1-7-s10 (issue #7)', 'X at sha2')]]), ['X at sha1'], 'a longer id is another assignment');
   // A start with no Assignment line clears no other-titled refusal that has none either.
   assert.deepEqual(run([['X', OPENINGS.go[0], 2, true, brief(null, 'X')], ['Y', started, 1, false, brief(null, 'Y')]]), ['X'], 'no assignment on either side');
+  // PR 2106 G2d M3: `Assignment: none` is a gate outside a programme (the launch hook's reading), not an id, so one
+  // such start clears no other one's refusal; its own title still clears it.
+  for (const none of ['none', 'None (wording-only)', '`none`', '**none**']) {
+    assert.deepEqual(run([['X', OPENINGS.go[0], 3, true, brief(none, 'X')], ['Y', OPENINGS.go[0], 3, true, brief(none, 'Y')], ['X', started, 1, false, brief(none, 'X')]]), ['Y'], `Assignment: ${none}`);
+  }
   // The list command reads the same rule from this chat's own transcript.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'waiting-launches-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
