@@ -69,8 +69,8 @@ const WORD_BREAK = /[\s=,;|&(){}[\]<>:\u0001\u0002]+/;
 const PRINTS = /^(?:echo|printf|write-output|write-host)$/i;
 const ONLY_PRINTS = /^\s*(?:echo|printf|write-output|write-host)\s[^|<>&;`$()\r\n]*$/i;
 const PULL_MERGE = /\bpulls\/[^\s/]{1,200}\/merge(?![\w-])|\u0001\/merges?(?![\w-])/;
-// A GraphQL field whose name is filled in, wholly or in part: ${M}Request(input: ...).
-const HIDDEN_FIELD = /\u0001\w{0,80}\s{0,20}\(|\bmutation[^{]{0,300}\{\s{0,20}[^\s({]{0,80}\u0001/;
+// A GraphQL mutation's field whose name is filled in, wholly or in part: ${M}Request(input: ...).
+const HIDDEN_FIELD = /\u0001\w{0,80}\s{0,20}\(|\bmutation(?![\w-])[^{]{0,300}\{\s{0,20}[^\s({]{0,80}\u0001/;
 // What a repository's API paths go on with, so `repos/$R/contents/$P` is not read as owner $R.
 const API_PART = /^(?:actions|autolinks|branches|check-runs|check-suites|collaborators|comments|commits|contents|deployments|dispatches|environments|forks|git|hooks|issues|keys|labels|merges|milestones|pages|properties|pulls|releases|rulesets|statuses|tags|topics|vulnerability-alerts)$/;
 
@@ -81,12 +81,12 @@ function withHoles(text, spans) {
   const inner = [];
   const open = [];
   let out = [];
-  const enter = kind => { open.push({ kind, out }); out = []; };
-  const leave = () => { const last = open.pop(); inner.push(out.join('')); out = last.out; out.push(HOLE); };
+  const enter = (kind, file = false) => { open.push({ kind, out, file }); out = []; };
+  const leave = () => { const last = open.pop(); inner.push(out.join('')); out = last.out; out.push(last.file ? '/dev/fd/9' : HOLE); };
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index];
-    // A process substitution (`< <(...)`) is a file's name, filled in.
-    if ((char === '$' || char === '<' || char === '>') && text[index + 1] === '(') { enter('('); index += 1; continue; }
+    // A process substitution (`< <(...)`) is a file's name, so no word of a landing.
+    if ((char === '$' || char === '<' || char === '>') && text[index + 1] === '(') { enter('(', char !== '$'); index += 1; continue; }
     if (char === '$') {
       VARIABLE.lastIndex = index;
       const name = VARIABLE.exec(text);
@@ -383,7 +383,7 @@ class Reading {
 
   // `rest` is the words after api.
   apiLands(rest) {
-    if (this.once(this, 'api', () => PULL_MERGE.test(this.text) || this.alwaysRefused(this.text) || (/\bgraphql\b/.test(this.text) && /\bmutation\b|\u0001/.test(this.text) && HIDDEN_FIELD.test(this.text)))) return true;
+    if (this.once(this, 'api', () => PULL_MERGE.test(this.text) || this.alwaysRefused(this.text) || (/\bgraphql\b/.test(this.text) && /\bmutation(?![\w-])/.test(this.text) && HIDDEN_FIELD.test(this.text)))) return true;
     const given = rest.join(' ');
     let method = /(?:^|\s)(?:-X|--method)[\s=]{0,4}([A-Za-z\u0001]+)/.exec(given)?.[1].toUpperCase() || (/(?:^|\s)(?:-[fF]|--(?:raw-)?field|--input)\b/.test(given) ? 'POST' : 'GET');
     // A path right after api, or after options whose value is one word, is the path; after any other

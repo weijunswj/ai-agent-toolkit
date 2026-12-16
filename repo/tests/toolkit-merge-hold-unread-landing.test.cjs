@@ -237,9 +237,11 @@ test('an ordinary command that only mentions merging passes', t => {
     // The rules of the test above, each beside its near miss.
     'alias g=git; g merge main; gh pr view 5', "git config alias.m 'merge --no-ff'; git m feature; gh pr checks 5", 'view() { less "$1"; }; gh pr view 5; view merge.md', 'gh alias set v "pr view"; gh v 5', 'gh alias set co "pr checkout"',
     'cat prs | xargs -I% gh pr view % --json mergeable', 'cat f | xargs -I% git merge %; gh pr view 5', 'ls | xargs grep -li merge; gh pr list', 'gh pr view 5 >|out.txt; git merge main', 'gh pr diff 5 > "merge notes.diff"', 'gh pr comment 5 --body "a -> b, <!-- merge -->"',
+    'echo "gh checks, pr side, merge base"; comm -12 <(git diff --name-only a b | sort) <(git diff --name-only a c | sort)', 'gh api graphql -F p=$p -f query="query(\$p:Int!){ x }"; cat mutation-proof.json',
     'for s in pr merge sync; do echo $s; done', "node -e \"spawnSync('git',['merge','main'])\"; gh pr view 5", 'cmd /c "for %i in (5 6) do gh pr view %i"',
     'gh api -X PATCH "repos/owner/a/git/refs/heads/feature-$X" -f sha=abc', 'gh api -X PATCH "repos/owner/a/git/refs/tags/$T" -f sha=abc', 'gh api repos/owner/a/git/refs -f ref="refs/heads/$B" -f sha=abc', 'gh api "repos/$O/$R/git/ref/heads/$B"',
     'W=comments; gh api -X POST repos/owner/a/issues/5/$W -f body=merge', 'gh api -X PATCH "repos/$R/pulls/$N" -f body="merge this next"', 'gh api -X PUT "repos/$O/$R/contents/$P" -f message="merge note"', 'gh api -X "$M" "repos/$R/labels/$L"', 'gh api "$URL"; git merge main', 'gh api "repos/$R/pulls/$N" $OPTS',
+    `N=$(date +%s)(1); gh api graphql -f query='{repository(owner:"o",name:"a"){pullRequest(number:5){mergeable}}}'`, `gh api graphql -f query="query{repository(owner:\\"o\\",name:\\"a\\"){pullRequest(number:$N){merged}}}"; echo "$(date) (merge)"`,
   ]), []);
   assert.deepEqual(refused(ctx, POWERSHELL, [
     'git merge origin/main', '$n = 619; gh pr view $n --json mergeable', 'Get-ChildItem *merge* | % { & $node $_ }', "Select-String -Path a.md -Pattern 'pr merge'",
