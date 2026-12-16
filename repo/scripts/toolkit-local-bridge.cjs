@@ -18,8 +18,7 @@ const {
   reconcileOwnedStaging
 } = require('./toolkit-staging-generations.cjs');
 const { AntigravitySessionRefresh, copyPortableSkills, refreshLock, sessionRefreshCheck } = require('./toolkit-antigravity-project-skills.cjs');
-const { ClaudePluginRegistry, namedBash } = require('./toolkit-claude-plugin-registry.cjs');
-const { GitBash, MISSING_LINE } = require('./toolkit-git-bash.cjs');
+const { ClaudePluginRegistry } = require('./toolkit-claude-plugin-registry.cjs');
 const { samePath } = require('./toolkit-canonical-path.cjs');
 const { accountCopyBehind, claudeAccountPluginFolders } = require('./toolkit-claude-account-copy.cjs');
 const { whileTreeMoves } = require('./toolkit-update-marker.cjs');
@@ -3247,12 +3246,6 @@ class LocalBridgeRun {
         console.log('Toolkit local bridge: auto-sync disabled; run node repo/scripts/toolkit-local-bridge.cjs --audit for status.');
       }
       return { status: 0, audit: null };
-    }
-    if (args.hook) {
-      const found = (this.#testHooks.gitBash || new GitBash({ named: namedBash() })).find();
-      if (!found.bash) console.log(MISSING_LINE);
-      // The update below needs Git: without it, this one line stands in for a failure report.
-      if (!found.bash && !found.gitOnPath) return { status: 0, audit: null };
     }
     if (shouldRunRepoAutoUpdate(args, existingState) && checkoutAlreadyCurrent(args, existingState)) {
       const unchanged = this.#unchangedStart();

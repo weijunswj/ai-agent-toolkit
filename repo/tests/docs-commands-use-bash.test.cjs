@@ -15,7 +15,7 @@ const KEPT = {
   'repo/docs/HOST-CONTRACT.md': [1, 'the PowerShell command of a sandboxed review'],
   'repo/docs/HOW-TO-USE.md': [1, 'a person types it'],
   'repo/docs/TOOLKIT-ENV.md': [1, 'a person types it'],
-  'repo/docs/TOOLKIT-LOCAL-BRIDGE.md': [2, 'a person types them'],
+  'repo/docs/TOOLKIT-LOCAL-BRIDGE.md': [20, 'not moved to Bash yet; a person types two of them'],
   'skills/n8n-environment-setup/references/n8n/local-setup.md': [9, 'a person types them'],
   'skills/n8n-environment-setup/references/n8n/production-cloudflare-tunnel.md': [1, 'a person types it'],
   'skills/windows-local-dev-services/SKILL.md': [6, 'hidden detached start, its environment fix, execution policy and leftover processes by command line'],

@@ -13,7 +13,6 @@ const test = require('node:test');
 const { GitBash, GitBashSetup, INSTALL_FLAG } = require('../scripts/toolkit-git-bash.cjs');
 const { namedBash } = require('../scripts/toolkit-claude-plugin-registry.cjs');
 const setup = require('../scripts/setup-toolkit.cjs');
-const bridge = require('./support/toolkit-local-bridge-fixture.cjs');
 const { createFakeManagedSetupScript, isolatedHomeEnv, run: runSetup, tmpRoot } = require('./toolkit-setup-test-support.cjs');
 
 const WSL = ['C:\\Windows\\System32\\bash.exe', 'C:\\Users\\u\\AppData\\Local\\Microsoft\\WindowsApps\\bash.exe'];
@@ -221,34 +220,4 @@ test('help and a wrong-app start never look for Bash', async () => {
     assert.equal(await setup.main(['--help'], { gitBash }), 0);
     assert.equal(await setup.main(['--execute', '--host', 'codex'], { gitBash, environment: { CLAUDECODE: '1' }, platform: 'win32' }), setup.SETUP_HOST_MISMATCH);
   } finally { console.log = log; console.error = error; }
-});
-
-// Whole session starts on a checkout with a newer main waiting, with what this computer has of Bash
-// and Git passed in. The bridge runs in a program of its own, with a home folder of its own.
-const MISSING = 'Toolkit: Bash (part of Git for Windows) is missing on this computer. Say `setup toolkit` and it offers to install it. Toolkit\'s safety checks stay on. Tell the owner before other work.';
-
-test('a session start says when Bash is missing: alone without Git, with the usual upkeep when Git is there', () => {
-  const fixture = bridge.createRepoAutoUpdateFixture();
-  try {
-    const hub = path.join(fixture.root, 'hub', 'current');
-    const env = { ...process.env, ...bridge.isolatedHomeEnv(fixture.root, { PATH: process.env.PATH, TOOLKIT_BRIDGE_TEST_DELEGATE_MARKER: path.join(fixture.root, 'delegate.log') }) };
-    const ready = bridge.run(['--hub', hub, '--repo-path', fixture.repo, '--repo-remote', fixture.origin, '--enable-auto-sync', '--write'], { env });
-    assert.equal(ready.status, 0, ready.stderr);
-    bridge.writeRepoToolkitFixture(fixture.upstream, 'newer');
-    const newer = bridge.commitAll(fixture.upstream, 'newer toolkit');
-    bridge.git(fixture.upstream, ['push', 'origin', 'main']);
-    const argv = ['--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'codex-plugin'];
-    const program = path.join(fixture.root, 'start.cjs');
-    fs.writeFileSync(program, `process.exit(require(${JSON.stringify(bridge.script)}).run(${JSON.stringify(argv)}, { gitBash: { find: () => JSON.parse(process.argv[2]) } }).status);\n`);
-    const start = (found) => {
-      const result = spawnSync(process.execPath, [program, JSON.stringify(found)], { env, encoding: 'utf8', timeout: 120000, windowsHide: true });
-      assert.equal(result.status, 0, result.stderr);
-      return { lines: result.stdout.trim().split(/\r?\n/), updated: bridge.currentCommit(fixture.repo) === newer };
-    };
-    assert.deepEqual(start({ bash: '', gitOnPath: false }), { lines: [MISSING], updated: false });
-    const withGit = start({ bash: '', gitOnPath: true });
-    assert.equal(withGit.lines[0], MISSING);
-    assert.equal(withGit.updated, true);
-    assert.doesNotMatch(start({ bash: 'C:\\Program Files\\Git\\bin\\bash.exe', gitOnPath: true }).lines.join('\n'), /Bash/);
-  } finally { fs.rmSync(fixture.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });
