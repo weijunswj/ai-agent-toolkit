@@ -43,7 +43,7 @@ function setup() {
   ctx.call = (command, { tool = 'Bash', extra = {} } = {}) => ({ cwd: ctx.repo, session_id: ctx.session, hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command, ...extra } });
   // What the Claude Code hook tells the host: { allow }, { deny } or null (it says nothing).
   ctx.hook = (input, options = {}) => {
-    const out = hook.respond('PreToolUse', input, { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed, transport: signedIn(), ...options }).hookSpecificOutput || {};
+    const out = hook.respond('PreToolUse', input, { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed, transport: signedIn(), loneLanding: () => null, ...options }).hookSpecificOutput || {};
     return out.permissionDecision ? { [out.permissionDecision]: out.permissionDecisionReason } : null;
   };
   ctx.typed = prompt => hold.recordPrompt({ cwd: ctx.repo, prompt, session_id: ctx.session }, { environment: {}, registryOptions: ctx.registryOptions });
@@ -183,7 +183,7 @@ test('as a command, the PreToolUse deadline counts from the process start', () =
   const { runMain } = require('./support/hook-clock.cjs');
   const transport = { request: () => { throw new Error('no read starts with no time left'); } };
   const call = ctx.call(exact(5, ctx.head));
-  const options = { registryOptions: ctx.registryOptions, environment: {}, transport };
+  const options = { registryOptions: ctx.registryOptions, environment: {}, transport, loneLanding: () => null };
   // 1 s left of the 90 s: no GitHub read starts, and the reason says Toolkit's time ran out.
   const late = runMain(hook, 'PreToolUse', call, options, hook.PRE_TOOL_DEADLINE_MS - 1000).hookSpecificOutput;
   assert.equal(late.permissionDecision, 'deny');

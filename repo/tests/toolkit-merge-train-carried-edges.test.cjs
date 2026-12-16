@@ -45,16 +45,14 @@ test('join refuses a joiner inside a member that boarded before the join, and le
   const first = buildTrain(f, [f.member(2, m)]);
   assert.equal(first.result.ok, true, JSON.stringify(first.result));
   const before = fs.readFileSync(first.out, 'utf8');
-  for (const bump of ['minor', 'patch']) {
-    const add = f.manifestFile({ join: { pr: 50, branch: 'toolkit-train/one', head: first.result.head }, members: [f.member(7, j, { bump })] }, `add-${bump}.json`);
-    const joined = run(f, 'join', '--manifest', first.out, '--add', add, '--main', 'main', '--live', openPulls(f, `open-${bump}`, [[7, j], [2, m]]));
-    assert.equal(joined.ok, false, `main carried #7 (${bump}) and the joined train no longer verified`);
-    assert.deepEqual(joined.problems, ['nothing joined', `#7 is inside #2, which boarded before this join, so it cannot join this train. To board it, run find for it alone (node "${TRAIN}" find --pr 7 --out <file>), add the member entry it writes for #7 to the members in ${first.out}, then rebuild the train with it on a new branch (node "${TRAIN}" build --manifest ${first.out} --branch toolkit-train/one-r2 --replaces 50 --out ${first.out}), where it boards as carried, and follow build's steps to open that train's pull request and close #50`]);
-    assert.equal(f.git('rev-parse', 'toolkit-train/one'), first.result.head);
-    assert.equal(fs.readFileSync(first.out, 'utf8'), before);
-  }
+  const add = f.manifestFile({ join: { pr: 50, branch: 'toolkit-train/one', head: first.result.head }, members: [f.member(7, j)] }, 'add-inside.json');
+  const joined = run(f, 'join', '--manifest', first.out, '--add', add, '--main', 'main', '--live', openPulls(f, 'open-inside', [[7, j], [2, m]]));
+  assert.equal(joined.ok, false, 'main carried #7 and the joined train no longer verified');
+  assert.deepEqual(joined.problems, ['nothing joined', `#7 is inside #2, which boarded before this join, so it cannot join this train. To board it, run find for it alone (node "${TRAIN}" find --pr 7 --out <file>), add the member entry it writes for #7 to the members in ${first.out}, then rebuild the train with it on a new branch (node "${TRAIN}" build --manifest ${first.out} --branch toolkit-train/one-r2 --replaces 50 --out ${first.out}), where it boards as carried, and follow build's steps to open that train's pull request and close #50`]);
+  assert.equal(f.git('rev-parse', 'toolkit-train/one'), first.result.head);
+  assert.equal(fs.readFileSync(first.out, 'utf8'), before);
   // Rebuilt with it listed, it boards as carried and the train verifies.
-  const rebuilt = buildTrain(f, [f.member(2, m), f.member(7, j, { bump: 'minor' })], { name: 'rebuilt', live: openPulls(f, 'rebuilt', [[7, j], [2, m]]) });
+  const rebuilt = buildTrain(f, [f.member(2, m), f.member(7, j)], { name: 'rebuilt', live: openPulls(f, 'rebuilt', [[7, j], [2, m]]) });
   assert.deepEqual(rebuilt.result.carried, [7]);
   assert.equal(run(f, 'verify', '--manifest', rebuilt.out, '--head', rebuilt.result.head, '--main', 'main').ok, true);
 });

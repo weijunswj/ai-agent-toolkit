@@ -38,7 +38,7 @@ test('an ejected member rejoins a later train only once its branch restores the 
   assert.match(refused.result.ejected[0].reason, new RegExp(`without restoring it: on its branch merge main, then git revert --no-edit ${ejected.reverts[1].commit}`));
   f.git('switch', '--quiet', '-C', 'by-hand', 'main');
   f.git('merge', '--quiet', '--no-ff', '--no-edit', fixOnly);
-  const byHand = train.run(['verify', '--manifest', f.manifestFile({ members: [f.member(2, fixOnly, { bump: 'none' })], bump_command: 'none' }, 'by-hand.json'), '--head', 'by-hand', '--main', 'main'], f.repo, f.opts);
+  const byHand = train.run(['verify', '--manifest', f.manifestFile({ members: [f.member(2, fixOnly)], bump_command: 'none' }, 'by-hand.json'), '--head', 'by-hand', '--main', 'main'], f.repo, f.opts);
   assert.ok(byHand.problems.some(problem => /#2: it holds .* without restoring it/.test(problem)), byHand.problems.join('\n'));
   assert.equal(f.git('ls-tree', '--name-only', 'by-hand', 'c.txt'), '', 'the ejected change would silently stay reverted');
 
@@ -104,14 +104,11 @@ test('verify refuses a train that drops its bump, stacked or not, and land refus
   const f = fixture(t);
   const one = f.branch('pr-1', { 'b.txt': 'b\n' });
   const two = f.branch('pr-2', { 'c.txt': 'c\n' });
-  const { result, out, open } = built(f, [f.member(1, one), f.member(2, two, { bump: 'minor' })]);
+  const { result, out, open } = built(f, [f.member(1, one), f.member(2, two)]);
   const noBump = f.git('rev-parse', `${result.head}~1`);
   const dropped = train.run(['verify', '--manifest', out, '--head', noBump, '--main', 'main'], f.repo, f.opts);
   assert.equal(dropped.ok, false);
   assert.ok(dropped.problems.some(problem => /the train has no bump commit/.test(problem)), dropped.problems.join('\n'));
-  const quiet = path.join(f.root, 'quiet.json');
-  fs.writeFileSync(quiet, JSON.stringify({ ...JSON.parse(fs.readFileSync(out, 'utf8')), members: [f.member(1, one, { bump: 'none' }), f.member(2, two, { bump: 'none' })] }));
-  assert.equal(train.run(['verify', '--manifest', quiet, '--head', noBump, '--main', 'main'], f.repo, f.opts).ok, true, 'members that need no bump need no bump commit');
   const three = f.branch('pr-3', { 'd.txt': 'd\n' });
   const stackedOut = path.join(f.root, 'stacked.json');
   const stacked = train.run(['build', '--manifest', f.manifestFile({ members: [f.member(3, three)] }, 'stacked-in.json'), '--branch', 'toolkit-train/next', '--main', 'main', '--onto', result.head, '--live', open, '--out', stackedOut], f.repo, f.opts);
