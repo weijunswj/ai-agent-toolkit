@@ -305,6 +305,53 @@ const SWEEP_WAIT_MINUTES = 15;
 // the command again. The agent starts the one bounded wait its Agents line names.
 function runningLine(what) { return `Running: ${String(what).replace(/\.$/, '')}. Toolkit waits for it, up to ${SWEEP_WAIT_MINUTES} minutes, and carries on.`; }
 
+// The parent's first catalogue from the tasks step 5 filed, in the programme's own shape: each task once
+// (two weaknesses can share one task), those a held setting waits for first.
+function parentOutcomes(tasks, parent) {
+  const { newOutcome } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+  const first = new Map();
+  for (const task of tasks || []) first.set(task.issue, Boolean(first.get(task.issue) || task.first));
+  return [...first].sort((a, b) => Number(b[1]) - Number(a[1])).map(([issue, waits], index) => newOutcome({ issue, parent, order: index + 1, ...(waits ? { priority: 'P0' } : {}) }));
+}
+
+// The mark of the status block on a parent page (its digest), or null when the page has none.
+function drawnBlock(body) { return /<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN STATE [^>]*sha256=([0-9a-f]{12}) -->/.exec(String(body || ''))?.[1] || null; }
+
+// Step 7 stopped at the parent's programme state: [the failing thing, the fix], from the programme
+// command's code and error text. Only what can pass on its own later says to try again. The text is
+// never shown, since it can name the evidence store or a folder on this computer: only a refused
+// record's failing check is, and only when it is made of plain words and numbers.
+const PARENT_LATER = Object.freeze({
+  PASS_RUNNING: 'another programme pass is running on this computer',
+  STATE_CONFLICT: 'another run changed it at the same time',
+  STATE_READBACK_MISMATCH: 'GitHub did not show it back as written',
+  GH_FAILED: 'a GitHub request failed',
+});
+const PARENT_ACCESS = Object.freeze({
+  GH_AUTH: ['GitHub did not accept the sign-in on this computer', 'sign in to GitHub\'s command line tool again, then say toolkit governance'],
+  STATE_STORE_UNVERIFIED: ['the evidence store could not be used from this computer', 'check that the store is private and that this account can write to it, then say toolkit governance'],
+  GOVERNANCE_NOT_READY: ['a part of the governance setup is missing', 'start a new chat in this repository, do the step Toolkit names there, then say toolkit governance'],
+  STORE_NOT_PRIVATE: ['the evidence store is not private', 'make the store private again, then say toolkit governance'],
+});
+function parentStopped(action, { code = null, message = '' } = {}) {
+  if (action === 'read' && (!code || code === 'GH_FAILED')) return ['GitHub could not be read just now, so the parent state was not checked', 'say toolkit governance again in a moment'];
+  const known = typeof code === 'string' && /^[A-Z][A-Z_]{2,40}$/.test(code) ? code : null;
+  const thing = why => `the parent's programme state could not be ${action === 'read' ? 'read' : 'written'}: ${why}${known ? ` (${known})` : ''}`;
+  if (!known) return [thing('the programme command gave no answer'), 'say toolkit governance again in a moment'];
+  if (Object.hasOwn(PARENT_LATER, known)) return [thing(PARENT_LATER[known]), 'say toolkit governance again in a moment'];
+  if (Object.hasOwn(PARENT_ACCESS, known)) return [thing(PARENT_ACCESS[known][0]), PARENT_ACCESS[known][1]];
+  const check = known === 'STATE_INVALID' ? failingCheck(message) : null;
+  const why = known !== 'STATE_INVALID' ? 'Toolkit refused it' : `Toolkit's own check refused the record${check ? `, because ${check}` : ''}`;
+  return [thing(why), 'say setup toolkit to update Toolkit, then say toolkit governance; if it stops here again, report this line as a Toolkit fault, since trying again will not help'];
+}
+
+// The failing check of a refused parent record, with its list positions said as tasks, or null.
+function failingCheck(message) {
+  const found = /The parent state document(?: for #\d+)? is invalid: (.{1,200}?)\. If a newer Toolkit wrote it/.exec(String(message || ''))?.[1];
+  if (!found || !/^[A-Za-z0-9 ,:;#'()_.[\]-]+$/.test(found)) return null;
+  return found.replace(/^outcomes\[(\d+)\](\.?)/, (_, at, field) => `task ${Number(at) + 1} in its list${field ? ': ' : ''}`).replace(/^outcome (\d+): /, 'task #$1: ');
+}
+
 // Step 7's done line, once the first sweep drew the parent page.
 function drawnLine(parent) { return `Done: the App is set up and the first sweep drew parent issue #${parent}.`; }
 
@@ -339,7 +386,8 @@ const SHOWN = Object.freeze(['permissions', 'app']);
 // One record per repository id: { governance: 'yes', store: { repository, named, created }, task_auto_merge,
 // merged (the setup pull request's merge commit, read back), protection ('done' once step 5 read back),
 // tasks (the controller's CI tasks step 5 filed: { issue, first }), shown (steps 6 and 7 shown once),
-// sweep_started (when step 7 started the first sweep, an ISO time), at }. The record is forgotten once
+// old_block (the status block an earlier governance period left on the parent page, when step 7 wrote the
+// parent), sweep_started (when step 7 started the first sweep, an ISO time), at }. The record is forgotten once
 // the parent reads back drawn, when governance is turned off, and when it reads off after the merge. Never a token, a path outside user state, or anything GitHub returned. An unreadable or
 // damaged file reads as no answers, so the steps are asked again rather than guessed.
 class JourneyRecords {
@@ -379,6 +427,7 @@ class JourneyRecords {
     if (VALUES.protection.includes(entry.protection)) out.protection = entry.protection;
     if (Array.isArray(entry.shown)) out.shown = SHOWN.filter(step => entry.shown.includes(step));
     if (Array.isArray(entry.tasks)) out.tasks = entry.tasks.filter(task => task && Number.isSafeInteger(task.issue) && task.issue > 0).slice(0, 50).map(task => ({ issue: task.issue, first: task.first === true }));
+    if (/^[0-9a-f]{12}$/.test(String(entry.old_block || ''))) out.old_block = entry.old_block;
     if (typeof entry.sweep_started === 'string' && Number.isFinite(Date.parse(entry.sweep_started))) out.sweep_started = entry.sweep_started;
     return out;
   }
@@ -452,5 +501,5 @@ function ownerTextProblems(text) {
 
 module.exports = Object.freeze({
   STEPS, STEP, TOTAL, STORE_NAME, AnswerError, JourneyRecords, RECORDS_BASENAME,
-  SWEEP_WAIT_MINUTES, appLines, cardLines, cardParts, choices, currentStep, doneLine, drawnLine, heading, mergedLines, permissionsLines, ownerTextProblems, parseStep, protectionFacts, protectionLines, pullRequestLines, runningLine, stepReference, stoppedLine, sweepLines,
+  SWEEP_WAIT_MINUTES, appLines, cardLines, cardParts, choices, currentStep, doneLine, drawnBlock, drawnLine, heading, mergedLines, parentOutcomes, parentStopped, permissionsLines, ownerTextProblems, parseStep, protectionFacts, protectionLines, pullRequestLines, runningLine, stepReference, stoppedLine, sweepLines,
 });

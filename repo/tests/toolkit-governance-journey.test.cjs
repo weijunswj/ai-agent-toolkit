@@ -16,7 +16,7 @@ const gate = require(path.join(scripts, 'toolkit-governance-gate.cjs'));
 const governance = require(path.join(scripts, 'toolkit-governance-state.cjs'));
 const { BankTickets } = require(path.join(scripts, 'toolkit-governance-bank.cjs'));
 const hostile = require('./support/hostile-inputs.cjs');
-const { SLUG, STORE, SESSION, OWNER, fixture, fakeGitHub, run } = require('./support/governance-setup-fixture.cjs');
+const { SLUG, STORE, SESSION, OWNER, fixture, fakeGitHub, run, merged, setupRun, appAnswer } = require('./support/governance-setup-fixture.cjs');
 
 const { STEP } = journey;
 const repositoryId = ctx => governance.governanceState(ctx.repo, ctx.registryOptions).repository_id;
@@ -432,44 +432,8 @@ test('step 4 says what its pull request does and that it waits for its checks: n
   assert.doesNotMatch(agents, /" finish/, 'the agent no longer runs the finish on its own');
 });
 
-// A governed repository whose setup pull request merged, with the answers to steps 1 to 3 kept.
-const childProcess = require('node:child_process');
 const fs = require('node:fs');
-const os = require('node:os');
 const { recordMerged, commitFixture } = require('./toolkit-governed-fixture-support.cjs');
-function merged(t, { requiredChecks = [] } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-governance-steps-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const repo = path.join(root, 'example-repo');
-  fs.mkdirSync(path.join(repo, '.github'), { recursive: true });
-  childProcess.execFileSync('git', ['init', '--quiet', repo], { windowsHide: true });
-  childProcess.execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', 'https://github.com/example-owner/example-repo.git'], { windowsHide: true });
-  fs.writeFileSync(path.join(repo, '.github', 'toolkit-programme.json'), JSON.stringify({
-    schema: 'toolkit.programme-binding.v2', repository: 'example-owner/example-repo', governance: 'enabled', parents: [{ issue: 3, record_prefix: 'INT-A-' }],
-    store: { kind: 'github', repository: 'example-owner/example-store', branch: 'main', path: 'state/' }, required_checks: requiredChecks,
-  }));
-  const registryOptions = { registryPath: path.join(root, 'state', 'repository-governance.v1.json'), testOnly: true };
-  const commit = commitFixture(repo);
-  recordMerged(repo, { registryPath: registryOptions.registryPath, commit });
-  const id = governance.governanceState(repo, registryOptions).repository_id;
-  new journey.JourneyRecords({ registryOptions }).keep(id, { governance: 'yes', store: { repository: 'example-owner/example-store', named: false, created: true }, task_auto_merge: 'off' });
-  finishing.markPending(registryOptions, id, { proposal: 4 });
-  return { repo, registryOptions, id, commit };
-}
-async function setupRun(ctx, readers, argv = ['setup']) {
-  const { ToolkitGovernanceCli } = require(path.join(scripts, 'toolkit-governance.cjs'));
-  let out = '';
-  const cli = new ToolkitGovernanceCli({
-    stdout: { write: text => { out += text; return true; } }, stderr: { write: text => { out += text; return true; } }, cwd: ctx.repo, interactive: false,
-    registryOptions: ctx.registryOptions, refresh: () => ({ refreshed: true }), hookReader: () => null, queueReader: () => null, environment: {},
-    permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: () => ({ ok: false, reason: 'offline' }),
-    rulesetReader: () => ({ ok: false, reason: 'gh-unavailable' }), rulesetCreator: () => ({ ok: true, id: 1 }), stateRulesetCreator: () => ({ ok: false, reason: 'not expected' }),
-    protectionReader: () => ({ ok: false, reason: 'gh-unavailable' }), securityReader: () => ({ ok: false, reason: 'gh-unavailable' }),
-    ...readers,
-  });
-  const code = await cli.main(argv);
-  return { code, out };
-}
 const freeSecurity = ctx => () => ({ ok: true, binding: { status: 'ok', text: fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8') }, visibility: 'private', allow_auto_merge: false, delete_branch_on_merge: 'enabled', alerts: 'enabled', security_updates: 'enabled',
   secret_scanning: 'not-on-plan', push_protection: 'not-on-plan', code_scanning: 'not-on-plan', private_reporting: 'not-on-plan', advanced_codeql: null });
 
@@ -538,11 +502,6 @@ test('a CI fix that protection waits on is marked in its task, and its key does 
 
 // ---- steps 6 and 7, done means drawn ------------------------------------------------------------
 
-const governanceApp = require(path.join(scripts, 'toolkit-governance-app.cjs'));
-const appAnswer = found => args => {
-  const kind = /\/actions\/(variables|secrets)\?/.exec(args[0])[1];
-  return { ok: true, value: { total_count: found ? 1 : 0, [kind]: found ? [{ name: kind === 'variables' ? governanceApp.APP.variable : governanceApp.APP.secret }] : [] } };
-};
 const DRAWN = 'Programme parent.\n<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN STATE v2 toolkit=1.0.0 sha256=000000000000 -->\n# QUEUE\n<!-- AI-AGENT-TOOLKIT:programme-state:END STATE -->\n';
 function pastStep5(t) {
   const ctx = merged(t);
@@ -583,7 +542,7 @@ test('step 7 shows the one App command, says not done yet until the App reads ba
   const drawing = await setupRun(ctx, { ...readers, appReader: appAnswer(true) });
   assert.equal(drawing.code, 0, drawing.out);
   // J23b: the task a held setting waits for goes first, as P0.
-  assert.deepEqual(seeds, [{ outcomes: [{ issue: 41, class: 'COMMITTED', order: 1, priority: 'P0' }, { issue: 42, class: 'COMMITTED', order: 2 }] }]);
+  assert.deepEqual(seeds, [{ outcomes: [{ issue: 41, class: 'COMMITTED', parent: 3, order: 1, priority: 'P0' }, { issue: 42, class: 'COMMITTED', parent: 3, order: 2 }] }]);
   assert.deepEqual(starts, ['example-owner/example-repo']);
   assert.match(drawing.out, /^Running: the first sweep is drawing parent issue #3\. Toolkit waits for it, up to 15 minutes, and carries on\.$/m);
   assert.match(drawing.out, /^Agents: [^\n]*setup --wait once, in the background/m, 'the agent starts the one wait');
@@ -622,7 +581,7 @@ test('step 7 stops when the parent state cannot be written or GitHub cannot be r
   const base = { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appAnswer(true), sweepStarter: () => true, sweepRunReader: () => null, parentPageReader: () => DRAWN };
   const refused = await setupRun(ctx, { ...base, parentHolder: () => null, parentSeed: () => ({ ok: false, code: 'PASS_RUNNING' }) });
   assert.equal(refused.code, 2);
-  assert.match(refused.out, /^Stopped: the parent's programme state could not be written \(PASS_RUNNING\)\. Fix: say toolkit governance again in a moment\.$/m);
+  assert.match(refused.out, /^Stopped: the parent's programme state could not be written: another programme pass is running on this computer \(PASS_RUNNING\)\. Fix: say toolkit governance again in a moment\.$/m);
   const unread = await setupRun(ctx, { ...base, parentHolder: () => { throw new Error('offline'); }, parentSeed: () => ({ ok: true }) });
   assert.match(unread.out, /^Stopped: GitHub could not be read just now, so the parent state was not checked\./m);
   assert.equal(kept(ctx).protection, 'done', 'not drawn: the setup answers are kept');

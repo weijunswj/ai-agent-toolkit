@@ -1047,18 +1047,24 @@ class ToolkitGovernanceCli {
     const stop = (thing, fix) => { this.#print(false, {}, [head, journey.stoppedLine(thing, fix), '', governanceBank.agentsAfterAnswer()]); return 2; };
     if (!Number.isSafeInteger(parent) || !this.#parentHolder || !this.#parentSeed || !this.#sweepStarter || !this.#sweepRunReader || !this.#parentPageReader) return stop('GitHub cannot be read or written from here, so the parent was not drawn', 'say toolkit governance where gh is signed in');
     let found;
-    try { found = this.#parentHolder(state.root); } catch { return stop('GitHub could not be read just now, so the parent state was not checked', 'say toolkit governance again in a moment'); }
+    try { found = this.#parentHolder(state.root); } catch (error) { return stop(...journey.parentStopped('read', { code: error?.code, message: error?.message })); }
+    const block = () => { try { return journey.drawnBlock(this.#parentPageReader(state.repository, parent)); } catch { return null; } };
     if (found === null) {
-      const outcomes = (answers.tasks || []).sort((a, b) => Number(b.first) - Number(a.first)).map((task, index) => ({ issue: task.issue, class: 'COMMITTED', order: index + 1, ...(task.first ? { priority: 'P0' } : {}) }));
+      // What an earlier governance period left on the page: that block never counts as this setup's drawing.
+      answers.old_block = block() || undefined;
+      const outcomes = journey.parentOutcomes(answers.tasks, parent);
       let seeded;
-      try { seeded = this.#parentSeed(state.root, { outcomes }); } catch { seeded = { ok: false }; }
-      if (!seeded?.ok && seeded?.code !== 'STATE_EXISTS') return stop(`the parent's programme state could not be written (${seeded?.code || 'no answer'})`, 'say toolkit governance again in a moment');
+      try { seeded = this.#parentSeed(state.root, { outcomes }); } catch { seeded = null; }
+      if (!seeded?.ok && seeded?.code !== 'STATE_EXISTS') return stop(...journey.parentStopped('write', seeded || {}));
+      // Another run wrote the parent first: what the page shows may already be its drawing.
+      if (!seeded.ok) answers.old_block = undefined;
+      records.keep(id, { old_block: answers.old_block });
     }
     this.#saveParent(state, { holder: found?.holder ?? null });
     // A parent a controller holds is that controller's: nothing is written or started for it, only read.
     const holder = found?.holder;
     const controllerHolds = typeof holder === 'string' && holder !== require('../../skills/github-program-reconciler/scripts/programme-state.cjs').SETUP_HOLDER;
-    const drawn = () => { try { return /<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN /.test(String(this.#parentPageReader(state.repository, parent) || '')); } catch { return false; } };
+    const drawn = () => { const now = block(); return now !== null && now !== answers.old_block; };
     let startedNow = false;
     if (!controllerHolds && !answers.sweep_started) {
       let started;
