@@ -221,6 +221,8 @@ const { SHELL_TOOLS, ShellCall } = require('./toolkit-shell-call.cjs');
 // Tools that schedule a prompt for the session itself.
 const SCHEDULE_TOOLS = /^(?:CronCreate|ScheduleWakeup|RemoteTrigger)$/;
 
+const askedRuns = ({ registryOptions, now }) => new AskedRuns({ folder: governance.userStateDirectory(registryOptions), now });
+
 class GovernanceGateError extends Error {
   constructor(code) {
     super(code);
@@ -249,7 +251,7 @@ class GovernanceGate {
     this.#proposals = new GovernanceProposals({ registryOptions, now, transport: this.#transport });
     this.#refreshBinding = refreshBinding || ((cwd, budget) => governance.refreshMergedBinding(cwd, registryOptions, budget));
     this.#stateReader = stateReader || (cwd => governance.governanceState(cwd, registryOptions));
-    this.#asked = new AskedRuns({ registryOptions, now });
+    this.#asked = askedRuns({ registryOptions, now });
     this.#epochs = new SessionEpochs({ registryOptions, now });
   }
 
@@ -585,7 +587,7 @@ class SessionEpochs {
   // Clears the marks that asked runs carry for a session or a repository
   // whose old mark stays in place. Best effort: a store that cannot be written is left as it is.
   #forget(stuck) {
-    try { new AskedRuns({ registryOptions: this.#registryOptions, now: this.#now }).forget(stuck); } catch { /* best effort */ }
+    try { askedRuns({ registryOptions: this.#registryOptions, now: this.#now }).forget(stuck); } catch { /* best effort */ }
   }
 
   // Keeps the newest few hundred of each kind, and past those every mark whose last start is under
@@ -1081,7 +1083,7 @@ class PromptHold {
   constructor({ registryOptions = {}, environment = process.env, now = () => new Date(), stateReader = null, proposalTransport = null, refreshBinding = null } = {}) {
     this.#registryOptions = registryOptions;
     this.#gate = new GovernanceGate({ registryOptions, stateReader, now, environment, proposalTransport, refreshBinding });
-    this.#asked = new AskedRuns({ registryOptions, now });
+    this.#asked = askedRuns({ registryOptions, now });
     this.#epochs = new SessionEpochs({ registryOptions, now });
     this.#tickets = new ReplyTickets({ registryOptions, now, gate: this.#gate });
     this.#bank = new BankTickets({ registryOptions, now });
@@ -1507,7 +1509,7 @@ class ToolGate {
     this.#gate = new GovernanceGate({ registryOptions, stateReader, now });
     this.#epochs = new SessionEpochs({ registryOptions, now });
     this.#tickets = new ReplyTickets({ registryOptions, now, gate: this.#gate });
-    this.#asked = new AskedRuns({ registryOptions, now });
+    this.#asked = askedRuns({ registryOptions, now });
     this.#bank = new BankTickets({ registryOptions, now });
   }
 

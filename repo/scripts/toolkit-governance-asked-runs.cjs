@@ -12,7 +12,6 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const governance = require('./toolkit-governance-state.cjs');
 const { sayOnce } = require('./toolkit-message-sender.cjs');
 
 const NOT_NOW_BASENAME = 'governance-not-now.v1.json';
@@ -24,8 +23,9 @@ const EPOCH = /^[0-9a-f]{32}$/;
 class AskedRuns {
   #file; #now;
 
-  constructor({ registryOptions = {}, now = () => new Date() } = {}) {
-    this.#file = path.join(governance.userStateDirectory(registryOptions), NOT_NOW_BASENAME);
+  // `folder` is the user's Toolkit state folder (toolkit-user-state.cjs userStateDirectory).
+  constructor({ folder, now = () => new Date() }) {
+    this.#file = path.join(folder, NOT_NOW_BASENAME);
     this.#now = now;
   }
 

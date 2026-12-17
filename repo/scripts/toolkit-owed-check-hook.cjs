@@ -299,8 +299,7 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
   const results = new Map();
   // When this chat itself began: its first assistant row that was not carried over.
   let beganMs = null;
-  const { turnOpening } = require('./toolkit-message-sender.cjs');
-  const { ownerOpening } = require('./toolkit-claude-waiting-launches.cjs');
+  const { turnOpening } = require('./toolkit-message-sender.cjs'), { ownerOpening } = require('./toolkit-claude-waiting-launches.cjs');
   // The messages sessions sent here (peer rows), in order.
   const peers = [];
   for (const [index, line] of lines.entries()) {
