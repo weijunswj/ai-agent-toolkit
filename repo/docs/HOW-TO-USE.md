@@ -249,10 +249,9 @@ Point automatic updates at the managed clean Toolkit checkout (PowerShell, for a
 node repo/scripts/toolkit-local-bridge.cjs --repo-path "$env:USERPROFILE\.ai-agent-toolkit\source\ai-agent-toolkit" --repo-branch main --enable-auto-sync --write
 ```
 
-Once the source is recorded, Codex and Claude Code Toolkit plugin SessionStart hooks use the managed checkout as source of truth: they validate the repo and remote, refuse dirty worktrees without stashing or switching, switch the clean managed checkout back to the configured branch if it is on another one, fetch the configured branch, fast-forward only, run hook-light validation (`node repo/scripts/validate-toolkit.cjs` + `node --test repo/tests/toolkit-local-bridge-hook-light.test.cjs`), and then record the updated hub state from the updated repo script. The hook path does not run full suite validation; run full validation manually when needed:
+Once the source is recorded, Codex and Claude Code Toolkit plugin SessionStart hooks use the managed checkout as source of truth: they validate the repo and remote, refuse dirty worktrees without stashing or switching, switch the clean managed checkout back to the configured branch if it is on another one, fetch the configured branch, fast-forward only, run hook-light validation (`node repo/scripts/validate-toolkit.cjs` + `node --test repo/tests/toolkit-local-bridge-hook-light.test.cjs`), and then record the updated hub state from the updated repo script. The hook path does not run full suite validation; CI does, on every pull request and on `main`. When a change touches the bridge, run its tests locally:
 
 ```bash
-npm run validate:all
 node --test repo/tests/toolkit-local-bridge.test.cjs repo/tests/toolkit-local-bridge-codex.test.cjs repo/tests/toolkit-local-bridge-claude.test.cjs repo/tests/toolkit-local-bridge-repo-update.test.cjs repo/tests/toolkit-local-bridge-hook-update.test.cjs
 ```
 

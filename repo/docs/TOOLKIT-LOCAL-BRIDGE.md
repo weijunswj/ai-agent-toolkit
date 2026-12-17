@@ -434,10 +434,9 @@ The delegated command shape is:
 node <repo_path>/repo/scripts/toolkit-local-bridge.cjs --sync-enabled --write --sync-source repo --hub <same-hub> --skip-repo-auto-update
 ```
 
-The hook validation is intentionally lighter than `npm run validate:all` so SessionStart stays short. Run full validation manually before release, merge, or broad maintenance changes:
+The hook validation is intentionally lighter than `npm run validate:all` so SessionStart stays short. CI runs the full gate on every pull request and on `main`. When a change touches the bridge, run its tests locally:
 
 ```bash
-npm run validate:all
 node --test repo/tests/toolkit-local-bridge.test.cjs repo/tests/toolkit-local-bridge-codex.test.cjs repo/tests/toolkit-local-bridge-claude.test.cjs repo/tests/toolkit-local-bridge-repo-update.test.cjs repo/tests/toolkit-local-bridge-hook-update.test.cjs
 ```
 

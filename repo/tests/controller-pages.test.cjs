@@ -278,13 +278,15 @@ test('the controller core, every page and the gate rules name no harness; the ho
   for (const pointer of [
     'Never rely on chat or host memory: a host may mirror them in its own memory, never only there (host contract).',
     "never told to escalate into another (each host's way: host contract).",
-    'in fresh chats on each host the hooks ship to (host contract), on the installed build',
     "Where the host records the route it ran (each host's record: host contract), read that record once",
     'read alike by every app and controller: `after-gates` is On',
     'the controller remove any old host line holding it (host contract).',
     'Only one host has a stand-in for an owner-started session (host contract).',
     "a host controller skill's Approvals section (host contract)",
   ]) assert.ok(gate.includes(pointer), pointer);
+  // What the release smoke is has its home in the hook design playbook, which the hook change rule follows.
+  assert.ok(gate.includes('A hook change follows `repo/docs/agent-playbooks/hook-design.md`') && gate.includes('its release batch passes the real-host smoke after merge'));
+  assert.ok(read('repo/docs/agent-playbooks/hook-design.md').includes('about 20 fixed rows and one update mid-chat, in fresh chats on each host the hooks ship to (host contract), on the installed build'));
 });
 
 test('every controller starts work on the owner\'s computer, cloud only by the owner, and scheduled tasks keep the cloud', () => {
