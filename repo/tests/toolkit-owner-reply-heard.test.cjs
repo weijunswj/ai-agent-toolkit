@@ -47,7 +47,7 @@ const NAMES_NOBODY = {
   'the app, with no mark': { opens: { promptSource: 'sdk' }, joins: {} },
   'a program, through the Agent SDK': { opens: { turnOrigin: 'sdk', promptSource: 'sdk' }, joins: {} },
 };
-// Some of the owner's own short replies carry the app's mark for text that was not typed.
+// The app's mark for text that was not typed, as on a reply sent with a file.
 const OWNER_NOT_TYPED = { opens: { ...OWNER.opens, textNotTyped: true }, joins: { ...OWNER.joins, textNotTyped: true } };
 
 // A chat that was shown Toolkit's governance questions, in the Claude Code hook. `opens` and `joins` send one
@@ -269,6 +269,23 @@ test('only the message\'s own record is proof: never the row that opened the tur
   const given = torn.opens(words, null);
   fs.appendFileSync(torn.transcript, JSON.stringify({ sessionId: torn.sessionId, ...opening }).slice(0, -20));
   assert.match(torn.use(given), /could not find the app's record/, 'half written');
+});
+
+test('the message\'s own record is found after the turn\'s row and a reply: another session\'s merge line approves nothing, and the owner\'s reply in a turn the app opened counts', t => {
+  // The message's record comes last: the turn's row under the same prompt id, then a reply, then the record.
+  const after = (own, words, opener, sender) => {
+    const context = own.hook([words], { input: { prompt_id: 'same' } });
+    own.row(['carry on with the build'], opener.opens, 'same');
+    own.reply();
+    own.write({ type: 'attachment', attachment: { type: 'queued_command', prompt: words, commandMode: 'prompt', ...sender.joins } });
+    own.tick(20 * SECOND);
+    return context;
+  };
+  const line = chat(t, { shown: false });
+  assert.match(after(line, 'merge 12', OWNER, PEER), /merge approval/);
+  assert.notEqual(line.merge(), 'approved', 'another session\'s');
+  const reply = chat(t);
+  assert.equal(reply.use(after(reply, '1A', NOT_THE_OWNER['the app'], OWNER)), 'used', 'the owner\'s');
 });
 
 test('a merge line counts only from the owner: behind a note or bare, in the first turn, opening a turn or sent into one', t => {
@@ -646,6 +663,15 @@ test('the session-start question answered in one batch with the app\'s message s
   done.opens('first message');
   assert.equal(answer(done, done.opens('later'), 'later').ok, true);
   assert.equal(done.opens('yes'), '', 'a recorded later');
+});
+
+test('on the session-start question, an answer behind a paste is told why even after a message about something else was', t => {
+  const own = chat(t, { shown: false, decided: false });
+  own.opens('first message');
+  const tags = /it holds text that looks like a tag/;
+  assert.match(own.opens('please fix the <div> in the docs'), tags, 'the message about something else');
+  assert.match(own.opens(PASTED), tags, 'the answer after it');
+  assert.equal(own.opens(PASTED), '', 'said once to an answer');
 });
 
 test('the session-start question tells the agent what a reply with no Toolkit line means', t => {

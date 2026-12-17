@@ -24,8 +24,9 @@
 //
 // With no record at all, words behind the app's reminder are refused and a bare message is read by its text
 // alone: older apps write no such records, and what the owner types there must keep working. So is a bare
-// message whose record names a person but says the text was not typed: some of the owner's own short replies
-// carry that mark. A host that gives no pointer is read as before.
+// message whose record names a person but says the text was not typed: the app puts that mark on a reply sent
+// with a file, on a Projects wake and on its own line after a usage limit. A host that gives no pointer is
+// read as before.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -88,12 +89,13 @@ function recordOf(sender) {
     const size = fs.statSync(sender.file).size;
     if (!(size > sender.from)) return missing;
     for (const line of readSlice(sender.file, sender.from, Math.min(size - sender.from, RECORD_BYTES)).split('\n')) {
-      // Long transcripts: only a row that could be the record, or the reply after one, is parsed.
-      if (!found.length && !opened.length && !line.includes(sender.prompt_id) && !line.includes('"queued_command"')) continue;
+      // Long transcripts: only a row that could be the record, or the reply after it, is parsed. The row that
+      // opened the turn never ends the search: a message sent into the turn may have its record after a reply.
+      if (!found.length && !line.includes(sender.prompt_id) && !line.includes('"queued_command"')) continue;
       let row = null;
       try { row = JSON.parse(line); } catch { continue; }
       if (!row || typeof row !== 'object' || row.isSidechain || (typeof row.sessionId === 'string' && row.sessionId !== sender.session)) continue;
-      if (row.type === 'assistant' && (found.length || opened.length)) break;
+      if (row.type === 'assistant' && found.length) break;
       const sentIn = row.type === 'attachment' && row.attachment?.type === 'queued_command' ? row.attachment : null;
       if (!sentIn && !(turnOpening(row) && row.promptId === sender.prompt_id)) continue;
       const text = blocksText(sentIn ? sentIn.prompt : row.message?.content);
