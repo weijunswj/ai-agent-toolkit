@@ -1,5 +1,0 @@
-### Fixed
-
-- **Push to the default branch:** the merge hold lets a push to the default branch through only when every address git pushes to is an evidence store. It used to judge only a remote's first URL, while git pushes to every push URL, else every URL, after any URL rewrite. It also follows the remote git picks when the command names none, `--repo`, included and worktree settings, and it does not trust a remote group. A setting git cannot read, or a git that gives no answer in time, keeps the refusal, and the message says when git gave no answer.
-- **Remote groups:** the evidence store command, the version re-bump and the shard timings refresh stop before they push when git's settings hold a remote group, wherever that setting is. With a group named `origin`, git answers one push with a new push for each member, which could reach another repository or never end.
-- **Linked HEAD on Windows:** a `HEAD` that is a link into `refs/` is read as git reads it, so that repository no longer counts as unreadable.
