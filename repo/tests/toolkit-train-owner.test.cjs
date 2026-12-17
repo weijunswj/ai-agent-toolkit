@@ -16,7 +16,7 @@ const train = require('../scripts/toolkit-merge-train.cjs');
 const { TrainOwner, memberTier } = require('../scripts/toolkit-train-owner.cjs');
 const { pointerTo } = require('../scripts/toolkit-message-sender.cjs');
 const { fixture, built } = require('./support/merge-train-fixture.cjs');
-const { LOGIN, signedIn } = require('./support/own-account-github.cjs');
+const { LOGIN, NEWEST, signedIn } = require('./support/own-account-github.cjs');
 
 const HOSTS = ['codex', 'claude'];
 const SESSION = 'owner-session';
@@ -93,9 +93,9 @@ function make({ paths, tiers, carried = false }) {
   s.transport = signedIn(LOGIN, (method, endpoint, body) => {
     if (/\/pulls\/50$/.test(endpoint)) return { status: 200, json: { number: 50, title: 'Merge train', body: s.body, commits: 0, head: { sha: s.head.toLowerCase() }, user: { login: s.user, type: 'User' } } };
     if (/\/pulls\/50\/commits\?/.test(endpoint)) return { status: 200, json: [] };
+    if (NEWEST.test(endpoint)) return s.main ? { status: 200, json: [{ sha: s.main }] } : { status: 502 };
     if (endpoint !== 'graphql') return { status: 404 };
     s.reads += 1;
-    if (/^query defaultBranch\(/.test(body.query)) return { status: 200, json: { data: { repository: { defaultBranchRef: { target: { oid: s.main } } } } } };
     if (s.github !== 200) return { status: s.github, json: null };
     const repository = {};
     for (const [, number] of body.query.matchAll(/p(\d+): pullRequest\(/g)) {
@@ -136,7 +136,7 @@ test('a train with a RISKY member asks on both hosts with task auto-merge on, an
 test('an all-NORMAL train still lands with no card, in two GitHub reads', () => {
   const s = scene('normal');
   lands(s);
-  assert.equal(s.reads, 4, 'GitHub\'s default branch and the train, once each a host');
+  assert.equal(s.reads, 2, 'one read of the train for each host, beside where the default branch is');
 });
 
 test('an edited body hides no RISKY member: the table gone, the row gone, or the row saying NORMAL', () => {
@@ -324,7 +324,7 @@ test('a hook call with its time used up before the train is read refuses', t => 
   for (const last of ['user', 'graphql']) {
     const transport = { request: (method, endpoint, body, ...rest) => {
       const answer = s.transport.request(method, endpoint, body, ...rest);
-      const members = endpoint === 'graphql' && !/^query defaultBranch\(/.test(body.query);
+      const members = endpoint === 'graphql';
       if (endpoint === 'user' ? last === 'user' : members) now += 10 * 60 * 1000;
       if (members && last === 'graphql') throw Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' });
       return answer;

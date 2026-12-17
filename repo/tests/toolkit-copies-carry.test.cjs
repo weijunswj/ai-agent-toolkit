@@ -15,7 +15,7 @@ const test = require('node:test');
 
 const hostile = require('./support/hostile-inputs.cjs');
 const checkFacts = require('./support/check-facts.cjs');
-const { signedIn } = require('./support/own-account-github.cjs');
+const { NEWEST, signedIn } = require('./support/own-account-github.cjs');
 const workflows = require('../scripts/toolkit-cloud-workflows.cjs');
 const refresh = require('../scripts/toolkit-cloud-workflows-refresh.cjs');
 const { commitLine, scopeWithProof } = require('../scripts/toolkit-copies-proof.cjs');
@@ -433,7 +433,7 @@ test('with a stored proof the hook lets a proved refresh through within its call
     // The first also counts ten seconds the busy computer itself took before it.
     clock.pass(Math.min(900, timeoutMs) + (reads.length === 1 ? 10000 : 0));
     if (timeoutMs < 900) throw Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' });
-    if (endpoint === 'graphql') return signedIn(null, undefined, ctx.repo).request(method, endpoint, body);
+    if (NEWEST.test(endpoint)) return signedIn(null, undefined, ctx.repo).request(method, endpoint, body);
     const pr = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(endpoint);
     if (pr) return { status: 200, json: { number: Number(pr[1]), title: refresh.TITLE, body: 'Refresh', commits: 0, head: { sha: ctx.head } } };
     if (/\/pulls\/\d+\/commits\?/.test(endpoint)) return { status: 200, json: [] };
@@ -447,7 +447,7 @@ test('with a stored proof the hook lets a proved refresh through within its call
   assert.deepEqual(out, refreshAllow(ctx.head), `allowed (${clock.passed()} ms, ${reads.length} reads): ${JSON.stringify(out)}`);
   assert.equal(proofs.mock.callCount(), 0, 'the stored proof stands in for a second one');
   const pull = `repos/${SLUG}/pulls/7`;
-  assert.deepEqual(reads.map(read => read.endpoint.replace(/\?.*$/, '')), ['graphql', pull, `${pull}/commits`, pull], 'where the default branch is, the pull request, its commits and the pull request again were read, and nothing else');
+  assert.deepEqual(reads.map(read => read.endpoint.replace(/\?.*$/, '')), [`repos/${SLUG}/commits`, pull, `${pull}/commits`, pull], 'where the default branch is, the pull request, its commits and the pull request again were read, and nothing else');
   assert.equal(clock.passed(), 13600, 'ten seconds of its own and four reads, inside the call');
 });
 

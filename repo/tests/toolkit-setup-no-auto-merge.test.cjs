@@ -86,10 +86,10 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         assert.doesNotMatch(sender, /\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b/);
         assert.doesNotMatch(head, /\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b/);
         // The check of the pull request a standing answer merges starts nothing, and only reads: where the
-        // default branch is, by a GraphQL query, and the pull request.
+        // default branch is, and the pull request.
         const standing = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-standing-merge.cjs'), 'utf8');
         assert.deepEqual([...standing.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'./toolkit-train-owner.cjs'", "'../../skills/github-program-reconciler/scripts/own-account.cjs'"]);
-        assert.deepEqual([...standing.matchAll(/\.request\('([A-Z]+)', ('graphql', \{ query: '\w+|`[^`]*`, undefined)/g)].map((match) => [match[1], match[2]]), [['POST', "'graphql', { query: 'query"], ['GET', '`repos/${merge.repository}/pulls/${merge.pr}`, undefined']]);
+        assert.deepEqual([...standing.matchAll(/\.request\('([A-Z]+)', (`[^`]*`, undefined)/g)].map((match) => [match[1], match[2]]), [['GET', '`repos/${this.#repository}/commits?per_page=1`, undefined'], ['GET', '`repos/${merge.repository}/pulls/${merge.pr}`, undefined']]);
         assert.equal([...standing.matchAll(/\.request\(/g)].length, 2);
         assert.doesNotMatch(standing, /\bmutation\b|\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b/);
         // The train check it loads only reads: it starts only git, with read-only subcommands, and its one

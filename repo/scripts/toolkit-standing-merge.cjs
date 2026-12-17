@@ -29,7 +29,9 @@ function readOptions(deadline, floorMs) {
 // The default branch's commit as GitHub has it now, read once for a hook call. The failure it prevents: a
 // folder whose copy of that branch is old read a pull request that puts back a newer change to the merge rules
 // as one that changes none, so it landed with no card, and one that merged the newer branch as changing them.
-// `has` says whether this folder has a commit, and `transport` is a function giving the call's GitHub transport.
+// It is read through REST, which GitHub gives where it refuses GraphQL (a cloud session, a spent limit): a pull
+// request that is no train needs no GraphQL at all. `has` says whether this folder has a commit, and `transport`
+// is a function giving the call's GitHub transport.
 class LiveMain {
   #repository; #has; #transport; #deadline; #floorMs; #answer = null;
 
@@ -49,12 +51,12 @@ class LiveMain {
     const late = outOfTime('where GitHub\'s default branch is');
     const options = readOptions(this.#deadline, this.#floorMs);
     if (!options) return unknown(late);
-    const [owner, name] = this.#repository.split('/');
     let response = null;
     try {
-      response = this.#transport().request('POST', 'graphql', { query: 'query defaultBranch($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef { target { oid } }}}', variables: { owner, name } }, options);
+      // With no branch named, GitHub lists the default branch's commits, the newest first.
+      response = this.#transport().request('GET', `repos/${this.#repository}/commits?per_page=1`, undefined, options);
     } catch { if (!readOptions(this.#deadline, this.#floorMs)) return unknown(late); }
-    const commit = response?.status === 200 && !response.json?.errors?.length ? response.json?.data?.repository?.defaultBranchRef?.target?.oid : null;
+    const commit = response?.status === 200 ? response.json?.[0]?.sha : null;
     if (!SHA.test(commit || '')) return unknown('GitHub did not say where the default branch is');
     return this.#has(commit) ? { commit } : unknown('this folder\'s copy of the default branch is behind GitHub\'s', 'run git fetch origin, then run this merge again');
   }

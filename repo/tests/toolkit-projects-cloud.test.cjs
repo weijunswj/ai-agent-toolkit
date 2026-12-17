@@ -238,6 +238,22 @@ test('cloud matrix: the binding switch On merges an eligible head pinned as a me
   assert.doesNotMatch(local.hookSpecificOutput.permissionDecisionReason, /merge card yourself/, 'only cloud refusals name the card');
 });
 
+// PR 2179 G2 M1. Red before: the hold asked GraphQL where the default branch is, so where GitHub refuses that API
+// every merge on the standing answer was refused, and running it again did not help.
+test('a pull request that is no train lands where GitHub refuses GraphQL, in a cloud session and on a computer', t => {
+  for (const [where, environment] of [['cloud', CLOUD], ['computer', {}]]) {
+    const ctx = context(t);
+    const asked = [];
+    const github = ctx.options.transport;
+    ctx.options.transport = { request: (method, endpoint, ...rest) => { asked.push(endpoint); return endpoint === 'graphql' ? { status: 403, json: { message: 'GraphQL is not available here' } } : github.request(method, endpoint, ...rest); } };
+    start(ctx, environment);
+    opened(ctx, firstPrompt(['- Lanes: 3']));
+    const result = tool(ctx, merge(ctx, ctx.head), environment);
+    assert.ok(!denied(result), `${where}: ${JSON.stringify(result)}`);
+    assert.ok(asked.includes('repos/owner/a/commits?per_page=1'), `${where}: the default branch was read: ${asked}`);
+  }
+});
+
 test('cloud matrix: an Off line, a forged or foreign context, no transcript or an unset binding asks by card', t => {
   const on = firstPrompt(['- Task auto-merge: On']);
   const cases = [

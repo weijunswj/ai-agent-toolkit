@@ -72,16 +72,19 @@ function boardOwnTrain(kind, { repository, branch, git, write }) {
   const member = index => ({ number: 21 + index, comments: { pageInfo: { hasPreviousPage: false },
     nodes: [{ body: `Toolkit-G2: PASS ${heads[index]} tier=NORMAL`, authorAssociation: 'OWNER', createdAt: at, updatedAt: at }] } });
   const open = [{ number: 5, headRefOid: pull.head.sha }, ...heads.map((headRefOid, index) => ({ number: 21 + index, headRefOid }))];
-  return { [`repos/${repository}/pulls/5`]: pull,
+  return { [`repos/${repository}/pulls/5`]: pull, [`repos/${repository}/commits?per_page=1`]: [{ sha: main }],
     ...(silent ? {} : { graphql: { data: { repository: { defaultBranchRef: { target: { oid: main } }, pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: open }, ...(alone ? {} : { p21: member(0), p22: member(1) }) } } } }) };
 }
 
 // GitHub's answers about the account and the default branch, which the merge hold asks before any merge on the
 // standing answer: the branch is where the fixture's folder has it.
 function accountAnswers({ signed_in: signedIn }, git) {
-  let main = null;
-  try { main = git(['rev-parse', 'refs/remotes/origin/main']).trim(); } catch { /* a fixture with no default branch here */ }
-  return { user: signedIn === 'unread' ? { fixtureStatus: 502 } : { login: LOGIN }, ...(main ? { graphql: { data: { repository: { defaultBranchRef: { target: { oid: main } } } } } } : {}) };
+  let branch = {};
+  try {
+    const repository = /([^/:]+\/[^/]+?)(?:\.git)?$/.exec(git(['remote', 'get-url', 'origin']).trim())[1];
+    branch = { [`repos/${repository}/commits?per_page=1`]: [{ sha: git(['rev-parse', 'refs/remotes/origin/main']).trim() }] };
+  } catch { /* a fixture with no default branch here */ }
+  return { user: signedIn === 'unread' ? { fixtureStatus: 502 } : { login: LOGIN }, ...branch };
 }
 
 module.exports = Object.freeze({ KINDS: Object.freeze(Object.keys(KINDS)), accountAnswers, boardOwnTrain });

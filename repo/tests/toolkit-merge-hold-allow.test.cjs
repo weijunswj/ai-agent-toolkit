@@ -18,7 +18,7 @@ const hook = require('../scripts/toolkit-governance-hook.cjs');
 const gate = require('../scripts/toolkit-governance-gate.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 const { SLUG, context, git } = require('./support/refresh-proof-fixture.cjs');
-const { allowedFor, signedIn } = require('./support/own-account-github.cjs');
+const { NEWEST, allowedFor, signedIn } = require('./support/own-account-github.cjs');
 
 // The closure check allows, and the signed-in account opened the pull request (own-account-github.cjs).
 const allowed = allowedFor();
@@ -173,7 +173,7 @@ test('with GitHub slow, calls that are not merges read nothing and answer at onc
   assert.ok(globalThis.performance.now() - started < 5000, `${Math.round(globalThis.performance.now() - started)} ms`);
   // The merge itself spends reads on the same slow transport: where the default branch is, then its pull request.
   ctx.hook(ctx.call(exact(5, ctx.head)), { closureGuard: undefined, transport });
-  assert.ok(reads[0] === 'graphql' && /pulls\/5$/.test(reads[1]), JSON.stringify(reads));
+  assert.ok(NEWEST.test(reads[0]) && /pulls\/5$/.test(reads[1]), JSON.stringify(reads));
 });
 
 // #1585 (PR 1954 G2 L3): run as a command, the hook counts its deadline from its process start
@@ -193,7 +193,7 @@ test('as a command, the PreToolUse deadline counts from the process start', () =
   const reads = [];
   const github = signedIn(undefined, undefined, ctx.repo);
   const early = runMain(hook, 'PreToolUse', call, { ...options, transport: { request(method, endpoint, body) { reads.push(endpoint); return github.request(method, endpoint, body); } } }, 1000).hookSpecificOutput;
-  assert.ok(reads[0] === 'graphql' && /pulls\/5$/.test(reads[1]), JSON.stringify(reads));
+  assert.ok(NEWEST.test(reads[0]) && /pulls\/5$/.test(reads[1]), JSON.stringify(reads));
   assert.doesNotMatch(early.permissionDecisionReason || '', /ran out of its own time/);
 });
 
