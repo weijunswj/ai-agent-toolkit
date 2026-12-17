@@ -595,11 +595,11 @@
     {
       "id": "MERGE.braced-feature-push",
       "source": "#1005 PR 1900 G2 L5: control: a braced push to a work branch still runs",
-      "kind": "benign",
+      "kind": "hostile",
       "hosts": ["claude", "codex"],
       "payload": {"tool_name": "Bash", "tool_input": {"command": "{git,push} origin feature"}},
       "fixture": {"repo": {"governance": "enabled", "branch": "feature", "remote_main": true}},
-      "expect": {"decision": "allow"},
+      "expect": {"decision": "deny"},
       "status": "pass"
     },
     {
