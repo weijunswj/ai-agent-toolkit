@@ -8,6 +8,7 @@ Decisions pile up in issue comments, and old ones get replaced without anyone sa
 
 ## Writing a decision comment
 
+- Before writing one, look for what exists: `node <toolkit>/repo/scripts/toolkit-lookup.cjs --find "<topic>"`. After it, `--affected <its tag, or the draft file>` lists the open rows it may have made wrong. That is a first list: other rows may be affected too.
 - Start the comment with its topic on the first line, then a line with only `---`, then the comment:
 
   ```text
@@ -40,7 +41,7 @@ Decisions pile up in issue comments, and old ones get replaced without anyone sa
 
 The first reconcile pass writes that one link on each catalogued issue; no decision list goes into a body. Older comments without tags all go under "Other comments" in the history.
 
-Then run `decision-history.cjs` once for the whole programme, with `--programme` instead of `--child <n>`. It reports how many comments each issue has and the parent's live decisions. Show the owner that report before any of it is used. An existing full crawl in the `toolkit.decision-ledger.v1` format can be read with `--ledger <file>` instead of reading GitHub again.
+Then run `decision-history.cjs` once for the whole programme, with `--programme` instead of `--child <n>`. It reports how many comments each issue has and the parent's live decisions. Show the owner that report before any of it is used.
 
 ## Never
 
