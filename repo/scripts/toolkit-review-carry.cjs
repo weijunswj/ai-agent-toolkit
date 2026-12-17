@@ -193,15 +193,16 @@ function lineHunks(from, to) {
 // Both sides' line changes against their merge base applied together, as git merges a file: lines, or
 // null when a change on one side overlaps or touches a different change on the other (a conflict), or a
 // side is too large to compare. With `inPlace`, changes that only touch are applied too, each at its own
-// place (the merge a conflict fix keeping both sides' lines as they were gives); only changes to the same
-// base lines, or lines both sides add at one place (an insertion, or a change adding more lines than it
-// removes, at the point where they touch: their order nobody wrote), stay a conflict.
+// place (the merge a conflict fix keeping both sides' lines as they were gives), when one of them has a known
+// place for every line it holds (`settled`): it only removes lines, or changes one line for one line. Any other
+// change may hold a new line where the two touch, however many lines it replaces (a guard added while a
+// neighbour is dropped keeps the count), so two of those stay a conflict: their order nobody wrote.
 function mergeLines(base, ours, theirs, { inPlace = false } = {}) {
   const mine = lineHunks(base, ours), other = lineHunks(base, theirs);
   if (!mine || !other) return null;
   const same = (x, y) => x.start === y.start && x.end === y.end && x.lines.join('\n') === y.lines.join('\n');
-  const grows = h => h.lines.length > h.end - h.start;
-  const meet = inPlace ? (x, y) => (x.start < y.end && y.start < x.end) || ((x.end === y.start || y.end === x.start) && grows(x) && grows(y))
+  const settled = h => !h.lines.length || (h.lines.length === 1 && h.end - h.start === 1);
+  const meet = inPlace ? (x, y) => (x.start < y.end && y.start < x.end) || ((x.end === y.start || y.end === x.start) && !settled(x) && !settled(y))
     : (x, y) => x.start <= y.end && y.start <= x.end;
   const hunks = [...mine];
   for (const y of other) {
