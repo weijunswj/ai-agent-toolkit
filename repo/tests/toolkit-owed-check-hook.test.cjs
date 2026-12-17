@@ -2585,7 +2585,7 @@ test('red-first (#2069, PR 2121 G2 L1): a note after the id on the Assignment li
     assert.match(here.output.reason, /Gate launches with no gate-session record \(1\):/, line);
     assert.doesNotMatch(here.output.reason, /no launch recorded/, line);
   }
-  const waits = refuseStart(fixture(t).controller(), 'G1 a1', { prompt: `Gate: G1\nAssignment: ${noted}\nBuild it.` });
+  const waits = refuseStart(fixture(t).controller(), 'G1 a1', { prompt: `Gate: G1\nRoute: owner-claude BUILDER\nAssignment: ${noted}\nBuild it.` });
   assert.deepEqual(assigned(waits.writeTranscript().desktop().net([]), 'g1-9-a1', 31).run(), nextLine('Starts on your next message: G1 a1'));
   // The same line decides whether a programme record for the assignment acted on its session's result.
   const acted = (line, id) => listsResult(sideResult(t, { rows: turnRows({ calls: [PUSH] }), covered: false,
