@@ -80,8 +80,8 @@ function repositoryIdOf(url) {
 // it), after `pushInsteadOf` and `insteadOf`. A plain config is read here with no git: every line placed,
 // no include or worktree config, no URL rewrite, no empty value. For any other git gives its own list
 // (`git remote get-url --push --all`). What git cannot read, or does not answer in time, is no address,
-// so the refusal stays. git gets PUSH_GIT_MS for the whole command. Settings outside the repository's own files are the user's own and are read only
-// where git is asked.
+// so the refusal stays. git gets PUSH_GIT_MS for the whole command. Settings outside the repository's
+// own files are the user's own and are read only where git is asked.
 const PUSH_GIT_MS = 2 * bindingCache.GIT_TIMEOUT_MS;
 class PushDestinations {
   #registryOptions;
