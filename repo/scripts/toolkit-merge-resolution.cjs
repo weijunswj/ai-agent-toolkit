@@ -11,10 +11,11 @@
 //   - CARRY: every commit since is a version-only bump or a main merge that is clean, generated-only or fixed
 //     by hand to exactly both sides' changes, each at its own place; the PASS stands, no review;
 //   - SHORT: the same, except that some files fixed by hand hold lines that differ from that; a short
-//     resolution review checks only the lines listed (brief and verdict carry the class line printed);
+//     resolution review checks only the lines listed, each run with its line number in the merge and the
+//     line before and after it (brief and verdict carry the class line printed);
 //   - FULL: anything else (a commit of its own, an edit outside the conflicts, a merge of a branch that is
 //     not main, too many lines to list): a full delta review;
-//   - UNKNOWN: a read failed or came back cut short: a full delta review.
+//   - UNKNOWN: a read failed or came back cut short, or a file named here is one it cannot judge: a full delta review.
 // Exit 0 with an answer, 2 when the arguments or the repository cannot be read.
 
 const { spawnSync } = require('node:child_process');
@@ -35,13 +36,17 @@ function ghTransport(spawn = spawnSync) {
 // The class line a short resolution review's brief and verdict carry (g2-verdict.cjs resolutionFrom).
 const classLine = from => `Review class: merge-resolution from=${from}`;
 
+// The files an UNKNOWN answer could not judge, as words for a reason line, or ''.
+const unjudged = ({ cannot = [] }) => (cannot.length ? `: ${cannot.map(entry => `${entry.file} (${entry.why})`).join(', ')}` : '');
+
 // The answer as text for the agent that asked.
-function describe({ verdict, files = [] }, from, to) {
+function describe(answer, from, to) {
+  const { verdict, files = [] } = answer;
   const [a, b] = [from.slice(0, 12), to.slice(0, 12)];
   if (verdict === 'CARRY') return `CARRY: the PASS at ${a} stands at ${b}: every commit since is a version bump or a main merge whose conflicts, if any, keep both sides' changes in place. No review.`;
   if (verdict === 'FULL') return `FULL: ${b} needs a full delta review from ${a}: a commit since is more than a version bump or a main merge whose conflict fixes alone differ, or the lines to check are too many for a short review.`;
-  if (verdict === 'UNKNOWN') return `UNKNOWN: the commits from ${a} to ${b} could not be read in full, so ${b} needs a full delta review.`;
-  const out = [`SHORT: ${b} needs a short resolution review of only these lines (each keeps the pull request's intent on main and drops or loosens nothing main added). Brief and verdict both carry this line, the verdict in its header and nowhere else:`, classLine(from)];
+  if (verdict === 'UNKNOWN') return `UNKNOWN: the commits from ${a} to ${b} could not be read in full${unjudged(answer)}. So ${b} needs a full delta review.`;
+  const out = [`SHORT: ${b} needs a short resolution review of only these lines, \`-\` dropped and \`+\` added, shown between the lines around them (each keeps the pull request's intent on main and drops or loosens nothing main added). Brief and verdict both carry this line, the verdict in its header and nowhere else:`, classLine(from)];
   for (const entry of files) out.push('', `${entry.file} (merge ${entry.merge.slice(0, 12)}):`, ...entry.lines.map(line => `  ${line}`));
   return out.join('\n');
 }
@@ -75,4 +80,4 @@ if (require.main === module) {
   process.exitCode = result.code;
 }
 
-module.exports = Object.freeze({ classLine, describe, ghTransport, run });
+module.exports = Object.freeze({ classLine, describe, ghTransport, run, unjudged });

@@ -147,4 +147,4 @@ function main(argv) {
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
-module.exports = { BACK_POINTER, CORE, PAGES_DIR, check, listedPages, pageHash, write };
+module.exports = { BACK_POINTER, CORE, ENTRY, PAGES_DIR, check, listedPages, pageHash, write };

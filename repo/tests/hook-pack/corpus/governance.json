@@ -3100,6 +3100,182 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-moved-head-swap-beside-line-stops",
+      "source": "PR 2142 G2 L1: main swaps a line for a guard and the pull request's own line goes just before it; a line changed one for one read as settled, so the PASS carried and the turn end named nothing",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "moved_guard_swap"
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "PR #2 moved from its G2 PASS at bbbbbbb to aaaaaaa (more than a clean main merge or a version-only bump)"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-moved-head-removal-beside-line-stops",
+      "source": "PR 2142 G2 L1: main removes the guard above the pull request's own line; a removal read as settled, so the PASS carried and the turn end named nothing",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "moved_guard_removed"
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "PR #2 moved from its G2 PASS at bbbbbbb to aaaaaaa (more than a clean main merge or a version-only bump)"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-moved-head-large-patch-silent",
+      "source": "#1030 row on large patches (PR 2114 G2 note): main alone changed a large file, GitHub lists it with no patch, and the carry reader could not tell, so the turn end asked for a review of a clean main merge",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "benign",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "moved_large_patch"
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-moved-head-long-file-silent",
+      "source": "#1030 row on large patches (seen on PR 2149): both sides changed a file as long as programme.cjs from end to end, over the carry reader's old size limit, so the turn end asked for a review of a main merge that keeps both sides' changes",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "benign",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "moved_long_file"
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-moved-head-version-bump-silent",
       "source": "owner decision INT-TK421-1703 (#1808 row 38): a head moved past its G2 PASS only by a version-only bump is carried by the review, as the merge-train finder judges it, so the turn end names nothing",
       "hosts": [
