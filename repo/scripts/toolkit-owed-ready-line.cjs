@@ -1,7 +1,7 @@
 'use strict';
 
 // The ready line of the turn-end owed check (toolkit-owed-check-hook.cjs), and the brief reads it and the
-// lane-hop and moved-head checks share: the task and pull requests a gate launch is for. It reads only its
+// waiting-start and moved-head checks share: the task and pull requests a gate launch is for. It reads only its
 // arguments and the return-block parser.
 
 const path = require('node:path');
@@ -19,7 +19,7 @@ function assignmentId(line) {
 }
 
 // The task a brief's Assignment line names (`issue #<n>` or `#<n>`, else the number after the gate in an
-// id like `g1-<n>-...`), or null: lane-hops and the ready line never guess one.
+// id like `g1-<n>-...`), or null: the ready line never guesses one.
 function taskOf(assignment) {
   const text = String(assignment || '');
   const match = /#(\d+)\b/.exec(text) || /^`?[a-z][a-z0-9]*-(\d+)\b/i.exec(text.trim());

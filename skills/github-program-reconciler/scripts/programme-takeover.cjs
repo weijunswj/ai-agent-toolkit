@@ -43,6 +43,7 @@ const { ProgrammeError } = state;
 const escapeRegExp = text => String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const SCHEMA = 'toolkit.takeover.v1';
 const QUIET_MS = 10 * 60 * 1000;
+const CHECK_TIMEOUT_MS = 5 * 60 * 1000;
 const PAGE = 100;
 // Pages read back to find a source's last own write, and to find the record numbers in use.
 const OWN_PAGES = 3;
@@ -335,7 +336,7 @@ function settingsOf(get, binding, local) {
       return { state: 'unreadable', text: `not readable: ${error.message.replace(/\.$/, '')}; it is never replaced: fix or remove it on the owner's word`, store: null };
     }
     if (!same(value.repository, binding.repository)) return { state: 'unreadable', text: `saved for ${value.repository}, not this repository, so not used`, store: null };
-    return { state: 'set', text: `${describe(value)} (this computer)${then(value)}`, store: null, lanes: value.live_lanes };
+    return { state: 'set', text: `${describe(value)} (this computer)${then(value)}`, store: null, lanes: settings.lanesFrom(value) };
   }
   // None on this computer yet: the takeover makes it, from the store's copy where an older Toolkit kept one.
   const store = binding.store || {};
@@ -373,7 +374,7 @@ function settleSettings(fact, { local, binding, transport }) {
   const said = settings.stated({ settings: made.settings, app: appOf(local) });
   const describe = said.text;
   const then = said.ask ? `; ${said.ask}` : '';
-  const lanes = made.settings.live_lanes;
+  const lanes = settings.lanesFrom(made.settings);
   // A file that appeared since the dry run (made is null) is used as it is; the store copy stays.
   if (made.made === null) return { lanes, state: 'set', text: `${describe} (this computer, already there${fact.store ? `; the evidence store's copy at ${settings.storePath(binding.repository)} was left in place` : ''})${then}`, store: null };
   if (made.made !== 'store') return { lanes, state: 'set', text: `${describe} (this computer, made from Toolkit's default)${then}`, store: null };
@@ -388,13 +389,20 @@ function settleSettings(fact, { local, binding, transport }) {
   return { lanes, state: 'set', text: `${describe} (this computer, moved from the evidence store${removed ? ', whose copy was removed' : `; remove its copy at ${settings.storePath(binding.repository)} with toolkit-store.cjs`})${then}`, store: null };
 }
 
+// This computer's settings file for the owner's own change in the governance table: the one there, or made as
+// a takeover makes it, so the change never strands a copy an older Toolkit kept in the evidence store.
+// The same fact as settleSettings gives.
+function ownerSettings({ transport, binding, settingsHome }) {
+  return settleSettings(settingsOf(path => transport.request('GET', path), binding, settingsHome), { local: settingsHome, binding, transport });
+}
+
 // ---- one takeover ---------------------------------------------------------------------------
 
 class TakeoverRun {
   // `git` reads the copy this runs from (the host's own git when not given). `attention` is called with
   // the parent document and returns the attention line to report.
-  constructor({ store, transport, binding, repository, writer, input, now = () => new Date().toISOString(), git = undefined, attention = () => null, settingsHome = null, here = { id: null, home: null, environment: {} }, gateRecords = [], repoRoot = null }) {
-    Object.assign(this, { store, transport, binding, repository, writer, input, now, git, attention, settingsHome, here, gateRecords, repoRoot });
+  constructor({ store, transport, binding, repository, writer, input, now = () => new Date().toISOString(), git = undefined, attention = () => null, settingsHome = null, here = { id: null, home: null, environment: {} }, gateRecords = [], repoRoot = null, governance = null }) {
+    Object.assign(this, { store, transport, binding, repository, writer, input, now, git, attention, settingsHome, here, gateRecords, repoRoot, governance });
     this.parent = binding.parent_issue;
     this.prefix = binding.writer_prefix;
     this.githubMs = null;
@@ -606,7 +614,7 @@ class TakeoverRun {
     const retired = Array.isArray(doc.private?.retired_holders) ? doc.private.retired_holders : [];
     if (state.isHolder(doc, this.writer)) {
       const taken = Array.isArray(doc.private?.takeovers) ? doc.private.takeovers.at(-1) : null;
-      hold('ALREADY_HOLDER', `This name already holds #${this.parent} at epoch ${doc.fence.epoch}${taken ? ` (record comment ${taken.comment_id})` : ''}. If this session itself just took over, that takeover is done: read it with show --parent. Another controller session never shares a name; it takes a new one, for example ${nextName(this.writer.session, [...retired, doc.fence.holder_session])}.`);
+      hold('ALREADY_HOLDER', `This name already holds #${this.parent} at epoch ${doc.fence.epoch}${taken ? ` (record comment ${taken.comment_id})` : ''}. If this session itself just took over, that takeover is done: read it with show --parent, and where its answer was cut off run this command again without --apply, which writes nothing and lists what is owed now and the governance table. Another controller session never shares a name; it takes a new one, for example ${nextName(this.writer.session, [...retired, doc.fence.holder_session])}.`);
       return facts;
     }
     if (retired.includes(this.writer.session)) { hold('STALE_WRITER', state.parentRefusal(doc)); return facts; }
@@ -884,7 +892,7 @@ class TakeoverRun {
     if (sent.landed) {
       const landed = `The claim of #${this.parent} landed: ${this.writer.session} took epoch ${epoch + 1} with this record (comment ${record.id}${sent.landed.commit ? `, commit ${short(sent.landed.commit)}` : ''}).`;
       if (error.code === FENCE_LOST) return new ProgrammeError(FENCE_LOST, `${landed} ${error.message}`);
-      return Object.assign(new ProgrammeError('CLAIM_LANDED', `${landed} What came after it failed: ${cause} Controller: do not claim again; read show --parent, then continue.`), { cause: error });
+      return Object.assign(new ProgrammeError('CLAIM_LANDED', `${landed} What came after it failed: ${cause} Controller: do not claim again; read show --parent, run this command without --apply for what is owed now and the governance table, then continue.`), { cause: error });
     }
     if (sent.open.length) {
       return Object.assign(new ProgrammeError('CLAIM_UNCERTAIN', `The claim of #${this.parent} may have landed: ${sent.describe()}, and no read settled it. It stopped on: ${cause} Controller: read show --parent; if ${this.writer.session} does not hold it at epoch ${epoch + 1}, run takeover --apply again, which uses this same record (comment ${record.id}) while it is fresh.`), { cause: error });
@@ -938,9 +946,20 @@ class TakeoverRun {
     };
   }
 
+  // What the old controller left and every row of the governance table, for the parent as it is now held.
+  owe(result, doc, facts) {
+    result.work = this.inherited(doc, facts);
+    result.owed = takeoverWork.owedLines(result.work, { controller: this.writer.session, commands: takeoverCommands(this), seen: readersReady(this.binding) });
+    result.table = this.governance ? this.governance(this.repoRoot) : null;
+    result.owed.push(...(result.table?.controller || []).map(line => `Governance table, ${line}`));
+  }
+
   dryRun() {
     const facts = this.facts();
     const result = this.report('dry-run', facts);
+    // The holder's own dry run says again what the claim's answer said after it, so a run cut off there (a
+    // shell's time limit during the table check) loses nothing. Red before: the retry only said ALREADY_HOLDER.
+    if (facts.holds.some(error => error.code === 'ALREADY_HOLDER')) this.owe(result, facts.doc, facts);
     if (facts.doc && facts.holds.every(error => STOP_CODES.has(error.code))) {
       const work = this.inherited(facts.doc, facts);
       result.work = work;
@@ -992,8 +1011,7 @@ class TakeoverRun {
     facts.settings = settleSettings(facts.settings, { local: this.settingsHome, binding: this.binding, transport: this.transport });
     result.settings = { state: facts.settings.state, text: facts.settings.text };
     // Read after the claim, so a gate the old controller assigned in its last minutes is listed too.
-    result.work = this.inherited(back, facts);
-    result.owed = takeoverWork.owedLines(result.work, { controller: this.writer.session, commands: takeoverCommands(this), seen: readersReady(this.binding) });
+    this.owe(result, back, facts);
     const settled = takeoverWork.numbersSettled(result.work);
     result.next_action = `Controller: ${settled ? '' : `this takeover is not done: settle the queue numbers owed first, until ${takeoverCommands(this).read('number --check')} says every open task has its own. Then `}run reconcile (a dry run); it settles earlier intents by readback. Then continue.`;
     result.done_line = this.doneLine(facts, result, settled);
@@ -1038,12 +1056,13 @@ function openTakeover(args, deps, openContext) {
     const closed = STORE_CODES.has(error.code) ? new ProgrammeError('STORE_UNREACHABLE', unreachable ? `${error.message} ${STORE_HANDOFF}` : error.message) : GOVERNANCE_CODES.has(error.code) ? error : null;
     if (!closed) throw error;
     if (args.apply) throw closed;
-    return { closed, input, transport: deps.transport || new state.GitHubTransport({ ghPath: state.resolveExecutable('gh') }) };
+    return { closed, input, root: args['repo-root'] || deps.repoRoot || process.cwd(), transport: deps.transport || new state.GitHubTransport({ ghPath: state.resolveExecutable('gh') }) };
   }
 }
 
 // A dry run without a programme to read: what can still be said, and the line for the evidence store.
-function closedReport({ closed, input, transport }, git) {
+// Where governance is off, whether off is real (`governance`) and nothing else of it.
+function closedReport({ closed, input, transport, root }, git, governance) {
   const store = closed.code === 'STORE_UNREACHABLE';
   const get = path => transport.request('GET', path);
   const toolkit = readToolkit(get);
@@ -1051,14 +1070,14 @@ function closedReport({ closed, input, transport }, git) {
   const line = toolkit.controller_blob ? recordLine({ input, toolkit, old }) : null;
   const holds = [{ code: closed.code, detail: closed.message }, ...(line ? [] : [{ code: 'TOOLKIT_UNREADABLE', detail: `Toolkit main or its CONTROLLER.md could not be read (${toolkit.reason}).` }])];
   return { schema: SCHEMA, mode: 'dry-run', ready: false, repository: null, governance: { state: store ? 'ENABLED' : closed.details?.governance || 'UNREADABLE' }, account: null,
-    toolkit: { main: toolkit.main, controller_blob: toolkit.controller_blob }, versions: versionsOf({ get, main: toolkit.main, chat: input.chat, git }), sweep: null, settings: null, attention: null, parent: null, stop: null, work: null, asks: [],
+    toolkit: { main: toolkit.main, controller_blob: toolkit.controller_blob }, versions: versionsOf({ get, main: toolkit.main, chat: input.chat, git }), sweep: null, settings: null, attention: null, parent: null, stop: null, work: null, asks: [], table: closed.code === 'GITHUB_GOVERNANCE_OFF' && governance ? governance(root) : null,
     record: line && !store ? { line, ready: false, carrier: 'evidence store' } : null, holds, done_line: null };
 }
 
-function takeover(args, context, { attention, git, here, gateRecords } = {}) {
-  if (context.closed) return closedReport(context, git);
+function takeover(args, context, { attention, git, here, gateRecords, governance } = {}) {
+  if (context.closed) return closedReport(context, git, governance);
   const run = new TakeoverRun({ store: context.store, transport: context.transport, binding: context.binding, repository: context.repository, writer: context.writer, input: context.input, now: context.now, git, attention,
-    settingsHome: context.settingsHome || null, here, gateRecords, repoRoot: context.repoRoot || null });
+    settingsHome: context.settingsHome || null, here, gateRecords, repoRoot: context.repoRoot || null, governance });
   return args.apply ? run.apply() : run.dryRun();
 }
 
@@ -1072,11 +1091,35 @@ function workLines(work) {
     takeoverWork.slotsLine(work).replace(/^b/, 'B'), takeoverWork.numbersLine(work).replace(/^q/, 'Q')];
 }
 
+// What a takeover says about governance, from its own read (repo/scripts/toolkit-governance-takeover.cjs): one
+// line where everything is in order, else Toolkit's own text for the owner, with nothing changed by it.
+function tableLines(table) {
+  if (!table) return [];
+  if (table.in_order || table.state === 'not-read' || table.state === 'undecided') return [table.text];
+  return ['', 'For the owner, at the very end of your takeover message, exactly as printed between the two rules. It is Toolkit\'s own question: nothing changes without the owner\'s reply, and you never answer it.', '---', table.text, '---',
+    ...(table.agents ? [table.agents] : []), ...(table.answer ? [table.answer] : [])];
+}
+
+// The governance check as its own process, the same read `toolkit governance` makes: a read that did not
+// finish is said as not read, never as fine.
+function governanceCheck(root) {
+  const script = path.join(TOOLKIT_ROOT, 'repo', 'scripts', 'toolkit-governance.cjs');
+  const done = require('node:child_process').spawnSync(process.execPath, [script, 'takeover-check'], { cwd: root || process.cwd(), encoding: 'utf8', timeout: CHECK_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, windowsHide: true, shell: false });
+  try {
+    const value = JSON.parse(String(done.stdout || '').trim().split(/\r?\n/).at(-1));
+    if (typeof value.text === 'string' && typeof value.state === 'string') return value;
+  } catch { /* said as not read below */ }
+  return { state: 'not-read', in_order: false, controller: [], text: 'Governance table: not read, because its check did not finish. Nothing here says it is in order: read it again with toolkit governance.' };
+}
+
 function formatTakeover(result) {
-  if (result.done_line) return `${result.done_line}\n${result.owed.length ? `Owed now, before the reconcile:\n${result.owed.map(line => `- ${line}`).join('\n')}\n` : ''}${result.next_action}\n`;
   const { parent, stop, record } = result;
+  const owed = result.owed?.length ? `Owed now, before the reconcile:\n${result.owed.map(line => `- ${line}`).join('\n')}\n` : '';
+  const table = tableLines(result.table).map(line => `${line}\n`).join('');
+  if (result.done_line) return `${result.done_line}\n${owed}${result.next_action}\n${table}`;
+  if (result.owed) return `${result.holds.map(entry => `${entry.code}: ${entry.detail}`).join('\n')}\nNothing was written. Parent #${parent.issue} is at epoch ${parent.epoch}; ${takeoverWork.gatesLine(result.work)}; ${takeoverWork.slotsLine(result.work)}.\n${owed}${table}`;
   const lines = [`Takeover dry run${result.repository ? ` of ${result.repository.name} (default branch ${result.repository.default_branch})` : ''}: ${result.ready ? 'ready' : 'not ready'}. Nothing was written.`,
-    `Governance: ${result.governance.state}`,
+    `Governance: ${result.governance.state}`, ...tableLines(result.table),
     ...(result.account ? [`Account: ${result.account.login || 'not read'} (${result.account.permission})`] : []),
     `Toolkit main ${result.toolkit.main || 'not read'}; CONTROLLER.md blob ${result.toolkit.controller_blob || 'not read'}`,
     `Versions: ${result.versions.line.slice('versions: '.length)}`,
@@ -1092,4 +1135,4 @@ function formatTakeover(result) {
   return `${lines.join('\n')}\n`;
 }
 
-module.exports = Object.freeze({ SCHEMA, QUIET_MS, TakeoverRun, takeoverInput, versionsOf, recordLine, parseRecord, claimStanding, nextName, openTakeover, takeover, formatTakeover, settleSettings });
+module.exports = Object.freeze({ SCHEMA, QUIET_MS, TakeoverRun, takeoverInput, versionsOf, recordLine, parseRecord, claimStanding, nextName, openTakeover, takeover, formatTakeover, settleSettings, ownerSettings, governanceCheck });

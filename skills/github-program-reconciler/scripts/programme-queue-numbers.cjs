@@ -73,17 +73,19 @@ function problemsValid(value) {
     && value.missing.length + value.shared.length > 0;
 }
 
-// The tasks to start now, at most `limit`, from `picks` ({ issue, ... }, lowest queue number first). A task
-// that holds its own lane (`held`) goes on in it; any other needs one of the `lanesFree` (Infinity with no
-// lane cap), and is passed over when there is none.
-function startPicks(picks, { held = [], lanesFree = Infinity, limit = Infinity } = {}) {
-  const own = new Set(held);
+// The tasks to start now, at most `limit`, from `picks` ({ issue, ... }, lowest queue number first). Each takes
+// one of the `lanesFree` (Infinity with no lane cap), since a lane is one working gate chat. A lent lane goes back
+// to its own task: with no more lanes free than the `returning` tasks still to start need
+// (programme-lane-home.cjs returning), any other task is passed over.
+function startPicks(picks, { returning = [], lanesFree = Infinity, limit = Infinity } = {}) {
+  const back = new Set(returning);
+  let due = picks.filter(pick => back.has(pick.issue)).length;
   const chosen = [];
-  let free = lanesFree;
   for (const pick of picks) {
-    if (chosen.length >= limit) break;
-    if (!own.has(pick.issue) && free <= 0) continue;
-    if (!own.has(pick.issue)) free -= 1;
+    const free = lanesFree - chosen.length;
+    if (chosen.length >= limit || free <= 0) break;
+    if (back.has(pick.issue)) due -= 1;
+    else if (free <= due) continue;
     chosen.push(pick);
   }
   return chosen;

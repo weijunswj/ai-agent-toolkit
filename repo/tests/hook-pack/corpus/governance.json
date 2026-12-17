@@ -2823,6 +2823,61 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-waiting-review-takes-the-free-lane",
+      "source": "turn-end owed check (#1546, owner 16 Dec 2026, INT-TK421-1738): at the lane cap a finished build's review goes before a new build, so the one free lane is the review's and no new build is owed",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "benign",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [],
+        "lanes": {
+          "in_use": 1,
+          "picks": [
+            6,
+            9
+          ],
+          "builds": [],
+          "reviews": [
+            30
+          ],
+          "live": 2
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "note": "One of two gate chats works and the finished build #30 waits for its review: no lane is left for a new build, so nothing is owed. Before, the check asked for #6.",
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-new-build-beside-own-pr",
       "source": "turn-end owed check (#1030, PR 2134 G2): a new build handed out on a task after that task's older pull request opened is work of its own, so it takes its own slot under the open-PR cap",
       "hosts": [

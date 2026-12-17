@@ -21,11 +21,11 @@ const successor = { session: 'controller-2', prefix: 'INT-TK421-' };
 const builder = { session: 'builder-1', prefix: 'INT-TK421-' };
 const green = name => ({ __typename: 'CheckRun', databaseId: 1, name, status: 'COMPLETED', conclusion: 'SUCCESS', isRequired: false, checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } } });
 const CATALOGUE = [
-  { issue: 423, label: 'C2', class: 'COMMITTED', parent: 421, order: 1 },
-  { issue: 467, label: 'Shared H', class: 'COMMITTED', parent: 421, order: 2 },
-  { issue: 469, label: 'H1', class: 'COMMITTED', parent: 467, order: 3 },
-  { issue: 470, label: 'H2', class: 'COMMITTED', parent: 467, order: 4 },
-  { issue: 471, label: 'H3', class: 'COMMITTED', parent: 467, order: 5 },
+  { issue: 423, class: 'COMMITTED', parent: 421, order: 1 },
+  { issue: 467, class: 'COMMITTED', parent: 421, order: 2 },
+  { issue: 469, class: 'COMMITTED', parent: 467, order: 3 },
+  { issue: 470, class: 'COMMITTED', parent: 467, order: 4 },
+  { issue: 471, class: 'COMMITTED', parent: 467, order: 5 },
 ];
 
 test('T10 the playbook governed record is the record a takeover reads', () => {

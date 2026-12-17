@@ -30,7 +30,7 @@ function fixture(prs, { page = PAGE } = {}) {
   const github = new FakeGitHub({ repository: 'example.test/app', store: 'example.test/store' });
   const binding = { schema: state.SCHEMA.binding, repository: github.repository, parent_issue: 1, record_prefix: 'TEST-', writer_prefix: 'TEST-',
     store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'] };
-  const outcomes = [{ issue: 2, label: 'Task 2', class: 'COMMITTED', parent: 1, order: 1 }];
+  const outcomes = [{ issue: 2, class: 'COMMITTED', parent: 1, order: 1 }];
   github.addIssue(1);
   github.addIssue(2, { parent: 1, body: page, createdAt: '2026-11-20T00:00:00Z' });
   let now = epoch;

@@ -22,7 +22,7 @@ function fixture(numbers = [2]) {
   const github = new FakeGitHub({ repository: 'example.test/app', store: 'example.test/store' });
   const binding = { schema: state.SCHEMA.binding, repository: github.repository, parent_issue: 1, record_prefix: 'TEST-', writer_prefix: 'TEST-',
     store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'] };
-  const outcomes = numbers.map((issue, i) => ({ issue, label: `Task ${issue}`, class: 'COMMITTED', parent: 1, order: i + 1 }));
+  const outcomes = numbers.map((issue, i) => ({ issue, class: 'COMMITTED', parent: 1, order: i + 1 }));
   github.addIssue(1);
   numbers.forEach(number => github.addIssue(number, {parent: 1}));
   let now = epoch;
@@ -32,9 +32,9 @@ function fixture(numbers = [2]) {
     const doc = state.newChild({repository: binding.repository, outcome}); doc.lifecycle = 'ACTIVE';
     store.write('child', outcome.issue, doc, {sha:null, previous:null});
   }
-  const pass = (refresh = true) => new state.Reconciler({ store, binding, writer: refresh ? state.refreshWriter(store.read('parent',1).doc) : holder,
+  const pass = (refresh = true, transport = github) => new state.Reconciler({ store, binding, writer: refresh ? state.refreshWriter(store.read('parent',1).doc) : holder,
     refreshFacts: refresh, reader: new state.ProgrammeGraphReader({transport:github, repository:binding.repository}),
-    mutator:new state.GitHubMutator({transport:github, repository:binding.repository}), toolkitVersion:'3.55.1', now:() => new Date(now).toISOString() });
+    mutator:Object.assign(new state.GitHubMutator({transport, repository:binding.repository}), {pause:() => {}}), toolkitVersion:'3.55.1', now:() => new Date(now).toISOString() });
   return {github,binding,store,pass, run:() => pass().run({apply:true}), child:n => store.read('child',n).doc,
     parent:() => store.read('parent',1).doc, time:ms => { now = ms; }, close:(n, reason='completed') => Object.assign(github.issues.get(n), {state:'closed',state_reason:reason,closed_at:new Date(epoch).toISOString()})};
 }
@@ -715,6 +715,143 @@ test('owed UAT T5: past the limit the oldest heads go first, but never the head 
   assert.equal(owedOn(f).waiting,'Owner: UAT on PR #357 owed');
 });
 
+// Past 20 heads the oldest was dropped and met again on the next pass, so every sweep saved the record of a
+// task with many PRs, a finished one's included, and a push to an open PR could leave the list unseen.
+const headOf=n=>n.toString(16).padStart(40,'0');
+// A task with `count` PRs: PR 101, the oldest, is open or merged, and every later one is merged.
+function manyPrs(count,first) {
+  const f=fixture(); const at=n=>new Date(epoch-(400-n)*3600000).toISOString();
+  pr(f,101,first === 'open' ? {head:headOf(101),body:'Refs #2'} : merged(at(101),'Refs #2',{head:headOf(101)}));
+  for (let n=102;n<101+count;n++) pr(f,n,merged(at(n),'Refs #2',{head:headOf(n)}));
+  return {...f,heads:()=>f.child(2).private.pr_heads};
+}
+for (const count of [20,22,32]) {
+  test(`PR heads: a pass that sees nothing new saves nothing for a task with ${count} PRs, open or finished`,()=>{
+    const f=manyPrs(count,'merged'); f.run();
+    const rests=why=>{ const doc=f.child(2), before=writes(f); f.run(); f.run(); assert.equal(writes(f),before,why); assert.deepEqual(f.child(2),doc); };
+    rests('an open task is not saved again');
+    f.close(2); f.run(); f.run();
+    assert.equal(f.child(2).lifecycle,'DONE');
+    rests('a finished task is not saved again');
+    assert.equal(f.heads().length,20);
+  });
+  test(`PR heads: an open PR's head is never dropped from a task with ${count} PRs, and only a push to it is new`,()=>{
+    const f=manyPrs(count,'open'); f.run();
+    const head=()=>f.heads().filter(entry=>entry.pr===101).map(entry=>entry.head);
+    assert.deepEqual(head(),[headOf(101)],'the open PR is the oldest of them all');
+    const worked=f.child(2).private.worked_at; f.time(epoch+3600000); f.run();
+    assert.deepEqual([head(),f.child(2).private.worked_at],[[headOf(101)],worked],'nothing new is no work');
+    f.github.prs.get(101).head=NEW; f.run();
+    assert.ok(head().includes(NEW)); assert.equal(f.heads().length,20);
+    assert.equal(f.child(2).private.worked_at,new Date(epoch+3600000).toISOString(),'a push is work');
+    const before=writes(f); f.run(); assert.equal(writes(f),before);
+  });
+}
+
+// The titles on the programme page (#1467): the issue's own, never a copy an older Toolkit saved beside the task.
+const graphTitles = f => [...f.github.issues.get(1).body.matchAll(/^\|((?:\\.|[^|\\])*)\|#(\d+)\|/gm)].map(match => [Number(match[2]), match[1]]);
+
+test('red-first: the programme page shows a renamed task under its new title, and the saved names are gone',()=>{
+  const f=fixture([2,3]);
+  f.store.write('parent',1,{...f.parent(),outcomes:f.parent().outcomes.map(outcome=>({...outcome,name:'Old name',label:'W2'}))},{sha:f.store.read('parent',1).sha,previous:f.parent()});
+  f.github.issues.get(2).title='Toolkit 4.0: the new title'; f.github.issues.get(3).title='W2-A — pipes | and all';
+  f.run();
+  assert.deepEqual(graphTitles(f),[[2,'Toolkit 4.0: the new title'],[3,'W2-A — pipes \\| and all']]);
+  assert.equal(f.parent().outcomes.some(outcome=>'name' in outcome || 'label' in outcome),false,'no saved title is left');
+  f.github.issues.get(2).title='Renamed again'; f.run();
+  assert.deepEqual(graphTitles(f)[0],[2,'Renamed again']);
+  const before=writes(f); f.run();
+  assert.equal(writes(f),before,'the next pass changes nothing');
+});
+
+test('a task the pass does not read shows its title all the same, and one whose titles cannot be read is not drawn',()=>{
+  const f=fixture([2,3]);
+  f.github.issues.get(3).title='Never read by this pass';
+  const pass=()=>f.pass(false).run({issue:2,apply:true});
+  pass();
+  assert.deepEqual(graphTitles(f),[[2,'Issue 2'],[3,'Never read by this pass']]);
+  const page=f.github.issues.get(1).body;
+  f.github.issues.get(2).title='Renamed'; f.github.taskTitlesRefused=true;
+  assert.throws(pass,error=>error.code==='GH_FAILED' && /Reading task titles/.test(error.message));
+  assert.equal(f.github.issues.get(1).body,page,'the page keeps the titles it has');
+  f.github.taskTitlesRefused=false; f.github.issues.delete(3);
+  assert.deepEqual([...new state.ProgrammeGraphReader({transport:f.github,repository:'example.test/app'}).taskTitles([2,3])],[[2,'Renamed']],'a number with no issue has no title');
+});
+
+// The sweep's own page writes (#1467): GitHub's edit replaces the whole page, so an edit that lands between the pass's
+// last read and its write went without a word. Each pass here meets one, at the moment of its write.
+const meet = (f, number, change) => {
+  let met=0;
+  f.github.intercept(call=>{
+    if(met || call.method!=='PATCH' || !call.path.endsWith(`/issues/${number}`)) return;
+    met+=1; const page=f.github.issues.get(number) || f.github.prs.get(number); page.body=change(page.body);
+  });
+  return ()=>met;
+};
+const ROW='- [ ] A row a person added at that moment';
+for (const [what,number] of [['the programme page',1],['a task page',2],['a pull request description',20]]) test(`red-first: an edit that lands between the sweep's read of ${what} and its write is put back, and the next pass draws both`,()=>{
+  const f=fixture([2]); pr(f,20,{body:'Refs #2'});
+  const met=meet(f,number,body=>`${body}\n${ROW}\n`), bodyNow=()=>(f.github.issues.get(number) || f.github.prs.get(number)).body;
+  const report=f.run();
+  assert.equal(met(),1,'the pass met the edit');
+  assert.ok(bodyNow().includes(ROW),'the row is still on the page');
+  assert.ok(report.holds.some(hold=>hold.code==='BODY_MOVED'),JSON.stringify(report.holds));
+  f.run();
+  assert.ok(bodyNow().includes(ROW)); assert.match(bodyNow(),/AI-AGENT-TOOLKIT:programme-state:BEGIN/);
+  assert.deepEqual(f.run().holds,[]);
+  const before=writes(f); f.run(); assert.equal(writes(f),before,'and then the page is left alone');
+});
+
+test('a page write whose replaced edit cannot be put back says so and names the edit',()=>{
+  const f=fixture([2]); meet(f,2,body=>`${body}\n${ROW}\n`);
+  f.github.intercept(call=>call.method==='PATCH' && call.path.endsWith('/issues/2') && call.body.body.endsWith(`${ROW}\n`) ? {status:403,json:{message:'Forbidden'}} : null);
+  const hold=f.run().holds.find(entry=>entry.target==='#2');
+  assert.equal(hold.code,'EFFECT_UNKNOWN');
+  assert.match(hold.reason ?? hold.detail,/took another edit at the moment of this write\. Read the page's edit list: the edit of 20\d\d-.* may no longer be on it/);
+});
+
+test('an account GitHub shows no page edits to still draws, and says what it could not check',()=>{
+  // GitHub answers 200 with an error entry; each transport a pass or a command writes through reads that answer itself.
+  const { SweepRequests }=require(path.join(ROOT,'skills/github-program-reconciler/scripts/programme-sweep.cjs'));
+  const { InstallationTransport }=require(path.join(ROOT,'skills/github-program-reconciler/scripts/programme-installation.cjs'));
+  const cloud=github=>Object.assign(Object.create(InstallationTransport.prototype),{routes:new Map([github.repository,github.storeRepository].map(name=>[name.toLowerCase(),github]))});
+  const sweep=transport=>Object.assign(new SweepRequests({transport,cap:3000,wait:()=>{}}),{reading:false});
+  const routes={
+    'a controller command':github=>({request:(...args)=>github.request(...args),graphql:(...args)=>state.GitHubTransport.prototype.graphql.apply({request:(...call)=>github.request(...call)},args)}),
+    'a refresh on a computer':github=>sweep(github),
+    'the cloud app':cloud,
+    'the cloud sweep':github=>sweep(cloud(github)),
+  };
+  const answer=(g,type,message)=>g.github.intercept(call=>call.body?.query?.includes('pageHistory') ? {status:200,json:{data:{repository:{issue:null}},errors:[{type,path:['repository','issue','userContentEdits'],message}]}} : null);
+  for(const [name,via] of Object.entries(routes)){
+    const f=fixture([2]); answer(f,'FORBIDDEN','Resource not accessible by integration');
+    const report=f.pass(true,via(f.github)).run({apply:true});
+    assert.deepEqual(report.holds,[],name);
+    const drawn=report.results.filter(entry=>entry.kind==='replace_block' && entry.outcome==='DONE');
+    assert.ok(drawn.length>=2 && drawn.every(entry=>/does not show this account the page's edits/.test(entry.detail)),`${name}: ${JSON.stringify(drawn)}`);
+    for(const number of [1,2]) assert.match(f.github.issues.get(number).body,/AI-AGENT-TOOLKIT:programme-state:BEGIN/,`${name}: #${number} is drawn`);
+    // Any other failed read of them writes nothing.
+    const g=fixture([2]); answer(g,'INTERNAL','Something went wrong');
+    const page=g.github.issues.get(2).body;
+    assert.deepEqual(g.pass(true,via(g.github)).run({apply:true}).holds.map(hold=>hold.code),['EFFECT_NOT_DONE','EFFECT_NOT_DONE'],name); assert.equal(g.github.issues.get(2).body,page,name);
+  }
+});
+
+test('red-first: when the read after a page write fails, it is tried again, and an edit that may be off the page is named',()=>{
+  for(const [fails,back] of [[1,true],[2,true],[Infinity,false]]) {
+    const f=fixture([2]), met=meet(f,2,body=>`${body}\n${ROW}\n`); let left=fails;
+    f.github.intercept(call=>met() && left>0 && call.body?.query?.includes('pageHistory') && call.body.variables.number===2 ? (left-=1,{status:502,json:{message:'Bad gateway'}}) : null);
+    const hold=f.run().holds.find(entry=>entry.target==='#2');
+    assert.equal(met(),1); assert.equal(f.github.issues.get(2).body.includes(ROW),back,`${fails} failed reads`);
+    if(back) assert.equal(hold.code,'BODY_MOVED');
+    else { assert.equal(hold.code,'EFFECT_UNKNOWN'); assert.match(hold.reason ?? hold.detail,/could not be read back.*an edit made at that moment may be off the page, so read the page's edit list/); }
+  }
+  // A pass stopped at that read says so too.
+  const f=fixture([2]), met=meet(f,2,body=>`${body}\n${ROW}\n`);
+  f.github.intercept(call=>{ if(met() && call.body?.query?.includes('pageHistory')) throw new state.ProgrammeError('PASS_LOCK_LOST','Another pass holds the lock.'); });
+  assert.throws(()=>f.run(),error=>error.code==='PASS_LOCK_LOST' && /#2 was sent just before, and an edit made at that moment may be off the page/.test(error.message));
+});
+
 // Agent UAT first (#1405 row 4): an owed UAT is the agent's step until private.agent_uat records
 // PASSED or OWNER_ONLY at the UAT's own head; only then is it the owner's. One decider (uatOwer)
 // draws the Waiting on cell, CURRENT, the PR GRAPH and attention's owner waits.
@@ -1139,7 +1276,7 @@ test('self-record S4b: an open merge train is never a claimant, so its member is
 
 test('self-record S4c: a task with no state yet is created with the one open PR that claims it',()=>{
   const f=fixture([2]); f.github.addIssue(3,{parent:1});
-  f.store.mutate('parent',1,{writer:holder,change:doc=>({...doc,outcomes:[...doc.outcomes,{issue:3,label:'Task 3',class:'COMMITTED',parent:1,order:2}]})});
+  f.store.mutate('parent',1,{writer:holder,change:doc=>({...doc,outcomes:[...doc.outcomes,{issue:3,class:'COMMITTED',parent:1,order:2}]})});
   pr(f,20,{body:'Refs #3',branch:'fresh',head:NEW});
   const effect=f.pass().plan().effects.find(e=>e.target.issue===3 && e.kind==='create_state');
   assert.deepEqual(effect.record,{selected:20,branch:'fresh',head:NEW});

@@ -13,7 +13,7 @@ const { spawnSync } = require('node:child_process');
 const { fetchFixture, foreignFetch, loadWithCommands } = require('./support/toolkit-fetch-race-fixture.cjs');
 const { git } = require('./support/toolkit-local-bridge-fixture.cjs');
 const shards = require('../scripts/ci-test-shards.cjs');
-const { testConfig } = require('./support/test-config-fixture.cjs');
+const { testConfig, writeTestConfig } = require('./support/test-config-fixture.cjs');
 const refresh = require('../scripts/refresh-shard-timings.cjs');
 const { uatVerdict } = require('../scripts/toolkit-auto-merge-eligible.cjs');
 
@@ -362,4 +362,44 @@ test('the Toolkit root reads toolkit-tests.yml and Toolkit Tests runs and writes
   assert.deepEqual(calls[0], ['gh', 'run', 'list', '--workflow', 'toolkit-tests.yml', '--branch', 'main', '--event', 'push', '--status', 'success', '--limit', '1', '--json', 'databaseId,headSha,conclusion,headBranch,workflowName']);
   assert.throws(() => latestGreenRun(shards.ROOT, '2'), /^Error: run 2 is not a finished Toolkit Tests run$/);
   assert.equal(prBody({ databaseId: 123, headSha: 'a'.repeat(40) }, { findings: [] }).split('\n')[0], 'Refreshes the measured test times in `.github/toolkit-tests.json` from the test summaries of Toolkit Tests run 123 on main (aaaaaaa).');
+});
+
+// Git answers one push to `origin` with a new push for each member of a remote group of that name, so a
+// group that names itself never ends. The push is a stub: no real push runs with the group set.
+test('--open-pr: a remote group in the computer\'s git settings stops the refresh before a push', (t) => {
+  const fixture = fetchFixture();
+  t.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+  writeTestConfig(fixture.upstream);
+  for (const file of FILES) {
+    fs.mkdirSync(path.dirname(path.join(fixture.upstream, file)), { recursive: true });
+    fs.writeFileSync(path.join(fixture.upstream, file), '');
+  }
+  git(fixture.upstream, ['add', '--all']);
+  git(fixture.upstream, ['commit', '-m', 'tests']);
+  git(fixture.upstream, ['push', 'origin', 'HEAD:main']);
+  const settings = path.join(fixture.root, 'group.gitconfig');
+  const before = process.env.GIT_CONFIG_GLOBAL;
+  t.after(() => { if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = before; });
+  process.env.GIT_CONFIG_GLOBAL = settings;
+  let pushes = 0;
+  const invoke = (program, args, options) => {
+    if (program === 'gh') {
+      assert.deepEqual(args.slice(0, 2), ['run', 'download']);
+      const folder = path.join(args.at(-1), 'linux-1');
+      fs.mkdirSync(folder);
+      fs.writeFileSync(path.join(folder, 'summary.json'), JSON.stringify(summary('linux', even)));
+      return { status: 0, stdout: '', stderr: '' };
+    }
+    if (args[0] === 'push') { pushes += 1; return { status: 1, stdout: '', stderr: 'no push runs in this test' }; }
+    return spawnSync(program, args, options);
+  };
+  const { openPr } = loadWithCommands('refresh-shard-timings.cjs', ['openPr'], invoke, fixture.root);
+  const open = (headSha) => openPr(fixture.repo, { headSha, databaseId: 123 }, { write() {} });
+  const who = '[user]\n\tname = Shard test\n\temail = shard@example.com\n';
+  fs.writeFileSync(settings, who);
+  assert.throws(() => open('a'.repeat(40)), /no push runs in this test/, 'with no group the refresh reaches its push');
+  assert.equal(pushes, 1);
+  fs.writeFileSync(settings, `${who}[remotes]\n\torigin = origin\n`);
+  assert.throws(() => open('b'.repeat(40)), /remote group \(remotes\.origin\)/);
+  assert.equal(pushes, 1, 'no push is started');
 });

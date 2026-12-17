@@ -44,7 +44,7 @@ function fixture({ migrate = true, childText = {} } = {}) {
   const withoutState = state.validateBinding(BASE);
   const withState = state.validateBinding({ ...BASE, state: STATE_BLOCK });
   const priv = new state.StateStore({ transport: github, store: STORE, now, toolkitVersion: '3.20.0' });
-  const outcome = { issue: 12, label: 'A1', class: 'COMMITTED', parent: 7, order: 1 };
+  const outcome = { issue: 12, class: 'COMMITTED', parent: 7, order: 1 };
   priv.write('parent', 7, state.claimDocument(state.newParent({ repository: REPO, parentIssue: 7, outcomes: [outcome] }), controller), { sha: null, previous: null });
   priv.write('child', 12, { ...state.newChild({ repository: REPO, outcome }), ...childText }, { sha: null, previous: null });
   const dir = tmp();

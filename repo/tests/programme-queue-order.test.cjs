@@ -28,7 +28,7 @@ function fixture(tasks, { repository = 'example.test/app', recorded = true } = {
   const github = new FakeGitHub({ repository, store: 'example.test/store' });
   const binding = { schema: state.SCHEMA.binding, repository: github.repository, parent_issue: 1, record_prefix: 'TEST-', writer_prefix: 'TEST-',
     store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'], min_toolkit: VERSION };
-  const outcomes = tasks.map(({ lifecycle: _lifecycle, ...task }, i) => ({ label: `Task ${task.issue}`, class: 'COMMITTED', parent: 1, order: i + 1, ...task }));
+  const outcomes = tasks.map(({ lifecycle: _lifecycle, ...task }, i) => ({ class: 'COMMITTED', parent: 1, order: i + 1, ...task }));
   github.addIssue(1);
   for (const outcome of outcomes) github.addIssue(outcome.issue, { parent: 1 });
   let now = epoch;
@@ -268,7 +268,8 @@ test('red-first: the lowest number that can start wins over a started task; one 
   assert.equal(queue.next, 3, 'number 2 starts before the started number 5');
   assert.equal(state.freeLanePick(parent, children, facts), 3, 'the free-lane line takes the same one');
   assert.equal(queue.rows[0].why, 'waits (waits on #9), after #9');
-  assert.equal(state.explainQueue(parent, children, facts, { lanesFree: 0 }).next, 9, 'with no lane free, a lane goes back to its own task');
+  assert.equal(state.explainQueue(parent, children, facts, { lanesFree: 1 }).next, 3, 'a started task nobody is on holds no lane');
+  assert.equal(state.explainQueue(parent, children, facts, { lanesFree: 0 }).next, null, 'and starts in none when none is free');
   // Once #9 closes, number 1 can start.
   f.mutate(9, () => ({ lifecycle: 'DONE' }));
   Object.assign(f.github.issues.get(9), { state: 'closed', state_reason: 'completed', closed_at: new Date(epoch).toISOString() });
@@ -411,49 +412,41 @@ test('a QUEUE_NUMBER_DUE finding holds task and queue numbers only, the same in 
   }
 });
 
-// INT-TK421-1603, -1604: a lane stays on its task until every row is done, so show --queue lists the tasks
-// their lanes hold and flags a lane-hop against this computer's live lanes: more held tasks than lanes (a
-// lane already left a task with open rows). With no lane free the next pick is a held task or none.
-// Red on 6fb81c3: the queue printed neither.
-test('show --queue lists the tasks their lanes hold and flags a lane-hop against this computer\'s live lanes', () => {
+// INT-TK421-1738: show --queue states the gate chats working now against this computer's lane cap, and the
+// finished builds whose review goes first. Red on 8e3bcb7: it compared idle started tasks with the cap and
+// flagged a lane-hop.
+test('show --queue lists the gate chats working now against this computer\'s lane cap, and the reviews that go first', () => {
   const settings = require(path.join(ROOT, 'repo/scripts/toolkit-controller-settings.cjs'));
   // A settings file names its repository as owner/name, so this fixture uses one it accepts.
   const f = fixture([{ issue: 2, lifecycle: 'ACTIVE' }, { issue: 3, lifecycle: 'ACTIVE' }, { issue: 4 }], { repository: 'example-test/app' });
-  // Both started tasks wait on a note, a controller chore, so the next pick is the queued #4.
-  for (const n of [2, 3]) f.mutate(n, () => ({ blockers: ['waits for the laptop to come back online'] }));
+  const session = { assignment: 'g1-2-x', host: 'claude-code', session: 'local_00000000-0000-4000-8000-000000000002', role: 'G1', at: new Date(epoch).toISOString(), closed_at: null };
+  f.mutate(2, doc => ({ gate: { ...doc.gate, role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-2-x', role: 'G1' } }, private: { ...doc.private, gate_sessions: [session] } }));
+  f.mutate(3, doc => state.recordReturn({ ...doc, pr: { ...doc.pr, number: 33, state: 'OPEN', head: 'c'.repeat(40) }, gate: { ...doc.gate, role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-3-x', role: 'G1' } } },
+    { returnId: 'g1-3-x-r1', assignment: 'g1-3-x', atHead: 'c'.repeat(40) }));
   f.run();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-lanes-')); temps.push(dir);
   const home = { repositoryId: 'queue-lanes-id', registryOptions: { testOnly: true, stateDirectory: dir } };
   const quiet = { write: () => true };
-  const show = (live, json = false) => {
+  const show = (live, json = false, at = live ? home : null) => {
     if (live) {
       const made = settings.localSettings({ ...home, repository: f.binding.repository });
       assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', String(live), '--owner-said', 'lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
     }
     let out = '';
     const deps = { transport: f.github, binding: f.binding, originUrl: 'https://github.com/example-test/app.git', repoRoot: dir, toolkitVersion: VERSION,
-      lockFile: path.join(dir, 'pass.lock'), attentionDir: path.join(dir, 'attention'), stateCheckpointDir: path.join(dir, 'checkpoints'), settingsHome: live ? home : null,
+      lockFile: path.join(dir, 'pass.lock'), attentionDir: path.join(dir, 'attention'), stateCheckpointDir: path.join(dir, 'checkpoints'), settingsHome: at,
       environment: {}, now: () => new Date(epoch).toISOString(), stdout: { write: text => { out += text; } } };
     assert.equal(cli.main(['show', '--queue', ...(json ? ['--json'] : [])], deps), 0);
     return json ? JSON.parse(out) : out;
   };
-  assert.deepEqual(show(2, true).lanes, { held: [2, 3], live: 2, hop: null });
-  assert.equal(show(2, true).queue.next, null, 'no lane is free for a new task, and neither held task can start');
+  assert.deepEqual(show(2, true).lanes, { working: [{ issue: 2, role: 'G1', assignment: 'g1-2-x', quiet: false }], live: 2, reviews: [3], unseen: '' });
+  assert.equal(show(2, true).queue.next, null, 'the one free lane is for the review');
   assert.equal(show(3, true).queue.next, 4);
-  const next = show(2);
-  assert.match(next, /^1\. #2 · WORKING · LANE HELD · /m);
-  assert.match(next, /^Held by their lanes \(open rows, no prerequisite block\): #2, #3; live lanes: 2\.$/m);
-  assert.match(next, /Next: none\.$/m);
-  assert.doesNotMatch(next, /Lane-hop/);
-  assert.match(show(1), /^Lane-hop: 2 tasks are held for 1 lanes, so a new task started while a lane's task still had open rows\. Finish a held task before starting another\.$/m);
-  assert.doesNotMatch(show(3), /Lane-hop/, 'a free lane may start a new task');
-  // INT-TK421-1673: with no lane cap nothing is a lane-hop, and the line says so. Red on cac1ca1: the
-  // settings refused uncapped, so the queue read the old 1-lane file and flagged a hop.
-  assert.deepEqual(show('uncapped', true).lanes, { held: [2, 3], live: 'uncapped', hop: null });
-  const uncapped = show('uncapped');
-  assert.match(uncapped, /^Held by their lanes \(open rows, no prerequisite block\): #2, #3; live lanes: no cap, so nothing is a lane-hop\.$/m);
-  assert.doesNotMatch(uncapped, /Lane-hop/);
-  assert.match(show(null), /^Held by their lanes \(open rows, no prerequisite block\): #2, #3; live lanes: unknown on this computer, so lane-hops were not checked\.$/m);
+  assert.match(show(2), /^Gate chats working now: #2 G1 \(1; cap: 2 at once\)\.\nReviews that go first: #3 \(a finished build waits\)\.$/m);
+  assert.match(show('uncapped'), /^Gate chats working now: #2 G1 \(1; cap: no cap\)\.$/m);
+  assert.match(show(null), /^Gate chats working now: #2 G1 \(1; cap: no cap\)\.$/m, 'with no settings there is no cap');
+  fs.writeFileSync(settings.localFile(home.repositoryId, home.registryOptions), 'damaged');
+  assert.match(show(null, false, home), /^Gate chats working now: #2 G1 \(1; cap: not known \(the controller settings file on this computer cannot be used\)\)\.$/m);
 });
 
 // The turn-end check names its picks from this computer's cache, which keeps the lanes part whole or not at all. Red
@@ -462,7 +455,7 @@ test('show --queue lists the tasks their lanes hold and flags a lane-hop against
 const attentionCache = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-attention-cache.cjs'));
 const landingRoute = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/landing-route.cjs'));
 const { freeSlots } = require(path.join(ROOT, 'repo/scripts/toolkit-owed-landing-items.cjs'));
-for (const [queued, held] of [[16, 2], [17, 2], [18, 1], [25, 2], [9, 18], [30, 30]]) test(`with ${queued} queued tasks numbered above ${held} their lanes hold, the turn-end cache keeps the picks and the build slot line names them`, () => {
+for (const [queued, held] of [[16, 2], [17, 2], [18, 1], [25, 2], [9, 18], [30, 30]]) test(`with ${queued} queued tasks and ${held} started ones behind them, the turn-end cache keeps the picks and the build slot line names them`, () => {
   const f = fixture(Array.from({ length: queued + held }, (_, i) => ({ issue: i + 2, ...(i < queued ? {} : { lifecycle: 'ACTIVE' }) })));
   const { error, dir } = f.command(['attention'], { writer: null });
   assert.equal(error, undefined, error?.message);
@@ -474,8 +467,34 @@ for (const [queued, held] of [[16, 2], [17, 2], [18, 1], [25, 2], [9, 18], [30, 
   const named = text => [.../can start (?:is|are) ([^(]*)/.exec(text)[1].matchAll(/#(\d+)/g)].map(match => Number(match[1]));
   const first = (from, count) => Array.from({ length: count }, (_, i) => from + i);
   assert.deepEqual(named(line('uncapped')), first(2, cap), 'one per free build slot, lowest number first');
-  // With no lane free only the tasks that go on in their own lanes can start, however high their numbers.
-  assert.deepEqual(named(line(cache.lanes.in_use)), first(queued + 2, Math.min(held, cap)), 'a pick for every slot even with no lane free');
+  // A started task nobody is on takes no lane, so no lane is in use, and a lane cap lets the lowest numbers start.
+  assert.equal(cache.lanes.in_use, 0);
+  assert.deepEqual(named(line(3)), first(2, 3), 'one per free lane');
+});
+
+// INT-TK421-1744 keeps INT-TK421-1708: a lent lane goes back to its own task, whatever its number; every other free
+// lane takes the lowest number that can start. Red before: the picks stopped at the lowest numbers, and a started
+// task with nobody on it counted as holding a lane, so the line named starts that assign refuses.
+test('a lent lane goes back to its own task, however high its number, and every other free lane takes the lowest', () => {
+  const HOME = 30, queued = Array.from({ length: 20 }, (_, i) => ({ issue: i + 2 }));
+  const f = fixture([...queued, { issue: HOME, lifecycle: 'ACTIVE' }, { issue: HOME + 1, lifecycle: 'ACTIVE' }]);
+  f.mutate(HOME + 1, doc => ({ private: { ...doc.private, lane_borrow: { home: HOME, at: new Date(epoch).toISOString() } } }));
+  const { error, dir } = f.command(['attention'], { writer: null });
+  assert.equal(error, undefined, error?.message);
+  const cache = attentionCache.readCache(f.binding.repository, { attentionDir: path.join(dir, 'attention'), now: () => new Date(epoch).toISOString() });
+  assert.deepEqual([cache.lanes.returning, cache.lanes.in_use], [[HOME], 0], cache.lanes_unknown);
+  const named = (live, lanes = cache.lanes) => {
+    const text = freeSlots({ repository: f.binding.repository, cache: { ...cache, lanes }, landing: { read: true, open: [] }, cover: null, liveLanes: () => live,
+      loadReport: () => landingRoute.loadReport({ load: { count: 0, prs: [], builds: [] } }) }).items[0]?.text;
+    return text ? [.../can start (?:is|are) ([^(]*)/.exec(text)[1].matchAll(/#(\d+)/g)].map(match => Number(match[1])) : [];
+  };
+  assert.deepEqual(named(1), [HOME], 'the one free lane is its own');
+  assert.deepEqual(named(3), [2, 3, HOME]);
+  assert.deepEqual(named('uncapped'), [2, 3, 4, 5, 6, 7, 8, 9, 10], 'with no lane cap there is no lent lane, so the numbers decide');
+  assert.deepEqual(named(1, { ...cache.lanes, in_use: 1 }), [], 'no free lane, no start');
+  assert.deepEqual(named(2, { ...cache.lanes, reviews: [40] }), [HOME], 'a review that waits takes its lane first');
+  const { parent, children, facts } = boardOf(f);
+  assert.deepEqual([1, 2, 0, Infinity].map(lanesFree => state.explainQueue(parent, children, facts, { lanesFree }).next), [HOME, 2, null, 2]);
 });
 
 test('show --queue says "can start" on each task that can, whatever its `after` names, and never on one that cannot', () => {
@@ -507,7 +526,7 @@ test('show --queue lists every open task by its number with whether it can start
   assert.deepEqual(result.queue.problems, { missing: [11], shared: [] });
   out = '';
   assert.equal(cli.main(['show', '--queue'], deps), 0);
-  assert.match(out, /^Queue of #1 \(state revision \d+\): every open task by its own queue number, lowest first\. A free slot takes the lowest number that can start; a task that cannot is skipped and keeps its number, and a lane goes back to its own task\. Next: #6\.$/m);
+  assert.match(out, /^Queue of #1 \(state revision \d+\): every open task by its own queue number, lowest first\. A free slot takes the lowest number that can start; a task that cannot is skipped and keeps its number, and a lent lane goes back to its own task\. Next: #6\.$/m);
   assert.match(out, /^3\. #6 · QUEUED · can start$/m);
   assert.match(out, /^-\. #11 · QUEUED · no queue number yet, never picked$/m);
   assert.match(out, /^Queue numbers due: no queue number: #11\. Controller: /m);
