@@ -749,6 +749,31 @@ test('two row commands at once never leave two rows with one number, and every n
   assert.ok(unsure < ran / 50, `${unsure} writes of ${ran} runs were not proved`);
 });
 
+// PR 2177 G2 M2: a sweep draws from the page it read before the command's first write, then puts what it replaced back over the
+// command's later one. Red on 7308961: the numbers went first, so the numbered page without the change came back, after DONE.
+test('a sweep that puts an older page of a first row command back can undo its numbers, never its change', () => {
+  const { runRowWrite } = require(path.join(SCRIPTS, 'programme-row-write.cjs'));
+  const jobs = [[{ add: ['Row from A'] }, '  Row from A'], [{ tick: ['Bravo'] }, 'x Bravo row'], [{ reword: 'Bravo', text: 'Bravo row, better' }, '  Bravo row, better']];
+  for (const [args, want] of jobs) {
+    const github = pages({ 30: RACE });
+    const command = stepped(github, writer => runRowWrite({ args: { issue: 30, ...args }, tasks: [30], writer, binding: { min_toolkit: SINCE } }));
+    const sweep = stepped(github, writer => { const { body } = writer.read(30); return writer.replace(30, body, `${body}\nStatus drawn\n`); });
+    const until = (writer, met) => { for (let at = 0; at < 400 && !writer.done && !met(); at += 1) writer.step(); };
+    sweep.step();
+    sweep.step();
+    until(command, () => writes(github).length === 1);
+    command.step();
+    until(sweep, () => bodyOf(github).includes('Status drawn'));
+    sweep.step();
+    until(command, () => false);
+    assert.equal(command.error, null);
+    assert.equal(command.result.outcome, 'DONE');
+    assert.ok(!sweep.done, 'the sweep puts back what it replaced only now');
+    until(sweep, () => false);
+    assert.ok(ticks(bodyOf(github)).includes(want), `${want}: ${bodyOf(github)}`);
+  }
+});
+
 // PR 2167 G2 L5: what a command says about a row that reads like its own is checked against the page it ends on.
 test('PR 2167 G2 L5: a like row that left the page is not named, and a newer wording the command brought its row back beside is', () => {
   const { PageWriter } = require(path.join(SCRIPTS, 'programme-row-write.cjs'));

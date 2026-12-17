@@ -3471,6 +3471,17 @@ function blockedTasks(parent, docs) {
     .filter(entry => entry.on.length).sort((a, b) => a.issue - b.issue);
 }
 
+// One task's own entry of that list from its document just written, or null. `read(issue)` gives a blocker's document, so one that
+// is finished blocks no more; a blocker that cannot be read leaves the task counted, as a slot is never offered on a guess.
+function blockedTask(parent, issue, doc, read) {
+  const own = docs => blockedTasks(parent, docs).find(entry => entry.issue === issue) || null;
+  const entry = own(new Map([[issue, doc]]));
+  try { return entry && own(new Map([...entry.on.map(number => [number, read(number)]), [issue, doc]])); } catch (error) {
+    if (!(error instanceof ProgrammeError)) throw error;
+    return null;
+  }
+}
+
 // True when the status rule needs the task's journal time: an unfinished task whose gate is in
 // LIVE_GATE_STATES with an assignment.
 function journalNeeded(outcome, child) {
@@ -12725,7 +12736,7 @@ module.exports = Object.freeze({
   REFRESH_MARK,
   SETUP_HOLDER, isSetupSession, newParent, newOutcome, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
   quietGate,
-  recordReturn, consumeReturn, readyTasks, blockedTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, pickOrder, gatesWorking, lanesInUse, reviewsDue, freeLanePick, heldTasks, laneHeld, laneHome, laneVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
+  recordReturn, consumeReturn, readyTasks, blockedTask, blockedTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, pickOrder, gatesWorking, lanesInUse, reviewsDue, freeLanePick, heldTasks, laneHeld, laneHome, laneVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
   graphRow, queueCell, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,

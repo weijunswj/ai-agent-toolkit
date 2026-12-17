@@ -958,7 +958,7 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
   if (cached?.builders) attentionCache.patchBuilders(context.repository, issue, hashedBuilders(parentDoc, docs), deps);
   // Its prerequisite waits too, so a blocker the controller removed or rewrote is not read as cleared.
   if (cached?.waits) attentionCache.patchWaits(context.repository, issue, state.prerequisiteWaits(parentDoc, docs, { now: nowText(deps), limit: attentionCache.WAIT_ON_LIMIT }), deps);
-  cacheLanes(context, Number(issue), result.doc, deps, { blocked: state.blockedTasks(parentDoc, docs)[0] || null, finished: state.TERMINAL_LIFECYCLES.includes(result.doc.lifecycle) });
+  cacheLanes(context, Number(issue), result.doc, deps, { blocked: state.blockedTask(parentDoc, Number(issue), result.doc, number => context.store.read('child', number).doc), finished: state.TERMINAL_LIFECYCLES.includes(result.doc.lifecycle) });
   if (!cached?.owner_steps) return;
   const steps = ownerStepsReader.ownerSteps({ parent: parentDoc, docs, ...stepReaders(context, deps) });
   attentionCache.patchOwnerSteps(context.repository, issue, steps, deps);

@@ -232,6 +232,27 @@ test('a slot is kept through every other wait, once the blocker is finished, and
   for (const [finding, count] of [['new', 0], ['disposed', 0], ['resolved', 1]]) assert.equal(left([{ code: 'UNBLOCKED', issue: 430, state: finding, changed_at: '2026-12-01T00:00:00Z' }]).length, count, finding);
 });
 
+// PR 2177 G2 M1: the turn-end count reads the cache, which each write on a task patches. Red on 7308961: a write on the blocked
+// task read its finished blocker as open, so the turn end offered a slot that assign then refused.
+test('after the blocker finishes, a write on the task it blocked leaves the turn-end count as assign counts', () => {
+  const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+  const fx = fixture();
+  const blocked = () => cache.readCache(REPOSITORY, { attentionDir: fx.attentionDir }).lanes.blocked;
+  const patch = path.join(tmp(), 'patch.json');
+  const update = change => { fs.writeFileSync(patch, JSON.stringify(change)); assert.equal(fx.run(['update', '--issue', '430', '--patch', patch]).error, null); };
+  fx.openPrs(OPEN_PR_CAP - 1);
+  fx.github.addPr(140, { head: sha(140), contexts: GREEN, branch: 'task/430', body: 'Refs #430' });
+  fx.setGate(430, {}, WAITS_FOR_OTHER);
+  assert.equal(fx.run(['attention'], { as: [] }).error, null);
+  update({ next_action: 'Controller: wait for the contract' });
+  assert.deepEqual([blocked(), fx.load().count], [[{ issue: 430, pr: null, on: [OTHER] }], 8], 'an open blocker keeps the task out of both counts');
+  fx.setGate(OTHER, {}, { lifecycle: 'DONE' });
+  assert.equal(fx.run(['attention'], { as: [] }).error, null);
+  update({ next_action: 'Controller: carry on' });
+  assert.deepEqual([blocked(), fx.load().count], [[], 9]);
+  fx.refuses(fx.assign('G1', 'g1-x'), 'OPEN_PR_CAP', 'nine of nine');
+});
+
 // A running build counts until its own pull request opens, whatever else its task has open. Red on the parent:
 // on 17 Dec 2026 two builds with no pull request were left out of the count, since an older pull request naming
 // the same task stood in for each, so a taken slot read as free and one build too many could start.
