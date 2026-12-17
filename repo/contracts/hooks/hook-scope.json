@@ -94,6 +94,13 @@
       }
     },
     {
+      "harness": "claude",
+      "script": "repo/scripts/toolkit-lookup-prompt-hook.cjs",
+      "rules": "harness-only",
+      "reason": "Adds the closest existing rows and decisions to the owner's message, so an agent does not answer from memory what was already settled: lines to read, not a hard rule, and it stops nothing. How a message marks what the app or another chat wrote is Claude Code's own. The command behind it runs on every harness; Codex's hook is #1254.",
+      "events": { "UserPromptSubmit": "Turn start: the lines must be in front of the agent before its first word, and only the message says what to look for. It is an entry of its own so that a slow search cannot delay or lose the merge approval the governance hook reads from the same message." }
+    },
+    {
       "harness": "codex",
       "script": "repo/scripts/toolkit-codex-session-start.cjs",
       "rules": "harness-only",
