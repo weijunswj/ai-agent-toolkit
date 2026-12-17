@@ -92,6 +92,15 @@ test('a row that says it moved to another task is counted apart', () => {
   assert.deepEqual(f.json(['status', '--issue', '3']).tasks[0].progress, { ticked: 3, total: 4, moved: 1 });
 });
 
+test('a page that cannot be read for certain is never shown as all ticked, as on the board', () => {
+  const childRows = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-child-rows.cjs'));
+  const body = `${rows(1, 1)}\n<!-- a comment that never ends\n`;
+  const f = fixture([{ issue: 2, body }]);
+  assert.match(f.run(['status', '--issue', '2']).out, /^- Rows: 1\/2 ticked$/m);
+  const { moved, ...counted } = f.json(['status', '--issue', '2']).tasks[0].progress;
+  assert.deepEqual([counted, moved], [childRows.rowTicks(body).done_when, 0]);
+});
+
 test('a list and --open give one block per task, --open in band order with finished tasks left out; the parent is read once', () => {
   const f = fixture([{ issue: 2 }, { issue: 3 }, { issue: 4, lifecycle: 'DONE' }, { issue: 5, lifecycle: 'PLANNED' }]);
   f.store.mutate('child', 3, { writer: holder, parentDoc: f.store.read('parent', 1).doc, change: doc => state.assignGate(doc, { assignment: 'g1-3', role: 'G1' }) });

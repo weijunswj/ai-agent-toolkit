@@ -16,7 +16,8 @@ const GENERATED = ['programme-trace intent=', 'programme-page-archive key=', '<!
 
 // DONE WHEN rows of a task page: { ticked, total, moved }, where a moved row is one whose text says
 // `moved to #<n>`, counted apart from the rest (ticked or not). Rows are read by the same walk as the
-// graph's Progress count (programme-child-rows.cjs), so the two never disagree on the total.
+// graph's Progress count (programme-child-rows.cjs), so the two never disagree on the total: a page that cannot be read
+// for certain counts one open row more in both.
 // A task with rows set (private.rows) counts them as the sweep last saved their states: done over rows
 // not dropped or moved, moved counted apart.
 function taskProgress(rows, body, set = null) {
@@ -28,7 +29,7 @@ function taskProgress(rows, body, set = null) {
   const list = rows.doneWhenChecks(body);
   const moved = list.filter(row => MOVED.test(row.text)).length;
   const counted = list.filter(row => !MOVED.test(row.text));
-  return { ticked: counted.filter(row => row.ticked).length, total: counted.length, moved };
+  return { ticked: counted.filter(row => row.ticked).length, total: counted.length + (rows.unreadable(body) ? 1 : 0), moved };
 }
 
 function progressLine(progress) {

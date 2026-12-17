@@ -352,7 +352,7 @@ function rowsTableBody(rows, { states = storedStates(rows), repository = '', tas
 // The rows a task page still holds open, read alike by the closing check (issue-closure.cjs rowsLeft) and
 // the sweep's reopen of a closed task (programme-state.cjs diffStaleNet) (INT-TK421-1673: a `Closes` merge
 // closed a task with a DONE WHEN row unticked). { ids, rows: [{ id, text }] } in page order, or
-// { unreadable } with why. A page with a drawn ROWS block (a task with rows set) is read from its table: a
+// { unreadable } with why (a page GitHub may draw in another way too, github-page.cjs). A page with a drawn ROWS block (a task with rows set) is read from its table: a
 // row counts as settled only when its mark is done or moved, or its text is struck through (dropped); any
 // other line that does not read as the table the sweep draws makes the block unreadable. Any other page
 // counts its DONE WHEN checkbox rows (programme-child-rows.cjs doneWhenChecks), whose place is the id a
@@ -366,8 +366,10 @@ const ROWS_BEGIN = /^<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ROWS /m;
 const SETTLED_MARKS = new Set(['\u2705', '\u27a1\ufe0f']);
 const STRUCK_WHOLE = /^~~(?:(?!~~)[\s\S])+~~$/;
 function openPageRows(body) {
-  const text = String(body || '').replace(/\r\n?/g, '\n');
+  const text = String(body || '').replace(/\r\n/g, '\n');
+  const { readPage } = require('./github-page.cjs');
   if (ROWS_BEGIN.test(text)) {
+    if (!readPage(text).lines.some(line => line.opens && ROWS_BEGIN.test(line.text))) return { unreadable: 'its ROWS block stands in code, a quote or a comment' };
     const { findStateBlock } = require('./programme-state.cjs');
     const { block, error } = findStateBlock(text, 'ROWS');
     if (error || !block) return { unreadable: `its ROWS block cannot be read (${error || 'no end marker'})` };
@@ -381,8 +383,11 @@ function openPageRows(body) {
     }
     return { ids: rows.map(row => row.id), rows };
   }
-  if (!/^#{1,6} +DONE WHEN\b/im.test(text)) return { ids: [], rows: [] };
-  const rows = require('./programme-child-rows.cjs').doneWhenChecks(text).map((check, index) => ({ id: index + 1, ...check })).filter(check => !check.ticked)
+  if (!/WHEN/i.test(text)) return { ids: [], rows: [] };
+  const childRows = require('./programme-child-rows.cjs');
+  const doubt = childRows.unreadable(text);
+  if (doubt) return { unreadable: `it cannot be read for certain (${doubt})` };
+  const rows = childRows.doneWhenChecks(text).map((check, index) => ({ id: index + 1, ...check })).filter(check => !check.ticked)
     .map(({ id, text: what }) => ({ id, text: what }));
   return { ids: rows.map(row => row.id), rows };
 }

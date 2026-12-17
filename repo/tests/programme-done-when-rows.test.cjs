@@ -137,7 +137,7 @@ function programme(tasks) {
     let code = null, error = null;
     try {
       code = cli.main(['done-when-rows', ...argv, '--json'], { transport: github, binding, originUrl: 'https://github.com/acme/app.git', repoRoot: tmp(), toolkitVersion: VERSION,
-        now, environment: {}, stdout: { write: text => { output += text; } }, stderr: { write: () => {} } });
+        now, environment: {}, pause: () => {}, stdout: { write: text => { output += text; } }, stderr: { write: () => {} } });
     } catch (thrown) { error = thrown; }
     return { code, error, result: output ? JSON.parse(output) : null };
   };
@@ -220,6 +220,14 @@ test('the backfill leaves a page that changed since the plan, and refuses a task
   assert.deepEqual(result.results.map(entry => [entry.issue, entry.outcome, entry.code || null]), [[72, 'REFUSED', 'BODY_MOVED'], [73, 'DONE', null]]);
   assert.equal(fx.github.issues.get(72).body, `${PLAIN}\nA line someone added.\n`, 'the changed page is left as it is');
   assert.equal(fx.run(['--issue', '90']).error.code, 'BACKFILL_REFUSED');
+  // An edit that lands between the last read and the write is put back, never dropped.
+  const late = `${PLAIN}\nA line added at that moment.\n`;
+  let once = true;
+  fx.github.issues.get(72).body = PLAIN;
+  fx.github.intercept((call, github) => { if (once && call.method === 'PATCH' && call.path.endsWith('/issues/72')) { once = false; github.request('PATCH', call.path, { body: late }); } return null; });
+  const raced = fx.run(['--issue', '72', '--apply', '--controller', '--session', HOLDER]);
+  assert.equal(fx.github.issues.get(72).body, late, 'the edit made at that moment stays');
+  assert.deepEqual(raced.result.results.map(entry => [entry.outcome, entry.code]), [['REFUSED', 'BODY_MOVED']]);
   // From the command line, a refused page makes the run PARTIAL with exit code 1.
   fx.github.issues.get(72).body = PLAIN;
   fx.github.intercept(call => call.method === 'PATCH' && call.path.endsWith('/issues/72') ? { status: 502, json: {} } : null);

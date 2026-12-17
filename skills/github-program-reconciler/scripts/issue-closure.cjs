@@ -476,7 +476,7 @@ class IssueClosureGuard {
   rowsLeft(target, issue, texts) {
     if (!this.rows) return null;
     const page = this.rows.open(issue.body);
-    if (page.unreadable) return unknown(`Issue ${target.repository}#${target.number}: ${page.unreadable}, so Toolkit cannot tell whether rows are left. Use Refs, or put the ROWS block back as the sweep draws it.`);
+    if (page.unreadable) return unknown(`Issue ${target.repository}#${target.number}: ${page.unreadable}, so Toolkit cannot tell whether rows are left. Use Refs, or mend the page so GitHub shows its rows plainly (a ROWS block goes back as the sweep draws it).`);
     if (!page.ids.length) return null;
     const settled = target.repository === this.repository ? this.rows.settled(texts, this.repository, target.number) : new Set();
     const left = page.ids.filter(id => !settled.has(id));
