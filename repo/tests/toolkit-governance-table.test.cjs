@@ -150,11 +150,11 @@ test('a row is changed by its number, and a wrong, hidden or finished one is ref
   // A row its question covers points to that question.
   const asked = summary.summaryRows({ ...COMPLETE, settings: summary.settingsRows({ rulesetResult: { status: 'missing' }, keepState: null, protectionResult: CONFORMANT_BRANCH, securityResult: CONFORMANT_SECURITY, workflows: running(ALL_FILES) }) }).rows;
   assert.throws(() => summary.parseChange('change 1.5', { table: asked, fix: true }), /Row 1\.5 \(Branch protection and rulesets\): answer question 1 for what Toolkit can fix\./);
-  // A row that is fine has no step to point at (red before: "do its step above", with no step shown); one that is
+  // A row that is fine has no step to point at (red before: told to do a step that was not shown); one that is
   // not still points to the step it shows.
   for (const number of ['1.3', '1.4', '1.10', '1.11']) assert.throws(() => change(`change ${number}`), /^AnswerError: Row 1\.\d+ \([^)]+\) has nothing to change: it is fine as it is\.$/, number);
   const behind = summary.summaryRows({ ...COMPLETE, files: new Set(), permissions: { checked: true, app: 'Claude Code', missing: 2, stale: 0, update: 'x' }, app: { variable: 'missing', secret: 'missing' }, appCommand: 'x' }).rows;
-  for (const [number, why] of [['1.3', /run the command its step shows/], ['1.4', /do its step above/], ['1.10', /do its step above/], ['1.11', /do its step above/]]) assert.throws(() => summary.parseChange(`change ${number}`, { table: behind }), why, number);
+  for (const [number, why] of [['1.3', /run the command its step shows/], ['1.4', /do its step under the table/], ['1.10', /do its step under the table/], ['1.11', /do its step under the table/]]) assert.throws(() => summary.parseChange(`change ${number}`, { table: behind }), why, number);
   // Every row keeps its number whatever else is shown.
   const numbers = new Map();
   for (const shape of Object.values(FIXTURES)) for (const row of summary.summaryRows(shape).rows) { assert.equal(numbers.get(row.key) ?? row.number, row.number); numbers.set(row.key, row.number); }
@@ -191,6 +191,41 @@ test('Live lanes is changed from the table on a computer with no settings file y
   assert.match((await reply(ctx, 'change 1.7 to 2')).out, /Row 1\.7 \(Live lanes\): the controller settings file on this computer cannot be used/);
   assert.equal(fs.readFileSync(file, 'utf8'), '{');
 });
+
+// The owner, 17 December 2026 (Toolkit 3.324.0): "the actions were asked above instead of below the table which
+// confused me for awhile". Red before: the step and its command came first, so the table was the last thing shown.
+// What each case shows of the owner's, in the order shown: steps, commands, settings by hand, questions.
+const PERMISSIONS = { checked: true, app: 'Claude Code', missing: 2, stale: 0, repo: true, update: 'node fixture-apply.cjs --apply' };
+const NO_APP_YET = { app: { variable: 'missing', secret: 'missing' }, appCommand: 'node fixture-app.cjs' };
+const UPDATE_OFFER = { update: { offer: { min_toolkit: { from: '2.0.0', to: '3.0.0' }, required_checks: [], added: [] } } };
+for (const [label, changed, owed, next] of [
+  ['one step', { permissions: PERMISSIONS }, ['- **Permissions (', 'node fixture-apply.cjs --apply'], '**Next: run the command above in PowerShell, then say done.**'],
+  ['two steps', { permissions: PERMISSIONS, ...NO_APP_YET }, ['- **Permissions (', 'node fixture-apply.cjs --apply', '- **GitHub App:**', 'node fixture-app.cjs'], '**Next: run the 2 commands above in PowerShell, then say done.**'],
+  ['a step and a question', { permissions: PERMISSIONS, ...UPDATE_OFFER }, ['- **Programme file:**', '- **Permissions (', 'node fixture-apply.cjs --apply', '1. **Question: Bring the programme file up to date?**'], '**Next: run the command above in PowerShell, then say done; then answer question 1 above with 1A or 1B.**'],
+  ['settings the owner changes by hand', FIXTURES['protection waiting for the owner, with two items'], ['**Branch protection and rulesets:**', '- Waiting for you: ', '- Where on GitHub: '], null],
+]) {
+  test(`with ${label} left, the screen is the status line, the table, then everything the owner has to do, its command included, as the last thing shown`, () => {
+    for (const finished of [false, true]) {
+      const text = summary.renderSummary({ ...COMPLETE, controller: { holder: 'ctl' }, ...changed }, { finished });
+      const lines = text.split('\n');
+      assert.match(lines[0], /^\*\*Governance.* steps? left\.\*\*/);
+      assert.deepEqual(lines.slice(1, 3), ['', '| # | What | Description | Status | Recommended | Other options |'], 'nothing stands between the status line and the table');
+      const from = lines.findIndex(line => line.startsWith('Waiting for you: '));
+      const notes = lines.findIndex(line => line.startsWith('To change something later'));
+      assert.ok(notes > 2 && from > notes, 'the side notes come before what is theirs');
+      let at = from;
+      for (const start of owed) {
+        const found = lines.findIndex((line, index) => index > at && line.startsWith(start));
+        assert.ok(found > at, `${start} comes after line ${at}: ${text}`);
+        at = found;
+      }
+      assert.equal(lines.filter(line => line.startsWith('```powershell')).length, owed.filter(start => start.startsWith('node ')).length, 'each command is in its own block, once');
+      assert.match(lines.at(-1), /^\*\*Next: /);
+      if (next) assert.equal(lines.at(-1), next);
+      assert.doesNotMatch(lines.slice(0, from).join('\n'), /\babove\b|```|^- Waiting for you: |Where on GitHub/m, 'nothing before it points up at a step that is below');
+    }
+  });
+}
 
 // INT-TK421-1738 points 6, 8 and 9: red before, setup's last screen said done and showed the table alone,
 // with no fix question, while the next showing offered a yes that changed a setting.

@@ -151,8 +151,8 @@ test('the release level is read from a commit\'s own changelog notes', (t) => {
   for (const heading of ['### Added checks', '### Not added', '#### Added']) assert.equal(levelAt(copy, at({ [FRAGMENT]: `### Fixed\n\n${heading}\n\n- One.\n` })), 'patch', heading);
 });
 
-test('--next says so when the level typed is not the one the notes ask for', (t) => {
-  for (const [level, said] of [['patch', /^The notes ask for a minor release, and --next patch set a patch one instead\.$/m], ['minor', null]]) {
+for (const [level, said] of [['patch', /^The notes ask for a minor release, and --next patch set a patch one instead\.$/m], ['minor', null]]) {
+  test(`--next ${level} says so only when the level typed is not the one the notes ask for`, (t) => {
     const lane = gitCopy(t);
     lane.write(FRAGMENT, NOTES.replace('### Lane', '### Added'));
     lane.commit('lane work');
@@ -161,8 +161,8 @@ test('--next says so when the level typed is not the one the notes ask for', (t)
     assert.ok(result.stdout.includes(`Toolkit version is now ${nextVersion(TOOLKIT_VERSION, level)} `), result.stdout);
     if (said) assert.match(result.stdout, said);
     else assert.doesNotMatch(result.stdout, /The notes ask for/);
-  }
-});
+  });
+}
 
 test('--next sets the base version plus one, folds the fragment and bumps a changed Projects skill', (t) => {
   const lane = gitCopy(t);

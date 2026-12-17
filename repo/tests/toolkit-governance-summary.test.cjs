@@ -44,14 +44,14 @@ test('the controller is no table row: a Next line under the table says takeover 
   assert.equal(rowOf(failed, 'Parent issue'), '| 1.8 | Parent issue | Tracks every task as a sub-issue | NOT READ - #1 | A. CHECK AGAIN | - |');
 });
 
-test('a governed repository shows its steps left, Toolkit permissions first with the owner\'s own lines counted, never listed, then one table', async t => {
+test('a governed repository shows its steps left, Toolkit permissions first with the owner\'s own lines counted, never listed, under one table', async t => {
   const ctx = fixture(t);
   ctx.cli = { appReader: NO_APP };
   const shown = await run(ctx, ['setup']);
   assert.equal(shown.code, 0, shown.err);
   const lines = shown.out.split('\n');
   assert.equal(lines[0], '**Governance: on, not ready: 4 steps left.**', 'an older programme file, the App and permissions, and the copies cleanup are all waiting for the owner');
-  assert.equal(lines[1], 'Waiting for you: Programme file, Permissions, GitHub App and Toolkit instruction copies.', 'one short line says what waits');
+  assert.ok(lines.includes('Waiting for you: Programme file, Permissions, GitHub App and Toolkit instruction copies.'), 'one short line says what waits');
   // The third step: that older programme file is offered its update, asked as the last question.
   assert.ok(lines.includes(`- **Programme file:** It is behind this Toolkit: one pull request sets min_toolkit to ${NEEDED}, so governance waits while a setup part is missing (the default branch's required checks could not be read, so only Toolkit's own are added). Answer question 1 below.`));
   // INT-TK421-1738 point 8: what the owner does next is bold, last and on its own, under the question.
@@ -81,7 +81,7 @@ test('a governed repository shows its steps left, Toolkit permissions first with
     '| 1.13 | Toolkit instruction copies | Left by an older setup | OUT OF DATE - 1 file left; say clean up copies | A. UPDATE | - |',
   ]);
   // Each outdated item with who fixes it, and what was not read said apart.
-  assert.ok(shown.out.includes(['**Still outdated: 4, each with who fixes it**', '- **1.3 Permissions:** you, with the command above.', '- **1.4 GitHub App:** you, with the command above.',
+  assert.ok(shown.out.includes(['**Still outdated: 4, each with who fixes it**', '- **1.3 Permissions:** you, with the command below.', '- **1.4 GitHub App:** you, with the command below.',
     '- **1.13 Toolkit instruction copies:** you: say clean up copies.', '- **Programme file:** your yes to question 1.'].join('\n')), shown.out);
   assert.match(shown.out, /^Not read just now, so not known: 1\.2 Transport Store, 1\.5 Branch protection and rulesets, 1\.6 Security settings, 1\.10 Cloud workflows and 1\.11 Guards\. /m);
   assert.match(shown.out, /^To change something later, say change and the row's number, for example change 1\.7\. Plain words work too: turn off governance, task auto-merge on or off, or change store\.$/m);

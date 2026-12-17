@@ -9,7 +9,7 @@ Title: The governance table is numbered and reads what is really on
 
 - **Live lanes counts gate chats:** it is the most planning, building and review chats working at once, with no cap by default. Chats that are parked or waiting for you, and the controller, do not count. A cap you set stays. At the cap a finished build's review goes before a new build, and nothing running is stopped.
 - **Recommended says what to do:** CURRENT where a row is fine, UPDATE, SET UP or CHECK AGAIN where it is not.
-- **What you do next is the last line, in bold,** on every setup and governance screen, with side notes above it. The note on holding a repository on one Toolkit commit is in the docs now.
+- **Your own steps come below the governance table,** each with its command: the status line, the table, then everything you have to do as the last thing shown. The last line, in bold, says what to do next, on every setup and governance screen. The note on holding a repository on one Toolkit commit is in the docs now.
 
 ### Fixed
 

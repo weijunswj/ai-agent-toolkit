@@ -2,9 +2,9 @@
 
 // The governance summary (INT-TK421-1386): what `toolkit governance` shows in a governed repository,
 // the guided setup's last step included: one top line (on and ready, or how many steps are left and what is
-// held), the owner's steps left with their commands in PowerShell blocks (Toolkit permissions first, then
-// the GitHub App), one settings table, what is still outdated with who fixes each item, the questions one
-// yes answers, and last, in bold, what the owner does next. A row is changed by its number ("change 1.7")
+// held), one settings table, what is still outdated with who fixes each item, then everything the owner has
+// to do: the steps left with their commands in PowerShell blocks (Toolkit permissions first, then the GitHub
+// App), the questions one yes answers, and last, in bold, what they do next. A row is changed by its number ("change 1.7")
 // or in words: turn off governance, task auto-merge on or off, change store.
 //
 // The failure this prevents: the old bank showed a governed repository as a table of codes to answer
@@ -465,7 +465,7 @@ function settingsRows(reads) {
 }
 
 // Who fixes a switched-off GitHub Actions, and a workflow GitHub does not list yet, in every row they stop.
-const ACTIONS_WHO = 'you, with the GitHub Actions step above';
+const ACTIONS_WHO = 'you, with the GitHub Actions step below';
 const LISTS_LATER = 'GitHub, which lists a new workflow shortly after its merge';
 
 // What GitHub says about the saved auto-merge choice: { state: 'on' | 'off' | 'free' | 'unread', why, allowed }
@@ -667,7 +667,7 @@ function summaryRows(facts) {
     : store.saved && (store.state === 'usable' || storeWhy) ? notRead('store', `${store.repository} ${storeWhy || 'was usable'}, last read${storeAt}`, 'GitHub did not answer for it')
     : store.state === 'usable' ? status('ON', store.repository)
     : storeWhy ? status('NOT SET UP', `${store.repository} ${storeWhy}`) : notRead('store', store.repository, 'GitHub did not answer for it'), { other: 'B. Change Location' }),
-  { who: ['you, with the step above'], change: { b: { changeStore: true } } });
+  { who: ['you, with the step below'], change: { b: { changeStore: true } } });
 
   // The permissions and App steps come after the settings step, though their rows come first.
   const later = [];
@@ -681,7 +681,7 @@ function summaryRows(facts) {
     // The counts cover this repository's own block too whenever governance is on (permissions.repo).
     const places = permissions.repo ? 'this computer and this repository' : 'this computer';
     const row = tableRow('permissions', behind ? status('OUT OF DATE', `${waiting} (${places})`) : 'UPDATED', permissionsFor);
-    add(row, { who: ['you, with the command above'], change: stepSay(row, 'run the command its step shows, then say done') });
+    add(row, { who: ['you, with the command below'], change: stepSay(row, 'run the command its step shows, then say done') });
     if (behind && permissions.update) {
       const own = Number.isInteger(permissions.other) && permissions.other > 0 ? `; your ${permissions.other} own ${permissions.other === 1 ? 'line stays' : 'lines stay'} as ${permissions.other === 1 ? 'it is' : 'they are'}` : '';
       later.push({ part: `${NAME.permissions} (${appName}, ${places})`, row: NAME.permissions, text: `Lets agents run Toolkit's own commands without asking each time: it adds ${missing} Toolkit ${missing === 1 ? 'line' : 'lines'}${stale ? ` and updates ${stale} old ${stale === 1 ? 'one' : 'ones'}` : ''}${own}. Run it in PowerShell; it shows the changes and waits for Enter.`, command: permissions.update });
@@ -696,7 +696,7 @@ function summaryRows(facts) {
   const appRow = tableRow('app', appSet ? (appStopped ? status('OUT OF DATE', 'GitHub refuses its sign-in') : appSignIn(app, facts.sweep, (record, why) => notRead('app', record, why), facts.now))
     : appUnread ? notRead('app', appRecorded(facts.appSaved), unreadWhy(app?.reason || 'gh-request-failed'))
     : status('NOT SET UP', app.variable === 'missing' && app.secret === 'missing' ? null : 'partly set up'));
-  add(appRow, { who: [`you, with the ${appStopped ? 'step' : 'command'} above`], change: wordOf(appRow.status) === NOT_READ ? {} : stepSay(appRow, 'do its step above, then say done') });
+  add(appRow, { who: [`you, with the ${appStopped ? 'step' : 'command'} below`], change: wordOf(appRow.status) === NOT_READ ? {} : stepSay(appRow, 'do its step under the table, then say done') });
   if (!appSet && !appUnread && facts.appCommand) {
     later.push({ part: NAME.app, text: 'Lets the cloud workflows act on GitHub. Run it in PowerShell, press Enter when it asks, then click Create and Install on GitHub.', command: facts.appCommand });
   }
@@ -737,7 +737,7 @@ function summaryRows(facts) {
     if (!left) return ['your agent, which reads it again'];
     return [left.yes && questions.fix ? yesTo(questions.fix) : '', left.notes.length ? (left.tasks?.length ? taskNames(left.tasks) : 'your controller, in a pull request')
       : left.held ? (finish.tasks?.first ? taskNames([finish.tasks.first]) : 'your controller, whose fix it waits for') : '',
-    left.owner ? 'you, on GitHub, as listed above' : '', left.after ? 'Toolkit, once the programme file lists the required checks' : '', left.unread ? 'your agent, which reads the rest again' : ''];
+    left.owner ? 'you, on GitHub, as listed below' : '', left.after ? 'Toolkit, once the programme file lists the required checks' : '', left.unread ? 'your agent, which reads the rest again' : ''];
   };
   // A part not read here at all, or drawn from a saved record (the turn-on record or the last background
   // check, finish.recordOf), reads NOT READ with that record after it (INT-TK421-1738 point 10).
@@ -781,7 +781,7 @@ function summaryRows(facts) {
   const checks = facts.requiredChecks || [];
   if (!checks.length) {
     const coming = Boolean(update?.offer?.added?.length || update?.open || update?.refresh);
-    add(tableRow('checks', status('NOT SET UP', 'none listed')), { who: [coming ? updateWho : 'your controller, in a pull request'], change: { say: coming ? 'the programme file update above adds them' : TELL } });
+    add(tableRow('checks', status('NOT SET UP', 'none listed')), { who: [coming ? updateWho : 'your controller, in a pull request'], change: { say: coming ? 'the programme file update adds them' : TELL } });
     if (!coming) step({ part: NAME.checks, row: NAME.checks, text: 'The programme file lists no required checks. Tell your controller, which prepares the programme file pull request that lists them for you to merge.' }, `tell your controller about ${NUMBER.checks} ${NAME.checks}`);
   }
   let actionsOff = false;
@@ -796,7 +796,7 @@ function summaryRows(facts) {
     const who = [present.missing.length ? 'your agent, in a pull request you merge' : '', runs?.actions === false ? ACTIONS_WHO : present.off.length && questions.fix ? yesTo(questions.fix) : '',
       present.unlisted.length ? LISTS_LATER : ''];
     const row = tableRow(key, present.state || status('OUT OF DATE', `Missing: ${listed(present.missing)}`), { behind: wordOf(present.state || '') === 'OFF' });
-    add(row, { who, change: present.off.length && runs?.actions !== false ? change : present.missing.length || runs?.actions === false ? stepSay(row, 'do its step above') : present.unlisted.length ? { say: 'GitHub lists a new workflow shortly after its merge, so look again in a few minutes' } : {} });
+    add(row, { who, change: present.off.length && runs?.actions !== false ? change : present.missing.length || runs?.actions === false ? stepSay(row, 'do its step under the table') : present.unlisted.length ? { say: 'GitHub lists a new workflow shortly after its merge, so look again in a few minutes' } : {} });
     if (runs?.actions === false) actionsOff = true;
     if (present.missing.length) {
       // Every row that is not ON names its step: Toolkit's refresh pull request adds the missing copies,
@@ -1066,17 +1066,23 @@ function renderSummary(facts, { held = false, finished = false } = {}) {
     : blind ? '**Governance: on, but not every part could be read just now.**' : '**Governance: on and ready.**';
   const numbers = questionNumbers(facts);
   const next = nextLines(facts);
+  // The table comes right under the status line, and everything the owner has to do is the last thing shown,
+  // commands included (owner, 17 December 2026: with the step above the table they did not see it was theirs).
+  const byOwner = item => item.startsWith('Waiting for you') || Object.values(WHERE).includes(item);
+  const itemLines = own => details.map(([part, items]) => [part, items.filter(item => byOwner(item) === own)]).filter(([, items]) => items.length)
+    .flatMap(([part, items]) => [`**${part}:**`, ...items.map(item => `- ${item}`), '']);
+  const theirs = [...stepLines(steps), ...itemLines(true)].slice(0, -1);
   return [
     top,
-    ...(waiting.length ? [`Waiting for you: ${listed(waiting)}.`] : []),
     '',
-    ...stepLines(steps),
     ...tableLines(rows),
     '',
-    ...details.flatMap(([part, items]) => [`**${part}:**`, ...items.map(item => `- ${item}`), '']),
+    ...itemLines(false),
     ...(facts.stale ? [`GitHub could not be read just now (${facts.stale}), so the programme file values are the ones this computer last read.`, ''] : []),
     ...outdatedLines(facts),
     CHANGE_LATER,
+    ...(waiting.length ? ['', `Waiting for you: ${listed(waiting)}.`] : []),
+    ...(theirs.length ? ['', ...theirs] : []),
     // In the owner's question shape (toolkit-owner-format.cjs); parseChange reads the replies.
     ...(numbers.update ? ['', ...ownerFormat.questionLines({ number: numbers.update, text: 'Bring the programme file up to date?', choices: [
       { label: 'Yes', recommended: true, reason: `one pull request ${updateWords(facts.update.offer)}. Nothing else changes, and it applies only after you merge it.` },

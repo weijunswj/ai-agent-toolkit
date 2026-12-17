@@ -27,7 +27,7 @@ test('Auto-merge names the same fault as Cloud workflows: its workflow or all of
     ['the workflow switched off', { ok: true, actions: true, workflows: list.map(item => (item.path === FILES.dependencyAutoMerge ? { ...item, state: 'disabled_manually' } : item)) },
       'OUT OF DATE - chosen ON, but switched off on GitHub: dependency auto-merge', /Switched off on GitHub: dependency auto-merge/, '1.1 Auto-merge: your yes to question 1'],
     ['GitHub Actions switched off', { ok: true, actions: false, workflows: [] },
-      'OUT OF DATE - chosen ON, but GitHub Actions is switched off here', /GitHub Actions is switched off here/, '1.1 Auto-merge: you, with the GitHub Actions step above'],
+      'OUT OF DATE - chosen ON, but GitHub Actions is switched off here', /GitHub Actions is switched off here/, '1.1 Auto-merge: you, with the GitHub Actions step below'],
     ['a workflow GitHub does not list yet', { ok: true, actions: true, workflows: list.filter(item => item.path !== FILES.dependencyAutoMerge) },
       'OUT OF DATE - chosen ON, but GitHub does not run yet: dependency auto-merge', /GitHub does not run yet: dependency auto-merge/, '1.1 Auto-merge: GitHub, which lists a new workflow shortly after its merge'],
     ['the list not read', { ok: false, reason: 'gh-unavailable' }, /^NOT READ - chosen ON; GitHub was not read \(/, /^NOT READ - /, null],

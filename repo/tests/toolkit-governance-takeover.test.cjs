@@ -35,6 +35,8 @@ test('on, with auto-merge off on GitHub: the table, Toolkit\'s own question last
   assert.deepEqual([said.state, said.in_order], ['on', false], said.text);
   assert.match(said.text, /^\| 1\.1 \| Auto-merge \| [^|]+ \| OUT OF DATE - chosen ON, but GitHub does not allow auto-merge \|/m);
   assert.match(said.text, /^1\. \*\*Question: /m);
+  assert.match(said.text, /^\*\*Governance: [^\n]*\n\n\| # \| What \|/, 'the table right under the status line, as in toolkit governance');
+  assert.ok(said.text.indexOf('\n| 1.11 |') < said.text.indexOf('Waiting for you: '), 'and everything the owner has to do under it');
   assert.match(said.text.trim().split('\n').at(-1), /^\*\*Next: .*question 1 above/);
   assert.deepEqual(changed, [], 'asking changes nothing');
   const shown = takeoverRun.formatTakeover({ done_line: 'Takeover done.', owed: [], next_action: 'Next.', table: said });
