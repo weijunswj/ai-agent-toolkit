@@ -32,9 +32,10 @@ test('a switch already on asks nothing and opens no update when a release change
   const ctx = fixture(t, { quiet: true, minToolkit: NEEDED, taskPrs: { auto_merge: 'after-gates' }, dependencyUpdates: { auto_merge: 'patch-minor' } });
   const { code, out } = await run(ctx, ['setup']);
   assert.equal(code, 0, out);
-  assert.equal(out.split('\n')[0], '**Governance: on and ready.**', out);
+  // This run reads no GitHub settings, so the rows that need them say so; no step is the owner's.
+  assert.equal(out.split('\n')[0], '**Governance: on, but not every part could be read just now.**', out);
   assert.doesNotMatch(out, /Question:|\*\*Programme file:\*\*/, 'nothing is asked and no programme file step is offered');
-  assert.ok(out.includes('| Auto-merge | PRs, merge trains, dependabot | ON |'), out);
+  assert.ok(out.includes('| Auto-merge | PRs, merge trains, dependabot | NOT READ - chosen ON; '), out);
 
   const binding = JSON.parse(fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8'));
   for (const running of [RUNNING, later(RUNNING)]) {

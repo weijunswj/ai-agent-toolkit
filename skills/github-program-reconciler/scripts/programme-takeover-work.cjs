@@ -20,6 +20,7 @@ const attentionCache = require('./programme-attention-cache.cjs');
 const { GATE_COMPUTER_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
 const { QueueNumberReader } = require('./programme-number.cjs');
 const { dueText, problemText, startPicks } = require('./programme-queue-numbers.cjs');
+const { returning } = require('./programme-lane-home.cjs');
 
 const HOSTS = Object.freeze(JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'repo', 'contracts', 'controller-kernel', 'gate-hosts.json'), 'utf8')).hosts);
 const hostOf = host => (host && Object.hasOwn(HOSTS, host) ? HOSTS[host] : null);
@@ -47,21 +48,21 @@ function launchComputer(context, host, deps = {}) {
 }
 
 // The next tasks to start, lowest queue number first: [{ issue, pr }], pr the task's own open pull request or null.
-// One per build slot (landing-route.cjs OPEN_PR_CAP) of every task, and as many of the tasks that go on in their own
-// lanes (programme-state.cjs heldTasks), which can start with no lane free: at most twice the cap, the size the
+// One per build slot (landing-route.cjs OPEN_PR_CAP) of every task, and as many of the tasks a lent lane goes back to
+// (programme-lane-home.cjs returning), which come first when lanes are short: at most twice the cap, the size the
 // turn-end check's cache keeps (programme-attention-cache.cjs LANE_PICKS; programme.cjs laneFacts). `unreadable`
 // tasks are never picked: nothing says whether one is at work.
 function lanePicks(parent, docs, board, unreadable = []) {
   const { OPEN_PR_CAP: slots } = require('./landing-route.cjs');
   const picks = [];
-  const held = new Set(state.heldTasks(parent, docs, board));
+  const back = new Set(returning(board.lanes));
   const skip = new Set(unreadable);
-  const left = { any: slots, held: slots };
-  for (let next = state.freeLanePick(parent, docs, board, { skip }); next !== null && (left.any > 0 || left.held > 0); next = state.freeLanePick(parent, docs, board, { skip })) {
+  const left = { any: slots, back: slots };
+  for (let next = state.freeLanePick(parent, docs, board, { skip }); next !== null && (left.any > 0 || left.back > 0); next = state.freeLanePick(parent, docs, board, { skip })) {
     skip.add(next);
-    if (left.any <= 0 && !held.has(next)) continue;
+    if (left.any <= 0 && !back.has(next)) continue;
     left.any -= 1;
-    if (held.has(next)) left.held -= 1;
+    if (back.has(next)) left.back -= 1;
     const pr = docs.get(next)?.pr;
     picks.push({ issue: next, pr: pr?.state === 'OPEN' && Number.isSafeInteger(pr.number) ? pr.number : null });
   }
@@ -213,13 +214,14 @@ class TakeoverWork {
     const inUse = state.buildLoad({ open, builds, repository: this.repository, account }).count + unreadable.length;
     const free = Math.max(0, cap - inUse);
     const lanesUsed = state.lanesInUse(parent, docs, board) + unreadable.length;
-    const lanesFree = Number.isInteger(lanes) ? Math.max(0, lanes - lanesUsed) : null;
+    // A finished build's review takes a free lane before a new build does (assign refuses past it).
+    const lanesFree = Number.isInteger(lanes) ? Math.max(0, lanes - lanesUsed - state.reviewsDue(parent, docs, this.now).length) : null;
     // A task's own pull request: the one its record tracks, or one that claims the task and no pass has
     // recorded yet. Another account's pull request claims none (own-account.cjs).
     const ready = new Set(open.filter(pr => !pr.draft).map(pr => pr.number));
     const claims = state.referencedIssues(open, { repository: this.repository, account, recorded: recordedOn(issue => docs.get(issue)) });
     const picks = lanePicks(parent, docs, board, unreadable).map(({ issue, pr }) => ({ issue, pr: [pr, ...(claims.get(issue) || [])].find(number => ready.has(number)) || null }));
-    const start = startPicks(picks.filter(pick => !pick.pr), { held: state.heldTasks(parent, docs, board), lanesFree: lanesFree ?? Infinity, limit: free }).map(pick => pick.issue);
+    const start = startPicks(picks.filter(pick => !pick.pr), { returning: returning(board.lanes), lanesFree: lanesFree ?? Infinity, limit: free }).map(pick => pick.issue);
     return { cap, in_use: inUse, unreadable, account_unread: !account.known, free, lanes_free: lanesFree, start, land: picks.filter(pick => pick.pr).slice(0, cap) };
   }
 }
@@ -262,4 +264,22 @@ function owedLines(work, { controller, commands, seen }) {
     ...(work.slots?.start.length ? [`Start ${refs(work.slots.start)} now: ${plural(work.slots.free, 'build slot')} free, and a free slot never waits for an owner message.`] : [])];
 }
 
-module.exports = Object.freeze({ HOSTS, OpenGate, TakeoverWork, gatesLine, hereOf, lanePicks, launchComputer, numbersLine, numbersSettled, owedLines, slotsLine });
+// The builder chats at work on this computer that no gate record names (toolkit-gate-chats.cjs unrecorded),
+// such as a second builder on one task, which `assign` cannot record. The lane count cannot see them, so it is
+// said beside the count and never added to it. [] where this run reads no user-state folder.
+function unseenChats(context, docs, { deps, now }) {
+  if (context.cloud || deps.rehearsal || (deps.originUrl && !deps.userStateDir)) return [];
+  const recorded = new Set([...docs.values()].flatMap(doc => (doc?.private?.gate_sessions || []).filter(entry => entry.session).map(entry => attentionCache.gateSessionHash(entry.session))));
+  try {
+    const { GateChats } = require('../../../repo/scripts/toolkit-gate-chats.cjs');
+    return new GateChats({ directory: deps.userStateDir || require('../../../repo/scripts/toolkit-user-state.cjs').userStateDirectory(), now: () => Date.parse(now) })
+      .unrecorded({ repository: context.repository, recorded }).map(record => record.tie.branch);
+  } catch { return null; }
+}
+function unseenNote(context, docs, options) {
+  const branches = unseenChats(context, docs, options);
+  if (branches === null) return ' This computer\'s gate chat records could not be read, so a chat with no gate record may be working uncounted.';
+  return branches.length ? ` Not counted, because no gate record names ${branches.length === 1 ? 'it' : 'them'}: ${branches.length} builder ${branches.length === 1 ? 'chat' : 'chats'} on this computer (${branches.join(', ')}).` : '';
+}
+
+module.exports = Object.freeze({ HOSTS, OpenGate, TakeoverWork, gatesLine, hereOf, lanePicks, launchComputer, numbersLine, numbersSettled, owedLines, slotsLine, unseenNote });

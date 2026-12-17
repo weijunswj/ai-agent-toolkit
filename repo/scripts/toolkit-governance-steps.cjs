@@ -2,8 +2,9 @@
 
 // Governance setup step 7's effects on GitHub, through this computer's own sign-in: the parent's programme
 // state written once under setup's reserved holder (programme.cjs init-parent --apply --setup), the first
-// cloud sweep started, its newest run read with GitHub's reason where it refused the App, and the parent page read back. The setup CLI calls them only after the governance
-// App reads back as set up; tests pass their own.
+// cloud sweep started, its newest run read with GitHub's reason where it refused the App, and the parent page
+// read back. The setup CLI calls them only after the governance App reads back as set up; tests pass their own.
+// The newest finished sweep is also the governance table's proof that the App signs in.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -37,17 +38,32 @@ function startSweep(slug) {
   return run.status === 0;
 }
 
-// The newest programme sweep run: { status, conclusion, url, created_at }, or null when none is listed or
-// it could not be read.
-function lastSweepRun(slug) {
+// The programme sweep's runs, newest first, each { status, conclusion, url, created_at }; null when they could
+// not be read.
+function sweepRuns(slug, args, spawn) {
   if (!SLUG.test(String(slug))) return null;
-  const run = spawnSync(resolvePathExecutable('gh'), ['run', 'list', '--workflow', SWEEP_WORKFLOW, '-R', slug, '-L', '1', '--json', 'status,conclusion,url,createdAt'], { encoding: 'utf8', timeout: TIMEOUT_MS, windowsHide: true, shell: false });
+  const run = spawn(resolvePathExecutable('gh'), ['run', 'list', '--workflow', SWEEP_WORKFLOW, '-R', slug, ...args, '--json', 'status,conclusion,url,createdAt'], { encoding: 'utf8', timeout: TIMEOUT_MS, windowsHide: true, shell: false });
   if (run.status !== 0) return null;
   let listed;
-  try { listed = JSON.parse(String(run.stdout || '[]')); } catch { return null; }
-  const newest = Array.isArray(listed) ? listed[0] : null;
-  if (!newest || typeof newest.status !== 'string') return null;
-  return { status: newest.status, conclusion: typeof newest.conclusion === 'string' ? newest.conclusion : '', url: typeof newest.url === 'string' ? newest.url : '', created_at: typeof newest.createdAt === 'string' ? newest.createdAt : '' };
+  try { listed = JSON.parse(String(run.stdout)); } catch { return null; }
+  if (!Array.isArray(listed) || listed.some(entry => typeof entry?.status !== 'string')) return null;
+  const text = value => (typeof value === 'string' ? value : '');
+  return listed.map(entry => ({ status: entry.status, conclusion: text(entry.conclusion), url: text(entry.url), created_at: text(entry.createdAt) }));
+}
+
+// The newest programme sweep run, one still going included, or null when none is listed or it could not be read.
+function lastSweepRun(slug, { spawn = spawnSync } = {}) {
+  return sweepRuns(slug, ['-L', '1'], spawn)?.[0] || null;
+}
+
+// The newest programme sweep that ran to its end: { ok: true, run } (run null when there is none), or
+// { ok: false } when the list could not be read. One cancelled or skipped before it signed in shows nothing.
+const NEVER_RAN = ['cancelled', 'skipped'];
+function lastFinishedSweep(slug, { spawn = spawnSync } = {}) {
+  const runs = sweepRuns(slug, ['--status', 'completed', '-L', '20'], spawn);
+  if (!runs) return { ok: false };
+  const run = runs.find(entry => entry.status === 'completed' && !NEVER_RAN.includes(entry.conclusion)) || null;
+  return run && Number.isNaN(Date.parse(run.created_at)) ? { ok: false } : { ok: true, run };
 }
 
 // Whether GitHub refused that finished sweep's sign-in because the App's installation lacks a permission,
@@ -73,4 +89,4 @@ function parentBody(slug, issue) {
   return run.status === 0 ? String(run.stdout || '') : null;
 }
 
-module.exports = Object.freeze({ seedParent, startSweep, lastSweepRun, sweepRefusedPermission, parentBody });
+module.exports = Object.freeze({ seedParent, startSweep, lastSweepRun, lastFinishedSweep, sweepRefusedPermission, parentBody });

@@ -166,8 +166,8 @@ test('P-10 once the governance summary reads the App as set up and the store as 
     permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0, update: 'x', remove: 'y' }),
     environment: { TOOLKIT_HOST_SESSION: 'parts-session' } });
   await cli.main(['setup']);
-  assert.match(out, /^\| GitHub App \| For repo automation \| ON \|/m);
-  assert.match(out, /^\| Transport Store \| To store evidence and data \| ON - toolkit-test-fixture\/store \|/m, 'the summary shows its own store read, not the saved one');
+  assert.match(out, /^\| 1\.4 \| GitHub App \| For repo automation \| ON \|/m);
+  assert.match(out, /^\| 1\.2 \| Transport Store \| To store evidence and data \| ON - toolkit-test-fixture\/store \|/m, 'the summary shows its own store read, not the saved one');
   assert.deepEqual(lines(), [], 'the session start agrees with the bank the owner just read');
   // A bank read GitHub could not answer keeps the saved result: unknown is never "fixed".
   parts.record(registryOptions, state.repository_id, { app: APP_MISSING, store: { state: 'not-private' }, storeRepository: 'toolkit-test-fixture/store' });
@@ -180,7 +180,7 @@ test('P-10 once the governance summary reads the App as set up and the store as 
 });
 
 // INT-TK421-1515: the Live lanes row reads this computer's controller settings file, never a store copy.
-test('P-13 the governance summary shows the live lanes from this computer\'s settings file, Toolkit\'s default while it has none', async t => {
+test('P-13 the governance summary shows the live lanes from this computer\'s settings file, no cap while it has none', async t => {
   const support = require('./toolkit-governed-fixture-support.cjs');
   const settings = require('../scripts/toolkit-controller-settings.cjs');
   const { ToolkitGovernanceCli } = require('../scripts/toolkit-governance.cjs');
@@ -198,18 +198,18 @@ test('P-13 the governance summary shows the live lanes from this computer\'s set
     await cli.main(['setup']);
     return out;
   };
-  // None here yet: Toolkit's default, labelled as the default (G2 L1 on PR 1734), and the summary writes nothing.
-  assert.match(await run(), /^\| Live lanes \| Tasks worked at once \| ON - 1 \(Toolkit's default until a takeover makes the file here\) \|/m);
+  // None here yet: no cap, Toolkit's default, and the summary writes nothing.
+  assert.match(await run(), /^\| 1\.7 \| Live lanes \| Max gate chats working at once \(open PRs are capped at 9\) \| ON - no cap \|/m);
   const file = settings.localFile(state.repository_id, registryOptions);
   assert.equal(fs.existsSync(file), false, 'the summary only reads');
   const made = settings.localSettings({ repositoryId: state.repository_id, repository: state.repository, registryOptions });
   assert.equal(made.made, 'default');
   const quiet = { write: () => true };
   assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', '3', '--owner-said', 'three lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
-  assert.match(await run(), /^\| Live lanes \| Tasks worked at once \| ON - 3 \|/m);
-  // A damaged file is never read past: not available, never the default.
+  assert.match(await run(), /^\| 1\.7 \| Live lanes \| Max gate chats working at once \(open PRs are capped at 9\) \| ON - 3 \|/m);
+  // A damaged file is never read past: not read, never the default.
   fs.writeFileSync(file, '{ damaged');
-  assert.match(await run(), /^\| Live lanes \| Tasks worked at once \| NOT AVAILABLE - the file here is not readable \|/m);
+  assert.match(await run(), /^\| 1\.7 \| Live lanes \| [^|]+ \| NOT READ - [^|]+ \| A\. CHECK AGAIN \| - \|$/m);
   assert.equal(fs.readFileSync(file, 'utf8'), '{ damaged');
 });
 
@@ -439,7 +439,7 @@ test('P-12 rows a summary could not read are named at each session start until a
   assert.deepEqual(parts.unreadOf(fx.registryOptions, 'acme/app').unread.map(item => item.key), ['app', 'protection', 'done-when']);
   fx.save({ app: APP_SET, settings: [] });
   assert.deepEqual(parts.unreadOf(fx.registryOptions, 'acme/app'), { unread: [unread[2]], since: '2026-11-26T10:00:00.000Z' });
-  assert.match(fx.lines(3)[0], /could not read Task DONE WHEN rows on acme\/app [^]*hold for it, not a live read/);
+  assert.match(fx.lines(3)[0], /could not read Task DONE WHEN rows on acme\/app [^]*Its table says NOT READ for it, with what Toolkit's own records hold/);
   // A summary that read every row clears the rest, and the line ends.
   parts.recordUnread(fx.registryOptions, fx.state.repository_id, [], { repository: 'acme/app' });
   assert.equal(parts.unreadOf(fx.registryOptions, 'acme/app'), null);
