@@ -55,6 +55,10 @@ test('build replaces only an open train of ours whose body lists one of its pull
   const theirs = build(f, [f.member(1, heads[1])], `${ONE}-r2`, amend(live(), value => { value.pulls.find(pull => pull.number === 50).user.login = 'teammate-2'; }), '--replaces', '50');
   assert.equal(theirs.ok, false, JSON.stringify(theirs));
   assert.match(theirs.problems.join('\n'), /#50 .*teammate-2.*so it is not ours to replace either: drop --replaces$/);
+  // Our own login unread: refused for that, never called another account's.
+  const unread = build(f, [f.member(1, heads[1])], `${ONE}-r2`, amend(live(), value => { delete value.viewer; }), '--replaces', '50');
+  assert.equal(unread.ok, false, JSON.stringify(unread));
+  assert.match(unread.problems.join('\n'), /^your GitHub login could not be read .*then run it again$/);
   assert.equal(f.git('branch', '--list', `${ONE}-r2`), '', 'nothing was made');
   // Ours, listing one of them: replaced, with more aboard.
   const ours = build(f, [f.member(1, heads[1]), f.member(2, heads[2])], `${ONE}-r2`, live(), '--replaces', '50');

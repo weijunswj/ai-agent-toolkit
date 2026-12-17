@@ -739,10 +739,10 @@ function branchTaken({ branches }, branch) {
 }
 
 // Why a build of pull requests `members` may not replace open train `replaced`, or null: another account
-// opened it, so it is not ours to close, or its body lists none of them (`listed`), so it is another train.
+// opened it, so it is not ours to close, or our own login is unread, or its body lists none of them (`listed`), so it is another train.
 function replaceProblem({ pulls, viewer }, replaced, listed, members) {
   const [theirs] = aboardProblems(pulls, [replaced.pr], viewer, 'train');
-  if (theirs) return `${theirs}, so it is not ours to replace either: drop --replaces`;
+  if (theirs) return viewer().known ? `${theirs}, so it is not ours to replace either: drop --replaces` : theirs;
   return members.some(pr => (listed || []).includes(pr)) ? null
     : `train #${replaced.pr}'s body lists none of this manifest's pull requests, so this build would close a train it does not rebuild: name the train these pull requests are on with --replaces, or drop it`;
 }
