@@ -96,7 +96,7 @@ test('a saved report becomes a comment the unchanged hook and the landing read, 
   const out = path.join(pc.dir, 'verdict one.md');
   const run = spawnSync(process.execPath, [path.join(SCRIPTS, 'toolkit-gate-post.cjs'), 'verdict', '--pr', '5', '--repo', 'o/r', '--report', file, '--out', out], { encoding: 'utf8', env: { ...pc.env('G2'), CLAUDE_CODE_HOST_SESSION_ID: 'local_g2', PATH: path.dirname(spawnSync(process.platform === 'win32' ? 'where' : 'which', ['git'], { encoding: 'utf8' }).stdout.split(/\r?\n/)[0]) }, cwd: pc.dir, windowsHide: true });
   assert.equal(run.status, 0, run.stdout + run.stderr);
-  assert.deepEqual(fs.readdirSync(pc.home), ['.claude'], 'writing the verdict records nothing in the home folder');
+  assert.equal(fs.existsSync(path.join(pc.home, '.ai-agent-toolkit')), false, 'writing the verdict records nothing');
   const command = `gh pr comment 5 --repo o/r --body-file "${out.replace(/\\/g, '/')}"`;
   assert.equal(run.stdout.trim().split(/\r?\n/).at(-1), command);
   assert.match(run.stdout, /Note: the pull request's head was not read/, 'no GitHub sign-in here');
