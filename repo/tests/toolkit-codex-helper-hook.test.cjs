@@ -523,7 +523,8 @@ test('Windows launcher without Node blocks commit, pull request, merge, push and
     assert.equal(runBrokenWindowsLauncher(t, { tool_name: 'Bash', cwd: ROOT, tool_input: { cmd: command } }).status, 2, `cmd: ${command}`);
     assert.equal(JSON.parse(r.stdout.trim()).hookSpecificOutput.permissionDecision, 'deny', command);
   }
-  for (const command of ['git status', 'npm test', 'gh pr view 5', 'ls']) {
+  // The last two hold a guarded pair's words in the other order, and one of them alone (PR 2164 G2 L2).
+  for (const command of ['git status', 'npm test', 'gh pr view 5', 'ls', 'push git', 'echo push']) {
     const r = runBrokenWindowsLauncher(t, { tool_name: 'Bash', cwd: ROOT, tool_input: { command } });
     assert.equal(r.status, 1, command);
     assert.equal(r.stdout, '', command);
@@ -854,7 +855,9 @@ test('6A: the Codex quick screen flags a command whose brace expansions may spen
   // span goes on after it. Red before: none of these was flagged.
   const groups = '{,}'.repeat(13);
   for (const command of [`echo "$(echo ${groups})"`, `echo "\`echo ${groups}\`"`, `echo "a $(echo "b $(echo ${groups})") c"`, `x="$( (true); echo ${groups})"`, `echo "$(echo "q")$(echo ${groups})"`,
-    `echo ${'{,}'.repeat(5)}$(true)${'{,}'.repeat(5)}$(true)${'{,}'.repeat(5)}`]) {
+    `echo ${'{,}'.repeat(5)}$(true)${'{,}'.repeat(5)}$(true)${'{,}'.repeat(5)}`,
+    // A group that opens before a span closes after it (PR 2164 G2 L2).
+    `echo ${'{$(true),b}'.repeat(13)}`]) {
     assert.equal(hook.flagged(shell(command)), true, command);
   }
   // With the span read as text these braces stand outside the quotes, and the merge hold reads it so too.
