@@ -66,6 +66,11 @@
 //                                                      line above that line, or remove link lines nothing
 //                                                      uses, after saving a copy of the page; the next
 //                                                      complete sweep moves the marked notes
+//   row-write --issue <n> (--add --file <rows> | --tick <words> ... | --untick <words> ... | --reword <words> --file <row>
+//                          | --move <words> --to <m>) [--dry-run]
+//                                                      the DONE WHEN rows of an open task page: the only way a
+//                                                      row is added, ticked, reworded or moved, so an edit made at
+//                                                      the same moment is never lost; <words> name one row
 //   done-when-rows [--issue <n>] --apply                turn the plain or numbered DONE WHEN rows of the
 //                                                      open task pages (or the one named) into unticked
 //                                                      checkboxes; without --apply, a dry run anyone may
@@ -94,6 +99,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const state = require('./programme-state.cjs');
+const rowWrite = require('./programme-row-write.cjs');
 const laneHome = require('./programme-lane-home.cjs');
 const { GateChatClose } = require('./gate-chat-close.cjs');
 const { RowPainter } = require('./programme-row-paint.cjs');
@@ -115,13 +121,14 @@ const { takeLock, lockState, lockMinutes, LOCK_STALE_MS, LOCK_ABANDONED_MS } = r
 const { ProgrammeError } = state;
 const VERSION_FILE = path.resolve(__dirname, '..', '..', '..', 'repo', 'contracts', 'toolkit-local-bridge', 'version.json');
 const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent', 'takeover', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'bind', 'checkpoint',
-  'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows', 'shape'];
-const FLAGS = new Set(['--owner', '--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--seen', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild', '--full']);
+  'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows', 'shape', 'row-write'];
+const FLAGS = new Set(['--owner', '--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--seen', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild', '--full', '--add']);
 const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
-  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr']);
+  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr', '--tick', '--untick', '--reword', '--move', '--to']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
 const LANE_COMMANDS = ['assign', 'interrupt'];
-const DRY_RUN_COMMANDS = ['run-order', 'closing-comment', 'migrate-state', 'file', 'shape', 'rows'];
+const DRY_RUN_COMMANDS = ['run-order', 'closing-comment', 'migrate-state', 'file', 'shape', 'rows', 'row-write'];
+
 
 const usage = message => new ProgrammeError('USAGE', message);
 
@@ -136,9 +143,9 @@ function parseArgs(argv) {
     const value = rest[index + 1];
     if (value === undefined || value.trim() === '' || value.startsWith('--')) throw usage(`${flag} needs a value`);
     const key = flag.slice(2);
-    // --remove may name several link lines, one per flag; any other value given twice is refused,
+    // --remove, --tick and --untick may name several lines, one per flag; any other value given twice is refused,
     // never silently replaced by the last one.
-    if (flag === '--remove') args.remove = [...(args.remove || []), value];
+    if (['--remove', '--tick', '--untick'].includes(flag)) args[key] = [...(args[key] || []), value];
     else if (args[key] !== undefined) throw usage(`${flag} was given more than once; give it once.`);
     else args[key] = value;
     index += 1;
@@ -245,12 +252,13 @@ function parseArgs(argv) {
     needs(args.title && args.file, 'file needs --title <text> and --file <task spec>.');
     needs(!(args.out && args['dry-run']), 'file takes --out or --dry-run, not both.');
     needs(args.under === undefined || /^[1-9][0-9]*$/.test(args.under), '--under must be an issue number.');
-  } else needs(args.title === undefined && (args.file === undefined || ['rows', 'shape'].includes(command)) && args.out === undefined && args.under === undefined, '--title, --file, --out and --under go with file (--file with rows too).');
+  } else needs(args.title === undefined && (args.file === undefined || ['rows', 'shape', 'row-write'].includes(command)) && args.out === undefined && args.under === undefined, '--title, --file, --out and --under go with file (--file with rows, shape and row-write too).');
   if (command === 'shape') {
     const extra = Object.keys(args).filter(key => !['command', 'issue', 'file', 'dry-run', 'controller', 'session', 'prefix', 'json', 'repo-root'].includes(key));
     needs(!extra.length, `shape takes only --issue, --file, --dry-run, --controller, --session, --json and --repo-root (got --${extra[0]}).`);
     needs(args.issue !== undefined && args.file, 'shape needs --issue <n> and --file <the shaped hand-written text>.');
   }
+  rowWrite.checkArgs(command, args, needs);
   if (command === 'rows') {
     const extra = Object.keys(args).filter(key => !['command', 'issue', 'file', 'record', 'rebuild', 'dry-run', 'controller', 'session', 'prefix', 'json', 'repo-root'].includes(key));
     needs(!extra.length, `rows takes only --issue, --file, --record, --rebuild, --dry-run, --controller, --session, --json and --repo-root (got --${extra[0]}).`);
@@ -275,7 +283,7 @@ function parseArgs(argv) {
 // but it is not listed: it carries no decision of its own (see commands.refresh).
 function isWrite(args) {
   if (['reconcile', 'init-parent', 'migrate-state', 'takeover', 'done-when-rows'].includes(args.command)) return Boolean(args.apply);
-  if (['rows', 'shape'].includes(args.command)) return !args['dry-run'];
+  if (['rows', 'shape', 'row-write'].includes(args.command)) return !args['dry-run'];
   return ['update-parent', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'ack', 'dispose', 'mark-archive', 'gate-session'].includes(args.command);
 }
 
@@ -825,9 +833,9 @@ function cloudLayoutFindings(context, deps = {}) {
 }
 
 // The backfill's plan, and with apply its writes, as one result. The caller decides who may apply.
-function runDoneWhenBackfill(context, { issue = null, apply = false } = {}) {
+function runDoneWhenBackfill(context, { issue = null, apply = false, pause } = {}) {
   const { DoneWhenBackfill, planLines } = require('./programme-done-when-backfill.cjs');
-  const backfill = new DoneWhenBackfill({ transport: context.transport, repository: context.repository, parents: state.registeredParents(context.binding), store: context.store });
+  const backfill = new DoneWhenBackfill({ transport: context.transport, repository: context.repository, parents: state.registeredParents(context.binding), store: context.store, pause });
   const plan = backfill.plan({ issue });
   const result = { mode: apply ? 'apply' : 'dry-run', read: plan.read, pages: plan.pages.map(page => ({ issue: page.issue, title: page.title, rows: page.rows })),
     missing: plan.missing, lines: planLines(plan) };
@@ -1604,11 +1612,7 @@ const commands = {
     if (next === page.body) return { outcome: 'NOOP', issue: args.issue, detail: 'The page is already as asked.' };
     if (deps.rehearsal) return { outcome: 'WOULD_RUN', issue: args.issue };
     const copy = context.store.savePageCopy(args.issue, page.body);
-    const latest = reader.issue(args.issue);
-    if (!latest || latest.body !== page.body) throw new ProgrammeError('BODY_MOVED', `#${args.issue} changed after it was read. Nothing was written; run the write again.`);
-    new state.GitHubMutator({ transport: context.transport, repository: context.repository }).writeBody(args.issue, next);
-    const after = reader.issue(args.issue);
-    if (!after || after.body !== next) throw new ProgrammeError('BODY_READBACK_MISMATCH', `#${args.issue} did not read back as written. The page as it was is saved at ${copy.path} in the private store.`);
+    rowWrite.pageWriter(context, deps).replace(args.issue, page.body, next);
     return { outcome: 'DONE', issue: args.issue, copy: copy.path, next_action: 'The next complete sweep moves the marked notes.' };
   },
 
@@ -1652,20 +1656,23 @@ const commands = {
     if (body === page.body) return { outcome: 'NOOP', issue: args.issue, not_written: notWritten };
     if (args['dry-run'] || deps.rehearsal) return { outcome: args['dry-run'] ? 'DRY_RUN' : 'WOULD_RUN', issue: args.issue, not_written: notWritten, ...(args['dry-run'] ? { body } : {}) };
     const copy = context.store.savePageCopy(args.issue, page.body);
-    const latest = reader.issue(args.issue);
-    if (!latest || latest.body !== page.body) throw new ProgrammeError('BODY_MOVED', `#${args.issue} changed after it was read. Nothing was written; run the write again.`);
-    new state.GitHubMutator({ transport: context.transport, repository: context.repository }).writeBody(args.issue, body);
-    const after = reader.issue(args.issue);
-    if (!after || after.body !== body) throw new ProgrammeError('BODY_READBACK_MISMATCH', `#${args.issue} did not read back as written. The page as it was is saved at ${copy.path} in the private store.`);
+    rowWrite.pageWriter(context, deps).replace(args.issue, page.body, body);
     return { outcome: 'DONE', issue: args.issue, copy: copy.path, not_written: notWritten,
       next_action: notWritten.length ? 'Controller: ask the owner for the parts not written yet, in one list' : 'The page has the fixed shape' };
   },
 
+  // The one way a DONE WHEN row of a task page changes (programme-row-write.cjs).
+  'row-write'(args, context, deps = {}) {
+    const parentDoc = readParent(context);
+    if (!args['dry-run']) requireParentHolder(context, parentDoc);
+    return rowWrite.runRowWrite({ args, tasks: (parentDoc.outcomes || []).map(outcome => outcome.issue), writer: rowWrite.pageWriter(context, deps), rehearsal: Boolean(deps.rehearsal) });
+  },
+
   // The DONE WHEN backfill (programme-done-when-backfill.cjs): a dry run anyone may make, listing the
   // pages it would convert and the ones with no rows to convert; --apply is the parent holder's write.
-  'done-when-rows'(args, context) {
+  'done-when-rows'(args, context, deps = {}) {
     if (args.apply) requireParentHolder(context, readParent(context));
-    return runDoneWhenBackfill(context, { issue: args.issue || null, apply: Boolean(args.apply) });
+    return runDoneWhenBackfill(context, { issue: args.issue || null, apply: Boolean(args.apply), pause: deps.pause });
   },
 
   ack(args, context, deps = {}) { return answer(args, context, deps, 'acknowledged'); },
@@ -1677,16 +1684,9 @@ const commands = {
   // page to a file instead (for a cloud session's connector); --dry-run prints it.
   file(args, context) {
     const shape = require('./programme-task-shape.cjs');
-    const { detectPrText } = require('../../secure-ci-cd/scripts/personal-data-guard.cjs');
     const title = String(args.title).trim().replace(/\s+/g, ' ');
     if (!title || title.length > 200) throw usage('--title must be 1 to 200 characters.');
-    const screen = text => {
-      const errors = [];
-      state.screenSecrets(errors, text, 'the task');
-      for (const finding of detectPrText(text, true)) errors.push(`the task holds personal data or an attribution line (${finding.rule})`);
-      return [...new Set(errors)];
-    };
-    const page = shape.taskPage(fs.readFileSync(args.file, 'utf8'), { screen: text => screen(`${title}\n${text}`) });
+    const page = shape.taskPage(fs.readFileSync(args.file, 'utf8'), { screen: text => rowWrite.screenText(`${title}\n${text}`, 'the task') });
     if (page.refused) throw new ProgrammeError('TASK_SHAPE', `The task was not filed: ${page.refused.join('; ')}.`);
     const parent = args.under ? Number(args.under) : context.binding.parent_issue;
     if (args.out) { fs.writeFileSync(args.out, page.body); return { mode: 'out', out: args.out, title, parent }; }
