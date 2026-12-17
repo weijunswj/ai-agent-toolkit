@@ -224,7 +224,10 @@ function carryReader({ transport, repository }) {
     if (response.status === 404) return null;
     const { json } = response;
     if (!json || json.encoding !== 'base64' || typeof json.content !== 'string') throw Object.assign(new Error('unreadable'), { cannot: { file, why: 'GitHub sends no text for it' } });
-    return Buffer.from(json.content, 'base64').toString('utf8');
+    const bytes = Buffer.from(json.content, 'base64'), read = bytes.toString('utf8');
+    // Two different runs of bytes that are not UTF-8 read as the same text, so such a file is not judged.
+    if (!Buffer.from(read).equals(bytes)) throw Object.assign(new Error('unreadable'), { cannot: { file, why: 'its text is not UTF-8' } });
+    return read;
   };
   // How a merge treats a file judged by its texts alone: 'clean' (the merge holds exactly both sides'
   // changes, and they do not meet), 'meet' (they do, as git's merge would: proved as a generated file or a fix by hand next),

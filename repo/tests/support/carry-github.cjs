@@ -25,8 +25,8 @@ function repo(dir) {
 
 // GitHub's REST answers, read from a scratch repository (default branch: main), each read once. As GitHub does,
 // a changed file carries its count of changed lines, and one whose patch is over `patchLines` lines has no patch.
-// `reshape(file)` may change one file's entry, and `noText` names files GitHub sends no content for.
-function restTransport(dir, git, { patchLines = Infinity, reshape = file => file, noText = [] } = {}) {
+// `reshape(file)` may change one file's entry, and `contents(file, bytes)` what GitHub sends for a file's text.
+function restTransport(dir, git, { patchLines = Infinity, reshape = file => file, contents = (file, bytes) => ({ encoding: 'base64', content: bytes.toString('base64') }) } = {}) {
   const resolve = ref => (/^[0-9a-f]{40}$/.test(ref) ? ref : git(['rev-parse', ref]).out);
   // One diff for all files, cut at each file's header (file names here hold no spaces).
   const files = (a, b) => {
@@ -52,9 +52,8 @@ function restTransport(dir, git, { patchLines = Infinity, reshape = file => file
     if ((match = new RegExp(`^repos/${REPOSITORY}/commits/([0-9a-f]{40})$`).exec(endpoint))) return { sha: match[1], files: files(`${match[1]}^`, match[1]) };
     if ((match = new RegExp(`^repos/${REPOSITORY}/contents/(.+)\\?ref=([0-9a-f]{40})$`).exec(endpoint))) {
       const file = match[1].split('/').map(decodeURIComponent).join('/');
-      if (noText.includes(file)) return { encoding: 'none', content: '' };
       const shown = spawnSync('git', ['show', `${match[2]}:${file}`], { cwd: dir, maxBuffer: 1 << 28 });
-      return shown.status === 0 ? { encoding: 'base64', content: shown.stdout.toString('base64') } : null;
+      return shown.status === 0 ? contents(file, shown.stdout) : null;
     }
     return null;
   };

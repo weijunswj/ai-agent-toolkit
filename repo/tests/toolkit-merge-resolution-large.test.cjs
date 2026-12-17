@@ -94,10 +94,12 @@ test('an answer it still cannot give names the file and why, in the reader and i
   const named = (name, options) => { const answer = judged(name, options); assert.equal(answer.verdict, 'UNKNOWN', name); return answer.cannot; };
   assert.deepEqual(named('mainOnly', { reshape: ({ patch, changes, ...file }) => (file.filename === TIMINGS ? { ...file, changes: 0 } : { ...file, changes, patch }) }),
     [{ file: TIMINGS, why: 'GitHub gives neither its patch nor a count of changed lines' }]);
-  assert.deepEqual(named('mainOnly', { noText: [TIMINGS] }), [{ file: TIMINGS, why: 'GitHub sends no text for it' }], 'over GitHub\'s 1 MB');
+  const noText = { contents: () => ({ encoding: 'none', content: '' }) };
+  assert.deepEqual(named('mainOnly', noText), [{ file: TIMINGS, why: 'GitHub sends no text for it' }], 'over GitHub\'s 1 MB');
+  assert.deepEqual(named('mainOnly', { contents: (file, bytes) => ({ encoding: 'base64', content: Buffer.concat([bytes, Buffer.from([0xff])]).toString('base64') }) }), [{ file: TIMINGS, why: 'its text is not UTF-8' }]);
   assert.deepEqual(named('tooLarge'), [{ file: HUGE, why: 'too large to compare here' }]);
   const { dir, git, reviewed, heads } = scratch();
-  const { transport } = restTransport(dir, git, { patchLines: PATCH_LINES, noText: [TIMINGS] });
+  const { transport } = restTransport(dir, git, { patchLines: PATCH_LINES, ...noText });
   const said = resolutionCheck.run(['--from', reviewed.mainOnly, '--to', heads.mainOnly, '--repo', REPOSITORY], { transport });
   assert.match(said.text, /^UNKNOWN: .* could not be read in full: data\/timings\.json \(GitHub sends no text for it\)\. So /);
 });
