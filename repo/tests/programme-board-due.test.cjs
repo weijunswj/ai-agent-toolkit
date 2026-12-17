@@ -268,6 +268,21 @@ test('R2-L1: an Ejected comment from a writer on the train closes it; the sweep 
   assert.equal(build('OWNER').route, 'STACK_ONTO', 'the posted comment closes the train');
 });
 
+// Red on the parent: the sweep raised TRAIN_BOARD_DUE for a pull request the open train had just ejected, so the
+// owed check sent it back to the train it left.
+test('a pull request an open train ejected at its head raises no TRAIN_BOARD_DUE until it has a new commit', () => {
+  const fx = fixture();
+  fx.train(50, [[1, sha('1')]]);
+  fx.github.addComment(50, { body: `Ejected: #2 at ${sha('2').slice(0, 12)} (red CI); this train takes no more joiners.`, association: 'OWNER' });
+  for (const [number, head] of [[2, sha('2')], [4, sha('4')]]) { fx.pr(number, { head }); fx.pass_(number, head); }
+  fx.pass();
+  assert.deepEqual(fx.open('TRAIN_BOARD_DUE'), [4], 'the other ready one is still named');
+  fx.pr(2, { head: sha('5') });
+  fx.pass_(2, sha('5'));
+  fx.pass();
+  assert.deepEqual(fx.open('TRAIN_BOARD_DUE'), [2, 4]);
+});
+
 // #1030 row 3 (the sweep backstop, INT-TK421-1599): main red at its head is MAIN_RED, bound to that head,
 // called out at once and never disposed, for every landing route; it clears once main's head checks stop
 // failing. Red on the parent: no such code, so on 5 Dec 2026 a red main after a lone merge went unseen.

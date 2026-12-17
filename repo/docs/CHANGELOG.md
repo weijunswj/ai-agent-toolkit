@@ -1,5 +1,38 @@
 # Toolkit Changelog
 
+## 3.326.1
+
+### Fixed
+
+- **Push to the default branch:** the merge hold lets a push to the default branch through only when every address git pushes to is an evidence store. It used to judge only a remote's first URL, while git pushes to every push URL, else every URL, after any URL rewrite. It also follows the remote git picks when the command names none, `--repo`, included and worktree settings, and it does not trust a remote group. A setting git cannot read, or a git that gives no answer in time, keeps the refusal, and the message says when git gave no answer.
+- **Remote groups:** the evidence store command, the version re-bump and the shard timings refresh stop before they push when git's settings hold a remote group, wherever that setting is. With a group named `origin`, git answers one push with a new push for each member, which could reach another repository or never end.
+- **Linked HEAD on Windows:** a `HEAD` that is a link into `refs/` is read as git reads it, so that repository no longer counts as unreadable.
+
+## 3.326.0
+
+### Fixed
+
+- **An ejected pull request is not offered back to the train it left:** while a train is open, `toolkit-merge-train.cjs find` skips a pull request that train ejected, or dropped for a conflict, and names the reason, until the pull request has a new commit or that train lands or closes. It still holds its own task's next build, and the open-PR load line and a refused new build say why it was ejected and the way out instead of naming it ready to land. The owed check no longer raises `TRAIN_BOARD_DUE` for it. It is still refused a landing on its own beside that train.
+- **Every running build is counted:** the open-PR cap counts a G1 build with no pull request of its own even when its task has another one open. Before, an older open pull request naming the task stood in for the build, so a slot that was taken read as free. A fix round started with `--for-pr` counts as the pull request it names, and the session that replaces a lost one goes on as the same build. Fix rounds already running when this version arrives count as one build more until they end.
+- **An eject says why first:** when a member's generated files cannot be rebuilt, the eject reason leads with the cause, so the train body's table no longer cuts it off, and a generator that throws shows its error message instead of a script path.
+- **Train builds check the branch and the train they replace:** `build` refuses a `--branch` already on GitHub and names the next free one, and refuses `--replaces` for a train whose body lists none of the manifest's pull requests or that another account opened.
+- **Stacked joins refuse an `onto` above the joined train:** `join` takes only the train the joined one is based on, so a train stacked above it can no longer vouch for commits made by hand.
+- **Branch names Git accepts work in merge trains:** names such as `_trunk`, `release+1`, `dev@x`, `feat#1` and names in other scripts are read, options, paths and ranges are still refused, and a name with a character a shell acts on is refused with that reason. `find` stops when GitHub's default branch cannot be read, instead of skipping every pull request, and the steps for a stacked train name the repository's default branch.
+- **The lone-landing check names a way out:** when GitHub refuses to answer about another open pull request, the refusal names it and says to make it a draft or close it, or that the owner can use GitHub's Merge button. While main's checks run or a train is open, the refusal names `find --pr <n>`, so a ready pull request held back on purpose is not boarded.
+- **Another repository's required workflow never passes our own check, when the check's own workflow file is known:** GitHub gives an organisation's required workflow the same file path as a workflow of this repository. Its run is now told apart by its workflow address, so it can fail or hold a check of that name but not pass it. A check whose name comes from a matrix or an expression has no known workflow file, so there the address is not compared.
+- **Refused starts clear once settled:** a session start refused by its proposal id leaves the waiting list when the app says that proposal is no longer pending.
+- **Clean main merges at the review limit:** a pull request with two reviews whose head moved only by clean merges of the default branch is no longer said to need another when GitHub's comparison is slow; git on this computer proves the merges.
+- **Assignments match by id:** the turn-end check compares assignment ids alone, so a note after the id on either side no longer lists a launched assignment as never launched.
+
+### Added
+
+- **Open questions stay in front of you:** a question a Toolkit controller asks is kept on a list on this computer, with a label of its own such as `Q12` and its choices, until it is answered or no longer needed. Each turn that does not show it whole ends with one line giving the question, its choices and how to reply, and a Needs you list that leaves it out is sent back. The list outlives a compaction, a restart and a new controller chat on the same computer.
+- **A bare letter is never guessed:** with one question open, `A` answers it. With more than one open it is applied to none, and the controller asks in one line which you meant. Two questions are the same only when their words, choices and order are the same, and a question that could not be read or kept counts as open. `Q12 A` works while that label names one question.
+
+### Changed
+
+- **A session still at work can be marked with its next check:** `toolkit-owed-check-hook.cjs wait <ref> --because "<reason>" --check <hours>h` keeps a working or parked session off the controller's list until that time, or until it returns, gives a verdict or asks something.
+
 ## 3.325.1
 
 ### Fixed

@@ -16,7 +16,9 @@
 //                                toolkit-governance-protection.cjs requiredCheckProducers) are the only
 //                                ones that can make the check pass;
 //   another Actions workflow     a producer of its own: its newest run must pass too, but its pass alone
-//                                never counts as the check's pass;
+//                                never counts as the check's pass. So is an organisation's required
+//                                workflow, whose file sits in another repository though GitHub gives its
+//                                path as if it were in this one (workflowFile);
 //   any other app                its runs can only fail it, hold it (running) or make it unknown;
 //   a commit status              the same: never a pass on its own, a failed or pending one holds it;
 //   a second event               a producer of its own: its newest run must pass too.
@@ -126,11 +128,21 @@ function runsRefused(errors) {
 }
 
 // The GraphQL selection a check run needs here (statusCheckRollup contexts).
-const ROLLUP_CHECK_RUN = 'databaseId name status conclusion checkSuite { app { databaseId } workflowRun { event file { path } } }';
+const ROLLUP_CHECK_RUN = 'databaseId name status conclusion checkSuite { app { databaseId } workflowRun { event file { path } workflow { resourcePath } } }';
 
 const upper = value => (typeof value === 'string' ? value.toUpperCase() : null);
 const text = value => (typeof value === 'string' && value.trim() ? value : null);
 const id = value => (Number.isSafeInteger(value) && value > 0 ? value : null);
+
+// The workflow file a run came from. A required workflow of an organisation runs here from a file of another
+// repository, yet `path` reads like this repository's own; only the run's workflow `address` says so (read live
+// on 17 December 2026: REST `workflow_url` `.../actions/required_workflows/<id>`, GraphQL `resourcePath`
+// `/<owner>/<repo>/actions/workflows/required/<owner>/<repo>/<path>`). It is named apart, so it never passes a
+// check whose own file sits at the same path.
+const REQUIRED_WORKFLOW = /\/actions\/(?:required_workflows|workflows\/required)\//;
+function workflowFile(path, address) {
+  return text(path) && REQUIRED_WORKFLOW.test(String(address || '')) ? `required:${path}` : text(path);
+}
 
 function contextName(context) { return context.name || ''; }
 
@@ -141,7 +153,7 @@ function fromRollup(node) {
   if (node?.__typename === 'StatusContext') return { kind: 'StatusContext', name: node.context || '', state: upper(node.state), required: node.isRequired === true };
   const run = node?.checkSuite?.workflowRun;
   return { kind: 'CheckRun', name: node?.name || '', status: upper(node?.status), conclusion: upper(node?.conclusion), required: node?.isRequired === true,
-    id: id(node?.databaseId), app: id(node?.checkSuite?.app?.databaseId), workflow: text(run?.file?.path), event: text(run?.event) };
+    id: id(node?.databaseId), app: id(node?.checkSuite?.app?.databaseId), workflow: workflowFile(run?.file?.path, run?.workflow?.resourcePath), event: text(run?.event) };
 }
 
 // REST answers for one commit as contexts: its check runs (`commits/<sha>/check-runs`), the workflow
@@ -157,7 +169,7 @@ function fromRest({ checkRuns = [], workflowRuns = [], statuses = [] } = {}) {
     ...checkRuns.map(check => {
       const run = suites.get(id(check?.check_suite?.id)) || null;
       return { kind: 'CheckRun', name: check?.name || '', status: upper(check?.status), conclusion: upper(check?.conclusion), required: false,
-        id: id(check?.id), app: id(check?.app?.id), workflow: text(run?.path), event: text(run?.event) };
+        id: id(check?.id), app: id(check?.app?.id), workflow: workflowFile(run?.path, run?.workflow_url), event: text(run?.event) };
     }),
     ...statuses.map(status => ({ kind: 'StatusContext', name: status?.context || '', state: upper(status?.state), required: false })),
   ];
@@ -278,5 +290,5 @@ function evaluate({ head, rollupOid, contexts = [], complete = true, required = 
   return { state, required_total: names.length, required_passed: named('passed').length, at_head: head, missing, failing, pending, unknown, reason: null };
 }
 
-module.exports = Object.freeze({ ACTIONS_APP, ROLLUP_CHECK_RUN, RUNS_PERMISSION, RUNS_REFUSED, RUNS_REFUSED_CODE, checkResult, checkResults, contextName, evaluate, fromRest, fromRollup, readRest,
+module.exports = Object.freeze({ ACTIONS_APP, ROLLUP_CHECK_RUN, RUNS_PERMISSION, RUNS_REFUSED, RUNS_REFUSED_CODE, checkResult, checkResults, contextName, evaluate, fromRest, fromRollup, readRest, REQUIRED_WORKFLOW,
   runsHidden, runsReadError, runsReadFailure, runsRefused, stopIfRunsHidden });

@@ -266,8 +266,9 @@ const MAX_APPROVALS = 100;
 const MAX_PROMPT_CHARS = 8000;
 const MAX_COMMAND_CHARS = 1024 * 1024;
 
-const { STORE_PUSH_MESSAGE, WordsInOrder, braceBudget, githubSlug, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, plainGitLine, runAt, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
+const { STORE_PUSH_MESSAGE, WordsInOrder, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, plainGitLine, runAt, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
+const { PushDestinations, gitDirs } = require('./toolkit-push-destinations.cjs');
 // A connector's merge or auto-merge tool, whatever its server is called (a claude.ai connector's
 // server name is a UUID): the tool name ends in one of these after a _ or -.
 const AUTO_MERGE_NAME = 'enable[_-]?(?:pr[_-]?|pull[_-]?request[_-]?)?auto[_-]?merge';
@@ -1310,78 +1311,6 @@ function unjudgedMerge(text, shell) {
 
 // ---- git push to the default branch -----------------------------------------------------------
 
-// { gitDir, common } for a repository's git folder `dotGit` (a folder, or a file pointing at one),
-// common being a worktree's shared folder; null when it cannot be read.
-function gitDirsAt(dotGit) {
-  let gitDir = dotGit;
-  try {
-    if (fs.statSync(dotGit).isFile()) {
-      const line = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
-      if (!line) return null;
-      gitDir = path.resolve(path.dirname(dotGit), line[1].trim());
-    }
-  } catch { return null; }
-  let common = gitDir;
-  try { common = path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim()); } catch { /* not a worktree */ }
-  return { gitDir, common };
-}
-
-function gitDirs(root) { return gitDirsAt(path.join(root, '.git')); }
-
-function hasRef(common, ref) {
-  if (fs.existsSync(path.join(common, ...ref.split('/')))) return true;
-  try { return fs.readFileSync(path.join(common, 'packed-refs'), 'utf8').split('\n').some(line => line.endsWith(` ${ref}`)); } catch { return false; }
-}
-
-// { default, current, store } for a push from `cwd` to `remote`, or null outside a repository. A store
-// is an evidence store: by its remote's name (TRANSPORT-*), or, for a push to origin, a repository the
-// governance state names one (rule S1). `gitDir` (from --git-dir or GIT_DIR) names the repository's
-// git folder itself, in place of the one `cwd` is in.
-function pushTarget(cwd, remote, registryOptions = {}, gitDir = null) {
-  let root = null;
-  let dirs;
-  if (gitDir) {
-    dirs = gitDirsAt(gitDir);
-    if (dirs && path.basename(dirs.common) === '.git') root = path.dirname(dirs.common);
-  } else {
-    try { root = governance.findGitRoot(cwd); } catch { root = null; }
-    if (!root) return null;
-    dirs = gitDirs(root);
-  }
-  if (!dirs) return null;
-  let current = null;
-  try { current = (/^ref:\s*refs\/heads\/(.+)$/m.exec(fs.readFileSync(path.join(dirs.gitDir, 'HEAD'), 'utf8')) || [])[1] || null; } catch { current = null; }
-  const remoteName = /^[A-Za-z0-9._-]+$/.test(remote) ? remote : null;
-  let url = remoteName ? null : remote;
-  if (remoteName) {
-    // Read as git reads it: a line the reader cannot place asks git, so a header or URL line git
-    // reads differently never files a store URL under this remote (a damaged config names none).
-    const file = path.join(dirs.common, 'config');
-    try { url = (governance.configValues(dirs.common, file, fs.readFileSync(file), 'remote', remoteName, 'url') || [])[0] || null; } catch { url = null; }
-  }
-  let defaultBranch = null;
-  if (remoteName) {
-    try { defaultBranch = (/^ref:\s*refs\/remotes\/[^/]+\/(.+)$/m.exec(fs.readFileSync(path.join(dirs.common, 'refs', 'remotes', remoteName, 'HEAD'), 'utf8')) || [])[1] || null; } catch { defaultBranch = null; }
-    if (!defaultBranch) defaultBranch = ['main', 'master'].find(name => hasRef(dirs.common, `refs/remotes/${remoteName}/${name}`)) || null;
-  } else defaultBranch = ['main', 'master'].find(name => hasRef(dirs.common, `refs/remotes/origin/${name}`)) || null;
-  const named = /TRANSPORT-[^/\s]*?(?:\.git)?\/?$/i.test(String(url || ''));
-  return { default: defaultBranch, current, url, store: named || (remoteName === 'origin' && root !== null && evidenceStoreAt(root, registryOptions)) };
-}
-
-// Whether the governance state names the repository at `root` an evidence store (rule S1). A state
-// that cannot be read is not one.
-function evidenceStoreAt(root, registryOptions = {}) {
-  try { return governance.governanceState(root, registryOptions).rule === 'S1'; } catch { return false; }
-}
-
-// Whether a remote URL is an evidence store an enabled binding cached on this computer names, at
-// any freshness (the attribution guard's reading). A cache that cannot be read names none.
-function boundStore(url, registryOptions = {}) {
-  const slug = githubSlug(url);
-  if (!slug) return false;
-  try { return governance.evidenceStoreRepositories(registryOptions).stores.has(slug); } catch { return false; }
-}
-
 const UNKNOWN_FOLDER_PUSH = 'this command pushes after `cd -`, `Set-Location -` or `pushd +N`/`-N` returns to a folder Toolkit cannot see from this command alone, or after more folder changes than Toolkit follows, so it is refused. Name the folder with `cd <path>` or `git -C <path>` and retry.';
 
 // What a cd, chdir, pushd, Set-Location, sl or Push-Location segment moves to: { word } for a
@@ -1410,13 +1339,14 @@ function locationTarget(words, shell) {
   return { none: true };
 }
 
+const UNANSWERED_PUSH = ' (git did not answer in time, or could not be started, when Toolkit asked where this push goes, so it could not be read as a push to an evidence store. If it is one, run it again.)';
 const PUSH_VALUE_OPTIONS = new Set(['--repo', '--receive-pack', '--exec', '-o', '--push-option', '--signed']);
 
 // The refusal for a git push in one segment, or ''. `variables` holds what earlier segments of the
 // same command assigned (assignmentOf), and `gitDir` a GIT_DIR an earlier segment set (gitDirSetting).
 // A GIT_DIR= prefix, --git-dir <path> or --git-dir=<path> names the repository's git folder itself,
 // so the push is judged against that repository, not the one the folder is in.
-function pushRefusal(words, cwd, { registryOptions = {}, variables = new Map(), shell = null, gitDir = null, gitDirsUnknown = false, targets = new Map() } = {}) {
+function pushRefusal(words, cwd, { destinations, variables = new Map(), shell = null, gitDir = null, gitDirsUnknown = false }) {
   let index = 0;
   let root = cwd;
   let named = gitDir;
@@ -1449,7 +1379,7 @@ function pushRefusal(words, cwd, { registryOptions = {}, variables = new Map(), 
     let folder = value ? folderWord(value, variables, shell) : '';
     if (UNREADABLE_GIT_DIR.test(folder)) folder = '';
     if (root === null && !(folder && absoluteShellPath(folder))) return UNKNOWN_FOLDER_PUSH;
-    const reason = defaultPushRefusal(words.slice(index + 1), root, folder ? shellPath(root || process.cwd(), folder) : null, registryOptions, targets);
+    const reason = defaultPushRefusal(words.slice(index + 1), root, folder ? shellPath(root || process.cwd(), folder) : null, destinations);
     if (reason) return reason;
   }
   return '';
@@ -1460,22 +1390,21 @@ const UNKNOWN_GIT_DIR_PUSH = `this command pushes after more GIT_DIR settings th
 
 // The refusal for push arguments `args` run from folder `root`, or in the git folder `repository`
 // when one is named, or ''.
-function defaultPushRefusal(args, root, repository, registryOptions, targets = new Map()) {
+function defaultPushRefusal(args, root, repository, destinationsOf) {
+  const destinations = destinationsOf();
   const positional = [];
+  let named = null;
   let mirror = false;
   for (let at = 0; at < args.length; at += 1) {
     const word = args[at];
     if (word === '--all' || word === '--mirror' || word === '--branches') mirror = true;
+    if (word === '--repo') named = args[at + 1] || null;
+    else if (word.startsWith('--repo=')) named = word.slice(7) || null;
     if (PUSH_VALUE_OPTIONS.has(word)) { at += 1; continue; }
     if (!word.startsWith('-')) positional.push(word);
   }
-  const remote = positional[0] || 'origin';
-  // One reading per repository and remote for the whole command (targets), so many pushes cost
-  // little more than one.
-  const key = `${root}\0${remote}\0${repository}`;
-  if (!targets.has(key)) targets.set(key, pushTarget(root, remote, registryOptions, repository));
-  const target = targets.get(key);
-  if (!target || target.store || !target.default) return '';
+  const target = destinations.target(root, positional[0] || 'origin', repository);
+  if (!target || !target.default) return '';
   const refspecs = positional.slice(1);
   const branchOf = (name) => {
     const plain = name.replace(/^\+/, '').replace(/^refs\/heads\//, '');
@@ -1485,11 +1414,13 @@ function defaultPushRefusal(args, root, repository, registryOptions, targets = n
     || (refspecs.length === 0 && target.current === target.default)
     || refspecs.some(spec => branchOf(spec.includes(':') ? spec.slice(spec.lastIndexOf(':') + 1) : spec) === target.default);
   if (!hitsDefault) return '';
+  const { store, bound } = destinations.stores(target, positional[0] || named);
+  if (store) return '';
   // A push to an evidence store this computer has bound stays refused, but with the store-command
   // message: a pull request is the wrong advice for a store, whose default branch is written
   // directly by toolkit-store.cjs under standing permission.
-  if (boundStore(target.url, registryOptions)) return STORE_PUSH_MESSAGE;
-  return `this command pushes to the default branch \`${target.default}\`. Changes must reach the default branch through a pull request the user merges; push to another branch and open one.`;
+  if (bound) return STORE_PUSH_MESSAGE;
+  return `this command pushes to the default branch \`${target.default}\`. Changes must reach the default branch through a pull request the user merges; push to another branch and open one.${destinations.unanswered ? UNANSWERED_PUSH : ''}`;
 }
 
 // ---- requested merges -------------------------------------------------------------------------
@@ -1508,7 +1439,7 @@ function ambiguousTarget(cwd) {
 }
 
 // The default branch name for ref-write checks from this folder.
-function defaultBranchOf(cwd) { return pushTarget(cwd, 'origin')?.default || 'main'; }
+function defaultBranchOf(cwd) { return new PushDestinations(governance).target(cwd, 'origin')?.default || 'main'; }
 
 // What a `gh pr merge` names, from the words before `merge` (`-R owner/name`) and after it: the
 // pull request (a number or URL), the repository a flag or URL names, the head commit, --auto and the flags.
@@ -1928,7 +1859,7 @@ const LAUNCH_REFUSAL = 'a session an agent starts must not approve a merge, so s
 
 // A refusal for a shell command that could make an approval without the user, or merges outside
 // what an approval can allow; '' when there is none.
-function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
+function shellRefusal(text, cwd, registryOptions, shell, destinations) {
   if (stateWords(text) || stateWords(unescaped(text))) return refuse('Toolkit\'s user-state files (merge approvals, GitHub observations and pending proposals) and its session variable must be read and changed only by Toolkit itself. Never act as the user.');
   if (clearedHostEnvironment(text)) return refuse('starting another coding-agent session with an empty environment hides the running session, so this launch is refused.');
   // Search arguments and test files are not hook invocations. Read the common command wrappers
@@ -1956,7 +1887,7 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
   const api = /\bgh(?:\.exe)?\s+api\b/i.test(text);
   const alwaysRefused = alwaysRefusedApi(() => defaultBranchOf(cwd));
   if (api && alwaysRefused(text)) return refuse('this API call merges or moves a branch in a way an approval cannot cover (GraphQL merges, the merge queue, branch merges or a ref write to the default branch), so it is refused. Use `gh pr merge <number> --match-head-commit <sha>` after the user approves, or ask the user to do it.');
-  const reasons = [...new Set([...pushReasons(segments(text), cwd, { registryOptions, shell, read: readPushes(text, { folder: cwd, shell }).readings.flat().filter(({ sub, stored }) => sub === 'push' && !stored) }), ...pushReasons(sharedParts, cwd, { registryOptions, shell })])];
+  const reasons = [...new Set([...pushReasons(segments(text), cwd, { destinations, shell, read: readPushes(text, { folder: cwd, shell }).readings.flat().filter(({ sub, stored }) => sub === 'push' && !stored) }), ...pushReasons(sharedParts, cwd, { destinations, shell })])];
   if (reasons.length) return refuse(reasons.join(' Also: '));
   // Any landing left once those judged as approvals (shellMerges) are out; only unjudgedMerge compares targets.
   if (mayHoldUnreadLanding(text, { judged: [{ pattern: GH_PR_MERGE, keep: 2 }, ...(api ? [{ pattern: PULL_MERGE_PATH }] : [])], commands: shared || [], alwaysRefused, branchOf: () => defaultBranchOf(cwd) })) return refuse(UNREAD_LANDING);
@@ -1971,7 +1902,7 @@ function unescaped(text) { return String(text).replace(/\\(.)/gs, '$1').replace(
 // The reasons each default-branch push in a reading of the command (its segments, each as words) is
 // refused, each once: a command that pushes both a default branch and a bound store gets the pull
 // request advice and the store-command message. `read` holds the closed push reader's pushes, judged beside them.
-function pushReasons(parts, cwd, { registryOptions, shell, read = [] }) {
+function pushReasons(parts, cwd, { destinations, shell, read = [] }) {
   const variables = new Map();
   const reasons = [];
   // The folders the command could be in at each point: usually one, more after a `cd -` whose
@@ -2006,7 +1937,6 @@ function pushReasons(parts, cwd, { registryOptions, shell, read = [] }) {
   // Past MOST_FOLDERS settings a push is refused, so the check stays in step with the command's length.
   const gitDirValues = [null];
   let gitDirsUnknown = false;
-  const targets = new Map();
   for (const words of parts) {
     const setting = gitDirSetting(words);
     if (setting && !gitDirValues.includes(setting)) {
@@ -2050,12 +1980,12 @@ function pushReasons(parts, cwd, { registryOptions, shell, read = [] }) {
     }
     for (const root of roots) {
       for (const gitDir of gitDirValues) {
-        const reason = pushRefusal(words, root, { registryOptions, variables, shell, gitDir, gitDirsUnknown, targets });
+        const reason = pushRefusal(words, root, { destinations, variables, shell, gitDir, gitDirsUnknown });
         if (reason && !reasons.includes(reason)) reasons.push(reason);
       }
     }
   }
-  return [...reasons, ...read.map(({ args, folder }) => defaultPushRefusal(args, folder, null, registryOptions, targets)).filter(Boolean)];
+  return [...reasons, ...read.map(({ args, folder }) => defaultPushRefusal(args, folder, null, destinations)).filter(Boolean)];
 }
 
 // A GIT_DIR value a segment may set for the commands after it, or null: export, declare, typeset,
@@ -2307,7 +2237,7 @@ function standingAnswer(input, cwd, { environment = process.env, registryOptions
   // One scope per repository, base and head for the whole hook call (`scopeProofs`, which the hook
   // shares between its pre-pass and final pass), so a refresh's copy proof runs once; the proof stops
   // short of the call's deadline, leaving time for the closure reads after it.
-  const baseOf = () => { const branch = pushTarget(root, 'origin', registryOptions)?.default; return branch ? mergeScope.commitOf(root, `refs/remotes/origin/${branch}`) : null; };
+  const baseOf = () => { const branch = new PushDestinations(governance).target(root, 'origin')?.default; return branch ? mergeScope.commitOf(root, `refs/remotes/origin/${branch}`) : null; };
   const scope = head => {
     const base = baseOf();
     if (!base) return null;
@@ -2618,8 +2548,11 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     // shared reader), so a quoted program path such as `C:\Program Files\GitHub CLI\gh.exe` cannot
     // hide a merge. A merge both readings find counts once.
     const joined = call.joinedWords && call.joinedWords !== call.text ? call.joinedWords.replace(/[\\`^]\r?\n/g, ' ').replace(STOP_PARSING, '$1') : '';
+    // One reader of where pushes go for the whole hook call (`scopeProofs`, shared by both passes), so
+    // git is asked once and its time limit covers every reading.
+    const destinations = () => scopeProofs.get(PushDestinations) || scopeProofs.set(PushDestinations, new PushDestinations(governance, registryOptions)).get(PushDestinations);
     // An unknown shell is judged under each reading (shellReadings); the first refusal stands.
-    const refusal = shellReadings(shellOf(input, host)).flatMap(shell => [...new Set(shell === 'powershell' ? [text] : [text, tight])].map(reading => shellRefusal(joined ? `${reading}\n${joined}` : reading, cwd, registryOptions, shell))).find(Boolean);
+    const refusal = shellReadings(shellOf(input, host)).flatMap(shell => [...new Set(shell === 'powershell' ? [text] : [text, tight])].map(reading => shellRefusal(joined ? `${reading}\n${joined}` : reading, cwd, registryOptions, shell, destinations))).find(Boolean);
     if (refusal) return refusal;
     if (isCheckCommand(text, cwd)) return { deny: checkText(input, cwd, { environment, registryOptions, now, host, continuation, startedBySession }) };
     // The merges are read from every reading the refusal check reads: joined at a line continuation
