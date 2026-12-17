@@ -93,10 +93,16 @@ function memberTier({ files, comments, head, lists, stated = null }) {
   return highest([known, ...verdicts]);
 }
 
+// GitHub answered the GraphQL read with no answer to it: where it refuses that API (a cloud session, a spent
+// limit), the same facts are read through REST.
+class Refused extends Unread {}
+
 // What GitHub knows of a train's members, through the hook call's transport. `left` gives the milliseconds one
 // more read may take, or throws Unread. The train tool's land gives its own reader of the same two methods.
+// The failure the REST route prevents: where GitHub refuses GraphQL, every train and every branch with work
+// merged into it by hand waited for the owner, and running the merge again did not help.
 class GitHubTrainFacts {
-  #repository; #transport; #left;
+  #repository; #transport; #left; #rest = false;
 
   constructor({ repository, transport, left }) {
     this.#repository = repository;
@@ -106,7 +112,24 @@ class GitHubTrainFacts {
 
   // { main: the default branch's commit, open: [{ number, head }], comments: Map<number, its comments> }, the
   // comments being those of `numbers`: one GraphQL read, and one more per further page of open pull requests.
+  // Where GitHub refuses GraphQL: one REST read for the default branch, one a page of open pull requests and
+  // one for each member's comments.
   read(numbers) {
+    return this.#either(() => this.#readGraphql(numbers), () => ({ main: this.#mainRest(), open: this.#openRest(), comments: this.#commentsRest(numbers) }));
+  }
+
+  comments(numbers) { return this.#either(() => this.#commentsIn(this.#graphql(this.#selection(numbers)), numbers), () => this.#commentsRest(numbers)); }
+
+  // GraphQL until GitHub refuses it once, then REST. A read that did not finish is not asked again another way.
+  #either(graphql, rest) {
+    if (!this.#rest) {
+      try { return graphql(); } catch (error) { if (!(error instanceof Refused)) throw error; }
+      this.#rest = true;
+    }
+    return rest();
+  }
+
+  #readGraphql(numbers) {
     const open = [];
     let first = null;
     for (let page = 1, after = null; ; page += 1) {
@@ -123,8 +146,6 @@ class GitHubTrainFacts {
     if (!SHA.test(main || '')) throw new Unread('GitHub did not say where the default branch is');
     return { main, open, comments: this.#commentsIn(first, numbers) };
   }
-
-  comments(numbers) { return this.#commentsIn(this.#graphql(this.#selection(numbers)), numbers); }
 
   #selection(numbers) { return numbers.map(number => `p${number}: pullRequest(number:${number}) { number comments(last:100) { pageInfo { hasPreviousPage } nodes { body authorAssociation createdAt updatedAt } } }`).join('\n'); }
 
@@ -146,8 +167,47 @@ class GitHubTrainFacts {
         variables: { owner, name, ...(/\$after/.test(selection) ? { after } : {}) } }, { timeoutMs });
     } catch { this.#left(); throw unread; }
     const repo = response?.json?.data?.repository;
-    if (response?.status !== 200 || response.json.errors?.length || !repo) throw unread;
+    if (response?.status !== 200 || response.json?.errors?.length || !repo) throw new Refused(unread.message);
     return repo;
+  }
+
+  // With no branch named, GitHub lists the default branch's commits, the newest first.
+  #mainRest() {
+    const main = this.#get(`repos/${this.#repository}/commits?per_page=1`)[0]?.sha;
+    if (!SHA.test(main || '')) throw new Unread('GitHub did not say where the default branch is');
+    return main;
+  }
+
+  // A pull request that closes between two pages can move another one page back, unseen: a merge of its head is
+  // then of nobody's, which asks.
+  #openRest() {
+    const open = [];
+    for (let page = 1; ; page += 1) {
+      const pulls = this.#get(`repos/${this.#repository}/pulls?state=open&sort=created&direction=asc&per_page=100&page=${page}`);
+      if (pulls.some(pull => !Number.isSafeInteger(pull?.number) || !SHA.test(pull.head?.sha || ''))) throw new Unread('the open pull requests could not be read');
+      open.push(...pulls.map(pull => ({ number: pull.number, head: pull.head.sha })));
+      if (pulls.length < 100) return open;
+      if (page === MAX_OPEN_PAGES) throw new Unread('this repository has more open pull requests than Toolkit reads');
+    }
+  }
+
+  // Each pull request's comments, oldest first: more than a hundred is not read in full, as through GraphQL.
+  #commentsRest(numbers) {
+    return new Map(numbers.map(number => {
+      const page = at => this.#get(`repos/${this.#repository}/issues/${number}/comments?per_page=100&page=${at}`);
+      const comments = page(1);
+      if (comments.length >= 100 && page(2).length) throw new Unread(`the review comments of #${number} could not be read in full`);
+      return [number, comments.map(comment => ({ body: comment?.body, author_association: comment?.author_association, created_at: comment?.created_at, updated_at: comment?.updated_at }))];
+    }));
+  }
+
+  #get(endpoint) {
+    const unread = new Unread('GitHub did not answer the read of its members');
+    const timeoutMs = this.#left();
+    let response;
+    try { response = this.#transport().request('GET', endpoint, undefined, { timeoutMs }); } catch { this.#left(); throw unread; }
+    if (response?.status !== 200 || !Array.isArray(response.json)) throw unread;
+    return response.json;
   }
 }
 

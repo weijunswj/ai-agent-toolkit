@@ -38,7 +38,7 @@ const scenes = new Map();
 function scene(kind) {
   if (!scenes.has(kind)) scenes.set(kind, make(KINDS[kind]));
   const s = scenes.get(kind);
-  return Object.assign(s, { body: s.written, head: s.built, main: s.f.git('rev-parse', 'main'), user: LOGIN, tiers: { ...KINDS[kind].tiers }, reads: 0, open: null, comments: {}, mainAfter: null, github: 200, cut: 0, more: false });
+  return Object.assign(s, { body: s.written, head: s.built, main: s.f.git('rev-parse', 'main'), user: LOGIN, tiers: { ...KINDS[kind].tiers }, reads: 0, open: null, comments: {}, mainAfter: null, github: 200, rest: false, cut: 0, more: false });
 }
 
 const STAMPED = 'setup.json';
@@ -89,22 +89,29 @@ function make({ paths, tiers, carried = false }) {
   const s = { f, heads, built: made.result.head, written: train.body(train.checkManifest(read(made.out))) };
   s.verdict = (pr, tier, at = heads[pr]) => ({ body: `Toolkit-G2: PASS ${at} tier=${tier}\nRoute: x`, authorAssociation: 'OWNER', createdAt: '2026-12-16T00:00:00Z', updatedAt: '2026-12-16T00:00:00Z' });
   // GitHub as the hold reads it: the train pull request (its body as `s.body` says now), the signed-in
-  // account, the open pull requests and each member's comments.
+  // account, the open pull requests and each member's comments, through GraphQL, and through REST too with
+  // `s.rest`.
+  const comments = number => s.comments[number] || (heads[number] ? [s.verdict(number, s.tiers[number] || 'NORMAL')] : []);
+  const open = () => s.open || [...Object.entries(heads).map(([pr, headRefOid]) => ({ number: Number(pr), headRefOid })), { number: 50, headRefOid: s.head }];
   s.transport = signedIn(LOGIN, (method, endpoint, body) => {
     if (/\/pulls\/50$/.test(endpoint)) return { status: 200, json: { number: 50, title: 'Merge train', body: s.body, commits: 0, head: { sha: s.head.toLowerCase() }, user: { login: s.user, type: 'User' } } };
     if (/\/pulls\/50\/commits\?/.test(endpoint)) return { status: 200, json: [] };
     if (NEWEST.test(endpoint)) return s.main ? { status: 200, json: [{ sha: s.main }] } : { status: 502 };
+    if (s.rest && /\/pulls\?state=open&/.test(endpoint)) return { status: 200, json: open().map(({ number, headRefOid }) => ({ number, head: { sha: headRefOid } })) };
+    const issue = s.rest && /\/issues\/(\d+)\/comments\?per_page=100&page=(\d+)$/.exec(endpoint);
+    if (issue) {
+      return { status: 200, json: comments(Number(issue[1])).slice((issue[2] - 1) * 100, issue[2] * 100).map(node => ({ body: node.body, author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt })) };
+    }
     if (endpoint !== 'graphql') return { status: 404 };
     s.reads += 1;
     if (s.github !== 200) return { status: s.github, json: null };
     const repository = {};
     for (const [, number] of body.query.matchAll(/p(\d+): pullRequest\(/g)) {
-      repository[`p${number}`] = { number: Number(number), comments: { pageInfo: { hasPreviousPage: s.cut === Number(number) }, nodes: s.comments[number] || (heads[number] ? [s.verdict(number, s.tiers[number] || 'NORMAL')] : []) } };
+      repository[`p${number}`] = { number: Number(number), comments: { pageInfo: { hasPreviousPage: s.cut === Number(number) }, nodes: comments(number) } };
     }
     if (/defaultBranchRef/.test(body.query)) repository.defaultBranchRef = { target: { oid: s.mainAfter || s.main } };
     if (/pullRequests\(/.test(body.query)) {
-      const nodes = s.open || [...Object.entries(heads).map(([pr, headRefOid]) => ({ number: Number(pr), headRefOid })), { number: 50, headRefOid: s.head }];
-      repository.pullRequests = { pageInfo: { hasNextPage: s.more === true, endCursor: 'next' }, nodes };
+      repository.pullRequests = { pageInfo: { hasNextPage: s.more === true, endCursor: 'next' }, nodes: open() };
     }
     return { status: 200, json: { data: { repository } } };
   });
@@ -395,6 +402,23 @@ test('a real train wrapped in one more merge, its table removed, asks', () => {
   const wrapped = merge(f, commit(f, 'main', {}), s.built);
   waits(at(s, wrapped, [1, 2]), new RegExp(`example/repo#50 ${BUNDLE} that lands RISKY #2 and holds changes no member's review covers \\(commit ${wrapped.slice(0, 7)} merges ${s.built.slice(0, 7)}, `));
   waits(at(s, wrapped, []), new RegExp(`commit ${wrapped.slice(0, 7)} merges ${s.built.slice(0, 7)}, `));
+});
+
+// PR 2179 G2 M1, the same rule for the members. Red before: they were read through GraphQL only, so where GitHub
+// refuses that API (a cloud session, a spent limit) every train and every branch with work merged into it by hand
+// waited for the owner, and running the merge again did not help.
+test('where GitHub refuses GraphQL, the members are read through REST: reviewed work lands and RISKY work still asks', () => {
+  const normal = Object.assign(scene('normal'), { github: 403, rest: true });
+  lands(normal, 'a NORMAL train');
+  lands(at(normal, merge(normal.f, commit(normal.f, 'main', { 'e.txt': 'tidy\n' }), normal.heads[1]), [1, 2]), 'a reviewed NORMAL pull request merged in by hand');
+  const risky = Object.assign(scene('risky'), { github: 403, rest: true });
+  waits(risky, /example\/repo#50 is a merge train that lands RISKY #2, and a RISKY pull request waits for the owner/);
+  // #1's files are not RISKY: only its verdict, read through REST, says it is.
+  risky.tiers[1] = 'RISKY';
+  waits(risky, /lands RISKY #1, #2, and a RISKY pull request waits for the owner/);
+  // A member with more comments than one page is not read in full.
+  risky.comments[1] = Array.from({ length: 101 }, () => risky.verdict(1, 'NORMAL'));
+  waits(risky, /could not read all of it \(the review comments of #1 could not be read in full\)/);
 });
 
 test('hand-merged work that reviews cover, and a pull request\'s own RISKY work, still land with no card', () => {
