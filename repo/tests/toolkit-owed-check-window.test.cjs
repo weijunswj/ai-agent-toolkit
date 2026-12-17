@@ -66,7 +66,7 @@ test('red-first WD-1 (#1808 row 32): a transcript over the real 256 MB cap is re
   assert.doesNotMatch(reason, /too large to scan/);
   assert.match(reason, /Gate launches with no gate-session record \(1\):\n- G1 "Gate 1": session_id /, 'the launch in the newest part is checked');
   assert.ok(lines(result, ASK)[0].startsWith('- this chat\'s transcript is 257 MB; the owed check now reads only its newest 256 MB'), sectionOf(result, ASK));
-  assert.match(reason, /Toolkit could not read everything: this session's transcript is past the owed check's read window, so only its newest 256 MB was read; anything older comes from the gate-session records on this computer\./);
+  assert.match(reason, /Reads that did not finish \(\d\):\n- this session's transcript is past the owed check's read window, so only its newest 256 MB was read; anything older comes from the gate-session records on this computer\. Check this chat's gate launches with/);
 });
 
 test('WD-2 (#1808 row 32, INT-TK421-1691): crossing the window asks the owner once whether to wind down, and never again in that chat', t => {
@@ -85,7 +85,7 @@ test('WD-2 (#1808 row 32, INT-TK421-1691): crossing the window asks the owner on
   assert.match(ask, /^This chat's transcript passed the owed check's read window \(1\):\n- this chat's transcript is \d+ KB; the owed check now reads only its newest 64 KB, and the gate-session records on this computer for anything older\n/);
   assert.match(ask, /Ask the owner once, in plain words, whether to wind this chat down and hand over to a fresh controller chat; this check never asks again in this chat\. Record their answer: `node "[^"]+toolkit-owed-check-hook\.cjs" wind-down yes` or `node "[^"]+toolkit-owed-check-hook\.cjs" wind-down no`\./);
   // The next turn end does not ask again, nor does a later stop for other work.
-  assert.equal(fx.run().outcome, 'NOTHING_OWED');
+  assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null });
   fx.launch(2, { hoursAgo: 1, brief: 'Assignment: g1-12-a1' });
   overWindow(fx);
   const later = fx.run();
@@ -106,11 +106,11 @@ test('WD-3 (INT-TK421-1691): the owner\'s no is recorded and nothing more is ask
   fx.desktop();
   overWindow(fx);
   answer(fx, 'no');
-  // The window note once (no stop), then nothing: no ask, and no handover ask at the quiet point.
+  // The window as one read to finish, then nothing: no ask, and no handover ask at the quiet point.
   const noted = fx.run();
-  assert.equal(noted.outcome, 'NOTE', JSON.stringify(noted));
-  assert.match(noted.output.systemMessage, /only its newest 64 KB was read/);
-  assert.equal(fx.run().outcome, 'NOTHING_OWED');
+  assert.match(sectionOf(noted, 'Reads that did not finish'), /\(1\):\n- .*only its newest 64 KB was read/);
+  assert.equal(sectionOf(noted, ASK), '');
+  assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null });
   // The command refuses what it cannot record, and records nothing.
   const refused = (args, env) => {
     const out = [];
@@ -131,7 +131,7 @@ test('WD-3 (INT-TK421-1691): the owner\'s no is recorded and nothing more is ask
   const out = [];
   assert.equal(hook.windDownMain(['no', '--session', SESSION], { ...other.deps, env: {}, stdout: { write: text => out.push(text) } }), 0);
   assert.match(out.join(''), /^Recorded the owner's answer: no\. This chat carries on as normal, and the owed check asks nothing more about winding down\.\n$/);
-  assert.equal(other.run().outcome, 'NOTE');
+  assert.equal(sectionOf(other.run(), ASK), '');
 });
 
 test('WD-4 (INT-TK421-1691): winding down, the handover ask waits for the first quiet point and comes once', t => {

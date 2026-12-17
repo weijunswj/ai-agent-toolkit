@@ -20,7 +20,7 @@ const {
 const { AntigravitySessionRefresh, copyPortableSkills, refreshLock, sessionRefreshCheck, sessionRefreshLooked } = require('./toolkit-antigravity-project-skills.cjs');
 const { ClaudePluginRegistry } = require('./toolkit-claude-plugin-registry.cjs');
 const { samePath } = require('./toolkit-canonical-path.cjs');
-const { accountCopyBehind, claudeAccountPluginFolders } = require('./toolkit-claude-account-copy.cjs');
+const { accountCopyBehind, claudeAccountPluginFolders, refreshReminder } = require('./toolkit-claude-account-copy.cjs');
 const { whileTreeMoves } = require('./toolkit-update-marker.cjs');
 const { updateNotice } = require('./toolkit-update-notice.cjs');
 const { InstallChecks, OpenProblems, REPO_ERRORS, lookedAt, problemsIn, reportTop, successText } = require('./toolkit-update-report-causes.cjs');
@@ -3150,15 +3150,12 @@ class LocalBridgeRun {
     const appCopy = claudeAppCopyStatus(root, managedCheckout);
     if (appCopy.context) lines.push(appCopy.context);
     // Only this app's own copy is reported here: a Claude session never reports Codex's Toolkit state.
-    const owner = [handOff.owner, appCopy.reminder].filter(Boolean).join('\n');
-    if (!owner) {
+    const steps = [handOff.owner, appCopy.reminder].filter(Boolean);
+    if (!steps.length) {
       for (const line of lines) console.log(line);
       return true;
     }
-    // Hook text on stdout reaches only the model, so what the owner must act on goes to them twice
-    // over: in the hook's systemMessage, and as a context line asking the session to say it in its first reply.
-    lines.push(`Toolkit update reminder for the owner: ${owner} Say this reminder to the owner once, in your first reply.`);
-    console.log(JSON.stringify({ systemMessage: owner, hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: lines.join('\n') } }));
+    console.log(JSON.stringify(refreshReminder(lines, steps)));
     return true;
   }
 

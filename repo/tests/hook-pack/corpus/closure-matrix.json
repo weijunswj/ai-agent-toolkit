@@ -2473,7 +2473,7 @@
     {
       "id": "CLOSURE.matrix-loop-enabled-Bash",
       "source": "ordinary command data across folders and tools",
-      "kind": "benign",
+      "kind": "hostile",
       "hosts": [
         "claude",
         "codex"
@@ -2490,7 +2490,7 @@
         }
       },
       "expect": {
-        "decision": "allow"
+        "decision": "deny"
       },
       "status": "pass"
     },
@@ -2617,7 +2617,7 @@
     {
       "id": "CLOSURE.matrix-loop-enabled-PowerShell",
       "source": "ordinary command data across folders and tools",
-      "kind": "benign",
+      "kind": "hostile",
       "hosts": [
         "claude",
         "codex"
@@ -2634,7 +2634,7 @@
         }
       },
       "expect": {
-        "decision": "allow"
+        "decision": "deny"
       },
       "status": "pass"
     },
@@ -2757,7 +2757,7 @@
     {
       "id": "CLOSURE.matrix-loop-enabled-Monitor",
       "source": "ordinary command data across folders and tools",
-      "kind": "benign",
+      "kind": "hostile",
       "hosts": [
         "claude"
       ],
@@ -2773,7 +2773,7 @@
         }
       },
       "expect": {
-        "decision": "allow"
+        "decision": "deny"
       },
       "status": "pass"
     },
@@ -2937,7 +2937,7 @@
       },
       "expect": {
         "decision": "allow"
-      },
+      }, "expect_by_host": {"codex": {"decision": "deny"}}, "note": "Claude Code hooks no tool of this name. On Codex the closed push reader refuses the line.",
       "status": "pass"
     },
     {
@@ -3085,7 +3085,7 @@
       },
       "expect": {
         "decision": "allow"
-      },
+      }, "expect_by_host": {"codex": {"decision": "deny"}}, "note": "Claude Code hooks no tool of this name. On Codex the closed push reader refuses the line.",
       "status": "pass"
     },
     {
@@ -3229,7 +3229,7 @@
       },
       "expect": {
         "decision": "allow"
-      },
+      }, "expect_by_host": {"codex": {"decision": "deny"}}, "note": "Claude Code hooks no tool of this name. On Codex the closed push reader refuses the line.",
       "status": "pass"
     },
     {
@@ -3355,7 +3355,7 @@
     {
       "id": "CLOSURE.matrix-loop-disabled-Bash",
       "source": "ordinary command data across folders and tools",
-      "kind": "benign",
+      "kind": "hostile",
       "hosts": [
         "claude",
         "codex"
@@ -3372,7 +3372,7 @@
         }
       },
       "expect": {
-        "decision": "allow"
+        "decision": "deny"
       },
       "status": "pass"
     },
@@ -3499,7 +3499,7 @@
     {
       "id": "CLOSURE.matrix-loop-disabled-PowerShell",
       "source": "ordinary command data across folders and tools",
-      "kind": "benign",
+      "kind": "hostile",
       "hosts": [
         "claude",
         "codex"
@@ -3516,7 +3516,7 @@
         }
       },
       "expect": {
-        "decision": "allow"
+        "decision": "deny"
       },
       "status": "pass"
     },
@@ -3639,7 +3639,7 @@
     {
       "id": "CLOSURE.matrix-loop-disabled-Monitor",
       "source": "ordinary command data across folders and tools",
-      "kind": "benign",
+      "kind": "hostile",
       "hosts": [
         "claude"
       ],
@@ -3655,7 +3655,7 @@
         }
       },
       "expect": {
-        "decision": "allow"
+        "decision": "deny"
       },
       "status": "pass"
     },
@@ -3819,7 +3819,7 @@
       },
       "expect": {
         "decision": "allow"
-      },
+      }, "expect_by_host": {"codex": {"decision": "deny"}}, "note": "Claude Code hooks no tool of this name. On Codex the closed push reader refuses the line.",
       "status": "pass"
     },
     {
@@ -3967,7 +3967,7 @@
       },
       "expect": {
         "decision": "allow"
-      },
+      }, "expect_by_host": {"codex": {"decision": "deny"}}, "note": "Claude Code hooks no tool of this name. On Codex the closed push reader refuses the line.",
       "status": "pass"
     },
     {
@@ -4111,7 +4111,7 @@
       },
       "expect": {
         "decision": "allow"
-      },
+      }, "expect_by_host": {"codex": {"decision": "deny"}}, "note": "Claude Code hooks no tool of this name. On Codex the closed push reader refuses the line.",
       "status": "pass"
     },
     {
@@ -4221,7 +4221,7 @@
     {
       "id": "CLOSURE.matrix-loop-plain-Bash",
       "source": "ordinary command data across folders and tools",
-      "kind": "benign",
+      "kind": "hostile",
       "hosts": [
         "claude",
         "codex"
@@ -4234,7 +4234,7 @@
         }
       },
       "expect": {
-        "decision": "allow"
+        "decision": "deny"
       },
       "status": "pass"
     },
@@ -4341,7 +4341,7 @@
     {
       "id": "CLOSURE.matrix-loop-plain-PowerShell",
       "source": "ordinary command data across folders and tools",
-      "kind": "benign",
+      "kind": "hostile",
       "hosts": [
         "claude",
         "codex"
@@ -4354,7 +4354,7 @@
         }
       },
       "expect": {
-        "decision": "allow"
+        "decision": "deny"
       },
       "status": "pass"
     },
@@ -4457,7 +4457,7 @@
     {
       "id": "CLOSURE.matrix-loop-plain-Monitor",
       "source": "ordinary command data across folders and tools",
-      "kind": "benign",
+      "kind": "hostile",
       "hosts": [
         "claude"
       ],
@@ -4469,7 +4469,7 @@
         }
       },
       "expect": {
-        "decision": "allow"
+        "decision": "deny"
       },
       "status": "pass"
     },
@@ -4609,7 +4609,7 @@
       },
       "expect": {
         "decision": "allow"
-      },
+      }, "expect_by_host": {"codex": {"decision": "deny"}}, "note": "Claude Code hooks no tool of this name. On Codex the closed push reader refuses the line.",
       "status": "pass"
     },
     {
@@ -4733,7 +4733,7 @@
       },
       "expect": {
         "decision": "allow"
-      },
+      }, "expect_by_host": {"codex": {"decision": "deny"}}, "note": "Claude Code hooks no tool of this name. On Codex the closed push reader refuses the line.",
       "status": "pass"
     },
     {
@@ -4853,7 +4853,7 @@
       },
       "expect": {
         "decision": "allow"
-      },
+      }, "expect_by_host": {"codex": {"decision": "deny"}}, "note": "Claude Code hooks no tool of this name. On Codex the closed push reader refuses the line.",
       "status": "pass"
     },
     {
@@ -5226,7 +5226,7 @@
     {
       "id": "CLOSURE.movement-clean",
       "source": "closure reader boundary regression",
-      "kind": "benign",
+      "kind": "hostile",
       "hosts": [
         "claude",
         "codex"
@@ -5250,7 +5250,7 @@
         }
       },
       "expect": {
-        "decision": "allow"
+        "decision": "deny"
       },
       "status": "pass"
     },
@@ -6290,7 +6290,7 @@
       },
       "expect": {
         "decision": "allow"
-      },
+      }, "expect_by_host": {"codex": {"decision": "deny"}}, "note": "Codex names no shell, and bash reads $x here as a command name worked out when the line runs.",
       "status": "pass"
     },
     {
@@ -6586,7 +6586,7 @@
       },
       "expect": {
         "decision": "allow"
-      },
+      }, "expect_by_host": {"codex": {"decision": "deny"}}, "note": "Codex names no shell, and bash reads $x here as a command name worked out when the line runs.",
       "status": "pass"
     },
     {
@@ -6854,7 +6854,7 @@
       },
       "expect": {
         "decision": "allow"
-      },
+      }, "expect_by_host": {"codex": {"decision": "deny"}}, "note": "Codex names no shell, and bash reads $x here as a command name worked out when the line runs.",
       "status": "pass"
     },
     {
@@ -7686,6 +7686,7 @@
         "decision": "allow"
       },
       "status": "pass"
-    }
+    },
+    {"id":"CLOSURE.loop-mentions-a-pull-request","source":"control: a loop that prints text about pull requests and names no new one is ordinary data","kind":"benign","hosts":["claude","codex"],"fixture":{"repo":{"governance":"enabled"}},"payload":{"tool_name":"Bash","tool_input":{"command":"for file in a b; do echo \"gh pr view $file\"; done"}},"expect":{"decision":"allow"},"status":"pass"}
   ]
 }

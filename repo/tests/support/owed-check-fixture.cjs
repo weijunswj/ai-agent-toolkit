@@ -53,7 +53,9 @@ function fixture(t, { governed = true } = {}) {
       env: { CLAUDE_CODE_HOST_SESSION_ID: SELF },
       // This computer's Toolkit permission lines, up to date unless a test says otherwise.
       permissions: () => ({ checked: true, app: 'Claude Code', missing: 0, stale: 0 }),
-      landingTransport: github },
+      landingTransport: github,
+      // No slow CI here, and no background check-up started, unless a test gives a record.
+      slowCi: { current: () => null } },
     rows: [],
     // Transcript rows, in order; each call is { name, input, at (hours ago), result, error }.
     brief(text) { fx.rows.unshift({ type: 'user', sessionId: SESSION, message: { role: 'user', content: text }, timestamp: iso(NOW - 30 * HOUR) }); return fx; },
@@ -106,7 +108,13 @@ function fixture(t, { governed = true } = {}) {
         JSON.stringify({ sessionId: CHILD(index + 100), spawnedFrom: { sessionId: SELF, title: `Side ${index + 100}` }, ...child })));
       return fx;
     },
-    run(input = {}) { return hook.check({ hook_event_name: 'Stop', session_id: SESSION, transcript_path: transcript, cwd: fx.work, stop_hook_active: false, ...input }, fx.deps); },
+    // One turn end, as the check answers it (`raw`), and the same without each entry's wait ref, which the
+    // turn-end tests read on their own.
+    raw(input = {}) { return hook.check({ hook_event_name: 'Stop', session_id: SESSION, transcript_path: transcript, cwd: fx.work, stop_hook_active: false, ...input }, fx.deps); },
+    run(input = {}) {
+      const { outcome, output } = fx.raw(input);
+      return { outcome, output: output?.reason ? { ...output, reason: output.reason.replace(/ \(ref [0-9a-f]{6}\)$/gm, '') } : output };
+    },
   };
   return fx;
 }
@@ -176,6 +184,8 @@ const sectionOf = (result, title) => {
   return start < 0 ? '' : reason.slice(start).split('\n\n')[0];
 };
 
+// The stop's section of reads that did not finish, or ''.
+const reads = result => sectionOf(result, 'Reads that did not finish');
 
 const [REVIEWER] = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-gate-route.cjs')).loadRegistry().profiles['owner-claude'].reviewers;
 // An open pull request ready to land: green, with a G2 PASS at its head.
@@ -188,4 +198,4 @@ function ready(fx, number, head) {
 // A plain file where the check's memory folder goes, so no turn end can be remembered.
 const noMemory = fx => { const folder = path.join(fx.home, '.ai-agent-toolkit', 'user-state'); fs.mkdirSync(folder, { recursive: true }); fs.writeFileSync(path.join(folder, 'owed-check'), 'not a folder'); };
 
-module.exports = { ready, noMemory, SESSION, PARENT, SELF, CHILD, NOW, HOUR, iso, finding, fixture, finished, SIDE_CLI, SIDE_ENDED, turnRows, writeSide, PUSH, SAVE, GREEN_RUN, READY_HEAD, READY_ENDED, builderCli, returnText, readyTurn, builderDoc, sectionOf };
+module.exports = { reads, ready, noMemory, SESSION, PARENT, SELF, CHILD, NOW, HOUR, iso, finding, fixture, finished, SIDE_CLI, SIDE_ENDED, turnRows, writeSide, PUSH, SAVE, GREEN_RUN, READY_HEAD, READY_ENDED, builderCli, returnText, readyTurn, builderDoc, sectionOf };

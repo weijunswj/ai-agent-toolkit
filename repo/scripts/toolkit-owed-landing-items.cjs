@@ -2,7 +2,10 @@
 
 // Items the turn-end owed check (toolkit-owed-check-hook.cjs) lists from its live landing read: the round
 // cap's holds, pull requests whose head moved past their G2 PASS with no review running, and free build
-// slots. It reads only its arguments.
+// slots. It reads only its arguments. A part it could not judge is one of `notes` ({ kind, text }) or, for a moved
+// head, of `unfinished` ({ what, cause, why }), for toolkit-owed-unread.cjs.
+
+const { heldWhy } = require('./toolkit-owed-unread.cjs');
 
 const { startPicks } = require('../../skills/github-program-reconciler/scripts/programme-queue-numbers.cjs');
 
@@ -20,9 +23,9 @@ function assignmentPrs(assignment) {
 // assignment recorded on this computer (an id starting g2) whose id names pr<N> or whose task is the one the
 // attention cache's builders give for it, or a G2 start for it that waits for the owner's next message (`cover`,
 // toolkit-claude-waiting-launches.cjs coverOf, #2069 S2). `covered` holds the `<pr>:<head>` pairs a ready line
-// already names, so one pull request is never named twice. A head whose check got no answer (`unread`, the cause) is
-// not known to need one: `unfinished` is one line naming those, for the agent alone, and never in `items`.
-function movedHeads({ landing, transcript, recorded, cache, covered, cover }) {
+// already names, so one pull request is never named twice. A head whose check got no answer (`unread`, why) is
+// not known to need one: `unfinished` names it with the two commits to compare by hand, and it is never in `items`.
+function movedHeads({ repository, landing, transcript, recorded, cache, covered, cover }) {
   const items = [];
   const unread = [];
   for (const entry of landing.moved || []) {
@@ -35,10 +38,10 @@ function movedHeads({ landing, transcript, recorded, cache, covered, cover }) {
     if (launched || assigned || cover?.review(entry.number, since)) continue;
     if (entry.unread) { unread.push(entry); continue; }
     const why = entry.carried === false ? 'more than a clean main merge or a version-only bump' : 'the commits since could not be read in full';
-    items.push({ key: `moved:${entry.number}:${entry.head}`, section: 'moved',
+    items.push({ key: `moved:${entry.number}:${entry.head}`, section: 'moved', live: true, ...(task ? { fact: `PR_HEAD_MOVED:${task}` } : {}),
       text: `PR #${entry.number}${task ? ` (#${task})` : ''} moved from its G2 PASS at ${String(entry.from).slice(0, 7)} to ${String(entry.head).slice(0, 7)} (${why}), and no review of that head is assigned or running` });
   }
-  const unfinished = unread.length ? `${unread.map(entry => `PR #${entry.number}`).join(' and ')}: whether ${unread.length > 1 ? 'their' : 'its'} G2 PASS still stands was not checked (${[...new Set(unread.map(entry => entry.unread))].join('; ')})` : null;
+  const unfinished = unread.map(entry => ({ ...entry.unread, what: `whether PR #${entry.number}'s G2 PASS still stands (compare by hand: gh api repos/${repository}/compare/${entry.from}...${entry.head}; assign a delta review unless only merges of main or a version bump came since)` }));
   return { items, unfinished };
 }
 
@@ -46,7 +49,7 @@ function movedHeads({ landing, transcript, recorded, cache, covered, cover }) {
 // request whose G2 PASS at its head lists findings that land as rows with no row, or a `then=text` Low
 // whose row is not ticked (rows owed), or whose count lines or findings block do not read (invalid), is
 // the controller's step this turn, never a builder's fix round. Each stops the turn once per head and set
-// of findings. A task page the read could not get is a note.
+// of findings. A task page the read could not get is one of `notes`.
 function reviewCapItems(landing) {
   const out = { items: [], notes: [] };
   for (const entry of landing.verdicts || []) {
@@ -59,12 +62,12 @@ function reviewCapItems(landing) {
       const earlier = entry.unrowed.filter(id => (entry.carried || []).includes(id));
       const parts = [missing.length ? `lists ${missing.join(', ')} with no row on ${on}: add \`- [ ] **PR ${entry.number} G2 <id> (<kind>):** ...\` DONE WHEN rows` : null,
         unticked.length ? `lists ${unticked.join(', ')} (then=text) with ${unticked.length === 1 ? 'its row' : 'their rows'} not ticked on ${on}: fix the pull request body or wording, then tick ${unticked.length === 1 ? 'it' : 'them'}` : null].filter(Boolean);
-      out.items.push({ key: `reviewcap:${entry.number}:${entry.head}:rows:${entry.unrowed.join(',')}${unticked.length ? `:unticked:${unticked.join(',')}` : ''}`, section: 'reviewcap',
+      out.items.push({ key: `reviewcap:${entry.number}:${entry.head}:rows:${entry.unrowed.join(',')}${unticked.length ? `:unticked:${unticked.join(',')}` : ''}`, section: 'reviewcap', live: true,
         text: `${at}: its round-${entry.round} G2 PASS ${parts.join('; it ')}${earlier.length ? ` (${earlier.join(', ')} from an earlier round's verdict)` : ''}` });
     } else if (entry.state === 'invalid') {
-      out.items.push({ key: `reviewcap:${entry.number}:${entry.head}:invalid`, section: 'reviewcap', text: `${at}: its G2 PASS cannot land: ${oneLine(entry.reason, 200)}` });
+      out.items.push({ key: `reviewcap:${entry.number}:${entry.head}:invalid`, section: 'reviewcap', live: true, text: `${at}: its G2 PASS cannot land: ${oneLine(entry.reason, 200)}` });
     } else if (entry.state === 'unread') {
-      out.notes.push(`${at}: ${oneLine(entry.reason, 200)}, so whether its G2 findings have rows was not checked`);
+      out.notes.push({ kind: 'task-page', text: `${at}: ${oneLine(entry.reason, 200)}, so whether its G2 findings have rows was not checked` });
     }
   }
   return out;
@@ -96,7 +99,7 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover })
     // the cloud sweep) says nothing, as the free-lane check says nothing until a merge waits; lanes an older
     // Toolkit wrote, or a list its writer could not read, is a note.
     if (!cache?.lanes && (!cache || cache.lanes_unknown === 'NOT_RECORDED')) return out;
-    out.notes.push(`the attention cache for ${repository} does not hold the builds the open-PR cap counts (${cache?.lanes ? 'an older Toolkit wrote it, or it had more builds than it keeps' : cache?.lanes_unknown || 'NOT_RECORDED'}), so free build slots were not checked`);
+    out.notes.push({ kind: 'cache:builds', text: `free build slots were not checked: the attention cache does not hold the builds the open-PR cap counts (${cache?.lanes ? 'an older Toolkit wrote it, or it had more builds than it keeps' : heldWhy(cache?.lanes_unknown)})` });
     return out;
   }
   const report = loadReport(builds);
@@ -116,7 +119,7 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover })
   if (!picks.length) return out;
   const already = waiting.length ? `; ${waiting.map(issue => `#${issue}`).join(', ')} already wait${waiting.length === 1 ? 's' : ''} to start at the owner's next message` : '';
   const short = chosen.length < free ? `; ${lanesFree < free ? `only ${plural(lanesFree, 'lane')} free (${cache.lanes.in_use} of ${live} in use)` : 'no more tasks can start'}` : '';
-  out.items.push({ key: `slots:${picks.join(',')}:${report.count}`, section: 'slots', daily: true,
+  out.items.push({ key: `slots:${picks.join(',')}:${report.count}`, section: 'slots', daily: true, live: true,
     text: `${report.line}. ${plural(free, 'build slot')} free, one start each: the lowest queue ${picks.length === 1 ? 'number that can start is' : 'numbers that can start are'} ${picks.map(issue => `#${issue}`).join(', ')} (a task that waits, is at work or is a controller chore is skipped${held.size ? `, and so is one whose own ready PR waits to land` : ''})${already}${short}` });
   out.picked = true;
   return out;

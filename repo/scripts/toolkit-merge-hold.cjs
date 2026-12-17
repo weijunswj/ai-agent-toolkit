@@ -265,6 +265,7 @@ const MAX_PROMPT_CHARS = 8000;
 const MAX_COMMAND_CHARS = 1024 * 1024;
 
 const { STORE_PUSH_MESSAGE, braceBudget, githubSlug, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, plainGitLine, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
+const { readPushes } = require('./toolkit-push-reader.cjs');
 // A connector's merge or auto-merge tool, whatever its server is called (a claude.ai connector's
 // server name is a UUID): the tool name ends in one of these after a _ or -.
 const AUTO_MERGE_NAME = 'enable[_-]?(?:pr[_-]?|pull[_-]?request[_-]?)?auto[_-]?merge';
@@ -1946,7 +1947,7 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
   const api = /\bgh(?:\.exe)?\s+api\b/i.test(text);
   const alwaysRefused = alwaysRefusedApi(() => defaultBranchOf(cwd));
   if (api && alwaysRefused(text)) return refuse('this API call merges or moves a branch in a way an approval cannot cover (GraphQL merges, the merge queue, branch merges or a ref write to the default branch), so it is refused. Use `gh pr merge <number> --match-head-commit <sha>` after the user approves, or ask the user to do it.');
-  const reasons = [...new Set([...pushReasons(segments(text), cwd, { registryOptions, shell }), ...pushReasons(sharedParts, cwd, { registryOptions, shell })])];
+  const reasons = [...new Set([...pushReasons(segments(text), cwd, { registryOptions, shell, read: readPushes(text, { folder: cwd, shell }).readings.flat().filter(({ sub, stored }) => sub === 'push' && !stored) }), ...pushReasons(sharedParts, cwd, { registryOptions, shell })])];
   if (reasons.length) return refuse(reasons.join(' Also: '));
   // Any landing left once those judged as approvals (shellMerges) are out; only unjudgedMerge compares targets.
   if (mayHoldUnreadLanding(text, { judged: [{ pattern: GH_PR_MERGE, keep: 2 }, ...(api ? [{ pattern: PULL_MERGE_PATH }] : [])], commands: shared || [], alwaysRefused, branchOf: () => defaultBranchOf(cwd) })) return refuse(UNREAD_LANDING);
@@ -1955,14 +1956,13 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
   return folders.reaches(text, cwd, shell) || (text.includes('^') && folders.reaches(withoutCarets(text), cwd, shell)) ? refuse(STATE_FOLDER_MESSAGE) : '';
 }
 
-// The text with quotes, backticks and backslash escapes dropped, so the user-state words cannot hide
-// behind `"user"-state` or `user\-state` in the whole-text check (stateWords).
+// The text with no quotes, backticks or backslash escapes, which could hide the user-state words (stateWords).
 function unescaped(text) { return String(text).replace(/\\(.)/gs, '$1').replace(/['"`]/g, ''); }
 
 // The reasons each default-branch push in a reading of the command (its segments, each as words) is
 // refused, each once: a command that pushes both a default branch and a bound store gets the pull
-// request advice and the store-command message.
-function pushReasons(parts, cwd, { registryOptions, shell }) {
+// request advice and the store-command message. `read` holds the closed push reader's pushes, judged beside them.
+function pushReasons(parts, cwd, { registryOptions, shell, read = [] }) {
   const variables = new Map();
   const reasons = [];
   // The folders the command could be in at each point: usually one, more after a `cd -` whose
@@ -2046,7 +2046,7 @@ function pushReasons(parts, cwd, { registryOptions, shell }) {
       }
     }
   }
-  return reasons;
+  return [...reasons, ...read.map(({ args, folder }) => defaultPushRefusal(args, folder, null, registryOptions, targets)).filter(Boolean)];
 }
 
 // A GIT_DIR value a segment may set for the commands after it, or null: export, declare, typeset,

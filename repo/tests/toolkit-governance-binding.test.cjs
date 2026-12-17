@@ -1213,7 +1213,7 @@ test('F7: the attribution guard and the bridge keep their protection on ERROR, a
   const off = fakeRepo(ctx, 'guard-off');
   cache(ctx, off, { binding: { schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'disabled' } });
   for (const [repo, protectedHere] of [[error, true], [stale, true], [off, false]]) {
-    assert.equal(forceRefusal('git push --force origin main', repo, 0, ctx.opts), protectedHere ? FORCE_MESSAGE : '', path.basename(repo));
+    assert.equal(forceRefusal('git push --force origin main', repo, { registryOptions: ctx.opts }), protectedHere ? FORCE_MESSAGE : '', path.basename(repo));
     assert.equal(bridge.governanceEnabledAt(repo, ctx.opts), protectedHere, path.basename(repo));
   }
 });

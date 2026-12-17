@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 'use strict';
 
-// The daily slow-CI line: tells the owner once when a repository's CI would gain from shards, or its
-// shards are lopsided, wherever they are first after a new result (owner decision INT-TK421-1393).
+// The daily slow-CI line: says once at a session start when a repository's CI would gain from shards, or its
+// shards are lopsided (owner decision INT-TK421-1393), and lists it at the controller's turn end while it
+// lasts. Both go to the agent with its step, never to the owner, who can do nothing about it.
 //
 // - A record per repository on this computer (user state, slow-ci.v1.json) keeps when CI was last
 //   checked, the last result, which result was last shown and, after a failed check, why it failed.
@@ -171,6 +172,20 @@ class SlowCiRecord {
     } catch { return null; }
   }
 
+  // The last result for the repository at `cwd` while it has a finding, shown before or not: { name, findings,
+  // result }, else null. The controller's turn end lists it until it clears. Starts the daily check when it is
+  // due. Never throws.
+  current(cwd) {
+    try {
+      const repository = this.repositoryAt(cwd);
+      if (!repository || typeof repository.id !== 'string' || !repository.id) return null;
+      this.#startIfDue(repository);
+      const entry = this.read().repositories[repository.id] || null;
+      const findings = entry && Array.isArray(entry.findings) && typeof entry.result === 'string' ? entry.findings.map(cleanFinding).filter(Boolean) : [];
+      return findings.length ? { name: repository.name, findings, result: entry.result } : null;
+    } catch { return null; }
+  }
+
   // The line for the repository at `cwd`, given once per new result, or null; starts the daily check
   // when it is due. Returns { name, findings } where findings is the list the line names. Never throws.
   note(cwd) {
@@ -273,17 +288,16 @@ class SlowCiRecord {
   }
 }
 
-// The line a session start gives the agent, which passes it on in its first reply.
+const gainText = note => `${note.name}'s CI would gain from shards: ${note.findings.slice(0, MAX_SHOWN).map(findingText).join('; ')}`;
+
+// The line a session start gives the agent, with the agent's own step: the owner can do nothing about it.
 function sessionStartLine(note) {
   if (!note) return null;
-  return `Toolkit CI check: ${note.name}'s CI would gain from shards: ${note.findings.slice(0, MAX_SHOWN).map(findingText).join('; ')}. In your first reply, tell the user once, in one line; this repository's controller arranges or rebalances shards in its own CI (${PLAYBOOK}), or records why not with a reason in .github/ci-checkup.json. Nothing waits on it.`;
+  return `Toolkit CI check: ${gainText(note)}. If this repository's CI is part of your work here, arrange or rebalance the shards (${PLAYBOOK}), or record why not with a reason in .github/ci-checkup.json; otherwise carry on, since nothing waits on it.`;
 }
 
-// The line a turn end shows the owner directly.
-function turnEndLine(note) {
-  if (!note) return null;
-  return `Toolkit CI check: ${note.name}'s CI would gain from shards: ${note.findings.slice(0, MAX_SHOWN).map(findingText).join('; ')}. Its controller can arrange or rebalance them (${PLAYBOOK}); nothing waits on it.`;
-}
+// What the controller's turn end lists, and its step.
+const CONTROLLER_STEP = `put the slow file on its CI task, to arrange or rebalance the shards (${PLAYBOOK}), or record why not with a reason in .github/ci-checkup.json`;
 
 function main(argv = process.argv.slice(2)) {
   if (argv[0] !== 'check' || argv.length !== 1) return 2;
@@ -293,6 +307,6 @@ function main(argv = process.argv.slice(2)) {
   return 0;
 }
 
-module.exports = Object.freeze({ SlowCiRecord, sessionStartLine, turnEndLine });
+module.exports = Object.freeze({ CONTROLLER_STEP, SlowCiRecord, gainText, sessionStartLine });
 
 if (require.main === module) process.exitCode = main();

@@ -928,7 +928,7 @@
       "file": "repo/controller/evidence-and-finish.md",
       "rule": "**Findings:**",
       "rule_sha": "e243125af2b6",
-      "covers": "The turn-end owed check stops the controller's turn on findings due (new for 4 hours or more, 24 for the catch-all codes, or acknowledged past their due time) and again daily while one stays unanswered, and lists each acknowledgement whose next step is the owner's once. Which action fits a finding, and when a repeat or missed deadline goes to the owner, stays the controller's judgement.",
+      "covers": "The turn-end owed check stops the controller's turn on findings due (new for 4 hours or more, 24 for the catch-all codes, or acknowledged past their due time) and again daily while one stays unanswered, sends the reply back when an entry listed for the first time was left with nothing done and no wait recorded, and lists each acknowledgement whose next step is the owner's once. Which action fits a finding, and when a repeat or missed deadline goes to the owner, stays the controller's judgement.",
       "enforced_by": [
         {
           "kind": "hook",
