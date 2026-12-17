@@ -12,6 +12,7 @@ const { spawn } = require('node:child_process');
 const { governedHome, makeGoverned, recordMerged } = require('./toolkit-governed-fixture-support.cjs');
 const { LookupWorld } = require('./support/lookup-world.cjs');
 const { DisposableCopy } = require('../scripts/toolkit-lookup-copy.cjs');
+const { toAgent } = require('../scripts/toolkit-claude-hook-route.cjs');
 const { ANSWER_MS, OUTPUT_BYTES, linesFor, ownWords } = require('../scripts/toolkit-lookup-prompt-hook.cjs');
 
 const ROOT = path.resolve(__dirname, '../..');
@@ -31,10 +32,13 @@ function chatOf(t, name, { governance = 'enabled', ...records } = {}) {
   world.context.repository = `toolkit-test-fixture/${name}`;
   t.after(() => { world.close(); fs.rmSync(folder, { recursive: true, force: true }); });
   const refreshes = [];
-  const ask = (prompt, { input = {}, environment = {} } = {}) => linesFor({ hook_event_name: 'UserPromptSubmit', cwd: repo, prompt, ...input },
-    { environment: { ...ENVIRONMENT, TOOLKIT_GOVERNANCE_OFFLINE: '', ...environment }, parts: context => world.parts(context), startRefresh: root => refreshes.push(root) });
+  const ask = async (prompt, { input = {}, environment = {} } = {}) => said(await linesFor({ hook_event_name: 'UserPromptSubmit', cwd: repo, prompt, ...input },
+    { environment: { ...ENVIRONMENT, TOOLKIT_GOVERNANCE_OFFLINE: '', ...environment }, parts: context => world.parts(context), startRefresh: root => refreshes.push(root) }));
   return { repo, world, ask, refreshes };
 }
+
+// What the agent reads of an answer, or null.
+const said = found => found && toAgent('UserPromptSubmit', found.text, found.step).hookSpecificOutput.additionalContext;
 
 // The hook as Claude Code starts it, from the command in hooks.json: { code, text, ms, limitMs }.
 function hookProcess(repo, input, environment = {}) {
