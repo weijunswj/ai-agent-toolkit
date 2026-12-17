@@ -614,7 +614,7 @@ class TakeoverRun {
     const retired = Array.isArray(doc.private?.retired_holders) ? doc.private.retired_holders : [];
     if (state.isHolder(doc, this.writer)) {
       const taken = Array.isArray(doc.private?.takeovers) ? doc.private.takeovers.at(-1) : null;
-      hold('ALREADY_HOLDER', `This name already holds #${this.parent} at epoch ${doc.fence.epoch}${taken ? ` (record comment ${taken.comment_id})` : ''}. If this session itself just took over, that takeover is done: read it with show --parent. Another controller session never shares a name; it takes a new one, for example ${nextName(this.writer.session, [...retired, doc.fence.holder_session])}.`);
+      hold('ALREADY_HOLDER', `This name already holds #${this.parent} at epoch ${doc.fence.epoch}${taken ? ` (record comment ${taken.comment_id})` : ''}. If this session itself just took over, that takeover is done: read it with show --parent, and where its answer was cut off run this command again without --apply, which writes nothing and lists what is owed now and the governance table. Another controller session never shares a name; it takes a new one, for example ${nextName(this.writer.session, [...retired, doc.fence.holder_session])}.`);
       return facts;
     }
     if (retired.includes(this.writer.session)) { hold('STALE_WRITER', state.parentRefusal(doc)); return facts; }
@@ -892,7 +892,7 @@ class TakeoverRun {
     if (sent.landed) {
       const landed = `The claim of #${this.parent} landed: ${this.writer.session} took epoch ${epoch + 1} with this record (comment ${record.id}${sent.landed.commit ? `, commit ${short(sent.landed.commit)}` : ''}).`;
       if (error.code === FENCE_LOST) return new ProgrammeError(FENCE_LOST, `${landed} ${error.message}`);
-      return Object.assign(new ProgrammeError('CLAIM_LANDED', `${landed} What came after it failed: ${cause} Controller: do not claim again; read show --parent, then continue.`), { cause: error });
+      return Object.assign(new ProgrammeError('CLAIM_LANDED', `${landed} What came after it failed: ${cause} Controller: do not claim again; read show --parent, run this command without --apply for what is owed now and the governance table, then continue.`), { cause: error });
     }
     if (sent.open.length) {
       return Object.assign(new ProgrammeError('CLAIM_UNCERTAIN', `The claim of #${this.parent} may have landed: ${sent.describe()}, and no read settled it. It stopped on: ${cause} Controller: read show --parent; if ${this.writer.session} does not hold it at epoch ${epoch + 1}, run takeover --apply again, which uses this same record (comment ${record.id}) while it is fresh.`), { cause: error });
@@ -946,9 +946,20 @@ class TakeoverRun {
     };
   }
 
+  // What the old controller left and every row of the governance table, for the parent as it is now held.
+  owe(result, doc, facts) {
+    result.work = this.inherited(doc, facts);
+    result.owed = takeoverWork.owedLines(result.work, { controller: this.writer.session, commands: takeoverCommands(this), seen: readersReady(this.binding) });
+    result.table = this.governance ? this.governance(this.repoRoot) : null;
+    result.owed.push(...(result.table?.controller || []).map(line => `Governance table, ${line}`));
+  }
+
   dryRun() {
     const facts = this.facts();
     const result = this.report('dry-run', facts);
+    // The holder's own dry run says again what the claim's answer said after it, so a run cut off there (a
+    // shell's time limit during the table check) loses nothing. Red before: the retry only said ALREADY_HOLDER.
+    if (facts.holds.some(error => error.code === 'ALREADY_HOLDER')) this.owe(result, facts.doc, facts);
     if (facts.doc && facts.holds.every(error => STOP_CODES.has(error.code))) {
       const work = this.inherited(facts.doc, facts);
       result.work = work;
@@ -1001,11 +1012,7 @@ class TakeoverRun {
     facts.settings = settleSettings(facts.settings, { local: this.settingsHome, binding: this.binding, transport: this.transport });
     result.settings = { state: facts.settings.state, text: facts.settings.text };
     // Read after the claim, so a gate the old controller assigned in its last minutes is listed too.
-    result.work = this.inherited(back, facts);
-    result.owed = takeoverWork.owedLines(result.work, { controller: this.writer.session, commands: takeoverCommands(this), seen: readersReady(this.binding) });
-    // Every row of the governance table, read live now that this controller holds the parent.
-    result.table = this.governance ? this.governance(this.repoRoot) : null;
-    result.owed.push(...(result.table?.controller || []).map(line => `Governance table, ${line}`));
+    this.owe(result, back, facts);
     result.done_line = this.doneLine(facts, result);
     return result;
   }
@@ -1104,8 +1111,11 @@ function governanceCheck(root) {
 }
 
 function formatTakeover(result) {
-  if (result.done_line) return `${result.done_line}\n${result.owed.length ? `Owed now, before the reconcile:\n${result.owed.map(line => `- ${line}`).join('\n')}\n` : ''}${result.next_action}\n${tableLines(result.table).map(line => `${line}\n`).join('')}`;
   const { parent, stop, record } = result;
+  const owed = result.owed?.length ? `Owed now, before the reconcile:\n${result.owed.map(line => `- ${line}`).join('\n')}\n` : '';
+  const table = tableLines(result.table).map(line => `${line}\n`).join('');
+  if (result.done_line) return `${result.done_line}\n${owed}${result.next_action}\n${table}`;
+  if (result.owed) return `${result.holds.map(entry => `${entry.code}: ${entry.detail}`).join('\n')}\nNothing was written. Parent #${parent.issue} is at epoch ${parent.epoch}; ${takeoverWork.gatesLine(result.work)}; ${takeoverWork.slotsLine(result.work)}.\n${owed}${table}`;
   const lines = [`Takeover dry run${result.repository ? ` of ${result.repository.name} (default branch ${result.repository.default_branch})` : ''}: ${result.ready ? 'ready' : 'not ready'}. Nothing was written.`,
     `Governance: ${result.governance.state}`, ...tableLines(result.table),
     ...(result.account ? [`Account: ${result.account.login || 'not read'} (${result.account.permission})`] : []),

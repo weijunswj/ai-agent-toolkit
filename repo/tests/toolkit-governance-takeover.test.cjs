@@ -13,25 +13,9 @@ const support = require('./support/governance-summary-fixture.cjs');
 const scripts = path.join(__dirname, '..', 'scripts');
 const { offCheck } = require(path.join(scripts, 'toolkit-governance-takeover.cjs'));
 const { FILES } = require(path.join(scripts, 'toolkit-governance-workflows.cjs'));
-const security = require(path.join(scripts, 'toolkit-governance-security.cjs'));
 const turnoff = require(path.join(scripts, 'toolkit-governance-turnoff.cjs'));
 const takeoverRun = require('../../skills/github-program-reconciler/scripts/programme-takeover.cjs');
-const { SLUG, SETTINGS_ON, run, reply, tickets, epochOf, fixture, fakeGitHub, governedSince, QUIET } = support;
-
-const check = async ctx => {
-  const done = await run(ctx, ['takeover-check']);
-  assert.equal(done.code, 0, done.err);
-  assert.equal(done.out.trim().split('\n').length, 1, 'one line of JSON');
-  return JSON.parse(done.out);
-};
-// A long-governed repository with every setting in order and every choice on.
-const DEPENDENCIES = fs.readFileSync(path.join(__dirname, '..', '..', security.WORKFLOW_TEMPLATE_REL), 'utf8');
-function healthy(t, workflow = DEPENDENCIES) {
-  const ctx = fixture(t, { quiet: true, requiredChecks: ['plain-text'], taskPrs: { auto_merge: 'after-gates' }, dependencyUpdates: { auto_merge: 'patch-minor' },
-    commitFiles: { ...support.COPIES_MERGED, '.github/workflows/plain-text.yml': support.PLAIN_TEXT, '.github/dependabot.yml': support.DEPENDABOT, [security.WORKFLOW_REL]: workflow } });
-  fakeGitHub(ctx, { squash: false });
-  return ctx;
-}
+const { SLUG, SETTINGS_ON, healthy, takeoverCheck: check, reply, tickets, epochOf, governedSince, QUIET } = support;
 
 test('on, with every row in order: one line, nothing for the owner or the controller', async t => {
   const said = await check(healthy(t));
@@ -76,7 +60,7 @@ test('on, with a row not read: read once more, then named, never shown as fine',
   const said = await check(ctx);
   assert.equal(reads, 2, 'a row not read is read once more');
   assert.equal(said.in_order, false);
-  assert.deepEqual(said.unread, ['1.10 Cloud workflows', '1.11 Guards']);
+  assert.deepEqual(said.unread, ['1.1 Auto-merge', '1.10 Cloud workflows', '1.11 Guards']);
   assert.match(said.text, /^\| 1\.10 \| Cloud workflows \| [^|]+ \| NOT READ - /m);
   // Answered the second time: in order.
   reads = 0;

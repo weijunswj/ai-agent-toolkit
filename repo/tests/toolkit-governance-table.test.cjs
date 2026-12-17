@@ -150,6 +150,11 @@ test('a row is changed by its number, and a wrong, hidden or finished one is ref
   // A row its question covers points to that question.
   const asked = summary.summaryRows({ ...COMPLETE, settings: summary.settingsRows({ rulesetResult: { status: 'missing' }, keepState: null, protectionResult: CONFORMANT_BRANCH, securityResult: CONFORMANT_SECURITY, workflows: running(ALL_FILES) }) }).rows;
   assert.throws(() => summary.parseChange('change 1.5', { table: asked, fix: true }), /Row 1\.5 \(Branch protection and rulesets\): answer question 1 for what Toolkit can fix\./);
+  // A row that is fine has no step to point at (red before: "do its step above", with no step shown); one that is
+  // not still points to the step it shows.
+  for (const number of ['1.3', '1.4', '1.10', '1.11']) assert.throws(() => change(`change ${number}`), /^AnswerError: Row 1\.\d+ \([^)]+\) has nothing to change: it is fine as it is\.$/, number);
+  const behind = summary.summaryRows({ ...COMPLETE, files: new Set(), permissions: { checked: true, app: 'Claude Code', missing: 2, stale: 0, update: 'x' }, app: { variable: 'missing', secret: 'missing' }, appCommand: 'x' }).rows;
+  for (const [number, why] of [['1.3', /run the command its step shows/], ['1.4', /do its step above/], ['1.10', /do its step above/], ['1.11', /do its step above/]]) assert.throws(() => summary.parseChange(`change ${number}`, { table: behind }), why, number);
   // Every row keeps its number whatever else is shown.
   const numbers = new Map();
   for (const shape of Object.values(FIXTURES)) for (const row of summary.summaryRows(shape).rows) { assert.equal(numbers.get(row.key) ?? row.number, row.number); numbers.set(row.key, row.number); }
@@ -300,12 +305,12 @@ test('the GitHub App row is not ON while GitHub would refuse the App: the missin
   const { access } = require(path.join(scripts, 'toolkit-governance-app.cjs'));
   const { ALL_PERMISSIONS, appOnGitHub } = require('./support/governance-setup-fixture.cjs');
   const { actions: _actions, ...older } = ALL_PERMISSIONS;
-  const shown = world => summary.renderSummary({ ...COMPLETE, app: { variable: 'found', secret: 'found', access: access('example-owner/example-repo', { reader: appOnGitHub(world) }) } });
+  const shown = world => summary.renderSummary({ ...COMPLETE, sweep: { ok: true, run: null }, app: { variable: 'found', secret: 'found', access: access('example-owner/example-repo', { reader: appOnGitHub(world) }) } });
   const row = text => cellsOf(rowOf(text, 'GitHub App'));
   const lacks = shown({ granted: older });
   assert.equal(row(lacks)[2], 'OUT OF DATE - GitHub refuses its sign-in');
   assert.match(lacks, /Actions read-only is missing\. On GitHub, add it in the App's own settings \(https:[^)]+\/settings\/apps\/example-governance\)[^\n]*; then accept the new permissions on the App's installation page \(https:[^)]+\/installations\/4242\)\./);
   assert.deepEqual(require(path.join(scripts, 'toolkit-governance-journey.cjs')).ownerTextProblems(lacks), []);
   assert.equal(row(shown({}))[2], 'ON');
-  for (const unread of [{ type: 'User' }, { listed: false }]) assert.equal(row(shown(unread))[2], 'NOT READ - set up, but no cloud sweep has signed in yet', 'set up, and never claimed as working');
+  for (const unread of [{ type: 'User' }, { listed: false }]) assert.equal(row(shown(unread))[2], 'NOT READ - set up, but no cloud sweep has finished yet', 'set up, and never claimed as working');
 });

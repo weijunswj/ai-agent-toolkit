@@ -72,7 +72,7 @@ function tableLines(rows) {
 
 // `task` is { auto_merge, merge_train, dependency } (dependency_updates.auto_merge, where read), the saved
 // choice; `live` is what GitHub says about it (toolkit-governance-summary.cjs settingsRows autoMerge):
-// { state: 'on' | 'off' | 'free' | 'unread', why, allowed }, or null in the setup pull request, which sets
+// { state: 'on' | 'off' | 'free' | 'unread', why, allowed, unread }, or null in the setup pull request, which sets
 // the choice before anything is live. Saved and live that differ are said, never ON
 // (INT-TK421-1738: this row read ON from the saved choice alone while GitHub did not allow auto-merge).
 function autoMergeRow(task, live = null) {
@@ -86,7 +86,7 @@ function autoMergeRow(task, live = null) {
   if (on && live && task.dependency !== 'off') {
     const chosen = `chosen ON${behind ? `, ${behind}` : ''}`;
     if (live.state === 'unread') return row(NOT_READ, `${chosen}; ${live.why}`);
-    if (live.state === 'off') return row('OUT OF DATE', `${chosen}, but ${live.why}`);
+    if (live.state === 'off') return row('OUT OF DATE', `${chosen}, but ${live.why}${live.unread ? '; whether GitHub runs its workflow was not read' : ''}`);
     if (live.state === 'free') return row('ON', [behind, 'GitHub Free has no auto-merge for Dependabot here'].filter(Boolean).join('; '), Boolean(behind));
   }
   if (!on && !behind && live?.allowed === true) return row('OFF', 'GitHub still allows auto-merge, and Toolkit does not use it');

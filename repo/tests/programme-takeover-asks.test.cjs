@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { fixture, state, wroteNothing, REPO, NEW, controller } = require('./programme-takeover-fixture.cjs');
+const { fixture, state, wroteNothing, REPO, NEW, WORDS, controller } = require('./programme-takeover-fixture.cjs');
 const readers = require('../../skills/github-program-reconciler/scripts/programme-readers.cjs');
 
 const HERE = 'a'.repeat(12);
@@ -55,6 +55,36 @@ function wholeCommands(line) {
   return commands;
 }
 const placed = { here: { id: HERE, home: null, environment: {} } };
+
+// Red before (G2 round 1, M1): the retry only said ALREADY_HOLDER, so the table and the old controller's open
+// work, printed once after the check, were lost with the run a shell had stopped.
+test('a takeover cut off during the table check: the retry names the way back, and that shows the table and the open work, writing nothing', () => {
+  const TABLE = { state: 'on', in_order: false, controller: ['1.9 Required checks: your controller, in a pull request'], text: '| # | What |\n\n1. **Question: Fix the drifted GitHub settings?**\n\n**Next: answer question 1 above with 1A or 1B.**', agents: 'Agents: wait for the reply.' };
+  const words = ['--owner-stop', 'the old chat is closed'];
+  // The same takeover left to finish, for what must not be lost.
+  const opened = () => world({ 501: gate('g1-501', 'G1', { active: true }) });
+  const whole = opened().takeover(words, { deps: { governanceCheck: () => TABLE } }).result;
+  assert.ok(whole.work.gates.length, 'the old controller left an open gate');
+  for (const [label, stop, code] of [['stopped by force', Object.assign(new Error('killed'), { killed: true }), null], ['failed', new Error('cut off here'), 'CLAIM_LANDED']]) {
+    const fx = opened();
+    const cut = fx.takeover(words, { deps: { governanceCheck: () => { throw stop; } } });
+    assert.ok(cut.error, label);
+    if (code) assert.equal(cut.error.code, code);
+    assert.match(cut.error.message, /run this command without --apply for what is owed now and the governance table/, label);
+    const again = fx.takeover(words, { deps: { governanceCheck: () => assert.fail('a refused apply reads no table') } });
+    assert.equal(again.error?.code, 'ALREADY_HOLDER', label);
+    assert.match(again.error.message, /run this command again without --apply, which writes nothing and lists what is owed now and the governance table/, label);
+    const back = fx.dry([], { deps: { governanceCheck: () => TABLE } });
+    assert.equal(back.error, null, back.error?.message);
+    assert.deepEqual(fx.writes(back.calls), [], `${label}: it wrote nothing`);
+    assert.deepEqual([back.result.ready, back.result.holds.map(hold => hold.code), back.result.table], [false, ['ALREADY_HOLDER'], TABLE], label);
+    assert.deepEqual(back.result.owed, whole.owed, `${label}: what is owed is what the whole run said`);
+    const text = fx.run(['takeover', '--session', NEW, ...WORDS], { governanceCheck: () => TABLE }).result;
+    assert.match(text, /^ALREADY_HOLDER: .*\nNothing was written\. Parent #421 is at epoch \d+; open gate chats: #501 g1-501 [^;]*; build slots: /s, text);
+    assert.ok(text.endsWith(`---\n${TABLE.text}\n---\nAgents: wait for the reply.\n`), text);
+    for (const line of whole.owed) assert.ok(text.includes(`- ${line}`), line);
+  }
+});
 
 test('a dry run whose only hold is the quiet wait asks the owner first; their yes takes over at once, their words kept', () => {
   const fx = fixture();

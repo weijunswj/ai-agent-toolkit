@@ -17,7 +17,7 @@
 const fenced = command => ['```powershell', command, '```'];
 const { ownerFormat } = require('./toolkit-owner-format.cjs');
 const { DOES, NAME, NUMBER, TABLE_HEADER, NOT_READ, CURRENT, status, wordOf, outdated, choiceRow, tableRow, tableLines, autoMergeRow, proposalTable } = require('./toolkit-governance-table.cjs');
-const { WORKFLOW_FILES, GUARD_FILES } = require('./toolkit-governance-workflows.cjs');
+const { WORKFLOW_FILES, GUARD_FILES, FILES } = require('./toolkit-governance-workflows.cjs');
 const listed = items => (items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : items[0] || '');
 
 const PLAIN_TEXT_INSTALL = 'install-plain-text-check.cjs --workflow, in the secure-ci-cd skill';
@@ -456,7 +456,7 @@ function settingsRows(reads) {
     security: securityPart.state,
     details: { protection: protectionPart.items, security: securityPart.items },
     left: { protection: leftOf(rules), security: leftOf(secure) },
-    autoMerge: autoMergeLive(result, protectionCause, protectionInYes),
+    autoMerge: autoMergeLive(result, protectionCause, protectionInYes, reads.workflows),
     workflows: reads.workflows || null,
     fix: changes.length ? { changes, ...(switchedOff.length ? { workflows: switchedOff } : {}), ...(ownRulesets.length ? { own_rulesets: ownRulesets } : {}), ...(dependabotRulesets.length ? { dependabot_rulesets: dependabotRulesets } : {}) } : null,
     controller: [...new Map(findings.map(finding => [finding.detail, finding])).values()],
@@ -464,10 +464,34 @@ function settingsRows(reads) {
   };
 }
 
+// Who fixes a switched-off GitHub Actions, and a workflow GitHub does not list yet, in every row they stop.
+const ACTIONS_WHO = 'you, with the GitHub Actions step above';
+const LISTS_LATER = 'GitHub, which lists a new workflow shortly after its merge';
+
 // What GitHub says about the saved auto-merge choice: { state: 'on' | 'off' | 'free' | 'unread', why, allowed }
-// from the security settings read (S7, which also covers Dependabot's workflow and the protection it needs).
-// Where it is off, `yes` says the settings question fixes it and `waits` that it follows branch protection.
-function autoMergeLive(result, protectionCause, protectionInYes) {
+// from the security settings read (S7: the workflow file, GitHub's setting and the protection it needs) and
+// from whether GitHub runs that workflow, the same read the Cloud workflows row shows. The failure this
+// prevents: this row said ON while that one said the dependency auto-merge workflow was switched off.
+// Where it is off, `who` names who fixes each cause: 'yes' (the settings question), 'waits' (it follows
+// branch protection), 'controller', 'actions' (the GitHub Actions step) or 'github' (a workflow just merged).
+// `unread` is why the workflow list was not read beside a cause that was.
+const AUTO_MERGE_WORKFLOW = WORKFLOW_FILES.filter(entry => entry.file === FILES.dependencyAutoMerge);
+function autoMergeLive(result, protectionCause, protectionInYes, runs) {
+  const said = autoMergeSettings(result, protectionCause, protectionInYes);
+  // Nothing merges through the workflow on GitHub Free, and an unread setting is already said as unread.
+  if (said.state === 'free' || said.state === 'unread') return said;
+  const run = presenceRow(AUTO_MERGE_WORKFLOW, new Set([FILES.dependencyAutoMerge]), runs);
+  if (run.state === null) {
+    const unread = `GitHub was not read (${unreadWhy(runs?.unread)})`;
+    return said.state === 'off' ? { ...said, unread } : { ...said, state: 'unread', why: unread };
+  }
+  // GitHub lists no workflow whose file is missing, which the settings read already names.
+  if (run.state === 'ON' || (run.unlisted.length && said.state === 'off')) return said;
+  const who = !runs.actions ? 'actions' : run.off.length ? 'yes' : 'github';
+  const cause = !runs.actions ? 'GitHub Actions is switched off here' : run.off.length ? `switched off on GitHub: ${listed(run.off)}` : `GitHub does not run yet: ${listed(run.unlisted)}`;
+  return { ...said, state: 'off', why: [said.why, cause].filter(Boolean).join('; '), who: [...new Set([...(said.who || []), who])] };
+}
+function autoMergeSettings(result, protectionCause, protectionInYes) {
   const security = require('./toolkit-governance-security.cjs');
   const s7 = result?.checks?.S7;
   const read = result?.settings?.allow_auto_merge;
@@ -479,7 +503,8 @@ function autoMergeLive(result, protectionCause, protectionInYes) {
   if (s7.status !== 'drift') return { state: 'on', why: null, allowed };
   const said = { [security.PROTECTION_WAITS[0]]: 'GitHub does not allow auto-merge' };
   const waits = s7.details.some(detail => security.PROTECTION_WAITS.includes(detail));
-  return { state: 'off', why: s7.details.map(detail => said[detail] || detail).join('; '), allowed, waits, yes: Boolean(result.fixes.allow_auto_merge || result.files?.workflow || (protectionInYes && waits)) };
+  const yes = result.fixes.allow_auto_merge || result.files?.workflow || (protectionInYes && waits);
+  return { state: 'off', why: s7.details.map(detail => said[detail] || detail).join('; '), allowed, who: [yes ? 'yes' : waits ? 'waits' : 'controller'] };
 }
 
 // The settings rows with each line for the controller naming its task: filed, already open, or why it
@@ -582,8 +607,9 @@ function settingsStatusLine(facts) {
 //   drift (settings drift ids, or null),
 //   files (Set of .github paths at the merged commit, or null),
 //   permissions ({ checked, app, wanted, missing, stale, other, update }), app ({ variable, secret, access }
-//   or null), sweepRun (the cloud sweep's newest run, or null), appCommand (the App setup line), copies
-//   ({ files } or null), stale (why the merged programme file read is not fresh, or null), doneWhen (the
+//   or null), sweep (the newest finished cloud sweep: { ok, run }, or null where it was not asked for),
+//   appCommand (the App setup line), copies ({ files } or { unread }, or null),
+//   now (the time, for tests), stale (why the merged programme file read is not fresh, or null), doneWhen (the
 //   DONE WHEN backfill's dry run: { pages, missing } issue numbers, { unread: true }, or null for no row),
 //   controller and controllerUnread (the parent document, or that its read failed), liveLanes and maxLanes
 //   (toolkit-governance-lanes.cjs).
@@ -601,6 +627,8 @@ function summaryRows(facts) {
   const unread = [];
   const raise = (key, why) => { if (!facts.offline) unread.push({ key, why }); };
   const notRead = (key, record, why) => { raise(key, why); return status(NOT_READ, record); };
+  // A row that is fine has no step, so its number says so instead (changeByNumber).
+  const stepSay = (row, say) => (outdated(row) ? { say } : {});
   const add = (row, { who = [], change = null } = {}) => rows.push({ ...row, who: outdated(row) ? who.filter(Boolean) : [], change: change || {} });
   const step = (entry, next = `do the ${entry.part} step above`) => steps.push({ ...entry, next });
   const questions = questionNumbers(facts);
@@ -616,11 +644,13 @@ function summaryRows(facts) {
   const task = facts.task || {};
   const live = settings?.autoMerge || { state: 'unread', why: unreadSettings };
   const merges = autoMergeRow(task, live);
-  if (wordOf(merges.status) === NOT_READ) raise('task-auto-merge', live.why);
   const on = task.auto_merge === 'after-gates';
   const drifted = wordOf(merges.status) === 'OUT OF DATE';
+  if (wordOf(merges.status) === NOT_READ) raise('task-auto-merge', live.why);
+  else if (drifted && live.unread) raise('task-auto-merge', live.unread);
+  const mergeWho = { yes: questions.fix ? yesTo(questions.fix) : 'your controller, in a pull request', waits: `it follows ${NUMBER.protection} ${NAME.protection}`, controller: 'your controller, in a pull request', actions: ACTIONS_WHO, github: LISTS_LATER };
   add(merges, {
-    who: [drifted ? (live.yes && questions.fix ? yesTo(questions.fix) : live.waits ? `it follows ${NUMBER.protection} ${NAME.protection}` : 'your controller, in a pull request')
+    who: [...new Set(drifted ? (live.who || ['controller']).map(who => mergeWho[who]) : []), drifted ? ''
       : facts.update?.offer?.dependency_updates && questions.update ? yesTo(questions.update) : `you: say change ${NUMBER['task-auto-merge']}`],
     change: { b: { taskAutoMerge: on ? 'off' : 'on' }, ...(outdated(merges) && !drifted && wordOf(merges.status) !== NOT_READ ? { a: { taskAutoMerge: on ? 'on' : 'off' } } : {}) },
   });
@@ -650,7 +680,8 @@ function summaryRows(facts) {
     const waiting = [missing ? `${missing} to add` : '', stale ? `${stale} old to update` : ''].filter(Boolean).join(', ');
     // The counts cover this repository's own block too whenever governance is on (permissions.repo).
     const places = permissions.repo ? 'this computer and this repository' : 'this computer';
-    add(tableRow('permissions', behind ? status('OUT OF DATE', `${waiting} (${places})`) : 'UPDATED', permissionsFor), { who: ['you, with the command above'], change: { say: 'run the command its step shows, then say done' } });
+    const row = tableRow('permissions', behind ? status('OUT OF DATE', `${waiting} (${places})`) : 'UPDATED', permissionsFor);
+    add(row, { who: ['you, with the command above'], change: stepSay(row, 'run the command its step shows, then say done') });
     if (behind && permissions.update) {
       const own = Number.isInteger(permissions.other) && permissions.other > 0 ? `; your ${permissions.other} own ${permissions.other === 1 ? 'line stays' : 'lines stay'} as ${permissions.other === 1 ? 'it is' : 'they are'}` : '';
       later.push({ part: `${NAME.permissions} (${appName}, ${places})`, row: NAME.permissions, text: `Lets agents run Toolkit's own commands without asking each time: it adds ${missing} Toolkit ${missing === 1 ? 'line' : 'lines'}${stale ? ` and updates ${stale} old ${stale === 1 ? 'one' : 'ones'}` : ''}${own}. Run it in PowerShell; it shows the changes and waits for Enter.`, command: permissions.update });
@@ -662,9 +693,10 @@ function summaryRows(facts) {
   const appUnread = !app || app.variable === 'unverified' || app.secret === 'unverified';
   const appStopped = appSet ? require('./toolkit-governance-app.cjs').accessProblem(app.access) : null;
   if (appStopped) later.push({ part: NAME.app, text: `${appStopped.problem[0].toUpperCase()}${appStopped.problem.slice(1)}. On GitHub, ${appStopped.steps.join('; then ')}.`, next: `do the ${NAME.app} step above on GitHub` });
-  add(tableRow('app', appSet ? (appStopped ? status('OUT OF DATE', 'GitHub refuses its sign-in') : appSignIn(app, facts.sweepRun, (record, why) => notRead('app', record, why)))
+  const appRow = tableRow('app', appSet ? (appStopped ? status('OUT OF DATE', 'GitHub refuses its sign-in') : appSignIn(app, facts.sweep, (record, why) => notRead('app', record, why), facts.now))
     : appUnread ? notRead('app', appRecorded(facts.appSaved), unreadWhy(app?.reason || 'gh-request-failed'))
-    : status('NOT SET UP', app.variable === 'missing' && app.secret === 'missing' ? null : 'partly set up')), { who: [`you, with the ${appStopped ? 'step' : 'command'} above`], change: { say: 'do its step above, then say done' } });
+    : status('NOT SET UP', app.variable === 'missing' && app.secret === 'missing' ? null : 'partly set up'));
+  add(appRow, { who: [`you, with the ${appStopped ? 'step' : 'command'} above`], change: wordOf(appRow.status) === NOT_READ ? {} : stepSay(appRow, 'do its step above, then say done') });
   if (!appSet && !appUnread && facts.appCommand) {
     later.push({ part: NAME.app, text: 'Lets the cloud workflows act on GitHub. Run it in PowerShell, press Enter when it asks, then click Create and Install on GitHub.', command: facts.appCommand });
   }
@@ -715,7 +747,7 @@ function summaryRows(facts) {
     const record = finish.recordOf?.[key];
     if (!record) return said;
     const [, word = said, detail = ''] = /^(.*?) - (.*)$/.exec(String(said)) || [];
-    return notRead(key, `${word} ${record}${detail ? `: ${detail}` : ''}`, unreadSettings);
+    return notRead(key, `${word === NOT_READ ? 'read in part' : word} ${record}${detail ? `: ${detail}` : ''}`, unreadSettings);
   };
   const change = questions.fix ? { say: `answer question ${questions.fix} for what Toolkit can fix` } : {};
   if (finish.protection !== 'Nothing to check') add(tableRow('protection', settingsCell('protection', protectionCell(finish))), { who: whoFixes('protection'), change });
@@ -761,9 +793,10 @@ function summaryRows(facts) {
     const why = present.state === null ? (runs?.unread ? unreadWhy(runs.unread) : unreadSettings) : null;
     if (why && !present.missing.length) { add(tableRow(key, notRead(key, 'the files are there, but not read as running', why))); continue; }
     if (why) raise(key, why);
-    const who = [present.missing.length ? 'your agent, in a pull request you merge' : '', runs?.actions === false ? 'you, with the GitHub Actions step above' : present.off.length && questions.fix ? yesTo(questions.fix) : '',
-      present.unlisted.length ? 'GitHub, which lists a new workflow shortly after its merge' : ''];
-    add(tableRow(key, present.state || status('OUT OF DATE', `Missing: ${listed(present.missing)}`), { behind: wordOf(present.state || '') === 'OFF' }), { who, change: present.off.length && runs?.actions !== false ? change : { say: 'do its step above' } });
+    const who = [present.missing.length ? 'your agent, in a pull request you merge' : '', runs?.actions === false ? ACTIONS_WHO : present.off.length && questions.fix ? yesTo(questions.fix) : '',
+      present.unlisted.length ? LISTS_LATER : ''];
+    const row = tableRow(key, present.state || status('OUT OF DATE', `Missing: ${listed(present.missing)}`), { behind: wordOf(present.state || '') === 'OFF' });
+    add(row, { who, change: present.off.length && runs?.actions !== false ? change : present.missing.length || runs?.actions === false ? stepSay(row, 'do its step above') : present.unlisted.length ? { say: 'GitHub lists a new workflow shortly after its merge, so look again in a few minutes' } : {} });
     if (runs?.actions === false) actionsOff = true;
     if (present.missing.length) {
       // Every row that is not ON names its step: Toolkit's refresh pull request adds the missing copies,
@@ -792,6 +825,7 @@ function summaryRows(facts) {
   }
   // The copies older setups left: cleaned on the owner's word, or held or stopped with the reason.
   const copies = facts.copies;
+  if (copies?.unread) add(tableRow('copies', notRead('copies', 'the files here could not be checked', copies.unread)));
   if (copies && copies.files > 0) {
     const left = `${copies.files} ${copies.files === 1 ? 'file' : 'files'} left`;
     const held = copies.held || copies.refused;
@@ -832,12 +866,22 @@ const lanesNumber = max => `say how many, from 1 to ${max}, for example change $
 
 // The App row where its variable and secret are there: ON only once something shows it can sign in, its
 // permissions as GitHub lists them, or, where GitHub never shows those to this sign-in (a personal
-// account), the newest cloud sweep, which signs in as the App and succeeded. Else notRead(record, why).
-function appSignIn(app, run, notRead) {
+// account), the newest cloud sweep that finished, with its date: a sweep signs in as the App. `sweep` is
+// { ok, run } (toolkit-governance-steps.cjs lastFinishedSweep). Else notRead(record, why). The failures this
+// prevents: "no cloud sweep has signed in yet" while one was running, or when the list was not read, and ON
+// from a sweep of any age.
+// The programme sweep runs every day, so one older than this shows nothing about now.
+const SWEEP_PROOF_DAYS = 3;
+function appSignIn(app, sweep, notRead, now = Date.now()) {
   if (app.access?.state === 'complete') return 'ON';
-  if (run?.status === 'completed' && run.conclusion === 'success') return status('ON', 'its last cloud sweep signed in');
   const [why = 'GitHub was not read for them'] = require('./toolkit-governance-app.cjs').accessUnread(app.access) || [];
-  return notRead(`set up, but ${run?.status === 'completed' ? `its last cloud sweep ended ${run.conclusion || 'without a result'}` : 'no cloud sweep has signed in yet'}`, why);
+  if (sweep?.ok !== true) return notRead('set up, but its cloud sweeps could not be read', `${why}, and the list of its cloud sweeps could not be read`);
+  const { run } = sweep;
+  if (!run) return notRead('set up, but no cloud sweep has finished yet', why);
+  const on = `on ${run.created_at.slice(0, 10)}`;
+  if (run.conclusion !== 'success') return notRead(`set up, but its last cloud sweep, ${on}, ended ${run.conclusion || 'without a result'}`, why);
+  if (!(now - Date.parse(run.created_at) <= SWEEP_PROOF_DAYS * 86400000)) return notRead(`set up, but its last cloud sweep signed in ${on}, more than ${SWEEP_PROOF_DAYS} days ago`, `${why}, and no cloud sweep has finished since ${on.slice(3)}, though one runs every day`);
+  return status('ON', `its last cloud sweep signed in ${on}`);
 }
 
 // What this computer last read of the App, where GitHub could not be read now (toolkit-governance-parts.cjs
@@ -900,11 +944,13 @@ const UNREAD_MARK = 'UNREAD';
 
 // A settings row's Status from its part state (partState): UNREAD_MARK where all of it is unread, NOT
 // AVAILABLE where GitHub Free is all that stops it, ON where that is all that is left beside what is on,
-// else OUT OF DATE, each with the state after it.
+// NOT READ where nothing read was behind but some of it was not read, else OUT OF DATE, each with the state
+// after it.
 function settingsWord(state) {
   const text = String(state);
   const one = /^(Not checked here yet|Not available on GitHub Free)(?:: | )([^;]*)$/.exec(text);
   if (one) return status(one[1] === 'Not checked here yet' ? UNREAD_MARK : 'NOT AVAILABLE', one[2].replace(/^\((.*)\)$/, '$1'));
+  if (/^(?:On: [^;]*; )?(?:Not available on GitHub Free: [^;]*; )?Not checked here yet: [^;]*$/.test(text)) return status(NOT_READ, text);
   return status(/^On: [^;]*; Not available on GitHub Free: [^;]*$/.test(text) ? 'ON' : 'OUT OF DATE', text);
 }
 
@@ -979,13 +1025,14 @@ function outdatedLines(facts) {
 }
 
 // How the table stands, for a caller that has to say it in its own words (a controller takeover): the rows
-// not read, the ones outdated with who fixes each, and whether a question or a step of the owner's is open.
+// not read, in part included, the ones outdated with who fixes each, and whether a question or a step of the
+// owner's is open.
 function standing(facts) {
-  const { rows, steps, says, updateWho } = summaryRows(facts);
+  const { rows, steps, says, updateWho, unread: raised } = summaryRows(facts);
   const named = row => `${row.number} ${row.what}`;
-  const unread = rows.filter(row => wordOf(row.status) === NOT_READ);
+  const unread = rows.filter(row => wordOf(row.status) === NOT_READ || raised.some(entry => entry.key === row.key));
   const who = row => (row.who.length ? row.who : ['your controller']);
-  const left = [...rows.filter(row => outdated(row) && !unread.includes(row)).map(row => ({ label: named(row), who: who(row) })), ...(updateWho ? [{ label: 'Programme file', who: [updateWho] }] : [])];
+  const left = [...rows.filter(row => outdated(row) && wordOf(row.status) !== NOT_READ).map(row => ({ label: named(row), who: who(row) })), ...(updateWho ? [{ label: 'Programme file', who: [updateWho] }] : [])];
   return { unread: unread.map(named), outdated: left, owner: Boolean(steps.length || says.length || Object.values(questionNumbers(facts)).some(Boolean)),
     controller: left.filter(item => item.who.some(text => text.startsWith('your controller'))).map(item => ({ label: item.label, who: item.who.filter(text => text.startsWith('your controller')).join('; ') })) };
 }

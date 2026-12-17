@@ -156,7 +156,7 @@ class GovernanceCliError extends Error {
 const preparedWords = (prepared, update) => (update.raise ? `Brought the open update ${prepared.url} up to this Toolkit` : `Prepared ${prepared.url}`);
 
 class ToolkitGovernanceCli {
-  #proposals; #proposalsLive; #pullOutcome; #stdout; #stderr; #ask; #confirm; #interactive; #cwd; #registryOptions; #discoveryGh; #refresh; #rulesetReader; #rulesetCreator; #dependabotExclusionWriter; #stateRulesetCreator; #protectionReader; #protectionWriter; #ownRulesetWriter; #securityReader; #securityWriter; #securityFileWriter; #hookReader; #queueReader; #appReader; #switchTransport; #permissionsChecker; #environment; #adoptionWriter; #plainTextInstaller; #firstSweep; #weaknessTasks; #copiesReader; #doneWhen; #parentHolder; #parentSeed; #sweepStarter; #sweepRunReader; #sweepRefusal; #parentPageReader; #offRulesets; #appRemover; #waitClock; #waiting = false; #workflowReader; #workflowWriter; #settingsMaker; #offReaders; #running;
+  #proposals; #proposalsLive; #pullOutcome; #stdout; #stderr; #ask; #confirm; #interactive; #cwd; #registryOptions; #discoveryGh; #refresh; #rulesetReader; #rulesetCreator; #dependabotExclusionWriter; #stateRulesetCreator; #protectionReader; #protectionWriter; #ownRulesetWriter; #securityReader; #securityWriter; #securityFileWriter; #hookReader; #queueReader; #appReader; #switchTransport; #permissionsChecker; #environment; #adoptionWriter; #plainTextInstaller; #firstSweep; #weaknessTasks; #copiesReader; #doneWhen; #parentHolder; #parentSeed; #sweepStarter; #sweepRunReader; #finishedSweepReader; #sweepRefusal; #parentPageReader; #offRulesets; #appRemover; #waitClock; #waiting = false; #workflowReader; #workflowWriter; #settingsMaker; #offReaders; #running;
 
   // `ask(question)` resolves to the typed line; `interactive` says whether a person is at a
   // terminal. `registryOptions` ({ registryPath, testOnly: true }), `rulesetReader`,
@@ -169,7 +169,7 @@ class ToolkitGovernanceCli {
   // ticket is bound to) are for tests too, as are `firstSweep` (the finish's first-install sweep),
   // `copiesReader` (version => the release identity check's read of this computer's Toolkit copies) and
   // `doneWhenBackfill` ((root, { apply }) => the DONE WHEN backfill's result, toolkit-governance-done-when.cjs).
-  constructor({ stdout = process.stdout, stderr = process.stderr, ask = terminalAsk, confirm = null, interactive = isInteractiveTerminal(), cwd = process.cwd(), registryOptions = {}, discoveryGh = null, refresh = null, rulesetReader = null, rulesetCreator = null, dependabotExclusionWriter = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, ownRulesetWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, hookReader = null, queueReader = null, proposalTransport = null, appReader = null , cloudWorkflows = null, switchTransport = null, permissionsChecker = null, environment = process.env, adoptionWriter = null, plainTextInstaller = null, firstSweep = null, weaknessTasks = null, copiesReader = null, doneWhenBackfill = null, parentHolder = null, parentSeed = null, sweepStarter = null, sweepRunReader = null, sweepRefusal = null, parentPageReader = null, offRulesets = null, appRemover = null, waitClock = null, workflowReader = null, workflowWriter = null, settingsMaker = null, offReaders = {} } = {}) {
+  constructor({ stdout = process.stdout, stderr = process.stderr, ask = terminalAsk, confirm = null, interactive = isInteractiveTerminal(), cwd = process.cwd(), registryOptions = {}, discoveryGh = null, refresh = null, rulesetReader = null, rulesetCreator = null, dependabotExclusionWriter = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, ownRulesetWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, hookReader = null, queueReader = null, proposalTransport = null, appReader = null , cloudWorkflows = null, switchTransport = null, permissionsChecker = null, environment = process.env, adoptionWriter = null, plainTextInstaller = null, firstSweep = null, weaknessTasks = null, copiesReader = null, doneWhenBackfill = null, parentHolder = null, parentSeed = null, sweepStarter = null, sweepRunReader = null, finishedSweepReader = null, sweepRefusal = null, parentPageReader = null, offRulesets = null, appRemover = null, waitClock = null, workflowReader = null, workflowWriter = null, settingsMaker = null, offReaders = {} } = {}) {
     const pulls = proposalTransport || (registryOptions.testOnly || process.env.TOOLKIT_GOVERNANCE_OFFLINE === '1' ? null : new GitHubProposalTransport());
     this.#proposals = new GovernanceProposals({ registryOptions, ...(cloudWorkflows ? { cloudWorkflows } : {}), transport: pulls });
     // The turn-on pull request's outcome, read before a post-merge finish (offline and in tests: unread).
@@ -227,6 +227,7 @@ class ToolkitGovernanceCli {
     this.#parentSeed = parentSeed || (steps ? steps.seedParent : null);
     this.#sweepStarter = sweepStarter || (steps ? steps.startSweep : null);
     this.#sweepRunReader = sweepRunReader || (steps ? steps.lastSweepRun : null);
+    this.#finishedSweepReader = finishedSweepReader || (steps ? steps.lastFinishedSweep : null);
     this.#sweepRefusal = sweepRefusal || (steps ? steps.sweepRefusedPermission : null);
     // The turn-off's GitHub writes (toolkit-governance-turnoff.cjs); none offline or in tests without them.
     this.#offRulesets = offRulesets || (live ? turnoff.ghRulesets : null);
@@ -1228,8 +1229,8 @@ class ToolkitGovernanceCli {
       controller,
       // The parent document could not be read here, though it is read in this run.
       controllerUnread: controller === undefined && Boolean(this.#parentHolder && state.root),
-      // The newest cloud sweep, the proof the App signs in where GitHub does not show its permissions.
-      sweepRun: this.#sweepRun(state, app),
+      // The newest finished cloud sweep, the proof the App signs in where GitHub does not show its permissions.
+      sweep: this.#sweepProof(state, app),
       liveLanes: this.#lanes().read(state), maxLanes: MAX_LANES,
     };
   }
@@ -1238,9 +1239,9 @@ class ToolkitGovernanceCli {
     return mergedUpdate(state, merged, read, { registryOptions: this.#registryOptions, readProtection, protectionGiven: Boolean(this.#protectionReader), switchTransport: this.#switchTransport });
   }
 
-  #sweepRun(state, app) {
-    if (!this.#sweepRunReader || !state.repository || app?.variable !== 'found' || app?.secret !== 'found' || app.access?.state === 'complete') return null;
-    try { return this.#sweepRunReader(state.repository); } catch { return null; }
+  #sweepProof(state, app) {
+    if (!this.#finishedSweepReader || !state.repository || app?.variable !== 'found' || app?.secret !== 'found' || app.access?.state === 'complete') return null;
+    try { return this.#finishedSweepReader(state.repository); } catch { return { ok: false }; }
   }
 
   #lanes() { return new LiveLanes({ registryOptions: this.#registryOptions, environment: this.#environment, settingsMaker: this.#settingsMaker }); }
@@ -1427,7 +1428,7 @@ class ToolkitGovernanceCli {
     try {
       return cleanupRoute.run({ root, write, governance: { readIdentity: governance.readIdentity, governanceState: dir => governance.governanceState(dir, this.#registryOptions) } });
     } catch (error) {
-      return { ok: false, changes: [], lines: [write
+      return { ok: false, unread: `the check stopped (${error.code || error.name || 'Error'})`, changes: [], lines: [write
         ? `The instruction copies could not be cleaned up (${error.code || error.message}). Check the working tree with git status before committing anything.`
         : `The instruction copies could not be checked (${error.code || error.message}).`] };
     }
@@ -1929,13 +1930,17 @@ function switchText(mergedText, parsed, changes) {
 }
 
 // The bank's view of a cleanup preview: the files it would remove, why the pinned sweep copies hold
-// it, or why the programme file stops it; null when there is nothing to say.
+// it, why the programme file stops it, or why the files could not be checked ({ unread }), which is never
+// the same as none left; null in a Toolkit source checkout, whose copies are removed by hand.
 function copiesRow(copies) {
   if (!copies) return null;
-  if (copies.ok) return { files: copies.changes.filter(change => change.action !== 'set-min-toolkit').length };
+  if (copies.ok) {
+    const files = copies.changes.filter(change => change.action !== 'set-min-toolkit').length;
+    return { files, ...(copies.unread && !files ? { unread: copies.unread } : {}) };
+  }
   if (copies.held) return { files: copies.files, held: copies.held, step: copies.step };
   if (copies.refused) return { files: copies.files, refused: copies.refused };
-  return null;
+  return copies.by_hand ? null : { files: 0, unread: copies.unread || 'the check gave no result' };
 }
 
 function label(state) {

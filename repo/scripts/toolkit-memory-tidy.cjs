@@ -368,7 +368,7 @@ class MemoryTidy {
   // reads issue states for check (readIssueStates, one gh request, by default); `programme` reads the
   // parent's { holder, epoch } for a checkout (programme.cjs ownerParentHolder by default; null with
   // no parent document, throws when it cannot be read); `lanes` reads this computer's live lanes for a
-  // checkout (toolkit-controller-settings.cjs liveLanes by default; null with no settings file).
+  // checkout (toolkit-memory-tidy-facts.cjs readLiveLanes by default; null for a settings file that cannot be used).
   constructor({ root = ROOT, repoRoot = process.cwd(), environment = process.env, now = () => new Date(), files = null, refused = null, issues = readIssueStates, programme = noteFacts.readProgramme, lanes = noteFacts.readLiveLanes } = {}) {
     this.#issues = issues;
     this.#programme = programme;
@@ -598,7 +598,7 @@ class MemoryTidy {
     try {
       const value = this.#lanes(repository.main);
       if (value === 'uncapped' || (Number.isSafeInteger(value) && value > 0)) lanes = value;
-      else notes.push(value === null || value === undefined ? 'lane counts were not checked: this computer has no controller settings file for this repository' : 'lane counts were not checked: the controller settings could not be read');
+      else notes.push(value === undefined ? 'lane counts were not checked: this checkout has no remote, so no controller settings belong to it' : 'lane counts were not checked: this computer\'s controller settings file for this repository is damaged or names another repository');
     } catch { notes.push('lane counts were not checked: the controller settings could not be read'); }
     return { record: { holder, epoch, lanes, note: notes.join('; ') || null }, controller: holder !== null, lanes: lanes !== null, failure };
   }
