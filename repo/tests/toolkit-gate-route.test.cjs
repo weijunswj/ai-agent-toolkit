@@ -358,6 +358,9 @@ test('verdicts and G1 bodies carry the session\'s own stamp; an off-pin gate can
     ['G1 PR body with its stamp', g1, 'mcp__github__create_pull_request', { title: 't', head: 'b', base: 'main', body: `Builds it.\n\n${stamp1}\nBump: patch` }, null],
     ['G1 PR body without a stamp', g1, 'mcp__github__update_pull_request', { pullNumber: 5, body: 'Builds it.\n\nBump: patch' }, /exactly one route stamp line/],
     ['G1 PR body file with its stamp', g1, 'Bash', { command: `gh pr create --title t --body-file ${body}` }, null],
+    // PR 2114 G2 L4 (#1005): no test held the stamp check's reading of gh pr new.
+    ['G1 gh pr new with no stamp', g1, 'Bash', { command: 'gh pr new --title t --body "Builds it.\\n\\nBump: patch"' }, /exactly one route stamp line/],
+    ['G1 gh pr new with its stamp', g1, 'Bash', { command: `gh pr new --title t --body "Builds it.\\n\\n${stamp1}\\nBump: patch"` }, null],
     ['G1 PR edit of labels only', g1, 'Bash', { command: 'gh pr edit 5 --add-label x' }, null],
     ['G1 body with two stamps', g1, 'mcp__github__update_pull_request', { pullNumber: 5, body: `${stamp1}\nRoute: UNVERIFIED` }, /exactly one route stamp line/],
     ['coordinator edits a G1 body', none, 'mcp__github__update_pull_request', { pullNumber: 5, body: `Builds it.\n\n${stamp1}` }, null],

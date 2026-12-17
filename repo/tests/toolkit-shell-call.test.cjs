@@ -233,11 +233,47 @@ test('nested scripts share their command\'s one brace budget (PR 1967 G2d L5)', 
 test('AT20: the launcher and reader screens use the same wide gh patterns', () => {
   // Named failure: the broken launcher and unreadable reader missed global repo flags and pr new.
   const launcher = require('node:fs').readFileSync(path.join(__dirname, '../scripts/toolkit-codex-helper-hook.ps1'), 'utf8');
-  const line = launcher.split(/\r?\n/).find(text => text.trimStart().startsWith('$guardedShell ='));
-  const patterns = [...line.matchAll(/-match '([^']+)'/g)].map(match => match[1].replace(/\(\?s\)/g, '').replace(/\.\*/g, '[\\s\\S]*'));
-  assert.ok(Array.isArray(closureReader.GUARDED_SCREEN));
-  for (const pattern of closureReader.GUARDED_SCREEN) assert.ok(patterns.includes(pattern.source), pattern.source);
+  const line = launcher.split(/\r?\n/).find(text => text.trimStart().startsWith('$guardedWords ='));
+  const words = JSON.parse(line.slice(line.indexOf('@(')).replace(/@\(/g, '[').replace(/\)/g, ']').replace(/'/g, '"'));
+  assert.deepEqual(words, closureReader.GUARDED_SCREEN.map(screen => screen.words));
   for (const command of SPELLINGS) assert.ok(closureReader.GUARDED_SCREEN.some(pattern => pattern.test(command)), command);
+});
+
+// PR 1967 G2d L3 (#1005): as one pattern each (git, anything, push) these screens began again at every git
+// or gh word, so 180,000 characters of git words took 13.6 s in the screen of an unreadable call. The merge
+// hold's own failure screen held the same pattern. Red before: the time grew about sixteenfold for a text
+// four times as long.
+test('the screens for an unreadable call and a failed merge check take time in step with the command', () => {
+  const { mayMerge } = require('../scripts/toolkit-merge-hold.cjs');
+  const unreadable = command => ShellCall.from({ tool_name: 'Bash', tool_input: { command: { a: command } } }).refusal();
+  const failed = command => mayMerge({ tool_name: 'Bash', cwd: os.tmpdir(), tool_input: { command } });
+  for (const [name, screen] of [['unreadable call', unreadable], ['failed merge check', failed]]) {
+    for (const unit of ['git ', 'gh ', 'gh pr ', 'gh issue ']) {
+      const read = hostile.timing(screen, size => unit.repeat(Math.ceil(size / unit.length)), { maxSize: 1 << 18 });
+      assert.ok(read.ok, `${name}, ${unit}: ${read.message}`);
+    }
+    // A push after the long run is still seen.
+    assert.ok(screen(`${'git '.repeat(50000)}push origin main`), name);
+  }
+});
+
+test('words in order are read as the one pattern they replace', () => {
+  const pairs = [[['git', 'commit|push'], /\bgit\b[\s\S]*\b(?:commit|push)\b/i], [['gh', 'pr', 'create|new|edit|merge'], /\bgh\b[\s\S]*\bpr\b[\s\S]*\b(?:create|new|edit|merge)\b/i],
+    [['gh', 'issue', 'close'], /\bgh\b[\s\S]*\bissue\b[\s\S]*\bclose\b/i], [['gh', 'merge|sync|alias|api'], /\bgh\b[\s\S]*\b(?:merge|sync|alias|api)\b/i]];
+  // Seeded, so a failure repeats.
+  let seed = 11;
+  const pick = list => { seed = (seed * 1103515245 + 12345) % 2147483648; return list[seed % list.length]; };
+  const pieces = ['git', 'GIT', 'digit', 'gitk', 'gh', 'Gh', 'ghx', 'pr', 'issue', 'push', 'Commit', 'pushes', 'create', 'new', 'merge', 'close', 'closed', 'api', ' ', ' ', '\n', '-', '/', '.', '_', ''];
+  let seen = 0;
+  for (let round = 0; round < 20000; round += 1) {
+    const text = Array.from({ length: 1 + round % 9 }, () => pick(pieces)).join(pick(['', ' ', '-']));
+    for (const [words, pattern] of pairs) {
+      const found = new closureReader.WordsInOrder(...words).test(text);
+      assert.equal(found, pattern.test(text), JSON.stringify({ words, text }));
+      seen += Number(found);
+    }
+  }
+  assert.ok(seen > 1000, `${seen} texts matched`);
 });
 
 test('AT12: shipped matchers cover nested shell calls but not the outer code cell or stdin', () => {
