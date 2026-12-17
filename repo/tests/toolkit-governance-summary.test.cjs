@@ -152,7 +152,7 @@ test('a Toolkit workflow GitHub has switched off is never ON; one yes switches i
 test('Auto-merge is ON only when GitHub allows it: chosen ON and live off are both said, and one fault is never ON in one row and drift in another', async t => {
   const security = require(path.join(scripts, 'toolkit-governance-security.cjs'));
   const ctx = fixture(t, { quiet: true, taskPrs: { auto_merge: 'after-gates' }, dependencyUpdates: { auto_merge: 'patch-minor', github_actions: 'owner' }, requiredChecks: ['plain-text'],
-    commitFiles: { ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/dependabot.yml': DEPENDABOT, 
+    commitFiles: { ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/dependabot.yml': DEPENDABOT,
       [security.WORKFLOW_REL]: fs.readFileSync(path.join(scripts, '..', '..', security.WORKFLOW_TEMPLATE_REL), 'utf8') } });
   fakeGitHub(ctx, { squash: false });
   const read = ctx.cli.securityReader;
