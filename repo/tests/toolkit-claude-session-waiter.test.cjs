@@ -121,6 +121,20 @@ test('red-first (#1808): an older waiter ends without a return, and the newer on
   assert.equal((await newer.done).outcome, 'RETURNED');
 });
 
+test('red-first (PR 2172 G2 L1): the first read that meets a busy file is tried again, and a waiter that cannot read says to start it once more', { timeout: 30000 }, async t => {
+  const fx = controller(t);
+  fx.run();
+  fx.returns(1);
+  const busy = Object.assign(new Error('busy'), { code: 'EBUSY' });
+  const sessions = fails => ({ claim: fx.started.claim, folders: fx.started.folders, returned: () => false, read() { if (fails-- > 0) throw busy; return fx.started.read(); } });
+  const { outcome, text } = await fx.wait({ sessions: sessions(1) }).done;
+  assert.equal(outcome, 'RETURNED', text);
+  assert.match(text, /PR #21 /);
+  const refused = await fx.wait({ sessions: sessions(Infinity) }).done;
+  assert.equal(refused.outcome, 'FAILED');
+  assert.match(refused.text, /\(EBUSY\).*Check them with the app's session list now\. Start the waiter now, .*If it fails again, file the fault\./);
+});
+
 test('red-first (#1808): a waiter that cannot watch or read says so at once, and one at its time limit too', { timeout: 30000 }, async t => {
   const fx = controller(t);
   fx.run();

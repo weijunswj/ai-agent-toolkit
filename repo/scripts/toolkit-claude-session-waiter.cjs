@@ -18,7 +18,8 @@
 // never a file's: after a restart of the app a program may live on whose end wakes nobody.
 //
 // What it cannot do: wake a chat while the app is closed or the computer sleeps, or see a session in the cloud or on
-// another computer. An app that stops it opens no turn; the next turn end asks for it again.
+// another computer. An app that stops it opens no turn; the next turn end asks for it again
+// when it ran at an earlier one, else once the sessions at work change or a day has passed.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -109,11 +110,14 @@ class SessionWaiter {
         this.#claim(claim);
         for (const folder of folders) this.#follow(folder, name => { if (this.#sessions.returned(folder, name)) this.#soon(); });
         this.#limit = setTimeout(() => this.#try(() => this.#look(true)), this.#limitMs);
-        if (this.#read().items.length) this.#soon();
+        // A first read that fails, as a busy file can make it on a full computer, is tried again as a later one is.
+        let found = true;
+        try { found = this.#read().items.length > 0; } catch { /* the look below reads again, and says what fails */ }
+        if (found) this.#soon();
       });
     });
   }
-  #try(work) { try { work(); } catch (error) { this.#end('FAILED', `it could not watch the sessions this chat started (${String(error?.code || error?.message || error).slice(0, 120)}), so nothing wakes this chat when one returns. Check them with the app's session list now, and file the fault if it stays.`); } }
+  #try(work) { try { work(); } catch (error) { this.#end('FAILED', `it could not watch the sessions this chat started (${String(error?.code || error?.message || error).slice(0, 120)}), so nothing wakes this chat when one returns. Check them with the app's session list now. ${startStep()} If it fails again, file the fault.`); } }
   #follow(folder, changed) {
     const watcher = this.#watch(folder, (event, name) => this.#try(() => changed(name ?? null)));
     watcher.on('error', error => this.#try(() => { throw error; }));

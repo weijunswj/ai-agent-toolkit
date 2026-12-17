@@ -81,7 +81,21 @@ const CHOICE_LINE = /^[ \t]+[-*+][ \t]+(?:\*\*|__)([A-Z])[.)][ \t]*(.+)$/;
 const MARK = /\s*\((?:my pick|recommended)\)/i;
 // Near the house format: any bold text that ends in a question mark, and a line that starts with choice A.
 const BOLD_QUESTION = /\*\*([^*]+\?)\*\*|__([^_]+\?)__/g;
-const FIRST_CHOICE = /^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?\(?A[.)]/;
+const FIRST_CHOICE = /^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?\(?A[.)]/i;
+const ANY_CHOICE = /^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?\(?[A-H][.)]/i;
+// Lettered choices as a reply can show them, in either case: one that starts a line, or an A and a B in one text
+// ("A. ... B. ...", "(A, my pick) ... (B)"). In one line, "reply A. or B." names choices and shows none.
+const A_IN_LINE = String.raw`(?:(?:^|[\s(*_])A[.)]|\(A,)`;
+const B_IN_LINE = String.raw`(?:[\s(*_]B[.)]|\(B,)`;
+const LETTERED = new RegExp(String.raw`(?:^|\n)[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?\(?A[.)]|${A_IN_LINE}[\s\S]*${B_IN_LINE}`, 'i');
+const LETTERED_LINE = new RegExp(`${A_IN_LINE}(?![*_ \\t]*(?:or|and)\\b).*${B_IN_LINE}`, 'i');
+// What asks for a choice without a question mark (cued): a choice marked as the pick, or "Reply A".
+const PICKED = /(?:^|[\s(*_])[A-H][.),][^\n]*\b(?:my pick|recommended)\)/im;
+const REPLY_LETTER = /\b[Rr]eply (?:with )?(?:\*\*|["'`])?(?:[A-H]|[a-h] or [a-h])\b/;
+const cued = text => PICKED.test(text) || REPLY_LETTER.test(text);
+const ITEM = /^[ \t]*(?:[-*+]|\d{1,3}[.)])[ \t]+/;
+// A line's words without its list or heading mark and its bold.
+const plain = line => oneLine(line.replace(/^ {0,3}#{1,6}[ \t]+/, '').replace(ITEM, '').replace(/\*\*|__/g, ''));
 
 // The choices' labels. A label is the choice's bold text; with only the letter bold it ends at the first colon.
 // Where that makes two labels the same ("Mode: fast", "Mode: slow"), each choice is its whole line.
@@ -95,17 +109,22 @@ function labelsOf(choices) {
 
 // The questions a reply asks the owner, each as shaped. Whole ones are in the house format
 // (toolkit-owner-format.cjs): a numbered, fully bold question with its lettered choices nested under it, the letters
-// in order from A. One near that format is given too, not whole, so it can still count as asked. Fenced code asks
-// nothing.
+// in order from A. One near that format is given too, not whole, so it can still count as asked; its `choose` says
+// whether it asks for a choice: lettered choices with a question mark, a pick mark or "Reply A", or under a Needs you
+// heading. Fenced code asks nothing.
 function questionsIn(message) {
   if (typeof message !== 'string') return [];
-  const { fenceStep, replyLines } = require('./toolkit-owner-format.cjs');
+  const { ATX_HEADING, fenceStep, needsYouRest, replyLines } = require('./toolkit-owner-format.cjs');
   const found = [];
   let fence = null;
   let open = null;
-  // A near question whose first choice line may still come, and the last line that asked anything.
+  // A near question whose first choice line may still come, the last line that asked anything, the words that lead
+  // to the line being read, whether an empty line came before it, and whether it is under a Needs you heading.
   let near = false;
-  let last = 'a question with lettered choices';
+  let last = '';
+  let lead = '';
+  let gap = true;
+  let owner = false;
   for (const line of replyLines(message)) {
     const step = fenceStep(fence, line);
     fence = step.fence;
@@ -113,6 +132,7 @@ function questionsIn(message) {
     const asked = QUESTION_LINE.exec(line);
     if (asked) {
       open = { text: asked[1], choices: [], tail: '' };
+      lead = '';
       found.push(open);
       near = true;
       continue;
@@ -122,14 +142,35 @@ function questionsIn(message) {
     // A choice past H, or with its letter out of order, is never left out unsaid: its empty label makes the question not whole.
     if (choice) { open.choices.push(choice[1] === LETTERS[open.choices.length] ? choice[2] : ''); open.tail += `\n${line}`; near = false; continue; }
     if (line.trim() && !/^[ \t]/.test(line)) open = null;
+    const rest = needsYouRest(line);
+    const heading = rest !== null || ATX_HEADING.test(line);
+    if (heading) owner = rest !== null;
+    if (heading || /^ {0,3}\d{1,3}[.)][ \t]/.test(line)) near = false;
+    if (line.trim() && !ANY_CHOICE.test(line)) {
+      const starts = heading || (!/^[ \t]/.test(line) && (ITEM.test(line) || (gap && !lead.endsWith('?'))));
+      lead = oneLine(`${starts ? '' : lead} ${plain(rest ?? line)}`);
+    }
+    gap = !line.trim();
     const bold = [...line.matchAll(BOLD_QUESTION)];
     if (bold.length) found.push(...bold.map((match, index) => ({ text: match[1] || match[2], choices: [], tail: line.slice(match.index + match[0].length, bold[index + 1]?.index) })));
-    else if (FIRST_CHOICE.test(line) && !near && !(open && !open.choices.length)) found.push({ text: last, choices: [], tail: line });
-    else if (before) before.tail += `\n${line}`;
+    else if (FIRST_CHOICE.test(line) && !near && !(open && !open.choices.length)) found.push({ text: lead, last, owner, choices: [], tail: line });
+    else if (!near && LETTERED_LINE.test(line) && (owner || line.includes('?') || cued(line))) {
+      // The question is what comes before the first letter, from its own label on where the line holds more than one;
+      // with the letters in brackets it is the whole line.
+      const first = /\(A[,)]/i.test(lead) ? -1 : lead.search(new RegExp(A_IN_LINE, 'i'));
+      const at = first < 0 ? lead.length : first;
+      found.push({ text: lead.slice(0, at).replace(/^.*\b(?=Q\d{1,7}:)/i, ''), owner, choices: [], tail: lead.slice(at) });
+      lead = '';
+    } else if (before) before.tail += `\n${line}`;
     near = bold.length > 0 || (near && !FIRST_CHOICE.test(line));
-    if (line.includes('?')) last = line.replace(/\*\*|__/g, '');
+    if (line.includes('?')) last = plain(line);
   }
-  return found.map(({ text, choices, tail }) => shaped(text, labelsOf(choices), tail));
+  return found.map(({ text, last: earlier, owner: listed, choices, tail }) => {
+    const all = `${text}\n${tail}`;
+    const asks = listed || text.includes('?') || cued(all);
+    const ask = shaped(asks ? text : earlier || text, labelsOf(choices), tail);
+    return ask.whole ? ask : { ...ask, question: ask.question || 'a question with lettered choices', choose: (choices.length > 0 || LETTERED.test(all)) && (asks || Boolean(earlier)) };
+  });
 }
 
 // ---- the list ----
@@ -400,7 +441,7 @@ function notKept(asks, { open, closed }) {
   const loose = [];
   // One whose choices were not read is the listed one with its words, unless it shows lettered choices of its own.
   const same = (entry, ask) => (ask.whole ? sameQuestion(entry, ask)
-    : textKey(entry.question) === textKey(ask.question) && (!/(?:^|[\s(*_])A[.)]/.test(ask.tail) || showsChoices(wordsOf(ask.tail), entry)));
+    : textKey(entry.question) === textKey(ask.question) && (!/(?:^|[\s(*_])A[.)]/i.test(ask.tail) || showsChoices(wordsOf(ask.tail), entry)));
   for (const ask of asks) {
     const listed = open.find(entry => same(entry, ask));
     if (listed) {
@@ -416,11 +457,9 @@ function notKept(asks, { open, closed }) {
   return loose;
 }
 
-// Lettered choices as a reply can show them: one that starts a line, or an A and a B in one.
-const LETTERED = /(?:^|\n)[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?\(?A[.)]|(?:^|[\s(*_])A[.)][\s\S]*[\s(*_]B[.)]/;
-// Of `asks` (as shaped; `box` marks the app's box), the questions that ask for a choice, in a shape that cannot be
-// kept, and are not on the list: the controller is told of each once, with how to keep it (listFault).
-const unshaped = (asks, list) => notKept(asks.filter(ask => !ask.whole && ask.question.includes('?') && (ask.box || LETTERED.test(ask.tail)) && !toolkitsOwn(ask.question)
+// Of `asks` (as questionsIn gives them; `box` marks the app's box), the questions that ask for a choice, in a shape
+// that cannot be kept, and are not on the list: the controller is told of each once, with how to keep it (listFault).
+const unshaped = (asks, list) => notKept(asks.filter(ask => !ask.whole && (ask.box ? ask.question.includes('?') || cued(ask.question) : ask.choose) && !toolkitsOwn(ask.question)
   && !list.open.some(entry => entry.number === ask.number && textKey(entry.question) === textKey(ask.question))), list);
 
 // What the controller is told when the owner's message arrives while questions are open: which one it answers, where

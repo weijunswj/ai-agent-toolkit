@@ -364,6 +364,45 @@ test('red-first (PR 2160 G2 L7): every shape that asks with choices and is not k
   assert.doesNotMatch(fx.end('**Needs you:**\n1. **Q1: Which store do we use?** A. Old; B. New').output?.reason || '', /was not kept/);
 });
 
+// The shapes controllers really used, the first four from replies the owner answered with a bare letter or was asked to.
+const UNMARKED = Object.freeze([
+  ['a title and "Reply A or B"', '**Needs you:**\n1. **The owner line:** it can show in one of two ways. Reply A or B.\n   - **A.** Show it at every turn end (my pick).\n   - **B.** Show it only after your own turns.', 'The owner line: it can show in one of two ways. Reply A or B.'],
+  ['choices inside a line', '1. **Row home:** Reply with which task should hold the row: **A.** #1807 (my pick), or **B.** #1005.', 'Row home: Reply with which task should hold the row:'],
+  ['small letters', '**Question: Add that line to the fix?**\n- **a. Yes (my pick).** x\n- **b. No.** y', 'Add that line to the fix?'],
+  ['letters in brackets', '**Waiting on you:**\n- Whether the removal lands before the sync run (A, my pick) or after it (B).', 'Whether the removal lands before the sync run (A, my pick) or after it (B).'],
+  ['one plain line', '1. Which region? A. Near; B. Far', 'Which region?'],
+  ['a Needs you list alone', '**Needs you:**\n1. **Choice of cards:**\n   - **A. Narrow the list:** x\n   - **B. Keep it:** y', 'Choice of cards:'],
+  ['only "Reply A"', 'Two ways to show it. Reply A or B.\n\nA. Every turn\nB. Your turns', 'Two ways to show it. Reply A or B.'],
+  ['only a pick mark', 'Two ways to show it:\n- A. Every turn (recommended)\n- B. Your turns', 'Two ways to show it:'],
+  ['letters that start at B', '1. **Question: Which region?**\n   - **B. Near:** x\n   - **C. Far:** y', 'Which region?'],
+  ['after another question', '**Why now?** It is due.\n\n1. **Region:** reply A or B.\n   - **A.** Near\n   - **B.** Far', 'Region: reply A or B.'],
+]);
+test('red-first (PR 2172 G2 M1): lettered choices ask with or without a question mark, in either case, and their letter never goes to another question', t => {
+  for (const [why, reply, question] of UNMARKED) {
+    const fx = controller(t);
+    fx.end(STORE);
+    const said = fx.end(reply);
+    assert.ok(said.output.reason.includes(`your question "${question}" was not kept`), `${why}: ${said.output.reason.slice(0, 400)}`);
+    assert.equal(said.output.reason.split('was not kept').length, 2, why);
+    assert.match(fx.prompt('A'), /"A" names no question and [23] are open/, why);
+  }
+  const asked = controller(t).end('Built.', {}, box('Reply A or B: A. Near, B. Far', ['Other']));
+  assert.equal(asked.outcome, 'QUESTION_NOT_KEPT', 'the box');
+  for (const [why, reply] of [
+    ['a list that asks nothing', 'Two ways:\n- **a.** x\n- **b.** y\n\nThe port is fixed (recommended).'],
+    ['letters in passing', '**Why now?** See appendix a. It is due.'],
+    ['choices named after a whole question', `${STORE}\n\nReply A. or B. here.`],
+    ['a Needs you list with no choices', '**Needs you:**\n1. **Restart the app:** it runs the new version then.'],
+    ['past a Needs you list', '**Needs you:**\n1. **Restart the app:** now.\n\n## Notes\nA. x\nB. y'],
+    ['fenced code', '```\nReply A or B.\nA. x (my pick)\nB. y\n```'],
+  ]) assert.notEqual(controller(t).end(reply).outcome, 'QUESTION_NOT_KEPT', why);
+  // The line the stop itself asks for shows one that is on the list.
+  const fx = controller(t);
+  fx.end(STORE);
+  assert.doesNotMatch(fx.end('**Needs you:**\n1. Q1: Which store do we use? A. The old one; B. A new one.').output?.reason || '', /was not kept/);
+  assert.match(fx.prompt('A'), /one question is open, so this letter answers it/);
+});
+
 test('red-first (PR 2160 G2 M3): a question in the box beside one in the reply is kept too', t => {
   const fx = controller(t);
   const both = fx.end(`Two things are open.\n\n${STORE}`, {}, box('Which fix first?', ['Parser', 'Docs']));

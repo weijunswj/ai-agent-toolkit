@@ -4,5 +4,5 @@
 
 ### Fixed
 
-- **A question the open-questions list cannot keep is said:** a reply that asks the owner to choose in another shape, or an end-of-turn box with fewer than two reply buttons, goes back to the controller once, with the shape that is kept and the command that keeps it.
+- **A question the open-questions list cannot keep is said:** a reply that asks the owner to choose in another shape (no number, no question mark, small letters, all on one line), or an end-of-turn box with fewer than two reply buttons, goes back to the controller once, with the shape that is kept and the command that keeps it.
 - **A session still at work is not listed as a result:** when the app marks a turn as ended and the same turn goes on, the turn-end check now reads the session's transcript past that mark and counts it as at work, until it has been silent for 2 hours.
