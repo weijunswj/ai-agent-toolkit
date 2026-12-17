@@ -165,13 +165,29 @@ test('red-first (#1808): a turn the app marked as ended that still writes to its
   assert.match((await waiter.done).text, /PR #21 /);
 });
 
-test('#1808: with nothing at work the time limit opens no turn', { timeout: 30000 }, async t => {
+test('red-first (#1808): a file the app is writing at the moment of the read is read once more, never missed or called a fault', { timeout: 30000 }, async t => {
+  for (const name of [SELF, CHILD(1)]) {
+    const fx = controller(t);
+    fx.run();
+    const waiter = fx.wait({ settleMs: 500 });
+    fx.returns(1);
+    await pause(150);
+    const file = path.join(fx.sessions, `${name}.json`);
+    const whole = fs.readFileSync(file, 'utf8');
+    fs.writeFileSync(file, whole.slice(0, 20));
+    await pause(600);
+    assert.equal(waiter.ended, null, name);
+    fs.writeFileSync(file, whole);
+    assert.match((await waiter.done).text, /PR #21 /, name);
+  }
+});
+
+// A waiter lives on when the app that started it is closed, so none may run without an end.
+test('red-first (#1808): a waiter with nothing left at work ends at its time limit too', { timeout: 30000 }, async t => {
   const fx = controller(t, { builders: [1] });
   fx.returns(1);
   assert.equal(sectionOf(fx.run(), ASKS), '', 'it is not asked for either');
-  const waiter = fx.wait({ limitMs: 100 });
-  await pause(600);
-  assert.equal(waiter.ended, null);
+  assert.deepEqual(await fx.wait({ limitMs: 100 }).done, { outcome: 'LIMIT', text: 'Toolkit session waiter: no session this chat started is at work any more. Nothing to do.' });
 });
 
 test('red-first (#1808): the turn end asks for the waiter only while one is needed and none runs', t => {

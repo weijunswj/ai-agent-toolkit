@@ -71,7 +71,7 @@ Fixtures and hook-pack results prove no installed delivery. Qualification needs 
 
 - What starts it: the controller, when the turn-end list asks. One per chat: a newer one takes the chat's claim file (beside the owed check's memory) and the older one ends with a line saying so.
 - What counts as a return: the same "Ready for the next gate" and "Session results not acted on" entries the owed check would list, less those this chat was already told of. It reads once as soon as it watches, so a return since the last turn end is found, and waits 20 seconds so returns close together arrive as one.
-- What it prints: each return with the step to take, the sessions still at work, and the command that starts it again. After 2 hours with no return it ends and names the sessions still at work; with none at work it stays quiet.
+- What it prints: each return with the step to take, the sessions still at work, and the command that starts it again. After 2 hours with no return it ends and names the sessions still at work, or says that none is, so a waiter whose app was closed never runs on.
 - When it fails: it ends at once and says it could not watch, so the controller checks the sessions itself.
 - Its limits: it sees sessions on this computer only, and wakes nothing while the app is closed or the computer sleeps. When the app ends it without a turn, the next turn end asks for it again. For a cloud session, or one on another computer, the controller watches GitHub instead.
 

@@ -91,7 +91,8 @@ class SessionWaiter {
   #settle = null;
   #limit = null;
   #done;
-  // `limitMs`: with sessions at work and no return for this long, it says so: a pause is listed after as long.
+  // `limitMs`: with no return for this long it ends and says so, so none outlives a closed app for long; the owed
+  // check lists a pause after as long.
   constructor({ sessions, watch = fs.watch, settleMs = SETTLE_MS, limitMs = owedCheck().PAUSE_MS }) {
     this.#sessions = sessions; this.#watch = watch; this.#settleMs = settleMs; this.#limitMs = limitMs;
   }
@@ -107,7 +108,7 @@ class SessionWaiter {
         this.#reported = this.#holder(claim)?.reported ?? [];
         this.#claim(claim);
         for (const folder of folders) this.#follow(folder, name => { if (this.#sessions.returned(folder, name)) this.#soon(); });
-        this.#arm();
+        this.#limit = setTimeout(() => this.#try(() => this.#look(true)), this.#limitMs);
         if (this.#read().items.length) this.#soon();
       });
     });
@@ -127,8 +128,15 @@ class SessionWaiter {
     const holder = this.#holder(claim);
     if (holder && holder.id !== this.#id) this.#end('REPLACED', 'a newer waiter of this chat took over. Nothing to do.');
   }
-  #soon() { this.#settle ??= setTimeout(() => this.#try(() => { this.#settle = null; this.#look(); }), this.#settleMs); }
-  #arm() { this.#limit = setTimeout(() => this.#try(() => this.#look(true)), this.#limitMs); }
+  // Looks once returns have settled, and once more when that look found nothing or failed: the app may have been
+  // writing the very file read.
+  #soon(again = true) {
+    this.#settle ??= setTimeout(() => this.#try(() => {
+      this.#settle = null;
+      try { this.#look(); } catch (error) { if (!again) throw error; }
+      if (again && this.#watchers.length) this.#soon(false);
+    }), this.#settleMs);
+  }
   #read() {
     const { items, working } = this.#sessions.read();
     return { items: items.filter(item => !this.#reported.includes(hashOf(item.key))), working };
@@ -139,7 +147,7 @@ class SessionWaiter {
     if (items.length) this.#claim(this.#sessions.claim);
     if (items.length) return this.#end('RETURNED', `work came back here.\n${items.map(item => `- ${item.text}`).join('\n')}\nAct on each now: read its final report, record it, then send its next step, start its next gate, or archive it once its work is stored.${working.length ? ` Still at work: ${titles(working)}. ${startStep()}` : ''}`);
     if (atLimit && working.length) return this.#end('LIMIT', `its time limit passed, ${Math.round(this.#limitMs / 60000)} minutes with no return. Still at work: ${titles(working)}. Check that each still runs. ${startStep()}`);
-    if (atLimit) this.#arm();
+    if (atLimit) this.#end('LIMIT', 'no session this chat started is at work any more. Nothing to do.');
   }
   #end(outcome, text) {
     clearTimeout(this.#settle);
