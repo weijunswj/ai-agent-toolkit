@@ -275,6 +275,14 @@ for (const governance of ['enabled', 'disabled', 'none']) {
       assert.equal(route.preToolUse({ session_id: 'plain', transcript_path: plain, cwd: work, ...payload }, { environment: {}, registry, notes: [], gateChats: new chats.GateChats({ directory: home, now: () => NOW }) }), null, 'R-8 a chat that is no gate');
     }
 
+    // A comment Toolkit cannot read before it runs is refused with the command that can be read, and that runs.
+    const unreadable = String(run('G2').call(bash('gh pr comment 1790 --body "$VERDICT"')).deny);
+    const STEP = 'gh pr comment <number> --body-file "<absolute path of the file you wrote>"';
+    assert.ok(unreadable.endsWith(`Write the text to a file in a call of its own, then run: ${STEP}`), unreadable);
+    const written = path.join(dir, 'verdict.md');
+    fs.writeFileSync(written, comment(A).tool_input.body);
+    assert.equal(run('G2').call(bash(STEP.replace('<number>', '1790').replace('<absolute path of the file you wrote>', written.replaceAll('\\', '/')))).deny, null);
+
     // R-9: an unreadable record refuses only a G2's possible second verdict.
     const broken = run('G2');
     fs.writeFileSync(broken.store.fileOf(chats.chatHash(broken.id)), '{');
