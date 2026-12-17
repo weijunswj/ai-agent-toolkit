@@ -10,22 +10,22 @@
 //   - whether it is a merge train that lands RISKY work, or one not read in full (toolkit-train-owner.cjs).
 // Every reason that holds is named together: the owner's one approval lands all of it, so none may be left out.
 
-const { uatVerdict } = require('./toolkit-auto-merge-eligible.cjs');
 const { TrainOwner } = require('./toolkit-train-owner.cjs');
 const { openerOf } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 
 // `standing` is the hold's standing answer (its repository, folder and the default branch's commit here),
 // `account` a function giving the signed-in account (own-account.cjs), `transport` one giving the hook call's
-// GitHub transport (or `facts` a reader in its place, toolkit-train-owner.cjs GitHubTrainFacts), and
-// `deadline` the call's performance.now() end. The merge train's land asks the same thing for its route.
+// GitHub transport (or `facts` a reader in its place, toolkit-train-owner.cjs GitHubTrainFacts), `uatVerdict`
+// the eligibility check's reader of a UAT: line, and `deadline` the call's performance.now() end. The merge train's land asks the same thing for its route.
 class StandingMerge {
-  #standing; #account; #transport; #facts; #deadline;
+  #standing; #account; #transport; #facts; #uatVerdict; #deadline;
 
-  constructor({ standing, account, transport, facts = null, deadline = Infinity }) {
+  constructor({ standing, account, transport, facts = null, uatVerdict, deadline = Infinity }) {
     this.#standing = standing;
     this.#account = account;
     this.#transport = transport;
     this.#facts = facts;
+    this.#uatVerdict = uatVerdict;
     this.#deadline = deadline;
   }
 
@@ -53,7 +53,7 @@ class StandingMerge {
   }
 
   #uat(name, pull) {
-    const uat = uatVerdict(pull?.body);
+    const uat = this.#uatVerdict(pull?.body);
     if (uat.mergeable) return null;
     return { why: `the eligibility check does not pass ${name}: its description has ${uat.state === 'absent' ? 'no UAT: line' : 'a UAT: line that does not count'}${uat.problem ? ` (${uat.problem})` : ''}, so this merge needs the user's typed approval. Once the gate that owns the pull request puts one valid line there, it can land with no approval.` };
   }

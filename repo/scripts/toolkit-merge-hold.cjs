@@ -2739,7 +2739,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     // Toolkit refresh is exempt: its content is Toolkit's own render, whoever opened it.
     if (byStanding && !standing.scope(merge.sha)?.proved_refresh) {
       const { StandingMerge } = require('./toolkit-standing-merge.cjs');
-      const other = new StandingMerge({ standing, account: ownAccount, transport: github, deadline }).refusal(merge, read.pr, denyNoting(approvals, merge));
+      const other = new StandingMerge({ standing, account: ownAccount, transport: github, uatVerdict: mergeScope.uatVerdict, deadline }).refusal(merge, read.pr, denyNoting(approvals, merge));
       if (other) {
         const cloud = cloudCard(other, merge, environment);
         return cloud !== other ? cloud : withCardFirst(other, cardOffer(merge, input, { environment: environment || {}, registryOptions, now, host, continuation }));

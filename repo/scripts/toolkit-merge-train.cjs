@@ -1609,7 +1609,7 @@ function landRoute(cwd, manifest, main, options, { open, train }) {
     const { GitHubTransport } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
     const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
     const transport = () => new GitHubTransport({ ghPath: resolveExecutable('gh', { cwd }) });
-    reasons.push(...new StandingMerge({ standing: { repository: open.repository, root: cwd, base: () => main }, account: open.viewer, transport, facts: options.live ? liveTrainFacts(options.live, main, open.pulls) : null })
+    reasons.push(...new StandingMerge({ standing: { repository: open.repository, root: cwd, base: () => main }, account: open.viewer, transport, uatVerdict: autoMerge.uatVerdict, facts: options.live ? liveTrainFacts(options.live, main, open.pulls) : null })
       .reasons({ repository: open.repository, pr: options.pr, sha: options.head }, { number: options.pr, user: open.pulls.find(pull => pull?.number === options.pr)?.user, body: train.body }).map(entry => entry.why));
   }
   return { route: reasons.length ? 'owner' : 'auto', route_reasons: reasons };
