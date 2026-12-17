@@ -7,9 +7,10 @@
 // made by the repository's bump command, and `verify` proves that before CI and again before the
 // merge. A member that does not merge cleanly is ejected, never hand-fixed, unless every conflicted file
 // is one the train rebuilds (toolkit-merge-train-regen.cjs: README's contract marker lines, the
-// published-surface baseline, playbook-history.json): then build rebuilds them on the combined tree,
-// commits the boarding merge with a Train-Regenerated trailer and records them under the member's
-// "regenerated", and verify and the fresh build replay that same rebuild. The script never
+// published-surface baseline, playbook-history.json, repo/CONTROLLER.md's page hashes): then build and join
+// rebuild them on the combined tree, commit the boarding merge with a Train-Regenerated trailer and record
+// them under the member's "regenerated" (catchup its merge of main, under "catchups"), and verify and the
+// fresh build replay that same rebuild. The script never
 // merges, pushes or writes to GitHub: `land` only checks, then names the train pull request and the
 // exact head the merging agent may merge, by the repository's normal merge route.
 //
@@ -43,10 +44,11 @@
 //                    "agent_uat": "Agent UAT: PASSED (<evidence>)"   (an OWNER_TEST_NEEDED member's own line, which find copies from its body),
 //                    "owner_ok": "<link to the owner's merge OK, typed or a merge card tap; RISKY members only>",
 //                    "pack_changes": ["<row id>: <why>", ...]   (optional: the member's own "Pack changes" lines),
-//                    "regenerated": ["README.md", ...]   (written by build: generated files its boarding rebuilt) } ],
+//                    "regenerated": ["README.md", ...]   (written by build and join: generated files its boarding rebuilt) } ],
 //     "major": true,   (written by build --major: the owner chose a major release)
 //     "onto": { "pr": 40, "branch": "<train branch>", "head": "<40-hex train head>" },   (optional: written by find, or by build for a train stacked by --onto)
-//     "carried": [ { <a member entry>, "by": <the member whose head holds it> } ] }   (written by build and join)
+//     "carried": [ { <a member entry>, "by": <the member whose head holds it> } ],   (written by build and join)
+//     "catchups": [ { "commit": "<merge of main>", "regenerated": ["README.md", ...] } ] }   (written by catchup: generated files it rebuilt)
 // A carried pull request boards inside another member's head instead of by a merge of its own; GitHub
 // marks it merged with the train, so it counts like a member in the tier, body lines and
 // land's live checks, and leaves the train only by a rebuild (eject refuses it and its carrier).
@@ -86,7 +88,7 @@
 // beside it on purpose and records the reason in the manifest. Then catchup --branch <the stacked train's branch>, in a temporary
 // worktree of its own like join, merges main in as one merge commit (no rebuild and no force-push), adds
 // the one bump and moves the branch forward; a main that does
-// not merge cleanly is refused, never hand-fixed. A stacked train that ejected a member (its head is
+// not merge cleanly is refused, never hand-fixed, unless every conflicted file is one the train rebuilds. A stacked train that ejected a member (its head is
 // a recorded eject revert) still catches up; catchup drops the manifest's "stacked" and "onto". catchup
 // refuses, leaving the train as it was, when the result would not equal a fresh build (below). --out writes the boarded manifest, with the
 // ejected members and their reasons under "ejected", for catchup, verify, body and land.
@@ -96,7 +98,7 @@
 // train's head it reverts the train's bump (when it ends in one), merges each joiner at its reviewed
 // head, then bumps once at the level of the notes on board, and moves the branch there (forward only, so the
 // push needs no force). The bump revert is recorded under "rebumps", which verify accepts. A joiner that
-// does not merge cleanly is dropped and boards no train for now: every later train carries this one's
+// conflicts with the train outside the files it rebuilds is dropped and boards no train for now: every later train carries this one's
 // content, so once this train lands its builder merges main into the joiner's branch and resolves the
 // conflict there, and it boards the next train once find says the resolution carries or is reviewed
 // (CONFLICT_PATH); when none joins, the train is left as it was. A joiner another joiner's head
@@ -132,7 +134,7 @@
 //
 // verify walks the train's first-parent commits after main and refuses anything that is not a
 // member merge or a main catch-up merge whose tree equals Git's own clean merge, or a last bump
-// commit whose tree equals a fresh run of the bump command. A member recorded with "regenerated" is
+// commit whose tree equals a fresh run of the bump command. A merge recorded with "regenerated" is
 // accepted instead only when Git cannot merge it cleanly and a replay of its rebuild in a scratch tree
 // rebuilds the same files to the same tree. Every member must board exactly once.
 // A train that holds changelog notes must end in the bump that folds them. Each carried pull request's head must be inside its
@@ -357,16 +359,25 @@ function checkManifest(value) {
   }
   checkEjected(value, memberPrs, new Set((value.carried || []).map(entry => entry.pr)));
   checkRebumps(value);
+  checkCatchups(value);
   return value;
 }
 
-// "regenerated" (written by build on a boarded member, and kept by eject) lists the Toolkit-generated
+// "regenerated" (written by build and join on a boarded member, and kept by eject) lists the Toolkit-generated
 // files its boarding merge rebuilt (toolkit-merge-train-regen.cjs), each from that module's fixed list.
 function checkRegenerated(entry, where) {
-  if (entry.regenerated === undefined) return;
-  const files = entry.regenerated;
-  if (!Array.isArray(files) || !files.length || new Set(files).size !== files.length || !files.every(file => typeof file === 'string' && regen.rebuildable(file))) {
-    throw new TrainError(`${where}: "regenerated" must list only the files the train rebuilds (${Object.keys(regen.REBUILDABLE).join(', ')}), each once`);
+  const problem = entry.regenerated === undefined ? null : regen.regeneratedProblem(entry.regenerated);
+  if (problem) throw new TrainError(`${where}: ${problem}`);
+}
+
+// "catchups" (written by catchup) lists its merges of main that rebuilt such files, each with those files.
+function checkCatchups(value) {
+  if (value.catchups === undefined) return;
+  if (!Array.isArray(value.catchups)) throw new TrainError('"catchups" must be a list');
+  for (const entry of value.catchups) {
+    if (!SHA.test(entry?.commit || '')) throw new TrainError('each "catchups" entry needs its merge "commit" as a full SHA');
+    const problem = regen.regeneratedProblem(entry.regenerated);
+    if (problem) throw new TrainError(`catch-up ${entry.commit.slice(0, 12)}: ${problem}`);
   }
 }
 
@@ -511,35 +522,8 @@ function memberMessage(member) {
   return `Merge train: board #${member.pr} at ${member.head.slice(0, 12)}`;
 }
 
-// The one resolver build, verify and the fresh build share (toolkit-merge-train-regen.cjs).
-const rebuild = new regen.GeneratedFileRebuild();
-// Identity for merges in a scratch tree that may have none of its own (the fresh build and replays).
-const SCRATCH_IDENTITY = Object.freeze(['-c', 'commit.gpgsign=false', '-c', 'user.name=merge-train', '-c', 'user.email=merge-train@example.invalid']);
-
-// Merges `head` into the scratch worktree `tree` as one merge commit with `message`. A merge that stops
-// only on files the train rebuilds commits with them rebuilt and a trailer naming them; any other stop
-// leaves the tree as it was. `config` goes before the git command (identity), `flags` after it.
-// { ok: true, regenerated: [paths] | null } or { ok: false, reason, listed } (listed: every conflict was a
-// file the train rebuilds, but the rebuild failed).
-function mergeRebuilding(tree, head, message, { config = [], flags = [] } = {}) {
-  const merged = git(tree, ['-c', 'rerere.enabled=false', ...config, 'merge', '--no-ff', '--no-edit', ...flags, '-m', message, head], { allowFail: true });
-  if (merged.status === 0) return { ok: true, regenerated: null };
-  const rebuilt = rebuild.resolve(tree);
-  if (rebuilt.paths) {
-    git(tree, [...config, 'commit', '--quiet', '--no-verify', '-m', message, '-m', `${regen.TRAILER}: ${rebuilt.paths.join(', ')}`]);
-    return { ok: true, regenerated: rebuilt.paths };
-  }
-  git(tree, ['merge', '--abort'], { allowFail: true });
-  git(tree, ['reset', '--quiet', '--hard', 'HEAD'], { allowFail: true });
-  git(tree, ['clean', '--quiet', '-fd'], { allowFail: true });
-  return { ok: false, reason: rebuilt.reason, listed: Boolean(rebuilt.listed) };
-}
-
-// Why a member whose every conflict is a file the train rebuilds still could not board, for its eject
-// reason (steps CONFLICT); empty for any other conflict.
-function notRebuilt(merged) {
-  return merged.listed ? ` (its generated files were not rebuilt: ${String(merged.reason).replace(/\s+/g, ' ').slice(0, 120)})` : '';
-}
+// The one owner of a train's merges that build, join, catchup, verify and the fresh build share.
+const merges = new regen.TrainMerges({ git, inScratchTree });
 
 // The open pull requests (finder.openForBoarding), or the problem that refuses when they cannot be read (a
 // train never guesses that none is inside it), another account opened one of `boarding`, or `onto` is
@@ -655,6 +639,7 @@ function build(cwd, manifest, options) {
   // A train built on main drops a stale "onto"; the reason a train runs beside an open one stays with it.
   manifest = { ...manifest, members: candidates };
   delete manifest.carried;
+  delete manifest.catchups;
   if (!stacked) delete manifest.onto;
   // Stacked by --onto, it records the open train of ours at that head as its onto, as find does, for join.
   const at = stacked && !manifest.onto ? trains.find(entry => entry.head === onto && plainRef(entry.branch)) : null;
@@ -683,9 +668,9 @@ function makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, 
     // Inside a member that boarded before it: carried by that member (moved below).
     if (isAncestor(tree, member.head, 'HEAD')) { ejected.push({ ...member, reason: INSIDE }); continue; }
     // A conflict only in files the train rebuilds boards with them rebuilt; any other conflict ejects.
-    const merged = mergeRebuilding(tree, member.head, memberMessage(member));
+    const merged = merges.merge(tree, member.head, memberMessage(member));
     if (!merged.ok) {
-      ejected.push({ ...member, reason: CONFLICT(notRebuilt(merged)) });
+      ejected.push({ ...member, reason: CONFLICT(merged.why) });
       continue;
     }
     boarded.push(merged.regenerated ? { ...member, regenerated: merged.regenerated } : member);
@@ -770,7 +755,7 @@ function join(cwd, manifest, options) {
   const branch = safeRef(add.join.branch, 'join.branch');
   if (manifest.repository && add.repository && manifest.repository.toLowerCase() !== add.repository.toLowerCase()) throw new TrainError('--add is for another repository than the train');
   const aboard = new Set(landing(manifest).map(member => member.pr));
-  const joiners = add.members.filter(member => !aboard.has(member.pr));
+  const joiners = add.members.filter(member => !aboard.has(member.pr)).map(({ regenerated, ...member }) => member);
   if (!joiners.length) throw new TrainError('every pull request in --add is already on this train', 1);
   if (aboard.size + joiners.length > MAX_MEMBERS) throw new TrainError(`a train holds at most ${MAX_MEMBERS} pull requests, carried ones included; this one has ${aboard.size}: the rest start the next train (find --next-train)`, 1);
   const holder = checkedOut(cwd, branch);
@@ -834,13 +819,9 @@ function join(cwd, manifest, options) {
       const holds = [...refused.keys()].find(other => other !== member && isAncestor(tree, other.head, member.head));
       if (holds) { dropped.push({ ...member, reason: `it holds #${holds.pr}, which cannot board (${refused.get(holds)[0]})` }); continue; }
       if (isAncestor(tree, member.head, 'HEAD')) { dropped.push({ ...member, reason: INSIDE }); continue; }
-      const merged = git(tree, ['-c', 'rerere.enabled=false', 'merge', '--no-ff', '--no-edit', '-m', memberMessage(member), member.head], { allowFail: true });
-      if (merged.status !== 0) {
-        git(tree, ['merge', '--abort'], { allowFail: true });
-        dropped.push({ ...member, reason: JOIN_CONFLICT });
-        continue;
-      }
-      joined.push(member);
+      const merged = merges.merge(tree, member.head, memberMessage(member));
+      if (!merged.ok) { dropped.push({ ...member, reason: JOIN_CONFLICT, why: merged.why }); continue; }
+      joined.push(merged.regenerated ? { ...member, regenerated: merged.regenerated } : member);
     }
     // A joiner inside an earlier joiner's head, or dropped for a conflict while a later joiner holds it,
     // lands with the train all the same: it is carried by the first joiner that holds it, as in build
@@ -851,12 +832,12 @@ function join(cwd, manifest, options) {
       if (entry.reason !== INSIDE && entry.reason !== JOIN_CONFLICT) continue;
       const by = joined.find(member => isAncestor(tree, entry.head, member.head));
       if (!by) { if (entry.reason === INSIDE) entry.reason = ON_STACKED; continue; }
-      const { reason, ...rest } = entry;
+      const { reason, why, ...rest } = entry;
       carried.push({ ...rest, by: by.pr });
       dropped.splice(dropped.indexOf(entry), 1);
     }
     const nextFor = entries => entries.map(entry => (entry.reason === JOIN_CONFLICT
-      ? `#${entry.pr} conflicts with train ${branch}, so it is dropped and boards no train for now: ${CONFLICT_PATH(entry.pr)}`
+      ? `#${entry.pr} conflicts with train ${branch}${entry.why}, so it is dropped and boards no train for now: ${CONFLICT_PATH(entry.pr)}`
       : `#${entry.pr}: ${entry.reason}`));
     // A joiner dropped for conflicting is a failed boarding: the train takes no more joiners from now on
     // (the owner's rule). It is recorded here at once for find, and in the manifest, so the train body
@@ -942,11 +923,9 @@ function catchup(cwd, manifest, options) {
     throw new TrainError('the train already carries its bump: only a stacked train (built with --onto) catches up; rebuild this one on main', 1);
   }
   return inScratchTree(cwd, start, tree => {
-    const merged = git(tree, ['-c', 'rerere.enabled=false', 'merge', '--no-ff', '--no-edit', '-m', `Merge train: catch up with main at ${main.slice(0, 12)}`, main], { allowFail: true });
-    if (merged.status !== 0) {
-      git(tree, ['merge', '--abort'], { allowFail: true });
-      return { ok: false, branch, head: start, main, problems: ['main does not merge cleanly into the train: eject the clashing member (split or rebuild without it), never hand-fix'] };
-    }
+    const merged = merges.merge(tree, main, `Merge train: catch up with main at ${main.slice(0, 12)}`, { catchUp: true });
+    if (!merged.ok) return { ok: false, branch, head: start, main, problems: [`main does not merge cleanly into the train${merged.why}: eject the clashing member (split or rebuild without it), never hand-fix`] };
+    const rebuilt = merged.regenerated ? { catchups: [...(manifest.catchups || []), { commit: git(tree, ['rev-parse', 'HEAD']).stdout, regenerated: merged.regenerated }] } : null;
     const { level } = trainBump(tree, manifest, 'HEAD', main);
     let bump = null;
     // A catch-up merge with no bump after it would not verify, so a failed bump moves nothing.
@@ -957,9 +936,9 @@ function catchup(cwd, manifest, options) {
     git(cwd, ['branch', '--force', branch, head]);
     // Caught up on main with its bump, the train is no longer stacked, so land no longer refuses it.
     // The train it stacked onto has landed, so "onto" goes too: a later rebuild starts from main.
-    if ((manifest.stacked || manifest.onto) && (options.out || options.manifest)) {
+    if ((manifest.stacked || manifest.onto || rebuilt) && (options.out || options.manifest)) {
       const { stacked, onto, ...rest } = manifest;
-      fs.writeFileSync(options.out || options.manifest, `${JSON.stringify(rest, null, 2)}\n`);
+      fs.writeFileSync(options.out || options.manifest, `${JSON.stringify({ ...rest, ...rebuilt }, null, 2)}\n`);
     }
     return { ok: true, branch, head, main, level, bump };
   });
@@ -1090,8 +1069,8 @@ function freshBuildTree(cwd, manifest, main, bump) {
   try {
     return inScratchTree(cwd, main, tree => {
       for (const member of manifest.members) {
-        const merged = mergeRebuilding(tree, member.head, memberMessage(member), { config: SCRATCH_IDENTITY, flags: ['--no-verify'] });
-        if (!merged.ok) return { tree: null, reason: `#${member.pr} does not merge cleanly onto main${notRebuilt(merged)}` };
+        const merged = merges.replay(tree, member.head, memberMessage(member));
+        if (!merged.ok) return { tree: null, reason: `#${member.pr} does not merge cleanly onto main${merged.why}` };
       }
       const { argv } = bump ? trainBump(tree, manifest, 'HEAD', main) : {};
       if (argv) { runBump(tree, argv); git(tree, ['add', '--all']); }
@@ -1100,25 +1079,6 @@ function freshBuildTree(cwd, manifest, main, bump) {
   } catch (error) {
     return { tree: null, reason: error.message };
   }
-}
-
-// A boarding merge recorded as rebuilding generated files (`member.regenerated`) is accepted only when
-// Git cannot merge it cleanly and a replay in a scratch tree (the same merge, the same resolver and
-// generators) rebuilds the same files to the same tree. `clean` is Git's own clean merge, or null.
-function rebuiltMergeProblems(cwd, commit, first, second, member, clean) {
-  const short = commit.slice(0, 12);
-  const recorded = member.regenerated.join(', ');
-  if (clean) return [`${short}: #${member.pr} is recorded as rebuilding ${recorded}, but Git merges it cleanly: rebuild the train`];
-  const replay = inScratchTree(cwd, first, tree => {
-    const merged = mergeRebuilding(tree, second, `Replay #${member.pr}`, { config: SCRATCH_IDENTITY, flags: ['--no-verify'] });
-    return merged.ok ? { ...merged, tree: git(tree, ['rev-parse', 'HEAD^{tree}']).stdout } : merged;
-  });
-  if (!replay.ok) return [`${short}: the train's rebuild of #${member.pr}'s generated files does not replay (${replay.reason}): a hand-resolved conflict is not allowed`];
-  if ((replay.regenerated || []).join(', ') !== [...member.regenerated].sort().join(', ')) {
-    return [`${short}: #${member.pr} is recorded as rebuilding ${recorded}, but a replay rebuilds ${(replay.regenerated || []).join(', ') || 'nothing'}: rebuild the train`];
-  }
-  if (replay.tree !== git(cwd, ['rev-parse', `${commit}^{tree}`]).stdout) return [`${short} differs from the train's own rebuild of #${member.pr}'s generated files (${recorded}): the merge was edited`];
-  return [];
 }
 
 // Landing equivalence (see the header): the problems, or none when `head`'s tree equals a fresh
@@ -1139,6 +1099,7 @@ function verify(cwd, manifest, options) {
   const byHead = new Map(manifest.members.map(member => [member.head, member]));
   const left = boardedThenEjected(manifest);
   const leftByHead = new Map(left.map(entry => [entry.head, entry]));
+  const catchups = new Map((manifest.catchups || []).map(entry => [entry.commit, entry.regenerated]));
   const reverts = new Map(recordedReverts(manifest).map(revert => [revert.commit, revert]));
   const seen = new Map();
   const listed = git(cwd, ['rev-list', '--first-parent', '--reverse', '--parents', `${main}..${head}`]).stdout;
@@ -1165,7 +1126,8 @@ function verify(cwd, manifest, options) {
         if (leftByHead.has(second) && member.merge !== commit) problems.push(`${short} boards ejected #${member.pr}, but its recorded boarding merge is ${member.merge.slice(0, 12)}`);
       }
       const clean = cleanMergeTree(cwd, first, second);
-      if (member && member.regenerated) problems.push(...rebuiltMergeProblems(cwd, commit, first, second, member, clean));
+      const recorded = member ? member.regenerated : catchups.get(commit);
+      if (recorded) problems.push(...merges.problems(cwd, commit, [first, second], { what: member ? `#${member.pr}` : 'the catch-up with main', recorded, clean, catchUp: !member }));
       else if (!clean) problems.push(`${short} is a merge Git cannot make cleanly: a hand-resolved conflict is not allowed`);
       else if (clean !== git(cwd, ['rev-parse', `${commit}^{tree}`]).stdout) problems.push(`${short} differs from Git's own clean merge: the merge was edited`);
       return;
@@ -1253,7 +1215,7 @@ function memberOverlap(cwd, members, main) {
     const base = git(cwd, ['merge-base', main, member.head]).stdout;
     const listed = git(cwd, ['diff', '--name-only', '-z', '--no-renames', base, member.head]).stdout;
     for (const file of listed.split('\0').filter(Boolean)) {
-      if (!rebuild.changesHandWritten(cwd, file, base, member.head)) continue;
+      if (!merges.changesHandWritten(cwd, file, base, member.head)) continue;
       owners.set(file, [...(owners.get(file) || []), member.pr]);
     }
   }
@@ -1304,6 +1266,9 @@ function body(manifest) {
   const uat = tests.length
     ? `UAT: OWNER_TEST_NEEDED (each member's own test after the merge: ${tests.map(member => `#${member.pr}`).join(', ')})`
     : `UAT: NOT_REQUIRED (no member needs an owner test: ${members.map(member => `#${member.pr}`).join(', ')})`;
+  // Merges whose conflicts were only in Toolkit-generated files, which the train rebuilt.
+  const rebuilt = [...manifest.members.filter(member => member.regenerated).map(member => [`#${member.pr}`, member.regenerated]),
+    ...(manifest.catchups || []).map(entry => ['catch-up with main', entry.regenerated])];
   const lines = [
     '## Merge train',
     '',
@@ -1314,9 +1279,8 @@ function body(manifest) {
     '|---|---|---|---|',
     ...members.map(member => `| #${member.pr} | \`${member.head}\` | ${member.tier} | ${member.g2}${member.by ? ` (carried by #${member.by}: its head holds #${member.pr}'s)` : ''} |`),
     '',
-    // Boardings whose conflicts were only in Toolkit-generated files, which the train rebuilt.
-    ...(manifest.members.some(member => member.regenerated) ? [
-      `Rebuilt files: ${manifest.members.filter(member => member.regenerated).map(member => `#${member.pr}: ${member.regenerated.join(', ')}`).join('; ')} (Toolkit-generated: the train rebuilt them from the combined sources).`,
+    ...(rebuilt.length ? [
+      `Rebuilt files: ${rebuilt.map(([what, files]) => `${what}: ${files.join(', ')}`).join('; ')} (Toolkit-generated: the train rebuilt them from the combined sources).`,
       '',
     ] : []),
     ...boardedThenEjected(manifest).flatMap(entry => [

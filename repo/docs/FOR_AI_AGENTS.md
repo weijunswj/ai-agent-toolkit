@@ -141,7 +141,7 @@ For active third-party projects, read `SOURCE-LOCK.json` before discussing upstr
 
 ## Validation Strategy
 
-Prefer targeted local validation before pushing. `npm run validate:all` remains the required read-only CI and `main` gate; run it locally for broad, risky, workflow, sync, generator, packaging, or security-sensitive changes, or when CI fails and local reproduction is needed. If full validation fails, inspect the failing area and rerun the narrow relevant command before retrying the full suite.
+Before pushing, run only the tests for what the change touched (`npm run test:changed`) and the checks for its generated files. CI runs the full gate on every pull request and `main`, so never run `npm run validate:all` locally. When CI fails, run the failing test or check locally and fix it.
 
 ## Final Report Style
 

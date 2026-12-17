@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { closingReferences, IssueClosureGuard } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 const adapter = require('../scripts/toolkit-issue-closure.cjs');
@@ -512,6 +513,43 @@ test('proven refusals omit unreadable-state recovery and moved body files name t
   const moved=adapter.issueClosureDecision(shell(`cd sub && gh pr create -R ${repo} --title T --body-file f.md`),{guard:setup().guard});
   assert.match(moved.deny,/changes folder first.*absolute path/);assert.doesNotMatch(moved.deny,/may be generated/);
   const unknown=adapter.issueClosureDecision(shell(`gh issue close 1 -R ${repo}`),{guard:{assertClosable(){return {status:'unknown',reason:'unavailable'};}}});assert.match(unknown.deny,/retry when GitHub is readable/);
+});
+
+test('a refusal for text Toolkit cannot read ends with the command for that call, and that command runs', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'closure-step-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const written = { text: path.join(dir, 'body.md'), json: path.join(dir, 'body.json'), query: path.join(dir, 'query.graphql') };
+  fs.writeFileSync(written.text, 'Refs #1\n');
+  fs.writeFileSync(written.json, '{"body":"Refs #1"}');
+  fs.writeFileSync(written.query, 'query { viewer { login } }');
+  const FILE = '"<absolute path of the file you wrote>"';
+  const create = `gh pr create --title "<title>" --body-file ${FILE}`;
+  const change = `gh pr edit <number> --body-file ${FILE}`;
+  const pull = `repos/${repo}/pulls/7`;
+  const cases = [
+    [`gh pr create -R ${repo} --title T --body "$(cat notes.md)"`, create, 'text'],
+    [`gh pr create -R ${repo} --title "$T" --body x`, create, 'text'],
+    [`cat notes.md | gh pr create -R ${repo} --title T --body-file -`, create, 'text'],
+    [`echo x > b.md; gh pr create -R ${repo} --title T --body-file b.md`, create, 'text'],
+    [`cd sub && gh pr create -R ${repo} --title T --body-file b.md`, create, 'text'],
+    [`gh pr create -R ${repo} --title T --body-file "${dir}/absent.md"`, create, 'text'],
+    [`gh pr create -R ${repo} --fill`, create, 'text'],
+    [`gh pr create -R ${repo} --title T`, create, 'text'],
+    [`gh pr edit 7 -R ${repo} --body "$BODY"`, change, 'text'],
+    [`gh pr edit 7 -R ${repo}`, change, 'text'],
+    [`cd sub && gh pr edit 7 -R ${repo} --body-file b.md`, change, 'text'],
+    [`gh api ${pull} -X PATCH -f body="$BODY"`, `gh api <endpoint> -X <method> -F body=@${FILE}`, 'text'],
+    [`gh api ${pull} -X PATCH -F body=@absent.md`, `gh api <endpoint> -X <method> -F body=@${FILE}`, 'text'],
+    [`echo x; gh api ${pull} -X PATCH --input b.json`, `gh api <endpoint> -X <method> --input ${FILE}`, 'json'],
+    ['gh api graphql -F query=@absent.graphql', `gh api graphql -F query=@${FILE}`, 'query'],
+  ];
+  for (const [command, step, kind] of cases) {
+    const deny = adapter.issueClosureDecision(shell(command), { guard: setup().guard })?.deny || '';
+    assert.ok(deny.endsWith(` Write the text to a file in a call of its own, then run: ${step}`), `${command}: ${deny}`);
+    const filled = step.replace(FILE, `"${written[kind].replaceAll('\\', '/')}"`).replace('<title>', 'A title').replace('<number>', `7 -R ${repo}`).replace('<endpoint>', pull).replace('<method>', 'PATCH').replace('gh pr create', `gh pr create -R ${repo}`);
+    assert.doesNotMatch(filled, /[<>]/);
+    assert.equal(adapter.issueClosureDecision(shell(filled), { guard: setup().guard }), null, filled);
+  }
 });
 
 test('query variables require an executable literal assignment before the API call',()=>{
