@@ -929,9 +929,10 @@ function laneFacts(context, parentDoc, docs, deps) {
     const board = new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs);
     // The builds the open-PR cap counts, and the chats at work; a list past the cache's limit is unknown (null), never cut short.
     const { builds } = state.buildTasks(docs);
+    const blocked = state.blockedTasks(parentDoc, docs);
     const working = [...docs].flatMap(([issue, doc]) => workingChats(doc).map(session => ({ issue, session })));
     return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), reviews: state.reviewsDue(parentDoc, docs, nowText(deps)).slice(0, attentionCache.LANES_HELD_LIMIT), returning: laneHome.returning(board.lanes).slice(0, attentionCache.LANES_HELD_LIMIT), picks: takeoverWork.lanePicks(parentDoc, docs, board), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
-      held: state.heldTasks(parentDoc, docs, board).slice(0, attentionCache.LANES_HELD_LIMIT), builds: builds.length > attentionCache.BUILDER_LIMIT ? null : builds, working: working.length > attentionCache.BUILDER_LIMIT ? null : working } };
+      held: state.heldTasks(parentDoc, docs, board).slice(0, attentionCache.LANES_HELD_LIMIT), builds: builds.length > attentionCache.BUILDER_LIMIT ? null : builds, blocked: blocked.length > attentionCache.BUILDER_LIMIT ? null : blocked, working: working.length > attentionCache.BUILDER_LIMIT ? null : working } };
   } catch (error) {
     if (!error.code) throw error;
     return { lanes: null, lanesUnknown: /^[A-Z][A-Z0-9_]{0,39}$/.test(String(error.code)) ? error.code : 'LANES_UNREAD' };
@@ -964,7 +965,7 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
   if (cached?.builders) attentionCache.patchBuilders(context.repository, issue, hashedBuilders(parentDoc, docs), deps);
   // Its prerequisite waits too, so a blocker the controller removed or rewrote is not read as cleared.
   if (cached?.waits) attentionCache.patchWaits(context.repository, issue, state.prerequisiteWaits(parentDoc, docs, { now: nowText(deps), limit: attentionCache.WAIT_ON_LIMIT }), deps);
-  cacheLanes(context, Number(issue), result.doc, deps);
+  cacheLanes(context, Number(issue), result.doc, deps, { blocked: state.blockedTasks(parentDoc, docs)[0] || null, finished: state.TERMINAL_LIFECYCLES.includes(result.doc.lifecycle) });
   if (!cached?.owner_steps) return;
   const steps = ownerStepsReader.ownerSteps({ parent: parentDoc, docs, ...stepReaders(context, deps) });
   attentionCache.patchOwnerSteps(context.repository, issue, steps, deps);
@@ -972,7 +973,7 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
 
 // Its build, pick and chats at work, so a gate given this turn takes its build slot and no list asks to close a chat bound again.
 const workingChats = doc => [...new Set(state.workingGates(doc).map(entry => attentionCache.gateSessionHash(entry.session)))];
-const cacheLanes = (context, issue, doc, deps) => attentionCache.patchLanes(context.repository, issue, { build: state.buildTasks(new Map([[issue, doc]])).builds[0] || null, started: state.LIVE_GATE_STATES.includes(doc.gate?.state), working: workingChats(doc) }, deps);
+const cacheLanes = (context, issue, doc, deps, part = {}) => attentionCache.patchLanes(context.repository, issue, { build: state.buildTasks(new Map([[issue, doc]])).builds[0] || null, started: state.LIVE_GATE_STATES.includes(doc.gate?.state), working: workingChats(doc), ...part }, deps);
 
 // The gate session entry an accepted gate-session, assign or reopen left, kept for the turn-end owed check as above, with its
 // host: null until the launch is recorded, so the check sees an assignment never launched (#1467).

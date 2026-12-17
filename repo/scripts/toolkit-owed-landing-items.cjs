@@ -77,7 +77,8 @@ function reviewCapItems(landing) {
 // less the open task work is how many new G1 builds may start now. The work is counted as assign counts it
 // (programme-state.cjs buildLoad, landing-route.cjs openPrLoad): the open task pull requests from this turn
 // end's live landing read, plus the builds with no PR yet from the attention cache's lanes part (its
-// `builds`, programme-state.cjs buildTasks); G0 and fix rounds on an open PR take no slot. Each free slot
+// `builds`, programme-state.cjs buildTasks), less the work of a task another open task blocks (its `blocked`,
+// INT-TK421-1759; a cache without it leaves none out); G0 and fix rounds on an open PR take no slot. Each free slot
 // gets one pick: the lowest queue numbers that can start, as the cache holds them (leaving out a task the sweep
 // names to start stacked or whose own pull request waits for the owner's merge card). Where a lane cap is set, each
 // start needs a free lane, and a lent one goes back to its own task (programme-queue-numbers.cjs startPicks). A ready pull request holds only its own task's next build

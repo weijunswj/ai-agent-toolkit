@@ -621,13 +621,13 @@ function startRefresh({ root, repository, cache, cacheModule, env, deps }) {
 }
 
 // Free build slots (toolkit-owed-landing-items.cjs freeSlots), counted as assign counts them: this turn
-// end's live open list plus the cached builds (programme-state.cjs buildLoad); each ready pull request names
+// end's live open list plus the cached builds, less the work of the cached blocked tasks (programme-state.cjs buildLoad); each ready pull request names
 // its tasks (programme-state.cjs readyTasks, from the cached picks and builds and the open bodies' claims), so
 // only its own task's next build is held.
 function slotsHere({ root, repository, cache, landing, ready, deps, cover }) {
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   const commands = new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {});
-  const loadReport = builds => require(path.join(SCRIPTS, 'landing-route.cjs')).loadReport({ load: state.buildLoad({ open: landing.open, builds, repository, account: landing.account }),
+  const loadReport = builds => require(path.join(SCRIPTS, 'landing-route.cjs')).loadReport({ load: state.buildLoad({ open: landing.open, builds, blocked: cache?.lanes?.blocked || [], repository, account: landing.account }),
     ready: state.readyTasks(ready, { open: landing.open, repository, tracked: [...(cache?.lanes?.picks || []), ...builds] }),
     findStep: args => commands.train('find', args) });
   return freeSlots({ repository, cache, landing, loadReport, cover, liveLanes: () => (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))() });
