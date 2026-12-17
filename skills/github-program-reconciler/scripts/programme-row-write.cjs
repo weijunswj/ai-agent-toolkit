@@ -15,8 +15,6 @@ const { ROW_NUMBERS_READERS_SINCE, readersReady } = require('./programme-readers
 const ROW_LIMIT = 4000;
 // A page at this size is drawn no more (programme-state.cjs), so first numbers never take one there.
 const PAGE_ROOM = DEFAULT_THRESHOLD - 1;
-// How often the first numbers are tried again when another edit comes first; then the command says so, and the same command again works.
-const NUMBER_TRIES = 12;
 // What any page with row numbers holds; one without it is not read for them.
 const NUMBERED = /\*\*[1-9]\d{0,3}\.\*\*|<!-- programme-rows last=/;
 // The line that holds a page's highest row number follows from its rows, as a drawn block follows from the records: it is no
@@ -145,22 +143,9 @@ const numbersKnown = binding => readersReady(binding, ROW_NUMBERS_READERS_SINCE)
 // A page with its rows' first numbers, or the page as it is when an older copy may read it or it has no room for them.
 const firstNumbers = (body, binding) => (numbersKnown(binding) ? withNumbers(body, { first: true, room: PAGE_ROOM }) : body);
 
-// Gives a page its first numbers, as an edit of its own before the change `first` was asked for: an edit that changes every row and
-// one row's words at once could not be told from another command's on the same row. A change the page would refuse is refused before
-// anything is written. Nothing is written to a page that has numbers or has no room for them.
-function giveNumbers(writer, issue, change, check, binding) {
-  for (let tries = 1; ; tries += 1) {
-    const page = writer.read(issue);
-    check(page);
-    change(page.body);
-    const next = firstNumbers(page.body, binding);
-    if (next === page.body || rows.doneWhenNumbers(page.body).numbered) return;
-    try { writer.replace(issue, page.body, next); return; } catch (error) {
-      // Another edit came first, came in at that moment and was put back, or came after the numbers.
-      if (!(error.details?.later || (error.code === 'BODY_MOVED' && !error.details?.lost)) || tries === NUMBER_TRIES) throw error;
-    }
-  }
-}
+// The change `change` with the page's first numbers (PageWriter.write `last`), or null while an older copy may read the page. They
+// are the last edit: given first, they could be put back over the change by a writer whose older page had replaced them.
+const thenNumbers = (change, binding) => (numbersKnown(binding) ? numbering(change, { first: true, room: PAGE_ROOM }) : null);
 
 // Whether two row texts are likely one row said in two ways: one holds all the words of the other in order, or nearly all are the same.
 function alike(one, two) {
@@ -257,8 +242,7 @@ const rowChange = Object.freeze({
 
 // Moves one unticked row to another page: written there first, then ticked here as moved. A run that stops in between
 // leaves the row on both pages, never on none, and the same command again finishes it.
-function moveRow(writer, { issue, to, words, check, ready = () => {} }) {
-  ready(issue, body => { const row = findRow(rowsOf(body).list, words); return row.ticked ? body : rowChange.movedAway(row.text, to)(body); });
+function moveRow(writer, { issue, to, words, check, binding }) {
   const source = writer.read(issue);
   check(issue)(source);
   const row = findRow(rowsOf(source.body).list, words);
@@ -269,10 +253,9 @@ function moveRow(writer, { issue, to, words, check, ready = () => {} }) {
   check(to)(target);
   // A ticked copy there would close this row with its work open.
   if (rowsOf(target.body).list.some(entry => entry.ticked && plain(entry.text) === plain(row.text))) throw refuse(`#${to} already has this row, ticked: "${row.text.slice(0, 80)}". Check which of the two is right`);
-  ready(to, rowChange.add([row.text]));
-  const there = writer.write(to, rowChange.add([row.text]), check(to));
+  const there = writer.write(to, rowChange.add([row.text]), check(to), thenNumbers(rowChange.add([row.text]), binding));
   try {
-    const here = writer.write(issue, rowChange.movedAway(row.text, to), check(issue));
+    const here = writer.write(issue, rowChange.movedAway(row.text, to), check(issue), thenNumbers(rowChange.movedAway(row.text, to), binding));
     return { outcome: 'DONE', kept: there.kept + here.kept, row: row.text };
   } catch (error) {
     throw new ProgrammeError(error.code || 'FAIL', `The row is on #${to}, and #${issue} still has it too: ${error.message} Nothing is lost; run the same command again.`);
@@ -307,15 +290,13 @@ function checkArgs(command, args, needs) {
 // nothing already there. --dry-run shows the rows as they would read, and neither it nor a rehearsal writes anything. The first change on a page
 // whose rows have no numbers gives them theirs, once every Toolkit that may read the page knows them (`binding`) and the page has room.
 function runRowWrite({ args, tasks, writer, rehearsal, binding }) {
-  const numbersRead = numbersKnown(binding);
   const to = args.move === undefined ? null : Number(args.to);
   for (const issue of [args.issue, ...(to ? [to] : [])]) if (!tasks.includes(issue)) throw refuse(`#${issue} is not a task of this programme`);
   const check = issue => page => { if (page.state !== 'open') throw refuse(`#${issue} is closed, and a closed task page keeps its text`); };
   const given = () => newRows(args.text !== undefined ? args.text : Array.isArray(args.add) ? args.add.join('\n') : fs.readFileSync(args.file, 'utf8'), text => screenText(text, 'the row'));
-  const ready = (issue, change) => { if (numbersRead) giveNumbers(writer, issue, change, check(issue), binding); };
   let change = null;
   if (args.number) {
-    if (!numbersRead) throw refuse('Older Toolkit copies that may still run here cannot read row numbers: raise min_toolkit first (refresh governance)');
+    if (!numbersKnown(binding)) throw refuse('Older Toolkit copies that may still run here cannot read row numbers: raise min_toolkit first (refresh governance)');
     change = rowChange.number();
   } else if (args.add) change = rowChange.add(given());
   else if (args.reword !== undefined) {
@@ -332,14 +313,13 @@ function runRowWrite({ args, tasks, writer, rehearsal, binding }) {
       if (!row.ticked) rowChange.add([row.text])(there.body);
       change = row.ticked ? body => body : rowChange.movedAway(row.text, to);
     }
-    if (numbersRead) change = numbering(change, { first: true, room: PAGE_ROOM });
+    change = thenNumbers(change, binding) ?? change;
     const was = rowsOf(page.body).list, after = rowsOf(change(page.body)), now = after.list;
     if (rehearsal && !args['dry-run']) return { outcome: 'WOULD_RUN', issue: args.issue };
     const shown = row => `[${row.ticked ? 'x' : ' '}] ${row.text}`;
     return { outcome: 'DRY_RUN', issue: args.issue, numbered: after.read.numbered, rows: now.flatMap((row, at) => (was[at] && shown(was[at]) === shown(row) && !args.number ? [] : [{ row: row.id, from: was[at] ? shown(was[at]) : null, to: shown(row) }])) };
   }
-  if (!to) ready(args.issue, change);
-  const done = to ? moveRow(writer, { issue: args.issue, to, words: args.move, check, ready }) : writer.write(args.issue, change, check(args.issue));
+  const done = to ? moveRow(writer, { issue: args.issue, to, words: args.move, check, binding }) : writer.write(args.issue, change, check(args.issue), thenNumbers(change, binding));
   const ticks = done.page ? rows.rowTicks(done.page.body).done_when : null;
   const read = done.page ? rows.doneWhenNumbers(done.page.body) : null;
   if (args.number && !read.numbered) throw refuse(read.rows.length ? `The rows of #${args.issue} keep their places as their numbers: the page has no room for numbers, or holds a row GitHub draws no plain task box for` : `#${args.issue} has no DONE WHEN row to number`);

@@ -368,7 +368,9 @@ class PageWriter {
   // Makes one change on the page, keeping every other writer's. `change(body)` gives the page with the change on
   // it, the same text when it is there already, or throws when it cannot be made. Returns { outcome, kept, page }:
   // DONE or NOOP, and how many other edits it put back. One it cannot show it kept is named in an error.
-  write(issue, change, check = () => {}) {
+  // `last`, when given, is the same change with what only follows from the page (first row numbers) added: an edit of its own,
+  // sent once the change is proved, so a writer that puts an older page of this run back can undo `last` but never the change.
+  write(issue, change, check = () => {}, last = null) {
     let page = this.read(issue);
     check(page);
     const first = page.body;
@@ -421,6 +423,10 @@ class PageWriter {
           if (lost().length && waits < OWN_WAITS) { waits += 1; this.pause(SETTLE_MS); look(this.read(issue)); from = page.body; tries -= 1; continue; }
           if (lost().length && mend() !== page.body) { from = mend(); continue; }
           if (lost().length) throw new ProgrammeError('BODY_MOVED', `#${issue} took another edit while this one ran, and the edit of ${times(lost())} may no longer be on it. Read the page's edit list and write that edit again`);
+          if (last && (settled || !sent)) {
+            [change, last] = [last, null];
+            if (change(page.body) !== page.body) { from = page.body; settled = false; continue; }
+          }
           if (!sent && !replaced.length) return { outcome: 'NOOP', kept: 0, page };
           if (settled || !sent) {
             const doubts = replaced.filter(edit => edit.doubt);

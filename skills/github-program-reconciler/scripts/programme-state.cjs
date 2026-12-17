@@ -7447,7 +7447,7 @@ function childReopenNotice({ issue, closedAt, rows, rowsSet = false }) {
     const text = String(value ?? '').replace(/\s+/g, ' ').trim().replace(/@/g, '(at)').replace(/</g, '&lt;');
     return text.length > REOPEN_TEXT_MAX ? `${text.slice(0, REOPEN_TEXT_MAX - 3)}...` : text;
   };
-  const listed = rows.slice(0, REOPEN_ROWS_LISTED).map(row => (rowsSet ? `- Row ${row.id} (${plain(row.slice)}): ${plain(row.text)}` : `- DONE WHEN row ${row.id}: ${plain(row.text)}`));
+  const listed = rows.slice(0, REOPEN_ROWS_LISTED).map(row => (rowsSet ? `- Row ${row.id} (${plain(row.slice)}): ${plain(row.text)}` : `- DONE WHEN row ${row.id ?? 'with no number of its own'}: ${plain(row.text)}`));
   const rest = rows.length - listed.length;
   if (rest > 0) listed.push(`- and ${rest} more row${rest === 1 ? '' : 's'} left`);
   const settle = rowsSet
