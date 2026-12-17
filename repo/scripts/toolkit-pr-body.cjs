@@ -126,8 +126,7 @@ function lineProblems(body, { governed = false, parent = null, repository = null
     // The one visible Agent UAT line (agentUatVerdict, the reader the merge train uses too).
     const agent = agentUatVerdict(body);
     const why = 'owner UAT is asked before every agent step passed: run each UAT step a tool reaches (Chrome, computer use, Remote Control) first, then add exactly one line Agent UAT: PASSED (<evidence>)';
-    if (agent.count !== 1) problems.push(`${why} (has ${agent.count})`);
-    else if (!agent.passed) problems.push(`${why} (has ${agent.has})`);
+    if (!agent.passed) problems.push(`${why} (has ${agent.has === 'none' ? 0 : agent.has})`);
   }
   return problems;
 }

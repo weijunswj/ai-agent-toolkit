@@ -627,23 +627,75 @@ function optionValues(words, name, spell = (word) => word) {
   return out;
 }
 
+// The body file a gh command posts, as it will be when that command runs. The failure it prevents: a call that writes
+// the file and then posts it (a heredoc to v.md, then --body-file v.md) was read before the write, so a second
+// verdict passed. Returns the text an earlier command of the call writes there (one literal heredoc to cat), or the
+// text in the folder a cd moved to; null when the file stands as publishedTexts reads it; throws when an earlier
+// command may write it in a way this cannot read.
+const FILE_READERS = /^(?:cat|head|tail|wc|ls|dir|test|\[|\[\[|grep|rg|stat|diff|cmp|file|echo|printf|gh|true|:|export|get-content|gc|type|test-path|select-string|get-filehash|sha256sum|write-host|write-output)$/i;
+const CHANGE_FOLDER = /^(?:cd|chdir|pushd|popd|set-location|push-location|pop-location|sl)$/i;
+function writtenBody(file, commands, index, cwd) {
+  const unread = () => { throw new Error('An earlier command of this call may write the body file.'); };
+  const native = (word) => String(word).replace(/^\/([A-Za-z])(?=\/|$)/, '$1:');
+  const program = (words) => String(words[0] || '').replace(/\\/g, '/').split('/').at(-1).replace(/\.exe$/i, '');
+  const base = (word) => native(word).replace(/\\/g, '/').split('/').at(-1).toLowerCase();
+  const name = base(file);
+  const names = (word) => String(word).toLowerCase().includes(name);
+  let folder = cwd || process.cwd(), moved = false, ran = false, text = null;
+  commands.forEach((command, at) => {
+    if (at === index || (at > index && !command.nested)) return;
+    const words = command.allWords && command.allWords.length ? command.allWords : command.words;
+    if (CHANGE_FOLDER.test(program(command.words))) {
+      const to = command.words.length === 2 && !(command.expanding && command.expanding[1]) && !/^[-~+]/.test(command.words[1]) ? native(command.words[1]) : null;
+      folder = to === null || folder === null ? null : path.resolve(folder, to);
+      moved = true;
+      return;
+    }
+    // Where this command's output goes ('> file', '>file', '2>> file'). A variable there may name the file.
+    const targets = words.flatMap((word, i) => { const redirect = /^(?:\d*|&)>{1,2}[|&]?(.*)$/.exec(word); return redirect ? [redirect[1] || words[i + 1] || ''] : []; });
+    if (targets.some((target) => base(target) === name ||/[$`]|__subst__/.test(target))) {
+      const doc = words.find((word) => /^__heredoc_\d+__$/.test(word));
+      const found = doc && command.docs && command.docs.get(doc);
+      if (program(words) !== 'cat' || words.length !== 4 || !words.includes('>') || !found || !found.literal) unread();
+      text = found.value;
+    } else if (!FILE_READERS.test(program(command.words))) {
+      ran = true;
+      const given = words.slice(1);
+      // A copy writes its last word, or a file of the same name in that folder; its own source it only reads.
+      const places = /^(?:cp|mv|install)$/.test(program(words)) && !given.some((word) => /^(?:-t|--target)/.test(word)) ? given.filter((word) => !word.startsWith('-')) : null;
+      const same = (word) => folder !== null && path.resolve(folder, native(word)).toLowerCase() === path.resolve(folder, native(file)).toLowerCase();
+      if (!places ? given.some(names) : names(places.at(-1)) ? same(places.at(-1)) || !same(places[0]) : places.some((word) => names(word) && !same(word))) unread();
+    }
+  });
+  if (text !== null) return text;
+  const absolute = path.isAbsolute(native(file));
+  if (folder === null && !absolute) unread();
+  const now = readText(native(file), folder || cwd);
+  // Not there yet, and something before may make it (or the folder was followed wrongly).
+  if (now === null && (ran || moved)) unread();
+  return moved && !absolute ? now : null;
+}
+
 // Comment bodies a shell call sends that publishedTexts does not read: `--body-file -` (or `-F -`),
-// `gh api -F body=@-` and `--input -` from their one literal heredoc, and `--body` or a `body=` field as
-// the shell reads it. { texts, unread }: unread is true when such a body is a variable, a pipe or
-// generated input, which cannot be read before the call runs.
+// `gh api -F body=@-` and `--input -` from their one literal heredoc, a body file an earlier command of
+// the call writes (writtenBody), and `--body` or a `body=` field as the shell reads it. { texts, unread }:
+// unread is true when such a body is a variable, a pipe, generated input or a file the call may write some
+// other way, which cannot be read before the call runs.
 function shellBodies(input) {
   const out = { texts: [], unread: false };
   const tool = (input && input.tool_input) || {};
   if (!SHELL.test(String(input && input.tool_name || '')) || typeof tool.command !== 'string' || !/\bgh\b/.test(tool.command)) return out;
   const shellCall = require('./toolkit-shell-call.cjs');
   const STDIN = /^(?:-|\/dev\/stdin)$/;
-  for (const command of shellCall.closureCommands(input, { host: 'claude' })) {
+  const commands = shellCall.closureCommands(input, { host: 'claude' });
+  for (const [index, command] of commands.entries()) {
     const gh = shellCall.ghCommand(command.words);
     if (!gh) continue;
     const api = gh.noun === 'api';
     if (!api && !(['pr', 'issue'].includes(gh.noun) && gh.verb === 'comment')) continue;
     if (gh.variable) { out.unread = true; continue; }
     const stdin = () => { try { return shellCall.stdinText(command); } catch { out.unread = true; return null; } };
+    const bodyFile = (file) => { if (STDIN.test(file)) return stdin(); try { return writtenBody(file, commands, index, input.cwd); } catch { out.unread = true; return null; } };
     for (let i = 0; i < gh.rest.length; i += 1) {
       const flag = (api ? /^(-F|-f|--field|--raw-field|--input)(?:=([\s\S]*))?$/ : /^(--body-file|-F|--body|-b)(?:=([\s\S]*))?$/).exec(gh.rest[i]);
       if (!flag) continue;
@@ -655,19 +707,19 @@ function shellBodies(input) {
       let text = null;
       if (flag[1] === '--input') {
         if (read.unresolved) out.unread = true;
-        else if (STDIN.test(read.value)) {
-          const raw = stdin();
+        else {
+          const raw = bodyFile(read.value);
           if (raw !== null) { try { const parsed = JSON.parse(raw); text = parsed && typeof parsed.body === 'string' ? parsed.body : null; } catch { text = raw; } }
         }
       } else if (api) {
         const field = read.unresolved ? String(command.words[at]) : read.value;
         if (!/^["']?body=/.test(field)) continue;
         if (read.unresolved) out.unread = true;
-        else if (/^body=@/.test(field)) { if (/^-F$|^--field$/.test(flag[1]) && STDIN.test(field.slice(6))) text = stdin(); }
+        else if (/^body=@/.test(field)) { if (/^-F$|^--field$/.test(flag[1])) text = bodyFile(field.slice(6)); }
         else text = field.slice(5);
       } else if (flag[1] === '--body-file' || flag[1] === '-F') {
         if (read.unresolved) out.unread = true;
-        else if (STDIN.test(read.value)) text = stdin();
+        else text = bodyFile(read.value);
       } else if (read.unresolved) out.unread = true;
       else text = read.value;
       if (text !== null) out.texts.push(text);
@@ -735,7 +787,7 @@ function gateChatProblem(input, decision, { environment = process.env, notes = [
   if (!['G0', 'G1', 'G2'].includes(decision.gate)) return null;
   try {
     const verdicts = decision.gate === 'G2' ? verdictHeads(input) : null;
-    if (verdicts && verdicts.unread) return 'Toolkit gate chat check: this review chat posts a comment whose body Toolkit cannot read before it runs (a variable, a pipe or generated input), so it cannot tell whether this is a second verdict, and the call is refused. Post it with a literal --body, a $(cat <<\'EOF\' ...) heredoc, a literal heredoc on standard input or a body file.';
+    if (verdicts && verdicts.unread) return 'Toolkit gate chat check: this review chat posts a comment whose body Toolkit cannot read before it runs (a variable, a pipe, generated input or a file an earlier command of the same call may write), so it cannot tell whether this is a second verdict, and the call is refused. Write the file in a call of its own first, or post it with a literal --body, a $(cat <<\'EOF\' ...) heredoc, a literal heredoc on standard input or a body file.';
     const effects = chatEffects(input, verdicts);
     if (!effects.length) return null;
     const policy = require('./toolkit-gate-chats.cjs');
