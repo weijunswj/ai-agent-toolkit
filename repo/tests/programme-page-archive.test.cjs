@@ -18,9 +18,7 @@ const FIVE_PARTS = '# Programme\n\nKept.\n\n## Archive\n\n' + 'Notes. '.repeat(1
 // These recovery tests exercise comment custody, not a prefix boundary changing mid-pass.
 function archiveFixture() {
   const f = pageFixture(state, { count: 20, groups: ['RETIRED'], hand: '# Programme\n\n' + 'Notes. '.repeat(4900) });
-  f.store.mutate('parent', 12, { writer: f.writer, change: doc => {
-    for (const outcome of doc.outcomes) outcome.name = `${outcome.name.split(' ').slice(0, 2).join(' ')} ${'&'.repeat(190)}`; return doc;
-  } });
+  for (const [i, outcome] of f.parent().outcomes.entries()) f.rename(outcome.issue, `Task ${i} ${'&'.repeat(190)}`);
   return f;
 }
 
@@ -82,9 +80,7 @@ for (const route of ['apply', 'recovery']) test(`D3: six changing graph parts ac
   const issue = Number(/\|[^|\n]*\|#(\d+)\|/.exec(f.github.comments.get(first.comment_id).body)[1]);
   for (let pass = 0; pass < 6; pass++) {
     const cloud = pass % 2 === 1;
-    f.store.mutate('parent', 12, { writer: f.writer, change: doc => {
-      doc.outcomes.find(outcome => outcome.issue === issue).name = `Revision ${pass}`; return doc;
-    } });
+    f.rename(issue, `Revision ${pass}`);
     const posts = f.posts().length, edits = f.edits().length;
     if (route === 'recovery' && cloud) {
       // The edit lands but its reply is lost: the next cloud pass reads it back, never writing twice.
@@ -124,9 +120,7 @@ test('A7: with no sweep App, alternating owner accounts keep posting a fresh cop
   for (let pass = 0; pass < 4; pass++) {
     f.github.login = pass % 2 ? 'owner' : 'second-login';
     const previous = f.parent().page_archive[0], oldBody = f.github.comments.get(previous.comment_id).body;
-    f.store.mutate('parent', 12, { writer: f.writer, change: doc => {
-      doc.outcomes.find(outcome => outcome.issue === issue).name = `Revision ${pass}`; return doc;
-    } });
+    f.rename(issue, `Revision ${pass}`);
     const posts = f.posts().length, edits = f.edits().length;
     assert.deepEqual(f.make().run({ apply: true }).holds, []);
     const current = f.parent().page_archive[0];
@@ -183,7 +177,7 @@ test('A3: the cloud pass takes over a part another login wrote with one copy, th
   assert.deepEqual(localPass(f).holds, []);
   const [owned] = f.parent().page_archive;
   assert.equal(owned.login, 'owner', 'before any bot run the owner archives as today');
-  const rename = text => f.store.mutate('parent', 12, { writer: f.writer, change: doc => { doc.outcomes.find(outcome => outcome.issue === 100).name = text; return doc; } });
+  const rename = text => f.rename(100, text);
   rename('Taken over');
   const posts = f.posts().length;
   assert.deepEqual(cloudPass(f).holds, []);
@@ -244,7 +238,7 @@ test('the refresh command tells the reconciler whether it is the cloud sweep: a 
   assert.deepEqual(refresh(true).report.holds, []);
   const [entry] = f.parent().page_archive;
   assert.equal(entry.login, BOT, 'the cloud sweep archives under the App');
-  f.store.mutate('parent', 12, { writer: f.writer, change: doc => { doc.outcomes.find(outcome => outcome.issue === 100).name = 'Renamed locally'; return doc; } });
+  f.rename(100, 'Renamed locally');
   const posts = f.posts().length, edits = f.edits().length;
   assert.deepEqual(refresh(false).report.holds, []);
   assert.equal(f.posts().length, posts, 'a local refresh posts no archive comment');
@@ -262,7 +256,7 @@ test('A8: a local pass whose waiting rows would fill the page holds only its bod
   const archived = f.parent().page_archive.filter(entry => entry.kind === 'graph');
   assert.ok(archived.length && archived.every(entry => entry.login === BOT));
   // Every archived row changes, so none of them is still in a verified part.
-  f.store.mutate('parent', 12, { writer: f.writer, change: doc => { for (const outcome of doc.outcomes) outcome.name = `Renamed ${outcome.issue} ${'y'.repeat(200)}`; return doc; } });
+  for (const outcome of f.parent().outcomes) f.rename(outcome.issue, `Renamed ${outcome.issue} ${'y'.repeat(200)}`);
   const page = f.page(), posts = f.posts().length, edits = f.edits().length;
   const result = localPass(f);
   assert.deepEqual(result.holds.map(hold => [hold.code, hold.target]), [['ARCHIVE_WAITS', '#12']]);
@@ -300,7 +294,7 @@ test('A10: rows waiting for the sweep that take the local page past the safe lim
   assert.deepEqual(cloudPass(f).holds, []);
   assert.ok(f.page().length < 55000);
   // Eight archived rows change, so they wait on the page for the sweep to archive them again.
-  f.store.mutate('parent', 12, { writer: f.writer, change: doc => { for (const outcome of doc.outcomes.slice(0, 8)) outcome.name = `Renamed ${outcome.issue} ${'y'.repeat(150)}`; return doc; } });
+  for (const outcome of f.parent().outcomes.slice(0, 8)) f.rename(outcome.issue, `Renamed ${outcome.issue} ${'y'.repeat(150)}`);
   assert.deepEqual(localPass(f).holds, []);
   assert.ok(f.page().length >= 55000 && f.page().length < 60000, `the waiting rows take the page past the safe limit (${f.page().length})`);
   assert.deepEqual(nearLimit(f), [], 'the sweep restores the headroom, so there is nothing for the controller to reduce');
@@ -347,7 +341,7 @@ test('an interrupted graph body readback keeps verified parts reachable and sett
   let landed = false, stopped = false;
   f.github.intercept(call => {
     if (call.method === 'PATCH' && /issues\/12$/.test(call.path)) landed = true;
-    if (landed && !stopped && call.method === 'GET' && /issues\/12$/.test(call.path)) {
+    if (landed && !stopped && call.body?.query?.includes('pageHistory') && call.body.variables.number === 12) {
       stopped = true; throw Object.assign(new Error('Interrupted readback'), { code: 'PASS_LOCK_LOST' });
     }
   });
@@ -982,7 +976,7 @@ test('row 53: a local pass hides rows a bot archive part holds in the older five
   assert.equal(f.posts().length - posts + f.edits().length - edits, 0, 'the local pass leaves the bot\'s archive alone');
   assert.equal(untrustedFindings(f).length, 0);
   // A row the part does not hold, in either form, is still drawn.
-  f.store.mutate('parent', 12, { writer: f.writer, change: doc => { doc.outcomes[0].name = 'Renamed task'; return doc; } });
+  f.rename(f.parent().outcomes[0].issue, 'Renamed task');
   assert.deepEqual(localPass(f).holds, []);
   assert.ok(rows().length > shown.length, 'a changed archived row is drawn again');
 });

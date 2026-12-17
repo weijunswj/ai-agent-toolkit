@@ -6,8 +6,8 @@
 // rules themselves waits for the owner's typed merge whatever that answer says. The UAT verdict: the
 // one line in the pull request body that says whether the owner must test it. The scope is read from
 // the pull request's commits through git, so the controller runs it on the merge head before a merge
-// and the merge hold (toolkit-merge-hold.cjs) runs the scope half on this computer before letting a
-// merge with no typed approval through. In the Toolkit repository the scope half also walks the hook
+// and the merge hold (toolkit-merge-hold.cjs) runs both halves on this computer before letting a merge with
+// no typed approval through (the UAT line as GitHub has it then, toolkit-standing-merge.cjs). In the Toolkit repository the scope half also walks the hook
 // load graph (toolkit-hook-graph.cjs) at the merge base, the base tip and the head; the full check also reads whether the repository's
 // governance setup is complete (toolkit-governance-ready.cjs) and waits while it is not.
 //
@@ -74,7 +74,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { readPage, withoutComments } = require('../../skills/github-program-reconciler/scripts/github-page.cjs');
+const { asDrawn, readPage, withoutComments } = require('../../skills/github-program-reconciler/scripts/github-page.cjs');
 
 // Any repository.
 const GENERAL = Object.freeze([
@@ -112,6 +112,7 @@ const TOOLKIT = Object.freeze([
   [/^repo\/scripts\/toolkit-auto-merge-eligible\.cjs$/, 'this merge-scope check'],
   [/^repo\/scripts\/toolkit-merge-train\.cjs$/, 'the merge train, which names the auto-merge route'],
   [/^repo\/scripts\/toolkit-lone-landing\.cjs$/, 'the lone landing check the merge hold and the version bump read'],
+  [/^repo\/scripts\/toolkit-standing-merge\.cjs$/, 'the merge hold\'s check of the pull request a standing answer merges'],
   [/^repo\/scripts\/toolkit-train-owner\.cjs$/, 'the check that tells the merge hold which merge trains wait for the owner'],
   [/^repo\/scripts\/toolkit-merge-train-finder\.cjs$/, 'the merge train finder, which sets the member tiers the auto-merge route reads'],
   [/^skills\/github-program-reconciler\/scripts\/own-account\.cjs$/, 'the own-account check, which decides whose pull requests the merge train boards and lands'],
@@ -325,7 +326,7 @@ function hookReach(graphs, blobs, commits) {
 const SHA = /^[0-9a-f]{7,64}$/i;
 
 // The verdict for the pull request from `base` to `head` (commit IDs) in the repository at `cwd`, or null
-// when git cannot read it. `userHome` is for tests (minToolkitRaise); `deadline` (a performance.now() time)
+// when git cannot read it or `base` already holds `head` (no change would show). `userHome` is for tests (minToolkitRaise); `deadline` (a performance.now() time)
 // bounds the hook graph walk (hookReach), which past it makes the pull request wait.
 // A git process costs most of the time on a busy Windows computer, and the merge hold runs this
 // inside a hook call: one merge base, one tree listing per commit (the changed paths and the marker
@@ -337,7 +338,7 @@ function eligibilityOf(cwd, base, head, { userHome, deadline = Infinity } = {}) 
   // Compared from the merge base, as `git diff base...head` is; a file added or deleted is never
   // stamp-only, and its listed section always counts as changed.
   const from = (git(cwd, ['merge-base', base, head]) || '').trim();
-  if (!/^[0-9a-f]{40,64}$/.test(from)) return null;
+  if (!/^[0-9a-f]{40,64}$/.test(from) || from.startsWith(String(head).toLowerCase())) return null;
   const tip = from.startsWith(String(base).toLowerCase()) ? from : base;
   // Listed before the walk's clock starts, as the diff was.
   const blobs = new graphs.GitBlobs({ cwd });
@@ -499,7 +500,8 @@ function uatVerdict(body) {
   let marker = false;
   // Whether a piece of a line ends inside an HTML comment it opened.
   const leftOpen = piece => piece.lastIndexOf('<!--') > piece.lastIndexOf('-->');
-  const { lines: drawn, unsure: doubt } = readPage(body);
+  const page = readPage(body);
+  const { lines: drawn, unsure: doubt } = page;
   const taken = new Set(); // the lines read below
   for (const [index, line] of text.split(/\r\n|\r|\n/).entries()) {
     if (fence) {
@@ -559,7 +561,7 @@ function uatVerdict(body) {
   // Invisible, control and odd space characters could hide a second line or redraw this report.
   if (/[\p{C}\p{Zl}\p{Zp}]/u.test(line) || /[^\S ]/.test(line)) return verdict('invalid', null, `the line holds an invisible character, a tab or an unusual space; retype it with plain characters as ${UAT_FORMAT}`);
   if (!line.startsWith('UAT: ')) return verdict('invalid', null, `write it at the start of a line, with no bullet or bold, as ${UAT_FORMAT}`);
-  if (at.hidden || at.quote || at.odd || at.code || at.footnote || at.kind === 'code') return verdict('invalid', null, 'GitHub does not draw the UAT line as plain text of the body (it stands in a quote, a footnote, code or other HTML); put a blank line above it, on its own');
+  if (at.hidden || at.quote || at.odd || at.code || at.footnote || at.kind === 'code' || page.wrapped(page.lines.indexOf(at))) return verdict('invalid', null, 'GitHub may not draw the UAT line as plain text of the body (it stands in a quote, a footnote, code, other HTML, or a link or struck-out text over several lines); put a blank line above it, on its own');
   const parts = /^UAT: (\S+)(.*)$/.exec(line);
   if (!parts || !UAT_STATES.includes(parts[1])) return verdict('invalid', null, 'the verdict must be NOT_REQUIRED, OWNER_TEST_NEEDED or PASSED, in capitals');
   const detail = /^ \((.*)\)$/.exec(parts[2]);
@@ -573,17 +575,51 @@ function uatVerdict(body) {
 // as `Agent UAT: PASSED` at the start of its line, with evidence in brackets that shows some text (showsText: the
 // template's `<evidence>` renders as `()`), in a body GitHub certainly draws so. Default-deny: every other line
 // the page shows that reads as an Agent UAT line counts too, however it is dressed (indented, a bullet, a heading,
-// bold, another letter case, after a tag or another break character, in a table, under a raw `<del>`, `<pre>` or
-// `<blockquote>`). A bullet, a `#` heading or a bold line counts only when a word for a state follows (AGENT_STATE):
-// bodies describe the runs in bullets of their own (`- Agent UAT: 9/9 runs`). A plain line set over a rule counts whatever
+// bold, another letter case, a link, an emoji or a picture before it, a character reference or an escape in it, after a tag
+// or another break character, in a table, under a raw `<del>`, `<pre>` or `<blockquote>`). A line dressed in any way counts
+// only when a word for a state follows (STATE_WORD, or a count that failed): bodies describe the runs in bullets of their
+// own (`- Agent UAT: 9/9 runs`). A line with no colon, or with a name between the label and the colon (`Agent UAT on
+// Windows:`), counts only when it says it failed. A failure told later in a line is not read. A plain line set over a rule counts whatever
 // its word. Code, a comment's text and a quote's `>` lines do not count; a plain line GitHub draws inside the quote above
 // it counts once another line shows.
 // `count` is how many lines count, `state` the one line's state, `evidence` its trimmed bracket text, `line` the
 // line rebuilt as `Agent UAT: <state> (<evidence>)` and `has` what a refusal says the body holds ("none", a count,
 // the one line's state, or why the body cannot be read). The merge check itself does not read this line.
 const AGENT_UAT = /^Agent UAT:[ \t]*(\S+)(?:[ \t]+\((.*)\))?[ \t]*$/;
-const AGENT_CANDIDATE = /^ *((?:(?:[-*+>]|#{1,6}|\d{1,9}[.)]) +)*[*_~`]*)agent[*_~`]* +[*_~`]*uat[*_~`]* *:[*_~`]* *(\S*)/i;
-const AGENT_STATE = /^[*_~`]*(?:pass|fail|pend|owed|block|not\b|requir|partial|red\b|stop|held|skip|unfinished)/i;
+const STATE_WORD = /^(?:pass|fail|pend|owed|block|not\b|requir|partial|red\b|stop|held|skip|unfinished|incomplete|error|broke|crash|abort|time[ds]?[ -]?out)/i;
+const FAILING = '(?:fail(?:s|ed|ure|ures|ing)?|err(?:or|ors|ored)|incomplete|unfinished|broken?|blocked|crash(?:es|ed)?|abort(?:s|ed)?|time[ds]?[ -]?out|red)(?![\\p{L}\\p{N}])';
+const FAILED_WORD = new RegExp(`^${FAILING}`, 'iu');
+// `3 of 12 FAILED`, `2/9 runs failed`.
+const FAILED_COUNT = new RegExp(`^0*[1-9]\\d{0,6}(?: *(?:of|out of|/) *\\d{1,7})? +(?:\\p{L}{1,20} +)?${FAILING}`, 'iu');
+
+// What a piece of a line says as drawn: links by their words, pictures and emoji names at its start gone.
+const drawnWords = piece => asDrawn(piece.replace(/!\[[^[\]]*\]\([^()]*\)/g, ' ').replace(/\[([^[\]]*)\](?:\([^()]*\)|\[[^[\]]*\])/g, '$1'))
+  .normalize('NFKC').replace(ODD_SPACE, ' ').replace(/[\p{C}\p{M}]/gu, '');
+// The text from its first letter or number on, past marks and emoji names (`:x:`).
+function fromWords(text) {
+  for (let left = text; ;) {
+    const name = /^[^\p{L}\p{N}]*?:([a-z0-9_+-]{1,40}):/u.exec(left);
+    if (!name || STATE_WORD.test(name[1])) return left.replace(/^[^\p{L}\p{N}]+/u, '');
+    left = left.slice(name[0].length);
+  }
+}
+
+// The state a piece of a line gives as an Agent UAT line, or null when it is none. `dressed` when it stands in a list item.
+function agentState(piece, dressed) {
+  const said = drawnWords(piece);
+  let text = fromWords(said);
+  text = fromWords(text.replace(/^\d{1,9}[.)](?= )/, ''));
+  const label = /^agent[^\p{L}\p{N}]*uat(?![\p{L}\p{N}])/iu.exec(text);
+  if (!label) return null;
+  const rest = text.slice(label[0].length), state = fromWords(rest.replace(/^([^\p{L}\p{N}(]*)\([^()]*\)/u, '$1'));
+  if (/^[*_~`]* *:/.test(rest)) {
+    const plain = !dressed && /^ *agent +uat:/i.test(said);
+    return plain || STATE_WORD.test(state) || FAILED_COUNT.test(state) ? state : null;
+  }
+  // No colon straight after the label: a name may stand before one.
+  const named = /^[^:.;!?]{0,60}:/.exec(rest);
+  return [state, named ? fromWords(rest.slice(named[0].length)) : ''].find(words => FAILED_WORD.test(words) || FAILED_COUNT.test(words)) ?? null;
+}
 
 // Whether bracket text shows anything on GitHub. Raw HTML it draws as nothing is taken out: an open or
 // closing tag as CommonMark reads one (an `<img>` with a source draws a picture, so it stays), a
@@ -595,17 +631,9 @@ const AGENT_STATE = /^[*_~`]*(?:pass|fail|pend|owed|block|not\b|requir|partial|r
 // a quoted attribute value holding `<` is no tag here, so that tag reads as text.
 const ATTRIBUTE = '[ \\t]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \\t]*=[ \\t]*(?:[^ \\t"\'=<>`]+|\'[^\'<]*\'|"[^"<]*"))?';
 const HIDDEN_HTML = new RegExp(`<(?![Ii][Mm][Gg](?:${ATTRIBUTE})*?[ \\t]+[Ss][Rr][Cc][ \\t]*=)[A-Za-z][A-Za-z0-9-]*(?:${ATTRIBUTE})*[ \\t]*\\/?>|<\\/[A-Za-z][A-Za-z0-9-]*[ \\t]*>|<\\?[^<]*?\\?>|<![A-Za-z][^<>]*>|<!\\[CDATA\\[[^<]*?\\]\\]>`, 'g');
-const BLANK_ENTITIES = new Set(['nbsp', 'NonBreakingSpace', 'ensp', 'emsp', 'emsp13', 'emsp14', 'numsp', 'puncsp', 'thinsp', 'ThinSpace', 'hairsp', 'VeryThinSpace', 'MediumSpace',
-  'ZeroWidthSpace', 'NegativeVeryThinSpace', 'NegativeThinSpace', 'NegativeMediumSpace', 'NegativeThickSpace', 'zwnj', 'zwj', 'lrm', 'rlm', 'NoBreak', 'shy',
-  'InvisibleTimes', 'it', 'InvisibleComma', 'ic', 'ApplyFunction', 'af', 'Tab', 'NewLine']);
 const DRAWN = /[^\s\p{Z}\p{C}\p{M}\u115f\u1160\u2800\u3164\uffa0]/u;
 function showsText(bracket) {
-  const left = bracket.replace(HIDDEN_HTML, '').replace(/&(?:#(\d{1,7})|#[xX]([0-9A-Fa-f]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));/g, (whole, decimal, hex, name) => {
-    if (name) return BLANK_ENTITIES.has(name) ? ' ' : whole;
-    const point = decimal ? Number(decimal) : parseInt(hex, 16);
-    return point > 0 && point <= 0x10ffff ? String.fromCodePoint(point) : '\ufffd';
-  });
-  return DRAWN.test(left);
+  return DRAWN.test(asDrawn(bracket.replace(HIDDEN_HTML, '')));
 }
 
 function agentUatVerdict(body) {
@@ -613,12 +641,15 @@ function agentUatVerdict(body) {
   const found = [], quoted = [];
   for (const line of page.lines) {
     if (line.hidden || line.kind === 'code' || line.kind === 'mark') continue;
-    const words = line.item ? line.item.text : line.parts[0];
-    for (const piece of [words, ...line.parts.slice(1)].flatMap(part => part.split(OTHER_BREAKS))) {
-      const [whole, dress, state] = AGENT_CANDIDATE.exec(piece.normalize('NFKC').replace(ODD_SPACE, ' ').replace(/[\p{C}\p{M}]/gu, '')) || [];
-      if (whole === undefined || ((dress || line.item) && !AGENT_STATE.test(state))) continue;
+    const parts = [line.item ? line.item.text : line.parts[0], ...line.parts.slice(1)];
+    // In a table the state may stand in the next cell.
+    const table = line.kind === 'table', pairs = table ? parts.slice(1).map((part, at) => `${parts[at]} | ${part}`) : [];
+    for (const piece of [...parts.flatMap(part => part.split(OTHER_BREAKS)), ...pairs]) {
+      const state = agentState(piece, Boolean(line.item));
+      if (state === null) continue;
       if (!line.quote || line.odd) found.push({ line, state });
       else if (line.lazy) quoted.push(line);
+      if (table) break;
     }
   }
   // A line a quote holds counts once another shows, so a quote never turns two lines into one.
@@ -629,7 +660,7 @@ function agentUatVerdict(body) {
   const [{ line, state: dressed }] = found;
   // The line as written, less a comment that begins and ends on it.
   const written = AGENT_UAT.exec(withoutComments(line.text));
-  if (!written || line.odd || line.code || line.footnote || line.kind === 'table') return refused(`Agent UAT: ${dressed.replace(/[*_~`]+$/, '').slice(0, 40)}, not on a plain line as Agent UAT: PASSED (<evidence>)`, dressed);
+  if (!written || line.odd || line.code || line.footnote || line.kind === 'table' || page.wrapped(page.lines.indexOf(line))) return refused(`Agent UAT: ${dressed.split(' ')[0].replace(/[*_~`]+$/, '').slice(0, 40)}, not on a plain line as Agent UAT: PASSED (<evidence>)`, dressed);
   const [, state, bracket] = written;
   // Whether any text shows (a test, not a clean-up: the line keeps its text as written).
   const evidence = bracket && showsText(bracket) ? bracket.trim() : null;
@@ -695,7 +726,7 @@ function main(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = pro
   const head = value('--head');
   if (!base || !head || scopeOnly === withBody || (withBody && (!bodyFile || (bodyFile !== '-' && bodyFile.startsWith('--'))))) { stderr.write(USAGE); return 2; }
   const from = commandBase(cwd, base);
-  const scope = from.commit && !holdsHead(cwd, from.commit, head) ? eligibilityOf(cwd, from.commit, head) : null;
+  const scope = from.commit ? eligibilityOf(cwd, from.commit, head) : null;
   if (!scope) { stderr.write(`The pull request's changes could not be read from git, so nothing was decided about its merge.\n${from.problem || unreadReason(cwd, from.commit, head)}\nFix that, then run this check again before any merge.\n`); return 2; }
   const scopeLines = scope.eligible ? [] : [SCOPE_WAITS, ...scope.reasons.map(entry => `- ${entry.path}: ${entry.why}`)];
   if (scopeOnly) {

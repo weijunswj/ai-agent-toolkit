@@ -1,5 +1,41 @@
 # Toolkit Changelog
 
+## 3.327.1
+
+### Fixed
+
+- **A task with many pull requests is saved only when something changed:** past 20 kept pull request heads, every pass used to swap heads and save the record again, for finished tasks too. The same heads now stay, and an open pull request's head goes last.
+- **Every page shows a task's real title:** the programme page kept a name saved long ago after its issue was renamed. The saved `name` and `label` are gone from the task list, and the next cloud pass clears old ones. To rename a task, rename its issue.
+- **A pass never loses an edit made while it draws a page:** the programme page, task pages, frozen pages and pull request descriptions are now drawn the way row edits are written. An edit that lands between the read and the write is put back with the new blocks, or the pass names it. Where GitHub does not let the account read the edit list, the pass draws the page as before and says it could not check. A failed read after a write is tried again, and then named.
+- **Row edits tell the truth about other edits:** `row-write` says an edit was put back only when nothing of it was lost. It keeps a newer wording of its own row and reports it (a new row that may have been reworded stays beside the other text), keeps added and removed blank lines, and no longer brings back a row that another edit moved and the next one took out.
+- **Page clean-up leaves no empty headings:** `shape` lets a heading with nothing under it go and lists it under `headings_gone`; every other word is still kept. The page check names an empty hand-written heading.
+- **A failed agent test is seen however it is written:** an `Agent UAT` line with an emoji, picture or link, in a bullet with a count, `ERROR` or `INCOMPLETE`, with no colon or with a name before it, now stops a passed line beside it. A passed line that is struck out or linked over several lines no longer counts.
+- **A task box in raw HTML or written with character codes is an open row:** GitHub draws a box in a raw HTML list item and for `&#91; ] row`, which no check counted.
+- **Task auto-merge follows the whole eligibility check:** with task auto-merge on, the merge hold now also reads the pull request's `UAT:` line as GitHub has it and shows the owner's card when the line is missing or invalid, and when the default branch already holds the head. It read only the changed files before, so a merge could go through just after the eligibility check had said no.
+- **A merge train's own RISKY work waits for the owner:** a train that holds a hand commit on a RISKY path, a merge edited there, or a pull request merged into it by hand and then closed now shows the owner's card, naming the commit. Its version bump still lands with no card.
+- **Train refusals say more:** the refusal names every RISKY member, or says there may be more when it could not read them all; it gives every reason at once, also why a merge line already on record did not count.
+- **No false ask from an old copy of the default branch:** the train check counts from the default branch as GitHub has it now, and where this folder does not have that commit the refusal says to run `git fetch origin` first.
+- **The merge train's `land` and the merge hold agree:** `land` asks the hold's own check before it says a merge needs no ask, so a train with a RISKY member ejected after boarding, or a member with no review verdict, is named as the owner's merge.
+
+## 3.327.0 (The governance table is numbered and reads what is really on)
+
+### Added
+
+- **Every row of the governance table has a number:** in `toolkit governance`, setup's last step and the setup pull request alike. Say `change 1.7`, or `1.7 B`, to change a row; a row keeps its number when another is hidden, and a wrong number is refused in plain words.
+- **A controller takeover reads the governance table:** once it has claimed, it reads every row live, owes the rows the controller fixes, and asks anything that needs your yes at the end of its message. With governance off it checks only that off is real, and asks you once where GitHub disagrees. A takeover cut off during that read loses nothing: the same command without `--apply` shows the table and what is owed again.
+
+### Changed
+
+- **Live lanes counts gate chats:** it is the most planning, building and review chats working at once, with no cap by default. Chats that are parked or waiting for you, and the controller, do not count. A cap you set stays. At the cap a finished build's review goes before a new build, and nothing running is stopped.
+- **Recommended says what to do:** CURRENT where a row is fine, UPDATE, SET UP or CHECK AGAIN where it is not.
+- **Your own steps come below the governance table,** each with its command: the status line, the table, then everything you have to do as the last thing shown. The last line, in bold, says what to do next, on every setup and governance screen. The note on holding a repository on one Toolkit commit is in the docs now.
+
+### Fixed
+
+- **A row says ON only when it was read as working now:** Auto-merge checks that GitHub allows it and runs its workflow, Cloud workflows and Guards check that GitHub has them switched on, and GitHub App goes by the last finished cloud sweep, with its date. Where your choice and GitHub differ the row says so, and a row that could not be read says NOT READ.
+- **Setup's last screen no longer says it is finished while something is outdated:** it lists each item with who fixes it, and asks its question there. Step 5 now turns on allow auto-merge whatever the checkout holds.
+- **Live lanes can be changed from the table straight away:** it no longer needs a controller takeover first.
+
 ## 3.326.1
 
 ### Fixed

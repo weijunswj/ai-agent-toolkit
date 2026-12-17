@@ -79,6 +79,27 @@ test('red-first F1, F2: under a day nothing is frozen; a day after the close the
   assert.equal(fx.github.calls.filter(call => call.method === 'PATCH' && /issues\/30$/.test(call.path)).length, calls, 'never written again while closed');
 });
 
+test('red-first: an edit that lands at the moment a page is frozen stays on it, and the next pass freezes the page with it', () => {
+  const fx = fixture();
+  fx.pass();
+  fx.later(25);
+  fx.pass();
+  let met = 0;
+  fx.github.intercept(call => {
+    if (met || call.method !== 'PATCH' || !/issues\/30$/.test(call.path)) return;
+    met += 1;
+    fx.github.issues.get(30).body += '\nA note a person added at that moment.\n';
+  });
+  const held = fx.pass();
+  assert.equal(met, 1);
+  assert.match(fx.page(), /A note a person added at that moment\./);
+  assert.ok(held.holds.some(hold => hold.code === 'BODY_MOVED'), JSON.stringify(held.holds));
+  assert.equal(fx.frozen(30), false);
+  fx.pass();
+  assert.equal(fx.frozen(30), true);
+  assert.match(fx.page(), /A note a person added at that moment\./);
+});
+
 test('nothing is frozen until every Toolkit that may run here reads frozen pages, and that block raises nothing', () => {
   for (const setting of [{ minToolkit: null }, { readers: null }, { minToolkit: '3.8.0' }]) {
     const fx = fixture(setting);

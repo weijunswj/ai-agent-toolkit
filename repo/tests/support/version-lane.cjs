@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { after } = require('node:test');
 const { removeTempFolder } = require('./remove-temp-folder.cjs');
 const { pinPendingGates } = require('./pending-readers-gates.cjs');
 const { neededRelease } = require('../../scripts/toolkit-readers-first.cjs');
@@ -25,9 +26,23 @@ function trackedFiles() {
 // no node_modules, so a validation run with a base finds the readers-first check's parser through
 // this checkout's own.
 const withParser = env => ({ ...env, NODE_PATH: [path.join(repoRoot, 'node_modules'), env.NODE_PATH].filter(Boolean).join(path.delimiter) });
+// Making the copy writes and commits every file, which on Windows took most of a test file's time budget, so
+// the tests of one file share it: a test that ends puts it back to the base commit for the next one.
+const idle = [];
+after(() => { for (const lane of idle.splice(0)) removeTempFolder(lane.copy); });
 function gitCopy(t) {
+  const lane = idle.pop() || newCopy();
+  t.after(() => {
+    // A copy that cannot be put back exactly is never handed on: the next test makes its own.
+    try { lane.reset(); } catch (error) { removeTempFolder(lane.copy); t.diagnostic(`the shared copy was not reused: ${error.message}`); return; }
+    idle.push(lane);
+  });
+  const { copy, run, write, read, commit, bump } = lane;
+  return { copy, run, write, read, commit, bump };
+}
+
+function newCopy() {
   const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-next-'));
-  t.after(() => removeTempFolder(copy));
   for (const rel of trackedFiles()) {
     const target = path.join(copy, rel);
     fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -64,7 +79,21 @@ function gitCopy(t) {
   const read = (rel) => fs.readFileSync(path.join(copy, rel), 'utf8');
   const commit = (message) => { run('add', '-A'); run('commit', '-q', '-m', message); };
   const bump = (...args) => spawnSync(process.execPath, [path.join(copy, 'repo', 'scripts', 'bump-version.cjs'), ...args], { cwd: copy, encoding: 'utf8' });
-  return { copy, run, write, read, commit, bump };
+  const config = path.join(copy, '.git', 'config');
+  const start = { config: fs.readFileSync(config), base: run('rev-parse', 'base'), refs: run('for-each-ref'), status: run('status', '--porcelain', '--ignored') };
+  // Back to the state above: the lane branch at the base commit, no other ref, no file of the test before.
+  const reset = () => {
+    fs.writeFileSync(config, start.config);
+    run('reset', '-q', '--hard');
+    run('checkout', '-q', '-f', '--detach', start.base);
+    run('clean', '-ffdxq');
+    for (const ref of run('for-each-ref', '--format=%(refname)').split('\n').filter(Boolean)) run('update-ref', '-d', ref);
+    run('branch', 'main', start.base);
+    run('tag', 'base', start.base);
+    run('checkout', '-q', '-b', 'lane');
+    assert.deepEqual({ refs: run('for-each-ref'), status: run('status', '--porcelain', '--ignored'), head: run('rev-parse', 'HEAD') }, { refs: start.refs, status: start.status, head: start.base }, 'the shared copy is back at its base');
+  };
+  return { copy, run, write, read, commit, bump, reset };
 }
 
 module.exports = Object.freeze({ gitCopy, trackedFiles, withParser });

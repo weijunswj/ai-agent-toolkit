@@ -10,6 +10,7 @@ const governance = require('./toolkit-governance-state.cjs');
 const ruleset = require('./toolkit-governance-ruleset.cjs');
 const protection = require('./toolkit-governance-protection.cjs');
 const security = require('./toolkit-governance-security.cjs');
+const workflows = require('./toolkit-governance-workflows.cjs');
 const { BY_HAND } = require('./toolkit-governance-first-sweep.cjs');
 const { userStateDirectory } = require('./toolkit-user-state.cjs');
 const RECORD_SCHEMA = 'toolkit.governance-migration.v1';
@@ -117,7 +118,7 @@ function workflowFindings(result) {
 // since Toolkit turns it on once protection reads back.
 // Where GitHub Free cannot enforce protection (`protectionFree`), its S7 lines are no step and `free`
 // says dependency auto-merge is not available; where protection is on (`protectionOn`) and only allow
-// auto-merge is off, `unmerged` says it waits for this working tree's required checks to be merged.
+// auto-merge is off, `changed` says the required checks changed on GitHub since they were read.
 // The failure this prevents: a workflow at Toolkit's auto-merge path that was not Toolkit's, beside the
 // unprotected branch, sent the protection line to the owner by hand while protection only waited for
 // the controller's fix (governance review, 28 November 2026); and allow auto-merge off beside it was
@@ -129,18 +130,18 @@ function securityLeft(checks, { fileDetails, waitsOnProtection, protectionHeld, 
   const onlyProtection = check => ownLines(check).length > 0 && ownLines(check).every(detail => security.PROTECTION_WAITS.includes(detail));
   const stepsOf = (id, check) => ownLines(check).filter(detail => (protectionFree ? !protectionLine(id, detail) : id !== 'S7' || detail !== security.PROTECTION_WAITS[0]));
   const steps = [], waits = [];
-  let free = false, unmerged = false;
+  let free = false, changed = false;
   for (const [id, check] of Object.entries(checks || {})) {
     // On GitHub Free any S7 drift means dependency auto-merge is not available, a workflow line alone
     // included (PR 1966 G2 round 1 L1, the summary's same family).
     if (id === 'S7' && check.status === 'drift' && protectionFree) free = true;
-    if (id === 'S7' && check.status === 'drift' && protectionOn && !waitsOnProtection && ownLines(check).length === 1 && ownLines(check)[0] === security.PROTECTION_WAITS[0]) unmerged = true;
+    if (id === 'S7' && check.status === 'drift' && protectionOn && !waitsOnProtection && ownLines(check).length === 1 && ownLines(check)[0] === security.PROTECTION_WAITS[0]) changed = true;
     if (id === 'S7' && waitsOnProtection && !protectionFree && check.status === 'drift' && onlyProtection(check)) waits.push(wait);
     else if (check.status === 'drift' || (check.status === 'unverified' && check.by_hand === true)) steps.push(...stepsOf(id, check));
     else if (check.status === 'unverified' && id === 'S7' && waitsOnProtection) (protectionHeld ? steps : waits).push(wait);
     else if (check.status === 'unverified') return { unread: true };
   }
-  return { steps, waits, ...(free ? { free } : {}), ...(unmerged ? { unmerged } : {}) };
+  return { steps, waits, ...(free ? { free } : {}), ...(changed ? { changed } : {}) };
 }
 
 // What a protection candidate needs changed, for the run's own log: the settings that drift, then the
@@ -156,14 +157,14 @@ function protectionNotes(result) {
 // It never reads, copies, repairs or writes a historical local governance answer. Keep the command
 // name for existing operators until the explicit migration route separates inventory and maintenance.
 class GovernanceMaintenance {
-  #stdout; #confirm; #interactive; #registryOptions; #rulesetReader; #rulesetCreator; #dependabotExclusionWriter; #stateRulesetCreator; #protectionReader; #protectionWriter; #securityReader; #securityWriter; #securityFileWriter; #ownRulesetWriter; #firstSweep; #weaknessTasks; #now;
+  #stdout; #confirm; #interactive; #registryOptions; #rulesetReader; #rulesetCreator; #dependabotExclusionWriter; #stateRulesetCreator; #protectionReader; #protectionWriter; #securityReader; #securityWriter; #securityFileWriter; #ownRulesetWriter; #workflowReader; #workflowWriter; #firstSweep; #weaknessTasks; #now;
   // Every step line this run said, kept in its private run record. The owner never sees this log:
   // the finish's outcome is what they read (SQAG, 28 November 2026: about 20 raw lines after a yes,
   // the same CI line three times).
   #log = [];
 
   // `firstSweep` runs the first-install sweep (toolkit-governance-first-sweep.cjs), or null where it cannot run here.
-  constructor({ stdout, confirm, interactive, registryOptions = {}, rulesetReader = null, rulesetCreator = null, dependabotExclusionWriter = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, ownRulesetWriter = null, firstSweep = null, weaknessTasks = null, now = () => new Date() }) {
+  constructor({ stdout, confirm, interactive, registryOptions = {}, rulesetReader = null, rulesetCreator = null, dependabotExclusionWriter = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, ownRulesetWriter = null, workflowReader = null, workflowWriter = null, firstSweep = null, weaknessTasks = null, now = () => new Date() }) {
     this.#stdout = stdout;
     this.#confirm = confirm;
     this.#interactive = interactive === true;
@@ -178,6 +179,8 @@ class GovernanceMaintenance {
     this.#securityWriter = securityWriter || security.ghSecurityWriter;
     this.#securityFileWriter = securityFileWriter || security.writeSecurityFiles;
     this.#ownRulesetWriter = ownRulesetWriter || protection.ghOwnRulesetWriter;
+    this.#workflowReader = workflowReader || (slug => workflows.ghWorkflowReader(slug, { ghJson: ruleset.ghJson }));
+    this.#workflowWriter = workflowWriter || ((slug, file) => workflows.ghWorkflowWriter(slug, file, { ghJson: ruleset.ghJson }));
     this.#firstSweep = firstSweep;
     this.#weaknessTasks = weaknessTasks;
     this.#now = now;
@@ -217,9 +220,10 @@ class GovernanceMaintenance {
   // (toolkit-governance-summary.cjs settingsRows, owner decision INT-TK421-1398); a turn-on's finish
   // passes none, so it never touches a repository's own ruleset. `dependabotRulesets` is the same for
   // the repository's own old-shape force-push rulesets ({ id, name }) the owner was shown; Toolkit's
-  // own old-shape ruleset is repaired in every finish.
+  // own old-shape ruleset is repaired in every finish. `switchedOff` is Toolkit's workflows ({ name, file })
+  // the owner was shown as switched off on GitHub: each is switched on and read back.
   // { result: 'not-ready' } or { result: 'done' | 'failed', reason, on, unavailable, held, reports, files }.
-  async finish(root, { sweep = false, ownRulesets = null, dependabotRulesets = [] } = {}) {
+  async finish(root, { sweep = false, ownRulesets = null, dependabotRulesets = [], switchedOff = [] } = {}) {
     const state = governance.governanceState(root, this.#registryOptions);
     const slug = slugFor(root);
     if (state.state !== 'ENABLED' || state.programme_records_bind !== true || !slug) return { result: 'not-ready' };
@@ -269,11 +273,29 @@ class GovernanceMaintenance {
     if (forbidden(answered(protections))) held.push({ name: 'default-branch protection', step: admin });
     else if (protections.some(entry => ['failed', 'unverified'].includes(entry.result))) retry.push(`default-branch protection did not read back after the write${because(answered(protections))}`);
     else this.#protectionEnd(rows[0], { on, unavailable, held, retry, controller }, { rulesetsUnavailable: noForcePush.status === 'not-enforceable' });
-    this.#securityEnd(rows[0], securities, { on, unavailable, held, retry, because, controller });
+    const unmerged = [];
+    this.#securityEnd(rows[0], securities, { on, unavailable, held, retry, because, controller, unmerged });
+    if (switchedOff.length) this.#workflowsOn(slug, switchedOff, { changed, unconfirmed, on, held, retry, admin, forbidden, because });
     const owed = sweep ? this.#sweepEnd(slug, { held, reports }) : null;
-    // Security files written into this working tree still need a pull request; the result says so.
-    const files = securities.flatMap(entry => (entry.files || []).filter(file => file.result === 'written').map(file => file.file));
+    // Security files written into this working tree, by this run or an earlier one, still need a pull
+    // request; the result says so.
+    const files = [...new Set([...securities.flatMap(entry => (entry.files || []).filter(file => file.result === 'written').map(file => file.file)), ...unmerged])];
     return { result: retry.length ? 'failed' : 'done', reason: [...new Set(retry)].join('; '), changed, unconfirmed, on, unavailable, held, controller: this.fileWeaknesses(rows[0], controller), reports, files, ...(owed ? { sweep_owed: owed } : {}) };
+  }
+
+  // Toolkit's workflows switched on at GitHub, then read back once.
+  #workflowsOn(slug, entries, { changed, unconfirmed, on, held, retry, admin, forbidden, because }) {
+    const name = entry => `the ${entry.name} workflow`;
+    const written = entries.map(entry => { let done; try { done = this.#workflowWriter(slug, entry.file); } catch { done = null; } return { ...entry, ok: done?.ok === true, reason: done?.reason || 'no answer' }; });
+    const now = workflows.workflowState(slug, { reader: this.#workflowReader });
+    for (const entry of written) {
+      if (now.active?.has(entry.file)) { on.push(name(entry)); if (entry.ok) changed.push(`${name(entry)}, switched on`); }
+      else if (!entry.ok && forbidden([entry.reason])) held.push({ name: name(entry), step: admin });
+      else {
+        if (entry.ok) unconfirmed.push(`${name(entry)}: GitHub accepted it, but it was not read back as on`);
+        retry.push(`${name(entry)} was not read back as on${entry.ok ? '' : because([entry.reason])}`);
+      }
+    }
   }
 
   // Each workflow weakness for the controller, filed once as a child task under the programme parent
@@ -347,9 +369,10 @@ class GovernanceMaintenance {
   // step: reading again would show the same thing.
   // A file in the repository Toolkit did not write (a Dependabot file missing an ecosystem, a workflow at
   // Toolkit's auto-merge path) goes to the controller like a workflow weakness, never by hand.
-  #securityEnd(row, securities, { on, unavailable: notOnPlan = [], held, retry, because, controller = [] }) {
-    const result = this.#securityFor(row);
+  #securityEnd(row, securities, { on, unavailable: notOnPlan = [], held, retry, because, controller = [], unmerged = [] }) {
+    const result = this.#securityFor(row, { unmerged: true });
     if (result.status === 'not-applicable') return;
+    unmerged.push(...(result.unmerged_files || []));
     // Dependency auto-merge where GitHub Free cannot protect the default branch is named as not
     // available, as the summary says it (PR 1889 G2 round 2 L5).
     if (result.checks?.S7?.status === 'not-on-plan') notOnPlan.push('dependency auto-merge');
@@ -382,9 +405,8 @@ class GovernanceMaintenance {
     if (left.free) notOnPlan.push('dependency auto-merge');
     if (!steps.length && !waits.length) {
       if (left.free) { if (!files.length) on.push('the free dependency and security settings'); }
-      // Only merging this working tree's required checks ends the wait, as the summary says; a retry
-      // would read the same (PR 1889 G2 round 2 L4: the finish failed and said "try again").
-      else if (left.unmerged) held.push({ name: 'some dependency and security settings', step: 'allow auto-merge waits until the required checks in this working tree\'s programme file are merged; then Toolkit turns it on.', controller: true });
+      // The next run reads the programme file again, so trying again is what ends this.
+      else if (left.changed) retry.push(`allow auto-merge is still off: ${security.CHECKS_CHANGED}`);
       else if (!files.length || !result.fixes) retry.push('the security settings could not be read back');
       return;
     }
@@ -619,10 +641,11 @@ class GovernanceMaintenance {
     return this.#applyProtection(candidates);
   }
 
-  #securityFor(row) {
+  #securityFor(row, { unmerged = false } = {}) {
     const read = this.#protectionFor(row);
     return security.dependencySecurity(row.root, {
       protectionResult: read ? read.result : null,
+      commit: row.state.merged?.commit, unmerged,
       ...(this.#securityReader ? { reader: this.#securityReader } : {}),
     });
   }
