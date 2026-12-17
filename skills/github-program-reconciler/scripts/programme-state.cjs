@@ -7797,7 +7797,7 @@ function boardingOf(read, open, required, now, options = {}) {
   // head repository is gone), as the merge-train finder reads it, and one our account opened: another
   // account's open train is never joined or stacked onto, only waited for as a landing in flight until it
   // lands or closes, whatever its checks say (owner decision D2 A, as find does). Once its body or our account's comment on it records a failed boarding (`failed`), it
-  // is closed to joiners and the pull request it names is not ready at that head (ejectedAt). With merge trains off there are none: each ready pull request merges alone.
+  // is closed to joiners and the pull request it names boards nothing at that head (`ejected`: ready all the same, so it still holds its task's next build). With merge trains off there are none: each ready pull request merges alone.
   const here = String(repository || '').toLowerCase();
   const ownTrain = pr => (!here || (Boolean(pr.head_repo) && String(pr.head_repo).toLowerCase() === here)) && ours(pr.number);
   const trainPrs = trainsOff ? [] : open.filter(pr => (pr.train || []).length && ownTrain(pr)).sort((a, b) => a.number - b.number);
@@ -7850,7 +7850,7 @@ function boardingOf(read, open, required, now, options = {}) {
       .map(([number, pr]) => ({ number, head: pr.head, ...movedPast(pr.comments, pr.head, options.carries) }))
       .filter(entry => entry.from && entry.carried !== true).sort((a, b) => a.number - b.number)
     : null;
-  const ready = [];
+  const ready = [], ejected = [];
   const lone = [...theirs];
   for (const [number, landing] of read.pulls) {
     if (theirs.includes(number) || landing.draft || landing.base !== branch || held.has(number) || isTrain(number)) continue;
@@ -7859,7 +7859,7 @@ function boardingOf(read, open, required, now, options = {}) {
       continue;
     }
     const pr = pulls.get(number);
-    if (!pr || ejectedAt([...failed.values()].flat(), number, pr.head)) continue;
+    if (!pr) continue;
     const verdict = verdictFor(pr.comments, pr.head);
     if (verdict?.verdict !== 'PASS') continue;
     // The round cap: only a PASS it calls ready lands (a fix owed is FIX_DUE, rows owed the controller's).
@@ -7867,7 +7867,7 @@ function boardingOf(read, open, required, now, options = {}) {
     // An owner-test pull request lands only with its own Agent UAT: PASSED line, as `find` reads it.
     if (agentUatMissing(pr.body || '')) continue;
     if (evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: required }).state !== 'GREEN') continue;
-    ready.push({ number, head: pr.head, tier: verdict.tier });
+    (ejectedAt([...failed.values()].flat(), number, pr.head) ? ejected : ready).push({ number, head: pr.head, tier: verdict.tier });
   }
   ready.sort((a, b) => a.number - b.number);
   const basis = '(a G2 PASS for its head, required checks green)';
@@ -7890,7 +7890,7 @@ function boardingOf(read, open, required, now, options = {}) {
     }
     return { ...entry, code: 'TRAIN_BOARD_DUE', detail: `${at} while ${inflight} ${inflight.startsWith('train') ? 'is open' : 'run'}, and no train holds it` };
   });
-  return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts, reviewed,
+  return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), ejected: ejected.map(({ number, head }) => ({ number, head })), owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts, reviewed,
     moved, main_red: mainRedOf(read.main, required), ...accounts };
 }
 
@@ -8171,7 +8171,7 @@ class BuildCapReader {
     const due = landingDue({ reader: this.reader, binding: this.binding, now: this.now, open });
     const held = new Set(heldLandings(parent).map(entry => `${entry.pr}:${entry.head}`));
     const tracked = [...children].map(([issue, doc]) => ({ issue, pr: doc?.pr?.number ?? null }));
-    const ready = readyTasks((due.ready || []).filter(entry => !held.has(`${entry.number}:${entry.head}`)).map(entry => ({ number: entry.number, head: entry.head })),
+    const ready = readyTasks([...(due.ready || []), ...(due.ejected || [])].filter(entry => !held.has(`${entry.number}:${entry.head}`)).map(entry => ({ number: entry.number, head: entry.head })),
       { open, repository: this.binding.repository, tracked });
     const { builds, skipped } = buildTasks(children);
     return { load: buildLoad({ open, builds, repository: this.binding.repository, account: this.reader.ownAccount() }), ready, skipped };

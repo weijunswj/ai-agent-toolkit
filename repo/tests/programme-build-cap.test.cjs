@@ -269,6 +269,17 @@ test('M1 row 6 (1A): under the cap, a ready PR holds only its own task\'s new G1
   assert.equal(fx.assign('G1', 'g1-d1', { issue: BUILDS[1] }).error, null, 'a third task builds beside both');
 });
 
+test('a ready PR an open train ejected still holds its own task\'s next build', () => {
+  const fx = fixture();
+  fx.ready(300, `Refs #${TASK}`);
+  fx.github.addPr(50, { head: sha(50), contexts: GREEN, branch: 'toolkit-train/one', body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n| #22 | \`${HEAD}\` | NORMAL | patch | x |\n` });
+  fx.github.addComment(50, { body: `Ejected: #300 at ${sha(300).slice(0, 12)} (red CI); this train takes no more joiners.`, association: 'OWNER' });
+  const before = snapshotOf(fx);
+  fx.refuses(fx.assign('G1', 'g1-a1'), 'LAND_FIRST', 'its own ejected PR');
+  assert.equal(snapshotOf(fx), before, 'nothing written');
+  assert.equal(fx.assign('G1', 'g1-fix', { extra: ['--for-pr', '300'] }).error, null, 'its fix round starts');
+});
+
 test('M1 row 7: a ready PR held on purpose at its head (its landing finding disposed) holds no build', () => {
   const fx = fixture();
   fx.ready(300, `Refs #${TASK}\nRefs #${OTHER}`);
