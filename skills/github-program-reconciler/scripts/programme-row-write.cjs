@@ -94,18 +94,20 @@ function alike(one, two) {
   return at === less.length || shared > more.length * 0.75;
 }
 
-// The row another edit made of one this change wrote, `{ row }`: the change is off `now`, and a row no page in `known` has reads like
-// it. A reword's own row is also changed when neither its old nor its new text is there. Null when the page only lost the change,
-// as one drawn from an older page does.
-function changedRow({ wrote: texts, was }, known, now) {
+// The row another edit made of one this change wrote, `{ row, unsure }`: the change is off `now`, and a row no page in `known` has
+// reads like it. A row that stood beside this one on any page in `seen` is a row of its own. One that did not may be either a new
+// wording or a row added to an older page, which read the same, so an added row is then `unsure`. A reword's own row is changed only
+// when neither its old nor its new text is there. Null when the page only lost the change, as one drawn from an older page does.
+function changedRow({ wrote: texts, was }, known, now, seen) {
   const read = text => { try { return rowsOf(text).list.map(row => plain(row.text)); } catch { return null; } };
   const here = read(now);
   if (!here) return null;
   const held = new Set(known.flatMap(text => read(text) || []));
   for (const wrote of texts.map(plain)) if (!here.includes(wrote)) {
-    const row = here.find(text => !held.has(text) && alike(wrote, text));
-    if (row) return { row };
-    if (was !== undefined && !here.some(text => held.has(text) && text.includes(plain(was)))) return { row: null };
+    if (was !== undefined && here.some(text => held.has(text) && text.includes(plain(was)))) continue;
+    const beside = seen.map(read).filter(list => list?.includes(wrote));
+    const row = here.find(text => !held.has(text) && alike(wrote, text) && !beside.some(list => list.includes(text)));
+    if (row || was !== undefined) return { row: row ?? null, unsure: was === undefined };
   }
   return null;
 }
@@ -136,7 +138,7 @@ const rowChange = Object.freeze({
     const block = missing.map(text => `${lead} [ ] ${text}${eol}`).join('');
     const before = `${body.slice(0, end)}${lines[at].ending ? '' : eol}${last ? '' : eol}`;
     return proved(before + block + (last || !body.slice(end).trim() ? '' : eol) + body.slice(end), [...read.list, ...missing.map(text => ({ ticked: false, text }))]);
-  }, { changedIn: (known, now) => changedRow({ wrote: texts }, known, now) }),
+  }, { changedIn: (...pages) => changedRow({ wrote: texts }, ...pages) }),
   tick: (words, ticked = true) => body => {
     const read = rowsOf(body);
     return words.reduce((text, wanted) => {
@@ -154,7 +156,7 @@ const rowChange = Object.freeze({
       return body;
     }
     return rewrite(body, read, findRow(read.list, words), { text });
-  }, { changedIn: (known, now) => changedRow({ wrote: [text], was: words }, known, now) }),
+  }, { changedIn: (...pages) => changedRow({ wrote: [text], was: words }, ...pages) }),
   // The row a move leaves behind: ticked in its old place, naming the task that owns it now.
   movedAway: (text, to) => body => {
     const read = rowsOf(body);

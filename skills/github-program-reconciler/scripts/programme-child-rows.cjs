@@ -44,7 +44,7 @@ function sectionOf(body, heading) {
 //     whose text starts `DONE WHEN` or `ROWS`, up to the next heading of the same or a higher level;
 //   - a line the page shows as a row's words with no box (after a comment's end, in an HTML block, a bare `- [ ]`)
 //     and a box under a raw tag such as `<del>` are unticked rows, and so is a box GitHub draws from another spelling: in a raw
-//     `<li>` (in a table or a heading too), or with a character reference or a backslash in it (`&#91; ]`);
+//     `<li>` (in a table or a heading too), or with a character reference, a backslash or a line break in it (`&#91; ]`);
 //   - fenced code, a quote's lines and what a comment hides are no rows;
 //   - a page GitHub may draw in another way (`unsure`) counts no ticked row from that line on and one unticked row
 //     more, so it never reads as all done;
@@ -53,8 +53,8 @@ function sectionOf(body, heading) {
 // Only a row in that subset counts as ticked, and only such a STATE row as merged: a deeper indent, another marker or
 // check character, or any other shape is never read as either. `done_when` counts the rows under DONE WHEN
 // alone (ticked, and all of them), for the graph's Progress count.
-const ROW_WORDS = /^\s*(?:[-*+]|\d{1,9}[.)])\s+\[[ xX]\](?:\s|$)/;
-const BOX_WORDS = /^\[[ xX]\](?:\s|$)/;
+const ROW_WORDS = /^\s*(?:[-*+]|\d{1,9}[.)])\s+\[[\sxX]\](?:\s|$)/;
+const BOX_WORDS = /^\[[\sxX]\](?:\s|$)/;
 const ROW_MARK = /^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)?\[[\sxX]\]\s*/;
 const STATE_BEGIN = /^<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN STATE v\d+ .*-->$/;
 const STATE_END = /^<!-- AI-AGENT-TOOLKIT:programme-state:END STATE -->$/;
@@ -63,10 +63,13 @@ const MERGED_ROW = /^\|.*\|#(\d+)\|MERGED(?: · [^|]*)?\|\[[0-9a-f]{7,40}\]\(htt
 const MANAGED = /^<!-- AI-AGENT-TOOLKIT:[^\s:]+:(BEGIN|END) /;
 
 // The row a drawn line holds: { ticked, nested, text }, or null. `nested` is a row too deep to carry a row id.
-function rowOf(line) {
+function rowOf(line, next) {
   if (line.hidden || line.fenced || line.kind === 'blank') return null;
   // Its own words first: an item's box is read below.
-  const raw = line.listed && line.kind !== 'code' ? line.parts.slice(line.item ? 1 : 0).map(part => asDrawn(part).trimStart()).find(part => BOX_WORDS.test(part)) : undefined;
+  const said = line.listed && line.kind !== 'code' ? line.parts.slice(line.item ? 1 : 0).map(part => asDrawn(part).trimStart()) : [];
+  // A box in raw HTML may end on the next line.
+  if (said.length && /^\[\s*$/.test(said.at(-1)) && next && !next.hidden) said.push(`[ ${asDrawn(next.parts[0]).trimStart()}`);
+  const raw = said.find(part => BOX_WORDS.test(part));
   if (raw !== undefined) return { ticked: false, nested: false, text: raw.replace(ROW_MARK, '').trim() };
   if (['heading', 'table'].includes(line.kind)) return null;
   const column = line.item ? line.item.column : /^[ \t]*/.exec(line.text)[0].replace(/\t/g, '    ').length;
@@ -96,7 +99,7 @@ function walkRows(body, see) {
       if (!rows && ROWS.test(heading)) rows = line.level;
     }
     const managed = line.opens ? MANAGED.exec(line.text) : null;
-    see(line, index, { doneWhen: doneWhen > 0 && rows <= doneWhen, under: doneWhen > 0, rows: rows > 0, generated: generated > 0, row: doneWhen || rows ? rowOf(line) : null });
+    see(line, index, { doneWhen: doneWhen > 0 && rows <= doneWhen, under: doneWhen > 0, rows: rows > 0, generated: generated > 0, row: doneWhen || rows ? rowOf(line, page.lines[index + 1]) : null });
     if (managed) generated = Math.max(0, generated + (managed[1] === 'BEGIN' ? 1 : -1));
   });
   return page;

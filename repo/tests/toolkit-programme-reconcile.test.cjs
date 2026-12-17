@@ -48,7 +48,7 @@ function setup({ repository = 'acme/app', parentIssue = 421, outcomes = CATALOGU
   if (initialiseParent) store.write('parent', parentIssue, numbers ? placed(parent) : parent, { sha: null, previous: null });
   const reconciler = (who = controller) => new state.Reconciler({
     store, reader: new state.ProgrammeGraphReader({ transport: github, repository }),
-    mutator: new state.GitHubMutator({ transport: github, repository }), binding, writer: who, toolkitVersion: version,
+    mutator: Object.assign(new state.GitHubMutator({ transport: github, repository }), { pause: () => {} }), binding, writer: who, toolkitVersion: version,
   });
   return { github, store, binding, reconciler, repository, parentIssue };
 }
@@ -1156,10 +1156,10 @@ test('recovering a parent-owned PR link intent preserves the NOW task time', () 
 
   github.prs.get(540).body = 'Updated pull request details.';
   const prPatches = patchCount(github, 540);
-  let failReadback = true;
+  let failReadback = 5; // every read of one write
   github.intercept(call => {
     if (failReadback && call.body?.query?.includes('pageHistory') && call.body.variables.number === 540 && patchCount(github, 540) > prPatches) {
-      failReadback = false;
+      failReadback -= 1;
       return { status: 502, json: { message: 'Bad gateway' } };
     }
     return undefined;

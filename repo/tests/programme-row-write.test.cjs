@@ -518,6 +518,7 @@ function settling(page, edit, work) {
   const { PageWriter } = require(path.join(SCRIPTS, 'programme-row-write.cjs'));
   const github = pages({ 30: page });
   let late = edit, done = null, error = null;
+  settling.put = body => github.request('PATCH', `repos/${repository}/issues/30`, { body });
   const pause = () => { if (late) { github.request('PATCH', `repos/${repository}/issues/30`, { body: late(bodyOf(github)) }); late = null; } };
   try { done = new PageWriter({ transport: github, repository, pause }).write(30, work); } catch (thrown) { error = thrown; }
   return { rows: ticks(bodyOf(github)), done, said: error?.message || done.outcome };
@@ -527,17 +528,46 @@ test('a newer reword of the row this command wrote keeps its words, and the comm
   for (const [name, edit, work, want] of [
     ['reword, then more words', swap('Bravo row, by command', 'Bravo row, by command, and tested'), change('reword')('Bravo row', 'Bravo row, by command'), '  Bravo row, by command, and tested'],
     ['reword, then other words', swap('Bravo row, by command', 'Second thing entirely'), change('reword')('Bravo row', 'Bravo row, by command'), '  Second thing entirely'],
-    ['add, then more words', swap('Command row', 'Command row, said better'), change('add')(['Command row']), '  Command row, said better'],
-    ['add, then fewer words', swap('Command row that says much', 'Command row'), change('add')(['Command row that says much']), '  Command row'],
   ]) {
     const { rows: now, said } = settling(RACE, edit, work);
     assert.ok(now.includes(want), `${name}: ${JSON.stringify(now)}`);
-    assert.equal(now.length, name.startsWith('add') ? 4 : 3, `${name}: no row twice; ${JSON.stringify(now)}`);
+    assert.equal(now.length, 3, `${name}: no row twice; ${JSON.stringify(now)}`);
     assert.match(said, /another edit then changed the row this command wrote.*newer text was kept/, name);
+  }
+  // A new row another edit changed reads the same as one it added to an older page: both stay, and the command never says DONE.
+  for (const [name, edit, row, theirs] of [
+    ['more words', swap('Command row', 'Command row, said better'), 'Command row', 'Command row, said better'],
+    ['fewer words', swap('Command row that says much', 'Command row'), 'Command row that says much', 'Command row'],
+    ['a row of its own, from an older page', () => change('add')(['Add tests for the Linux setup'])(RACE), 'Add tests for the Windows setup', 'Add tests for the Linux setup'],
+  ]) {
+    const { rows: now, said } = settling(RACE, edit, change('add')([row]));
+    assert.deepEqual(now.slice(3).sort(), [`  ${row}`, `  ${theirs}`].sort(), `${name}: ${said}`);
+    assert.match(said, /another edit took this command's row off and put ".*" on the page, and both are on it now/, name);
   }
   // A page that only lost the change, as one drawn from an older page does, takes it again.
   const stale = settling(RACE, () => handLast(RACE), change('add')(['Command row']));
   assert.deepEqual([stale.said, stale.rows.slice(3)], ['DONE', ['  Hand row', '  Command row']]);
+});
+
+test('a row another edit adds is never taken for a new wording of a row that reads like it', () => {
+  const mine = 'PR 9 G2 L1: the reader misses a tick in a table. Done when it counts, with a test.', theirs = mine.replace('L1', 'L2').replace('a table', 'a quote');
+  // Another command, from the page before this one, puts both rows on the page a moment later.
+  const { PageWriter } = require(path.join(SCRIPTS, 'programme-row-write.cjs'));
+  for (const late of [1, 2, 4]) {
+    const github = pages({ 30: RACE }), put = body => github.request('PATCH', `repos/${repository}/issues/30`, { body });
+    let waits = 0;
+    const pause = () => { waits += 1; if (waits === 1) put(change('add')([theirs])(RACE)); if (waits === 1 + late) put(change('add')([mine])(change('add')([theirs])(RACE))); };
+    assert.equal(new PageWriter({ transport: github, repository, pause }).write(30, change('add')([mine])).outcome, 'DONE', `${late} waits`);
+    assert.deepEqual(ticks(bodyOf(github)).slice(3), [`  ${theirs}`, `  ${mine}`]);
+  }
+  // It stood beside this row, and a later edit took this one off; and a row added while the row to reword stands as it was.
+  for (const [work, edits] of [
+    [change('add')([mine]), [change('add')([theirs]), swap(`- [ ] ${mine}\n`, '')]],
+    [change('reword')('Bravo row', mine), [() => change('add')([theirs])(RACE)]],
+  ]) {
+    const { rows: now, said } = settling(RACE, page => { const [last, ...rest] = [...edits].reverse(); rest.reverse().forEach(edit => { page = edit(page); settling.put(page); }); return last(page); }, work);
+    assert.equal(said, 'DONE'); assert.ok(now.includes(`  ${mine}`) && now.includes(`  ${theirs}`), JSON.stringify(now));
+  }
 });
 
 test('a blank line another edit adds or takes away at the moment of the write is kept', () => {

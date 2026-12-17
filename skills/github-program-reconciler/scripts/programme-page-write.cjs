@@ -24,11 +24,14 @@ const SHOW_WAIT_MS = 1500;
 // writes after it shows within this wait.
 const SETTLE_MS = 3000;
 const OWN_WAITS = 2;
+// How often a change looks again before it takes its row as replaced: another command writing a like row puts this one back.
+const LIKE_WAITS = 5;
 // The edits a drawn page is checked against: a pass reads many pages, and what an edit replaced is among the newest.
 const DRAWN_HISTORY = 5;
 const FIELDS = 'state body userContentEdits(first:$edits){ nodes{ id editedAt diff } }';
 const QUERY = `query pageHistory($owner:String!,$name:String!,$number:Int!,$edits:Int!){ repository(owner:$owner,name:$name){ issue: issueOrPullRequest(number:$number){ ... on Issue { ${FIELDS} } ... on PullRequest { ${FIELDS} } } } }`;
 const COMPARE = 'This change is on the page: compare the page with its edit list, and write again what is missing.';
+const UNSEEN = 'an edit made at that moment may be off the page, so read the page\'s edit list';
 const AGAIN = 'Run the same command again: a change already on the page is not made twice.';
 
 const waitMs = ms => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
@@ -300,10 +303,18 @@ class PageWriter {
       refused = error.details?.timed_out ? 'GitHub did not answer in time' : error.message;
     }
     const known = new Set(before.edits.map(edit => edit.id));
-    let unchanged = false;
+    let unchanged = false, unread = null;
     for (let read = 0; read < SHOW_READS; read += 1) {
       if (read) this.pause(SHOW_WAIT_MS);
-      const page = this.read(issue);
+      // What this write replaced shows only here: a failed read is tried again, and one that cannot be says so.
+      let page;
+      unread = null;
+      try { page = this.read(issue); } catch (error) {
+        if (!(error instanceof ProgrammeError)) throw error;
+        if (['GH_FAILED', 'GH_GRAPHQL_FAILED', 'ISSUE_MISSING'].includes(error.code) && !error.details?.refused) { unread = error; continue; }
+        error.message = `${error.message.replace(/\.?$/, '.')} #${issue} was sent just before, and ${UNSEEN}.`;
+        throw error;
+      }
       const mine = page.edits.findIndex(edit => edit.text === next && !known.has(edit.id));
       if (mine === -1 && definite) throw new ProgrammeError('BODY_NOT_WRITTEN', `#${issue} was not written: ${refused}.`, { status });
       unchanged = page.body === before.body && page.edits[0]?.id === before.edits[0]?.id;
@@ -313,7 +324,7 @@ class PageWriter {
       if (base === -1) break;
       return { page, replaced: this.between(page.edits, mine, base) };
     }
-    throw new ProgrammeError('BODY_READBACK_MISMATCH', `#${issue}: ${refused || 'the edit did not read back as written'}. It is not certain that the page holds the change, or that no newer page was replaced. ${AGAIN}`, { status, unchanged });
+    throw new ProgrammeError('BODY_READBACK_MISMATCH', `#${issue}: ${[refused, unread ? `the page could not be read back (${unread.message.replace(/\.$/, '')})` : ''].filter(Boolean).join('; ') || 'the edit did not read back as written'}. It is not certain that the page holds the change, or that no newer page was replaced: ${UNSEEN}. ${AGAIN}`, { status, unchanged });
   }
 
   // The edits between `base` and `mine`, newest first: { at, over, text, olders }, `over` the id of `mine` and `olders`
@@ -349,7 +360,7 @@ class PageWriter {
     let page = this.read(issue);
     check(page);
     const first = page.body;
-    let from = page.body, sent = 0, waits = 0, settled = false, failed = null;
+    let from = page.body, sent = 0, waits = 0, looks = 0, settled = false, failed = null, like = null;
     const replaced = [], mine = []; // oldest first
     const through = text => { try { return change(text); } catch { return text; } };
     const lost = () => replaced.filter(edit => !edit.on(page.body));
@@ -374,8 +385,11 @@ class PageWriter {
     try {
       if (change(page.body) === page.body) { replaced.push(...this.unproved(page, change, through).reverse()); from = mend(); }
       for (let tries = 0; tries < TRIES; tries += 1) {
-        const newer = mine.length && page.body !== mine.at(-1) ? change.changedIn?.([first, ...mine, ...replaced.map(edit => edit.text)], page.body) : null;
-        if (newer) throw new ProgrammeError('BODY_MOVED', `another edit then changed the row this command wrote${newer.row ? `: the page now reads "${newer.row.slice(0, 160)}"` : ''}, and that newer text was kept. Run the command again only if the row still needs it`, { settled: true });
+        const newer = mine.length && page.body !== mine.at(-1) ? change.changedIn?.([first, ...mine, ...replaced.map(edit => edit.text)], page.body, page.edits.map(edit => edit.text).filter(text => typeof text === 'string')) : null;
+        if (newer?.unsure) {
+          if (looks < LIKE_WAITS) { looks += 1; this.pause(SETTLE_MS); look(this.read(issue)); from = page.body; tries -= 1; continue; }
+          like = newer.row;
+        } else if (newer) throw new ProgrammeError('BODY_MOVED', `another edit then changed the row this command wrote${newer.row ? `: the page now reads "${newer.row.slice(0, 160)}"` : ''}, and that newer text was kept. Run the command again only if the row still needs it`, { settled: true });
         let next = from;
         // A replaced page this change no longer fits goes back as it was, and the change is refused.
         if (!failed) try { next = change(from); } catch (error) { if (from === page.body) throw error; failed = error; }
@@ -389,6 +403,7 @@ class PageWriter {
           if (settled || !sent) {
             const doubts = replaced.filter(edit => edit.doubt);
             if (doubts.length) throw new ProgrammeError('BODY_MOVED', `#${issue} took another edit while this one ran: ${doubts.map(edit => `the edit of ${edit.at} ${edit.doubt}`).join('; ')}. ${COMPARE}`);
+            if (like) throw new ProgrammeError('BODY_MOVED', `another edit took this command's row off and put "${like.slice(0, 160)}" on the page, and both are on it now. If that is a newer wording of the same row, take this command's row out`, { settled: true });
             return sent ? { outcome: 'DONE', kept: replaced.length, page } : { outcome: 'NOOP', kept: 0, page };
           }
           this.pause(SETTLE_MS);
@@ -460,7 +475,7 @@ function replacePage({ transport, repository, issue, before, next, pause, stops 
     return { outcome: 'DONE', detail: null };
   } catch (error) {
     if (!(error instanceof ProgrammeError) || stops.has(error.code) || error.code === 'GH_AUTH') throw error;
-    if (error.code === 'GH_GRAPHQL_FAILED' && /not accessible by/i.test(error.message)) return unchecked({ transport, repository, issue, before, next });
+    if (!sent && error.details?.refused) return unchecked({ transport, repository, issue, before, next });
     const detail = error.message;
     if (!sent && error.code !== 'BODY_MOVED') return { outcome: 'NOT_DONE', detail };
     // An answer that the write failed, on a page that still reads as it did.

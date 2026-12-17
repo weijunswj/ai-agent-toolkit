@@ -234,6 +234,9 @@ test('a task box in a raw list item, or in another spelling, is an open row', ()
     ['one for the space', ['- [&nbsp;] raw']],
     ['one in a raw list item', ['<ul><li>&#x5B; ] raw</li></ul>']],
     ['an escaped bracket', ['- \\[ ] raw']],
+    ['a no-break space in a raw list item', ['<ul><li>[\u00a0] raw</li></ul>']],
+    ['its brackets on two lines', ['<ul><li>[', '] raw</li></ul>']],
+    ['the same with a character reference', ['<ul><li>&#91;', '] raw</li></ul>']],
   ]) for (const [ending, text] of shapes(page(['- [x] one', '', ...lines]))) {
     const { done_when: ticks } = rows.rowTicks(text);
     assert.ok(ticks.ticked < ticks.total, `${what} (${ending}): ${JSON.stringify(ticks)}`);
@@ -241,7 +244,7 @@ test('a task box in a raw list item, or in another spelling, is an open row', ()
     assert.ok(rows.doneWhenChecks(text).some(row => !row.ticked && /^raw/.test(row.text)), `${what} (${ending}): the open row is listed`);
   }
   // Controls: GitHub draws no box in these.
-  for (const line of ['<ul><li>words [ ] raw</li></ul>', '<ul><li><code>[</code> ] raw</li></ul>', '<div>[ ] raw</div>', '- words &#91; ] raw', '- `&#91; ] raw`']) {
+  for (const line of ['<ul><li>words [ ] raw</li></ul>', '<ul><li><code>[</code> ] raw</li></ul>', '<div>[ ] raw</div>', '<ul><li>[\nx] raw</li></ul>', '<ul><li>words [\n] raw</li></ul>', '- words &#91; ] raw', '- `&#91; ] raw`']) {
     assert.deepEqual(rows.rowTicks(page(['- [x] one', '', line])).done_when, { ticked: 1, total: 1 }, line);
   }
 });

@@ -32,9 +32,9 @@ function fixture(numbers = [2]) {
     const doc = state.newChild({repository: binding.repository, outcome}); doc.lifecycle = 'ACTIVE';
     store.write('child', outcome.issue, doc, {sha:null, previous:null});
   }
-  const pass = (refresh = true) => new state.Reconciler({ store, binding, writer: refresh ? state.refreshWriter(store.read('parent',1).doc) : holder,
+  const pass = (refresh = true, transport = github) => new state.Reconciler({ store, binding, writer: refresh ? state.refreshWriter(store.read('parent',1).doc) : holder,
     refreshFacts: refresh, reader: new state.ProgrammeGraphReader({transport:github, repository:binding.repository}),
-    mutator:new state.GitHubMutator({transport:github, repository:binding.repository}), toolkitVersion:'3.55.1', now:() => new Date(now).toISOString() });
+    mutator:Object.assign(new state.GitHubMutator({transport, repository:binding.repository}), {pause:() => {}}), toolkitVersion:'3.55.1', now:() => new Date(now).toISOString() });
   return {github,binding,store,pass, run:() => pass().run({apply:true}), child:n => store.read('child',n).doc,
     parent:() => store.read('parent',1).doc, time:ms => { now = ms; }, close:(n, reason='completed') => Object.assign(github.issues.get(n), {state:'closed',state_reason:reason,closed_at:new Date(epoch).toISOString()})};
 }
@@ -811,18 +811,45 @@ test('a page write whose replaced edit cannot be put back says so and names the 
 });
 
 test('an account GitHub shows no page edits to still draws, and says what it could not check',()=>{
-  const f=fixture([2]);
-  const refuse=(g,message)=>g.github.intercept(call=>{ if(call.body?.query?.includes('pageHistory')) throw new state.ProgrammeError('GH_GRAPHQL_FAILED',`GraphQL query failed (200): ${message}`); });
-  refuse(f,'Resource not accessible by integration');
-  const report=f.run();
-  assert.deepEqual(report.holds,[]);
-  const drawn=report.results.filter(entry=>entry.kind==='replace_block' && entry.outcome==='DONE');
-  assert.ok(drawn.length>=2 && drawn.every(entry=>/does not show this account the page's edits/.test(entry.detail)),JSON.stringify(drawn));
-  // Any other failed read of them writes nothing.
-  const g=fixture([2]);
-  refuse(g,'Something went wrong');
-  const page=g.github.issues.get(2).body;
-  assert.deepEqual(g.run().holds.map(hold=>hold.code),['EFFECT_NOT_DONE','EFFECT_NOT_DONE']); assert.equal(g.github.issues.get(2).body,page);
+  // GitHub answers 200 with an error entry; each transport a pass or a command writes through reads that answer itself.
+  const { SweepRequests }=require(path.join(ROOT,'skills/github-program-reconciler/scripts/programme-sweep.cjs'));
+  const { InstallationTransport }=require(path.join(ROOT,'skills/github-program-reconciler/scripts/programme-installation.cjs'));
+  const cloud=github=>Object.assign(Object.create(InstallationTransport.prototype),{routes:new Map([github.repository,github.storeRepository].map(name=>[name.toLowerCase(),github]))});
+  const sweep=transport=>Object.assign(new SweepRequests({transport,cap:3000,wait:()=>{}}),{reading:false});
+  const routes={
+    'a controller command':github=>({request:(...args)=>github.request(...args),graphql:(...args)=>state.GitHubTransport.prototype.graphql.apply({request:(...call)=>github.request(...call)},args)}),
+    'a refresh on a computer':github=>sweep(github),
+    'the cloud app':cloud,
+    'the cloud sweep':github=>sweep(cloud(github)),
+  };
+  const answer=(g,type,message)=>g.github.intercept(call=>call.body?.query?.includes('pageHistory') ? {status:200,json:{data:{repository:{issue:null}},errors:[{type,path:['repository','issue','userContentEdits'],message}]}} : null);
+  for(const [name,via] of Object.entries(routes)){
+    const f=fixture([2]); answer(f,'FORBIDDEN','Resource not accessible by integration');
+    const report=f.pass(true,via(f.github)).run({apply:true});
+    assert.deepEqual(report.holds,[],name);
+    const drawn=report.results.filter(entry=>entry.kind==='replace_block' && entry.outcome==='DONE');
+    assert.ok(drawn.length>=2 && drawn.every(entry=>/does not show this account the page's edits/.test(entry.detail)),`${name}: ${JSON.stringify(drawn)}`);
+    for(const number of [1,2]) assert.match(f.github.issues.get(number).body,/AI-AGENT-TOOLKIT:programme-state:BEGIN/,`${name}: #${number} is drawn`);
+    // Any other failed read of them writes nothing.
+    const g=fixture([2]); answer(g,'INTERNAL','Something went wrong');
+    const page=g.github.issues.get(2).body;
+    assert.deepEqual(g.pass(true,via(g.github)).run({apply:true}).holds.map(hold=>hold.code),['EFFECT_NOT_DONE','EFFECT_NOT_DONE'],name); assert.equal(g.github.issues.get(2).body,page,name);
+  }
+});
+
+test('red-first: when the read after a page write fails, it is tried again, and an edit that may be off the page is named',()=>{
+  for(const [fails,back] of [[1,true],[2,true],[Infinity,false]]) {
+    const f=fixture([2]), met=meet(f,2,body=>`${body}\n${ROW}\n`); let left=fails;
+    f.github.intercept(call=>met() && left>0 && call.body?.query?.includes('pageHistory') && call.body.variables.number===2 ? (left-=1,{status:502,json:{message:'Bad gateway'}}) : null);
+    const hold=f.run().holds.find(entry=>entry.target==='#2');
+    assert.equal(met(),1); assert.equal(f.github.issues.get(2).body.includes(ROW),back,`${fails} failed reads`);
+    if(back) assert.equal(hold.code,'BODY_MOVED');
+    else { assert.equal(hold.code,'EFFECT_UNKNOWN'); assert.match(hold.reason ?? hold.detail,/could not be read back.*an edit made at that moment may be off the page, so read the page's edit list/); }
+  }
+  // A pass stopped at that read says so too.
+  const f=fixture([2]), met=meet(f,2,body=>`${body}\n${ROW}\n`);
+  f.github.intercept(call=>{ if(met() && call.body?.query?.includes('pageHistory')) throw new state.ProgrammeError('PASS_LOCK_LOST','Another pass holds the lock.'); });
+  assert.throws(()=>f.run(),error=>error.code==='PASS_LOCK_LOST' && /#2 was sent just before, and an edit made at that moment may be off the page/.test(error.message));
 });
 
 // Agent UAT first (#1405 row 4): an owed UAT is the agent's step until private.agent_uat records

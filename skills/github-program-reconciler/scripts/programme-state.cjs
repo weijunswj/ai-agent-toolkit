@@ -2948,6 +2948,15 @@ function runsRefusedError() {
 function stopIfRunsRefused(response) {
   if (response?.json?.errors?.length && requiredChecks().runsRefused(response.json.errors)) throw runsRefusedError();
 }
+// The data of a GraphQL answer, the same for every transport. A failed one throws, and `details.refused` says that GitHub
+// refused this account a field (its error type), the one failure a caller may take another route for. `words` adds
+// GitHub's own words, which a cloud run's log leaves out.
+function graphqlData(response, words = () => '') {
+  stopIfRunsRefused(response);
+  const errors = response.json?.errors || [];
+  if (response.status === 200 && !errors.length) return response.json.data;
+  throw new ProgrammeError('GH_GRAPHQL_FAILED', `GraphQL query failed (${response.status})${words() || '.'}`, { refused: errors.length > 0 && errors.every(error => error?.type === 'FORBIDDEN') });
+}
 function checkContexts(contexts, workflowRuns = null) {
   if (requiredChecks().runsHidden(contexts, workflowRuns)) throw runsRefusedError();
   return contexts;
@@ -5032,11 +5041,7 @@ class GitHubTransport {
 
   graphql(query, variables) {
     const response = this.request('POST', 'graphql', { query, variables });
-    stopIfRunsRefused(response);
-    if (response.status !== 200 || response.json?.errors?.length) {
-      throw new ProgrammeError('GH_GRAPHQL_FAILED', `GraphQL query failed (${response.status}): ${response.json?.errors?.[0]?.message || response.json?.message || ''}`);
-    }
-    return response.json.data;
+    return graphqlData(response, () => `: ${response.json?.errors?.[0]?.message || response.json?.message || ''}`);
   }
 }
 
@@ -12665,7 +12670,7 @@ module.exports = Object.freeze({
   // The closing check's row readers (programme-rows.cjs), for callers that load only this module.
   get closureRows() { return require('./programme-rows.cjs').closureRows; },
   SCHEMA, ASSIGNMENT_ID, BINDING_FILE, RETIRED_BINDING_KEYS, withoutRetiredKeys, withoutRetiredKeysText, CLASSES, LIFECYCLES, PATCHABLE_CHILD_FIELDS, PATCHABLE_PARENT_FIELDS, BLOCK_SOURCE, BLOCK_NAME, TRACE_BLOCK_NAME,
-  ProgrammeError, stopIfRunsRefused, GitHubTransport, StateStore, STORE_BACKENDS, ProgrammeGraphReader, GitHubMutator, Reconciler,
+  ProgrammeError, stopIfRunsRefused, graphqlData, GitHubTransport, StateStore, STORE_BACKENDS, ProgrammeGraphReader, GitHubMutator, Reconciler,
   canonical, canonicalText, contentDigest, sameState, validateParent, validateChild, validateBinding, bindingEnabled, assertValid, loadBinding,
   REFRESH_MARK,
   SETUP_HOLDER, isSetupSession, newParent, newOutcome, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
