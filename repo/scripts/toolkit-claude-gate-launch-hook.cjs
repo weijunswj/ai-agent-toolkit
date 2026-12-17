@@ -36,7 +36,7 @@
 // It reads only exact fields: the tool name, the title, the call's context, target, model and effort,
 // and the brief's first Gate, Route, Route override, Review class and Assignment lines, never the
 // rest of the brief's wording. A failure of the check itself lets the start through with a note
-// (fail open): the started gate's own route check still refuses an off-pin session.
+// to the agent that made the call, with what to do by hand (fail open): the started gate's own route check still refuses an off-pin session.
 //
 // Accepted gaps: a start by proposal id alone carries no brief, so it is checked when the card is
 // proposed, and an offer card's brief sent with its proposal id has only its lines checked (that call
@@ -155,14 +155,29 @@ function callerEffortOf(input, environment) {
   return [level, environment.CLAUDE_EFFORT].find(value => typeof value === 'string' && value) || null;
 }
 
+// This check's own failure, as a note for the agent whose start it is: what was not done, and how to do it by
+// hand. A note that cannot be built says nothing, never a hook error line.
+const FAILED = Object.freeze({
+  // The command is named in words when the helper that builds it is what broke.
+  get assign() { try { return `\`${programmeCommand('assign --issue <n> --role <gate> --assignment <id>')}\``; } catch { return 'the programme script\'s assign command'; } },
+  PreToolUse: ['the launch check could not run', 'The start goes ahead unchecked: compare the brief\'s Gate, Route and Assignment lines and the call\'s model and effort with the route\'s pin yourself, and confirm what it runs on with get_session. The started gate\'s own route check still applies.'],
+  get PostToolUse() { return ['the next steps could not be worked out', `If this started a gate, do them by hand: read its effort with get_session, raise it to its Route line's with set_session_effort once its first turn ends, record its assignment (${this.assign}) if that has not run, then send the go-ahead.`]; },
+  PostToolUseFailure: ['what to do about this refused start could not be worked out', 'Read the refusal itself: do not retry this turn a start the app holds for the owner\'s next message; fix any other cause and start it again.'],
+});
+function failed(event, error) {
+  try {
+    const [what, step] = FAILED[event];
+    const why = String((error && error.message) || error).split('\n')[0].slice(0, 200);
+    return require('./toolkit-claude-hook-route.cjs').toAgent(event, `${PREFIX}${what} (${why}).`, step);
+  } catch { return {}; }
+}
+
 function preToolUse(input, { environment = process.env, registry } = {}) {
   if (!TOOL.test(String(input && input.tool_name || ''))) return {};
   try {
     const decision = launchCheck(input.tool_input, { registry, callerEffort: callerEffortOf(input, environment) });
     return decision.deny ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: decision.deny } } : {};
-  } catch (error) {
-    return { systemMessage: `Toolkit gate launch check could not run (${String(error && error.message || error).slice(0, 200)}); the start goes ahead, and the started gate's own route check still applies.` };
-  }
+  } catch (error) { return failed('PreToolUse', error); }
 }
 
 // The next steps after a gate start or proposal card, or {}.
@@ -193,25 +208,25 @@ function postToolUse(input, { environment = process.env, registry } = {}) {
     const head = session ? `Toolkit gate launch: ${gate} session ${id} started.` : `Toolkit gate launch: ${gate} card ${card[1]} is proposed; once it starts, take its session id from the linked sessions note.`;
     const text = `${head} ${steps.map((step, index) => `${index + 1}) ${step[0].toUpperCase()}${step.slice(1)}`).join(' ')} ${WAKE_LINE}`;
     return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text } };
-  } catch { return {}; }
+  } catch (error) { return failed('PostToolUse', error); }
 }
 
 // The controller's context after a refused start, or {}. Like postToolUse it never fails: a module an
-// update left half-written gives no context rather than a hook error line (#1467 row 74).
+// update left half-written gives the note above rather than a hook error line (#1467 row 74).
 function postToolUseFailure(input, { environment = process.env } = {}) {
   if (!TOOL.test(String(input && input.tool_name || ''))) return {};
   try {
     const text = require('./toolkit-claude-waiting-launches.cjs').refusalContext(input, { environment });
     return text ? { hookSpecificOutput: { hookEventName: 'PostToolUseFailure', additionalContext: text } } : {};
-  } catch { return {}; }
+  } catch (error) { return failed('PostToolUseFailure', error); }
 }
 
 function main(argv = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'utf8'), write = text => process.stdout.write(text)) {
   const at = argv.indexOf('--event');
   const event = at >= 0 ? argv[at + 1] : null;
-  let input = {};
-  try { const parsed = JSON.parse(stdin()); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) input = parsed; } catch { input = {}; }
-  const output = event === 'PreToolUse' ? preToolUse(input) : event === 'PostToolUse' ? postToolUse(input) : event === 'PostToolUseFailure' ? postToolUseFailure(input) : {};
+  let input = null;
+  try { const parsed = JSON.parse(stdin()); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) input = parsed; } catch { /* said below */ }
+  const output = !input ? failed(event, 'the call could not be read') : event === 'PreToolUse' ? preToolUse(input) : event === 'PostToolUse' ? postToolUse(input) : event === 'PostToolUseFailure' ? postToolUseFailure(input) : {};
   write(`${JSON.stringify(output)}\n`);
   return 0;
 }

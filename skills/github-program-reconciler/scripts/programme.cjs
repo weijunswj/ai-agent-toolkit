@@ -939,7 +939,7 @@ function laneFacts(context, parentDoc, docs, deps) {
 }
 
 // The open pull requests' builders with each host session as a hash only (the cache holds no session ID).
-const hashedBuilders = (parentDoc, docs) => state.prBuilders(parentDoc, docs).map(({ issue, pr, session }) => ({ issue, pr, builder: attentionCache.gateSessionHash(session) }));
+const hashedBuilders = (parentDoc, docs) => attentionCache.hashBuilders(state.prBuilders(parentDoc, docs));
 
 // The GitHub readers owner steps use: the Toolkit version each owed UAT needs, read at its head (heads the
 // cache already read are not read again), and whether a passed review carries to a held merge's PR head.

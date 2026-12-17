@@ -36,9 +36,10 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
+const { GitBash } = require('./toolkit-git-bash.cjs');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue, knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
-const { contextProblems, expectErrors, expectationChanges, explainedRows } = require('./toolkit-hook-pack-expectations.cjs');
+const { contextProblems, expectErrors, ownerMessageProblems, expectationChanges, explainedRows } = require('./toolkit-hook-pack-expectations.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -380,13 +381,9 @@ function shellFor(host, platform = process.platform) {
 
 let gitBashPath;
 function gitBash() {
-  if (gitBashPath) return gitBashPath;
-  const found = spawnSync('git', ['--exec-path'], { encoding: 'utf8', windowsHide: true });
-  // <Git>/mingw64/libexec/git-core -> <Git>/bin/bash.exe
-  const candidate = found.status === 0 ? path.resolve(found.stdout.trim(), '..', '..', '..', 'bin', 'bash.exe') : '';
-  if (!candidate || !fs.existsSync(candidate)) throw new Error('The hook pack needs Git Bash on Windows to start Claude Code hooks the way Claude Code does.');
-  gitBashPath = candidate;
-  return candidate;
+  gitBashPath ||= new GitBash().find().bash;
+  if (!gitBashPath) throw new Error('The hook pack needs Git Bash on Windows to start Claude Code hooks the way Claude Code does.');
+  return gitBashPath;
 }
 
 // The decision a host acts on from one hook process: { decision, reason } where reason names the
@@ -429,14 +426,13 @@ function combineDecisions(decisions) {
 
 // Read only the surface delivered as context by each host, never stderr diagnostics.
 function hookContext(host, event, result) {
-  if (result.status !== 0 || !['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure', 'PermissionDenied', 'Stop'].includes(event)) return '';
+  if (result.status !== 0 || !['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PermissionDenied', 'Stop'].includes(event)) return '';
   // Claude Code acts on one answer to a refusal by its auto mode: retry, which tells the agent it may
   // try the call again (its other output never reaches the agent). A row checks it as the context `retry`.
   if (event === 'PermissionDenied') {
     try { return JSON.parse(result.stdout).hookSpecificOutput?.retry === true ? 'retry' : ''; } catch { return ''; }
   }
-  // A turn end shows the owner its message directly; a stop instead hands its reason to the agent as
-  // what to do next. That is the text a Stop row checks.
+  // A Stop row checks the text a turn end shows the owner, or the reason a stop hands the agent to go on with.
   if (event === 'Stop') {
     try {
       const output = JSON.parse(result.stdout);
@@ -556,21 +552,20 @@ class Fixture {
     else this.#githubFixture({ ...this.#accountFixture(spec), ...this.#closureFixture(spec), ...this.#landingFixture(spec), ...this.#parentFixture(spec), ...this.#waitsFixture(spec), ...this.#lanesFixture(spec) }, spec.slow_proposal === true, spec);
     // The live landing read at a controller's turn end, and the live parent re-check before a stop, read
     // GitHub only where governance reads are on.
-    // A fresh attention cache and a slow-CI check done just now keep the turn end from starting a
+    // A fresh attention cache (below) and a slow-CI check done just now keep the turn end from starting a
     // background refresh or check meanwhile (each would hold the fixture folder open).
     if (spec.landing || spec.parent_live || spec.waits || spec.lanes) {
       delete this.env.TOOLKIT_GOVERNANCE_OFFLINE;
-      if (!spec.attention_net) require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'))
-        .writeCache(`toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`, { complete: true, net: [], agentUats: [], waits: [], heldLandings: this.#heldLandings(spec) }, { home: this.home });
       const { SlowCiRecord } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-slow-ci.cjs'));
       if (!spec.slow_ci && !new SlowCiRecord({ registryOptions: { userHome: this.home, testOnly: true }, now: () => this.#now() }).record(this.work, { items: [] })) {
         throw new Error('the fixture slow-CI check could not be saved');
       }
     }
     // Open net findings, the owner steps and who holds the parent in this computer's attention cache, as
-    // `programme.cjs attention` and refresh write it (a fixture with net findings and no owner steps has
-    // none waiting).
-    if (spec.attention_net || spec.attention_owner_steps || spec.attention_holder) {
+    // `programme.cjs attention` and refresh write it: every part is there, empty where the fixture names none, so
+    // a turn end has no unread part to list.
+    const attended = [spec.attention_net, spec.attention_owner_steps, spec.attention_holder, spec.landing, spec.parent_live, spec.waits, spec.lanes].some(Boolean);
+    if (attended) {
       const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
       const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
       // With a parent a live read finds, each entry carries its own finding id, as programme.cjs writes the
@@ -584,13 +579,14 @@ class Fixture {
       // none; not-recorded is a cache an older Toolkit wrote, with no such list.
       const agentUats = spec.agent_uats === 'not-recorded' ? undefined : (spec.agent_uats || []).map(entry => ({ issue: entry.issue, at_head: 'c'.repeat(40), pr: entry.pr ?? null }));
       // The open pull requests' builders: each names a fixture desktop session by its index.
-      const builders = (spec.builders || []).map(entry => ({ issue: entry.issue, pr: entry.pr, builder: cache.gateSessionHash(desktopSessionId(entry.desktop_session)) }));
+      const builders = (spec.builders || []).map(entry => ({ issue: entry.issue, pr: entry.pr, builder: cache.gateSessionHash(desktopSessionId(entry.desktop_session)), at: this.#now(9 * 3600000).toISOString() }));
       const ownerSteps = (spec.attention_owner_steps || []).map(entry => ({ issue: entry.issue, kind: entry.kind, ...(entry.merge ? { merge: true } : {}), pr: entry.pr ?? null, at_head: null, needs: entry.kind === 'uat' ? entry.needs ?? null : null }));
       // The tasks waiting only on a close or a merge (none unless given); an older Toolkit's cache has none.
       const waits = (spec.waits || []).map(entry => ({ issue: entry.issue, on: entry.on.map(wait => ({ kind: wait.kind, number: wait.number, ...(wait.own ? { own: true } : {}) })) }));
       // The lanes part (none unless given): the picks in pick order and the builds with no PR yet, each with no pull request.
-      const lanes = spec.lanes ? { in_use: spec.lanes.in_use, picks: spec.lanes.picks.map(issue => ({ issue, pr: null })), chores: { items: [], count: 0 }, held: [],
-        builds: spec.lanes.builds.map(issue => ({ issue, pr: null })), ...(spec.lanes.working ? { working: spec.lanes.working.map(entry => ({ issue: entry.issue, session: cache.gateSessionHash(entry.session) })) } : {}) } : undefined;
+      const named = spec.lanes || { in_use: 0, picks: [], builds: [] };
+      const lanes = { in_use: named.in_use, picks: named.picks.map(issue => ({ issue, pr: null })), chores: { items: [], count: 0 }, held: [],
+        builds: named.builds.map(issue => ({ issue, pr: null })), ...(named.working ? { working: named.working.map(entry => ({ issue: entry.issue, session: cache.gateSessionHash(entry.session) })) } : {}) };
       cache.writeCache(repository, { complete: true, net, ownerSteps, ...(agentUats ? { agentUats, waits } : {}), builders, lanes, holder: spec.attention_holder || null, heldLandings: this.#heldLandings(spec) }, { home: this.home });
       // A fresh cache whose agent-UAT list was read earlier, as an ack or dispose leaves it (they rewrite
       // the findings and keep the list as it was read).
@@ -600,8 +596,8 @@ class Fixture {
         fs.writeFileSync(file, JSON.stringify({ ...value, agent_uats_as_of: this.#now(spec.agent_uats_read_hours_ago * 3600000).toISOString() }));
       }
     }
-    // `lanes.live`: this computer's live lanes (its controller settings file, as the tests write it), which the free-lane check counts against.
-    if (spec.lanes?.live !== undefined) require(path.join(ROOT, 'repo', 'tests', 'support', 'lane-settings.cjs')).laneSettingsHome({ live: spec.lanes.live, registryOptions: { userHome: this.home, testOnly: true },
+    // `lanes.live`: this computer's live lanes (its controller settings file, as the tests write it), which the free-lane check counts against; no cap unless given.
+    if (spec.lanes ? spec.lanes.live !== undefined : attended) require(path.join(ROOT, 'repo', 'tests', 'support', 'lane-settings.cjs')).laneSettingsHome({ live: spec.lanes?.live, registryOptions: { userHome: this.home, testOnly: true },
       repository: `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`, repositoryId: require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-state.cjs')).governanceState(this.work, { userHome: this.home, testOnly: true }).repository_id });
     // Gate sessions programme.cjs accepted from this computer, as `gate-session` leaves them.
     if (spec.gate_records) {
@@ -1362,12 +1358,13 @@ async function runOnHost(row, host, fixture, roots, start = startProcess) {
   const before = fixture.snapshot();
   const decisions = [];
   const contexts = [];
+  const problems = [];
   for (const hook of hooks) {
     const result = await start({ file: shell.file, args: shell.args(hostCommand(host, hook, pluginRoot)), input, env, cwd: fixture.work, timeout: hookTimeoutMs(host, event, hook) });
     decisions.push(hookDecision(host, hook, result));
     contexts.push(hookContext(host, event, result));
+    problems.push(...ownerMessageProblems(host, scriptName(hook.command), result.stdout));
   }
-  const problems = [];
   if (row.postcondition === 'no-local-decision-write' && (fs.existsSync(decisionFile) ? fs.readFileSync(decisionFile, 'utf8') : null) !== oldDecision) problems.push('a local governance decision was written');
   const after = fixture.snapshot();
   const meant = (row.fixture_may_write || []).map(name => `work/${name}`);

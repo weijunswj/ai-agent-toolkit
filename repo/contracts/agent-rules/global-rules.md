@@ -64,7 +64,9 @@ The root session owns integration, validation, conflict resolution and final jud
 
 ## Tool Preference
 
-For an external service, prefer in order: its connector or plugin, its MCP server, its official API or CLI, browser automation, computer use. A lower option may win when much better for one operation. If missing, guide its setup rather than silently downgrade. Never ask for or repeat a key or token in chat; use `toolkit-env`. Before saying a key or token is missing, check the saved ones (`toolkit env status`, names only) and use a fitting one through `toolkit env run --names NAME -- <tool>`; say access is missing only when none fits, naming `toolkit env edit` to add one.
+Simplest tool first: the app's own file tools or one plain command (`git`, `gh`, the repository's own tools); then, for real logic, a small script in a language the repository already uses, never adding a language or runtime for it; then Bash, run directly, never inside another shell. PowerShell is only for a Windows job Bash cannot do and for commands the owner types, never a fallback: if Bash is missing, say so and run `setup toolkit`. An app built around another shell keeps it.
+
+External services, in order: its connector or plugin, its MCP server, its official API or CLI, browser automation, computer use. A lower option may win when much better for one operation. If missing, guide its setup rather than silently downgrade. Never ask for or repeat a key or token in chat; use `toolkit-env`. Before saying a key or token is missing, check the saved ones (`toolkit env status`, names only) and use a fitting one through `toolkit env run --names NAME -- <tool>`; say access is missing only when none fits, naming `toolkit env edit` to add one.
 
 ## Model Safety Flags
 

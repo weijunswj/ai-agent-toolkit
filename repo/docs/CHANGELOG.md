@@ -1,5 +1,35 @@
 # Toolkit Changelog
 
+## 3.322.0 (Simplest tool first, then Bash)
+
+### Added
+
+- **Setup needs Bash and offers to install it:** `setup toolkit` looks for Bash, which comes with Git for Windows, before anything else. When it is missing, setup asks one question and, on the owner's yes, installs Git for Windows with Windows' own installer (`--install-git-bash`); then the owner restarts the app and says `setup toolkit` again. It does not finish without Bash, and never says it installed something it cannot find. It looks beside every Git on PATH, in the usual folders, where the app's own setting points, and in Git's own records, so a portable, per-user, Scoop or MSYS2 copy counts; the files that only start WSL do not.
+- **A session start says when Bash is missing:** one line asks the owner to say `setup toolkit`. With Git still there the usual update runs; without it only the update is left out, and edited global rules are still put right. The safety checks do not need Bash and stay on.
+
+### Changed
+
+- **Simplest tool first:** the global rules now tell agents to use the app's own file tools or one plain command, then a small script in a language the repository already uses, then Bash, run directly. They never add a language or runtime for a script. PowerShell is only for a Windows job Bash cannot do and for commands the owner types, never a fallback.
+- **Commands in the docs and skills are written for Bash.** PowerShell stays where a person types the command, and for the few Windows jobs Bash cannot do. The Windows command playbook gives Bash file reads, a port check with `netstat`, and `taskkill` options written with a dash, because Git Bash turns `/PID` into a file path. A test keeps new PowerShell blocks out.
+
+## 3.321.0 (Hook notes reach whoever can act on them)
+
+### Added
+
+- **Waits can be recorded:** `toolkit-owed-check-hook.cjs wait <ref> --because "<reason>"` holds a listed entry back for 24 hours, or until it changes.
+
+### Changed
+
+- **Only your own steps reach you (Claude Code):** every other note a Toolkit hook makes (a check that could not run, a failed read, slow CI) now goes to the agent or the controller chat with the step to take. A note never loosens a refusal.
+- **A list passed over goes back:** when the controller's turn-end list shows something for the first time and the reply does nothing about it and records no wait, the reply is sent back once. One turn is stopped at most three times, and passed-over entries go back at most once an hour.
+
+### Fixed
+
+- **Turn-end checks on a busy computer:** a GitHub read that runs out of time is named as that, not as a GitHub fault, a used-up GitHub request limit is not told as a sign-in problem, and the list still comes out from the last good answer. After one such read no other starts for 15 minutes, and the check has 60 seconds instead of 30.
+- **A turn-end check the app cut off is made up:** the next turn end lists what the missed one would have, and says so.
+- **Builders waiting on CI are not finished work:** a side session that is waiting on its own background job, or already working on a newer message, is no longer listed as a result to act on. One paused for 2 hours is.
+- **The right builder for each open pull request:** each is listed once, with its newest builder, also when more than one task names the pull request.
+
 ## 3.320.4
 
 ### Changed

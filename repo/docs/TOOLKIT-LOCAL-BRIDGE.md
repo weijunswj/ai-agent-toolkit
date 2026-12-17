@@ -73,7 +73,7 @@ Ordinary `--audit` includes a bounded `staging_generations` inventory. It distin
 
 Safe reconciliation stays inside the existing bridge command family and is dry-run first:
 
-```powershell
+```bash
 node repo/scripts/toolkit-local-bridge.cjs --reconcile-staging <generation-id>
 node repo/scripts/toolkit-local-bridge.cjs --reconcile-staging <generation-id> --write
 ```
@@ -147,13 +147,13 @@ The canonical updater is [toolkit-local-bridge.cjs](../scripts/toolkit-local-bri
 
 Dry-run is default:
 
-```powershell
+```bash
 node repo/scripts/toolkit-local-bridge.cjs --audit
 ```
 
 Write mode requires explicit `--write`:
 
-```powershell
+```bash
 node repo/scripts/toolkit-local-bridge.cjs --copy-antigravity-skills --antigravity-project-root <absolute-path> --write
 node repo/scripts/toolkit-local-bridge.cjs --sync-enabled --write
 ```
@@ -194,7 +194,7 @@ The updater must not:
 
 Codex native plugin installation is Codex-only and separate from the shared bridge updater. The supported local install path uses Codex local marketplaces:
 
-```powershell
+```bash
 codex plugin marketplace add "<local-ai-agent-toolkit-repo>" --json
 codex plugin add ai-agent-toolkit@ai-agent-toolkit-local --json
 ```
@@ -268,13 +268,13 @@ Invalid UTF-8/TOML, dotted/inline target tables, explicit conflicting user enabl
 
 Before reporting `setup toolkit` complete, run:
 
-```powershell
+```bash
 node repo/scripts/setup-codex-toolkit-plugin.cjs --verify
 ```
 
 If the plugin is missing, disabled, stale, points at another source path, has same-version cache content that does not match this repo, or its installed plugin cache does not contain the current Toolkit manifest version with `.codex-plugin/hooks/hooks.json` and a Codex `SessionStart` hook, install or update it with:
 
-```powershell
+```bash
 node repo/scripts/setup-codex-toolkit-plugin.cjs --write
 ```
 
@@ -340,8 +340,8 @@ Codex setup must never install or update Claude Code. Claude Code setup must nev
 
 Before merging changes that affect Codex local plugin install, run this smoke test with a fresh isolated Codex home. In the example, `CODEX_HOME=<temp>` means a newly created temporary directory, not the user's normal Codex home.
 
-```powershell
-$env:CODEX_HOME = "<temp>"
+```bash
+export CODEX_HOME="<temp>"
 node repo/scripts/setup-codex-toolkit-plugin.cjs --write --json
 codex plugin list --available --json
 ```
@@ -364,6 +364,8 @@ Repo auto-update uses the configured local Toolkit Git repo as source of truth. 
 It is always on wherever a managed checkout is recorded: setup asks no question about it and has no switch for it, and a computer that had it turned off is turned on at its next session start, which records `auto_update_forced_at`. `remove toolkit` is the only way to stop it. A checkout the owner keeps elsewhere for development (a clone that is not the recorded managed checkout) is never touched by this update; the session-start catch-up below treats it like any other repository.
 
 **Nothing new, almost no work.** A Claude Code session start whose recorded checkout already matches its remote fetches nothing, validates nothing and copies nothing: it reads the hub state, compares `HEAD` with `git ls-remote origin refs/heads/<branch>`, and runs the install check. Within 10 minutes of a check that found it current (`remote-check.json`) it does not ask the remote at all. Any doubt (a failed last update, a checkout moved by hand or on another branch, an unreadable remote, a bridge version not yet recorded for this source) runs the full update below instead. Codex session starts always run the full update.
+
+**Bash missing.** A session start that finds no Bash prints one line asking the owner to say `setup toolkit`, which offers to install Git for Windows. With Git still there the usual update runs after it. Without Git as well, only the checkout update is left out, with no failure report for it; the rest of the start still runs, so edited global rules are put right and the install is checked. The safety checks do not need Bash and stay on. How Bash is looked for is in `repo/scripts/toolkit-git-bash.cjs`.
 
 **One notice when it moved.** A session start that moved the checkout prints one notice into the session's context (well under the host's 10,000-character hook limit; over it, Claude Code saves the text to a file and shows the session only a preview of about 2 KB, measured on Claude Code 2.1.329 on 20 November 2026): both versions (or commits, when the version did not change), the changelog bullet titles between them (at most 15, then a count), a line asking the session to read the GLOBAL-RULES block again when the global rules source changed (a session does not see a CLAUDE.md change made by a session-start hook until its next start, measured on the same day with a project CLAUDE.md standing in for the global one), and a line saying new or changed hooks and newly added skills take effect only in a new session when `hooks.json` changed or a skill was added or removed. When the new release asks a setup question an app's last setup run on this computer did not show, the notice also says, once per app, how many new settings of that app have no value yet and that saying `refresh toolkit` in that app asks them. Each app's setup asks its own rows (the switch registry's `setup_apps` on each setup row), so the bridge records and counts per app: setup passes its app with `--setup-rows-seen <app>`, the hub state keeps each app's recorded rows (`setup_rows_seen`), and after a move the bridge counts, from the moved checkout's registry and with no git or network call of its own, each recorded app's own rows that are new (`setup_rows_unset`). A setup run clears only its own app's count; an app whose setup recorded no rows counts nothing. Where no app's setup recorded rows (setup ran before Toolkit recorded them), nothing can be counted: a move then marks a line owed (`setup_rows_unrecorded` in the hub state), and the next update notice says once that Toolkit settings may have been added since this computer's last setup and that saying `setup toolkit` shows them; any app's setup run that records its rows ends it. Once one app's setup recorded rows, each other app whose plugin ran the bridge here (its sync source has a recorded bridge version) but whose setup recorded none gets the same treatment on its own (`setup_rows_unrecorded_apps`): the next notice says once that settings may have been added since that app's last setup and that saying `setup toolkit` in that app shows them, and that app's setup run recording its rows ends it. Each such line is marked said under the hub lock, after the same-source downgrade check, before the notice prints it, so of two moves close together only one says it; a run that cannot take the lock, finds a newer bridge of its source recorded, or cannot write, leaves the line owed and its notice leaves it out, and a run that stops between the mark and the print loses the line. A governed chat whose Toolkit moved mid-conversation gets the per-app count phrase once, with its rules refresh (never this line, which only the update notice carries). Only the run that moved the checkout prints it; later starts with nothing new print nothing.
 
@@ -412,7 +414,7 @@ When a native SessionStart hook runs on a computer with a recorded checkout and 
 7. Checks that resolved commit is a fast-forward, updates only with `git merge --ff-only <sha>`, and removes only the invocation-owned ref. A failed ref cleanup produces a warning and preserves the update result or original error.
 8. Runs hook-light validation:
 
-```powershell
+```bash
 node repo/scripts/validate-toolkit.cjs
 node --test repo/tests/toolkit-local-bridge-hook-light.test.cjs
 ```
@@ -428,13 +430,13 @@ The delegated repo script builds the target payload from the updated local Toolk
 
 The delegated command shape is:
 
-```powershell
+```bash
 node <repo_path>/repo/scripts/toolkit-local-bridge.cjs --sync-enabled --write --sync-source repo --hub <same-hub> --skip-repo-auto-update
 ```
 
 The hook validation is intentionally lighter than `npm run validate:all` so SessionStart stays short. Run full validation manually before release, merge, or broad maintenance changes:
 
-```powershell
+```bash
 npm run validate:all
 node --test repo/tests/toolkit-local-bridge.test.cjs repo/tests/toolkit-local-bridge-codex.test.cjs repo/tests/toolkit-local-bridge-claude.test.cjs repo/tests/toolkit-local-bridge-repo-update.test.cjs repo/tests/toolkit-local-bridge-hook-update.test.cjs
 ```
@@ -443,10 +445,10 @@ Repo auto-update never runs `git pull`, merge commits, rebase, package installs,
 
 ## Session-Start Slow-CI Line
 
-Once a day per repository, this computer runs the CI check-up (`skills/secure-ci-cd/scripts/ci-checkup.cjs`) in the background and tells the owner once when its `speed.shards` or `speed.shards-lopsided` findings are new (`repo/scripts/toolkit-slow-ci.cjs`).
+Once a day per repository, this computer runs the CI check-up (`skills/secure-ci-cd/scripts/ci-checkup.cjs`) in the background and gives the agent that can act on it the result once when its `speed.shards` or `speed.shards-lopsided` findings are new (`repo/scripts/toolkit-slow-ci.cjs`).
 
 - **Record:** user state `slow-ci.v1.json` keeps, per repository with a github.com origin, when CI was last checked, the last result (workflow paths, finding codes, job names, times and counts only), which result was last shown and, after a failed check, when and why it failed.
-- **Where it shows:** at whichever comes first after a new result: a session start (Claude Code and Codex; the agent passes it on in its first reply) or a Claude Code turn end (one `systemMessage` line to the owner, never a block). Codex shows no hook message at turn end, so a Codex chat gets it at session start only. Only a chat the owner started gives it: in Claude Code a session the desktop app started from another one (start_session or a side chat, whose own session file names `spawnedFrom`) leaves it for the owner's chat, since only the session that started it sees its turn ends and first reply, and a desktop session whose own file cannot be read waits too. The result is saved as shown before the line is given, so it is never given twice; a record that cannot be saved gives no line. Later chats stay quiet until the result changes: a result is its findings' codes and job names (or leg pairs), so new times or a shard count that moves are the same result; a workflow whose runs could not be listed keeps its earlier findings; and a result with no finding ends it, so the finding coming back is new again.
+- **Where it shows:** at the next session start after a new result (Claude Code and Codex), to the agent, with the step to take if this repository's CI is part of its work; and in Claude Code at the controller's own turn end, as an entry of the owed check's list, once per result. The owner is shown nothing, since none of it is theirs to do. At session start only a chat the owner started gives it: in Claude Code a session the desktop app started from another one (start_session or a side chat, whose own session file names `spawnedFrom`) leaves it for the owner's chat, and a desktop session whose own file cannot be read waits too. The result is saved as shown before the line is given, so it is never given twice; a record that cannot be saved gives no line. Later chats stay quiet until the result changes: a result is its findings' codes and job names (or leg pairs), so new times or a shard count that moves are the same result; a workflow whose runs could not be listed keeps its earlier findings; and a result with no finding ends it, so the finding coming back is new again.
 - **The check:** a session start or a turn end only reads the record. When the last successful check is a day old it takes an exclusive lock file (`slow-ci-<id>.lock` in user state; one left by a check that never ended is taken over after 30 minutes) and starts `toolkit-slow-ci.cjs check` as a background process, never waiting for it. A failed check (no GitHub access, a check-up that crashed, timed out or printed no report) keeps the last result and its reason, and the next start waits 1, 2, 4 ... hours after it, at most a day. Each run adds one line to `slow-ci.log` in user state (time, repository, outcome or the reason it failed; never report contents), which keeps the last 100. Offline and test runs (`TOOLKIT_GOVERNANCE_OFFLINE=1`) start none. Cloud sessions and sessions a Toolkit launcher started read nothing.
 - **What to do:** the repository's controller arranges or rebalances shards in the repository's own CI (fast-tests-and-sharding playbook, section Arrange Shards In This Repository's CI), or records why not with an ignore entry and a reason in `.github/ci-checkup.json`.
 
@@ -570,25 +572,25 @@ The bridge is Toolkit setup and maintenance infrastructure. It may have one comp
 
 Audit:
 
-```powershell
+```bash
 node repo/scripts/toolkit-local-bridge.cjs --audit
 ```
 
 Preview a portable Antigravity skills copy into one workspace:
 
-```powershell
+```bash
 node repo/scripts/toolkit-local-bridge.cjs --copy-antigravity-skills --antigravity-project-root <absolute-path>
 ```
 
 Apply that exact approved copy:
 
-```powershell
+```bash
 node repo/scripts/toolkit-local-bridge.cjs --copy-antigravity-skills --antigravity-project-root <absolute-path> --write
 ```
 
 Record the hub state for a configured hub:
 
-```powershell
+```bash
 node repo/scripts/toolkit-local-bridge.cjs --sync-enabled --write
 ```
 
@@ -652,7 +654,7 @@ The agent first asks the owner whether to remove Toolkit from only the app it ru
 
 The Claude desktop app runs the Toolkit copy from the owner's claude.ai account, not this computer's plugin. For Claude Code or every app, the plan lists that copy as kept, with its own steps: only claude.ai can remove it (Customize > Plugins, the plugin and then its marketplace, since a marketplace left there can sync the plugin back), and doing so removes Toolkit from the Claude app on every computer and cloud session signed in to that account. Until then the Claude app keeps running Toolkit's hooks from it, and apply's closing lines say so.
 
-```powershell
+```bash
 node "<Toolkit>\repo\scripts\toolkit-remove.cjs" plan --app <codex|claude-code|all>
 node "<Toolkit>\repo\scripts\toolkit-remove.cjs" apply --confirm <plan code> --app <the same app>
 ```
@@ -674,7 +676,7 @@ A second run finds nothing and changes nothing.
 
 A repository may still carry Toolkit files an older setup wrote. This report lists them and changes nothing:
 
-```powershell
+```bash
 node "<Toolkit>\repo\scripts\toolkit-leftover-files.cjs" scan
 ```
 
@@ -682,7 +684,7 @@ It looks at each GitHub checkout under the owner's GitHub folder (`--github-fold
 
 The scan reads each checkout as it is on this computer, on whatever branch is checked out. It has no removal mode. Removing a leftover is a separate step: one pull request in that repository, with the owner's OK. In a repository whose governance is on, the cleanup route makes those changes in the working tree:
 
-```powershell
+```bash
 node "<Toolkit>\repo\scripts\toolkit-governance-cleanup.cjs" --repo <repository>
 node "<Toolkit>\repo\scripts\toolkit-governance-cleanup.cjs" --repo <repository> --write
 ```
@@ -891,7 +893,7 @@ Policy that affects agent judgement stays in these rule files, docs and validato
 
 Disable auto-sync:
 
-```powershell
+```bash
 node repo/scripts/toolkit-local-bridge.cjs --disable-auto-sync --write
 ```
 
