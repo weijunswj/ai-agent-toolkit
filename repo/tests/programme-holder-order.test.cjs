@@ -18,8 +18,8 @@ const NOW = Date.parse('2026-11-12T12:00:00.000Z');
 const HOLDER = 'toolkit-421-projects-controller';
 const controller = { session: HOLDER, prefix: 'INT-TK421-' };
 const CATALOGUE = [
-  { issue: 423, label: 'C2', class: 'COMMITTED', parent: 421, order: 1 },
-  { issue: 424, label: 'C3', class: 'COMMITTED', parent: 421, order: 2 },
+  { issue: 423, class: 'COMMITTED', parent: 421, order: 1 },
+  { issue: 424, class: 'COMMITTED', parent: 421, order: 2 },
 ];
 
 function setup(t) {
@@ -347,7 +347,7 @@ test('a holder order records the owner\'s answer to a G0 question on the same re
 
 // One-task parent patches: `outcome` sets fields on one catalogued task, so an order's size no longer grows with
 // the catalogue.
-const catalogue = count => Array.from({ length: count }, (_, i) => ({ issue: 1000 + i, label: `T${i}`, class: 'COMMITTED', parent: 421, order: i + 1 }));
+const catalogue = count => Array.from({ length: count }, (_, i) => ({ issue: 1000 + i, class: 'COMMITTED', parent: 421, order: i + 1 }));
 const parentWith = outcomes => state.newParent({ repository: 'acme/app', parentIssue: 421, outcomes });
 const byIssue = doc => new Map(doc.outcomes.map(outcome => [outcome.issue, outcome]));
 
@@ -381,13 +381,13 @@ test('a number order that would share a number, names no reason or a task not op
 
 test('a one-task patch sets, replaces or removes fields on that task only', () => {
   const doc = parentWith(catalogue(300));
-  const patch = { outcome: { issue: 1007, name: 'Shared host contract', after: [1003] } };
+  const patch = { outcome: { issue: 1007, description: 'One contract for both hosts', after: [1003] } };
   assert.ok(JSON.stringify(patch).length < 1024, 'the order line stays small however long the catalogue is');
   const next = state.applyPatch('parent', doc, patch);
   const before = byIssue(doc);
   assert.deepEqual(next.outcomes.filter(outcome => JSON.stringify(outcome) !== JSON.stringify(before.get(outcome.issue))).map(outcome => outcome.issue), [1007]);
-  assert.deepEqual(byIssue(next).get(1007), { ...before.get(1007), name: 'Shared host contract', after: [1003] });
-  const cleared = state.applyPatch('parent', next, { outcome: { issue: 1007, name: null } });
+  assert.deepEqual(byIssue(next).get(1007), { ...before.get(1007), description: 'One contract for both hosts', after: [1003] });
+  const cleared = state.applyPatch('parent', next, { outcome: { issue: 1007, description: null } });
   assert.deepEqual(byIssue(cleared).get(1007), { ...before.get(1007), after: [1003] }, 'null removes an optional field');
   assert.deepEqual(state.validateParent(cleared), []);
 });
@@ -399,9 +399,11 @@ test('a one-task patch naming an unknown task or a field it does not set, a queu
     [{ outcome: { issue: 1000, colour: 'red' } }, 'PATCH_REFUSED', /outcome patch cannot set colour/],
     [{ outcome: { issue: 1000, class: 'RETIRED' } }, 'PATCH_REFUSED', /outcome patch cannot set class/],
     [{ outcome: { issue: 1000, order: 9 } }, 'PATCH_REFUSED', /cannot set order.*number command/],
-    [{ outcome: { name: 'x' } }, 'USAGE', /outcome patch needs the task's issue number/],
+    [{ outcome: { issue: 1000, name: 'x' } }, 'PATCH_REFUSED', /outcome patch cannot set name/],
+    [{ outcomes: doc.outcomes.map(outcome => ({ ...outcome, name: 'x' })) }, 'PATCH_REFUSED', /the pages show the issue's own title, so rename the issue/],
+    [{ outcome: { description: 'x' } }, 'USAGE', /outcome patch needs the task's issue number/],
     [{ outcomes: doc.outcomes.map(outcome => ({ ...outcome, order: outcome.order + 1 })) }, 'PATCH_REFUSED', /a queue number \(order\) is set only with the number command/],
-    [{ outcome: { issue: 1000, name: 'x' }, outcomes: doc.outcomes }, 'PATCH_REFUSED', /with outcomes or outcome, never both/],
+    [{ outcome: { issue: 1000, description: 'x' }, outcomes: doc.outcomes }, 'PATCH_REFUSED', /with outcomes or outcome, never both/],
   ]) assert.throws(() => state.applyPatch('parent', doc, patch), error => error.code === code && pattern.test(error.message), JSON.stringify(patch));
 });
 

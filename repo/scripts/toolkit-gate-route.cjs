@@ -627,6 +627,14 @@ function optionValues(words, name, spell = (word) => word) {
   return out;
 }
 
+// The plan whose evidence folder a store save's --path is, or stands in, or null. The store saves a path
+// written with backslashes, and a folder with or without its last slash (storePath in toolkit-store.cjs), so
+// each names the plan here too. A file directly under evidence/ (evidence/notes.md) is in no plan's folder.
+function storePlan(file) {
+  const [, plan, inside] = /^\.?\/?evidence\/([^/]+)(\/?)/.exec(String(file).replace(/\\/g, '/')) || [];
+  return plan && (inside || !/\.[a-z]+$/i.test(plan)) ? plan : null;
+}
+
 // The body file a gh command posts, as it will be when that command runs. The failure it prevents: a call that writes
 // the file and then posts it (a heredoc to v.md, then --body-file v.md) was read before the write, so a second
 // verdict passed. Returns the text an earlier command of the call writes there (one literal heredoc to cat), or the
@@ -766,8 +774,8 @@ function chatEffects(input, verdicts) {
         }
         if (shellCall.mentions(/(?:^|[\\/])toolkit-store\.cjs$/i, word) && spell(words[index + 1] ?? '') === 'save') {
           for (const file of optionValues(words.slice(index + 2), '--path', spell)) {
-            const under = /^\.?\/?evidence\/([^/\\]+)[/\\]/.exec(file);
-            if (under) effects.push({ kind: 'plan', plan: under[1] });
+            const plan = storePlan(file);
+            if (plan) effects.push({ kind: 'plan', plan });
           }
         }
       });

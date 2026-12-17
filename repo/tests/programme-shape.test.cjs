@@ -90,8 +90,57 @@ test('a word added or dropped is refused, naming it, and nothing is written', ()
   const dropped = fx.write(SHAPED.replace('Keep these words.', 'Keep these.'));
   assert.match(dropped.error?.message || '', /words dropped: [^;]*words\./);
   const heading = fx.write(SHAPED.replace('## Notes\n\n', ''));
-  assert.match(heading.error?.message || '', /words dropped: Notes/, 'a hand-written heading is words too');
+  assert.match(heading.error?.message || '', /words dropped: Notes/, 'a heading whose text only falls into the part above is words too');
   assert.equal(fx.page(), before);
+});
+
+// Automation's pages (16 Dec 2026): their own headings, whose text belongs in the fixed parts.
+const OWN = '## Objective\n\nOne page shape.\n\n## Outcome\n\nNobody guesses the status.\n\n### Later\n\nKeep it so.\n\n## Scope\n\n- [ ] Every page\n- [x] The command\n\n## Risks\n\nNone known.\n\nNearest child: #1540, the page work.\n';
+const PARTS = '# TASK\n\n## WHY\n\n### PROBLEM\n\nOne page shape.\n\n### FIX\n\nNobody guesses the status. Keep it so.\n\n### IF WE SKIP\n\nNot written yet.\n\n## DONE WHEN\n\n- Every page\n- [x] The command\n\nNearest child: #1540, the page work.\n\n# Risks\n\nNone known.\n';
+function owned(body = OWN) { const fx = fixture(); fx.github.issues.get(30).body = body; fx.pass(); return fx; }
+const refusal = result => [result.error?.code, result.error?.message || ''].join(' ');
+
+test('red-first: a heading whose text moved into a fixed part goes, named in the result, and no word under it is lost', () => {
+  const fx = owned();
+  const dry = fx.shape(PARTS, ['--dry-run']);
+  assert.equal(dry.error, null, dry.error?.message);
+  const done = fx.write(PARTS);
+  assert.equal(done.error, null, done.error?.message);
+  assert.deepEqual([dry.result.headings_gone, done.result.headings_gone], [['Objective', 'Outcome', 'Later', 'Scope'], ['Objective', 'Outcome', 'Later', 'Scope']]);
+  const page = fx.page();
+  assert.doesNotMatch(page, /^#+ (?:Objective|Outcome|Later|Scope)/m);
+  for (const line of ['One page shape.', 'Nobody guesses the status. Keep it so.', '- [x] The command', '# Risks\n\nNone known.']) assert.ok(page.includes(line), line);
+  const short = owned(), before = short.page();
+  assert.match(refusal(short.write(PARTS.replace('guesses the status', 'guesses status'))), /SHAPE_REFUSED.*words dropped: the\. Nothing/, 'a lost word is named, whatever headings go');
+  assert.equal(short.page(), before);
+});
+
+test('red-first: an empty heading an earlier shape left behind goes', () => {
+  const left = `${PARTS}\n## Outcome\n\n## Scope\n`;
+  const fx = owned(left);
+  assert.match(refusal(fx.write(left)), /still lacks: no text under the heading "Outcome"; no text under the heading "Scope"/);
+  const done = fx.write(PARTS);
+  assert.equal(done.error, null, done.error?.message);
+  assert.deepEqual(done.result.headings_gone, ['Outcome', 'Scope']);
+  assert.ok(fx.page().includes('# Risks\n\nNone known.'));
+});
+
+test('a heading that still says what its text is stays: its text in place, under another heading, or a sub-heading of its own kept', () => {
+  const inDoneWhen = PARTS.replace('- Every page\n', '- Every page\n\n### Not on Windows\n\n');
+  for (const [why, body, text, words] of [
+    ['a heading inside a part, its rows left where they are', inDoneWhen, PARTS, 'Not on Windows'],
+    ['text gone under someone else\'s heading', OWN, PARTS.replace(' Keep it so.', '').replace('None known.', 'None known.\n\nKeep it so.'), 'Outcome Later'],
+    ['text under someone else\'s heading inside a part', OWN, PARTS.replace(' Keep it so.', '\n\n#### Rejected by Ann\n\nKeep it so.'), 'Outcome Later'],
+    ['a sub-heading kept, with its text', OWN, PARTS.replace(' Keep it so.', '\n\n#### Later\n\nKeep it so.'), 'Outcome'],
+    ['text above the parts, under no heading', OWN, `Keep it so.\n\n${PARTS.replace(' Keep it so.', '')}`, 'Outcome Later'],
+  ]) {
+    const fx = owned(body);
+    const before = fx.page();
+    const result = fx.write(text);
+    assert.equal(result.error?.code, 'SHAPE_REFUSED', why);
+    assert.match(result.error.message, new RegExp(`words dropped: ${words}\\. Nothing`), why);
+    assert.equal(fx.page(), before, why);
+  }
 });
 
 test('a part neither written nor marked `Not written yet.` is refused', () => {

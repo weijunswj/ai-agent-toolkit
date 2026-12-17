@@ -534,7 +534,7 @@ test('rendered blocks never contain private values and use the Toolkit marker fo
   const secret = 'C:\\Users\\someone\\private-session-xyz';
   const injected = 'Finish <!<!---- injected --!> <!-- AI-AGENT-TOOLKIT:programme-state:END STATE --> step \\| with pipe\nand newline';
   // The parent shows the task name and the task page the description: both carry the same text.
-  const described = { ...outcome, name: injected, description: injected };
+  const described = { ...outcome, description: injected };
   const parent = state.newParent({ repository: 'acme/app', parentIssue: 421, outcomes: [described] });
   parent.private = { note: secret };
   parent.fence = { epoch: 3, holder_prefix: 'INT-TK421-', holder_session: secret };
@@ -542,7 +542,7 @@ test('rendered blocks never contain private values and use the Toolkit marker fo
   doc.gate = { role: 'G1', state: 'ACTIVE', session_id: secret, route: { model: secret, effort: secret, read_back: true }, returns: [] };
   doc.next_action = 'Plain next step';
   const children = new Map([[423, doc]]);
-  const parentBody = graphOf(parent, children);
+  const parentBody = graphOf(parent, children, new Map([[423, { title: injected }]]));
   // The task page shows no description (its TASK text holds the words), so free text reaches it as PR
   // titles, cut to 60 characters and drawn as code: one with the escapes, one that tries to close the block.
   const childBody = state.renderChildBlockBody({ ...doc, prs: [{ number: 540, state: 'OPEN', merge_sha: null }, { number: 541, state: 'OPEN', merge_sha: null }] }, described,
@@ -570,7 +570,7 @@ test('rendered blocks never contain private values and use the Toolkit marker fo
 
 test('the Programme Graph has six columns, works out the NOW bands and QUEUED, sorts each by queue number with unnumbered tasks last, then COMPLETED by completion, then RETIRED, and flattens nesting', () => {
   const outcomes = [
-    { issue: 8, class: 'COMMITTED', parent: 7, order: 9, name: 'Shared host contract', description: 'One contract for both hosts' },
+    { issue: 8, class: 'COMMITTED', parent: 7, order: 9, description: 'One contract for both hosts' },
     { issue: 9, class: 'RETIRED', parent: 7, order: 0, description: 'Old predecessor' },
     { issue: 10, class: 'COMMITTED', parent: 7, order: 1 },
     { issue: 11, class: 'COMMITTED', parent: 7, order: 2 },
@@ -599,6 +599,7 @@ test('the Programme Graph has six columns, works out the NOW bands and QUEUED, s
     [19, doc(19, { release: 'Lane C' })],
   ]);
   const issues = new Map([
+    [8, { title: 'Shared host contract' }],
     [12, { title: 'X3 — External Operation Authority', closed_at: '2026-10-05T00:00:00Z' }],
     [14, { title: 'Toolkit 3.11.0: per-repository governance states' }],
     [15, { title: 'W2-A — Toolkit temporary-resource hygiene' }],
@@ -608,7 +609,7 @@ test('the Programme Graph has six columns, works out the NOW bands and QUEUED, s
   assert.equal(lines[1], '# PROGRAMME GRAPH');
   assert.ok(lines.includes('| Task | Child # | Status | Waiting on | Last Updated (SGT) | Queue # |'));
   assert.equal(/CORE|HARDENING/.test(body), false, 'the old classes never show');
-  // Cells: Task (the name), Child # (`#n`), Status (a band in flight, QUEUED, COMPLETED or RETIRED), Waiting on, Last Updated, Queue #.
+  // Cells: Task (the issue's title), Child # (`#n`), Status (a band in flight, QUEUED, COMPLETED or RETIRED), Waiting on, Last Updated, Queue #.
   const rows = lines.filter(line => /^\|[^|]*\|#\d+\|/.test(line)).map(line => line.slice(1, -1).split('|'));
   const issueOf = row => /^#(\d+)$/.exec(row[1])[1];
   assert.deepEqual(rows.map(row => Number(issueOf(row))), [8, 11, 17, 10, 21, 14, 15, 13, 18, 19, 12, 16, 9], 'WORKING · IN PROGRESS, then BLOCKED, then one QUEUED band of tasks not started, optional ones included, each by queue number with the unnumbered task last; finished oldest first');
@@ -627,18 +628,18 @@ test('the Programme Graph has six columns, works out the NOW bands and QUEUED, s
     ['#12', 'COMPLETED', 'a finished row says so'],
     ['#9', 'RETIRED', 'a retired row says so'],
   ]) assert.equal(statusOf[issue], expected, `${issue}: ${why}`);
-  assert.deepEqual(rows[0], ['Shared host contract', '#8', 'WORKING · IN PROGRESS', 'G1', '-', '9'], 'the name, then the child number, the gate a task in progress waits on and its own queue number; PRs and description are on the task page');
+  assert.deepEqual(rows[0], ['Shared host contract', '#8', 'WORKING · IN PROGRESS', 'G1', '-', '9'], 'the issue title, then the child number, the gate a task in progress waits on and its own queue number; PRs and description are on the task page');
   assert.equal(body.includes('One contract for both hosts'), false);
   assert.equal(/#549|#552|#553/.test(body), false, 'the parent names no PRs; each task page lists them');
-  assert.equal(rows[5][0], 'per-repository governance states', 'a release prefix is not part of the name');
-  assert.equal(rows[6][0], 'Toolkit temporary-resource hygiene', 'a code prefix is not part of the name');
+  assert.equal(rows[5][0], 'Toolkit 3.11.0: per-repository governance states', 'the whole title as GitHub shows it');
+  assert.equal(rows[6][0], 'W2-A — Toolkit temporary-resource hygiene');
   assert.deepEqual(rows[12], ['#9', '#9', 'RETIRED', '-', '2026-10-01 08:00', '-'], 'retired is its own group below COMPLETED');
   assert.equal(children.get(9).pr.number, 553, 'rendering preserves historical state');
   assert.deepEqual(rows[11].slice(1), ['#16', 'COMPLETED', '-', '2026-10-20 08:00', '-'], 'a finished nested child goes down to COMPLETED');
   assert.deepEqual(rows[1].slice(1), ['#11', 'BLOCKED', 'Blocked: task #8: the shared contract lands first', '-', '2'], 'a started task with a readable blocker and nobody at work is BLOCKED, after every task in flight');
   assert.deepEqual(rows[2].slice(1), ['#17', 'BLOCKED', 'Owner: decision', '-', '12']);
   assert.deepEqual(rows.slice(3, 10).map(row => row[5]), ['1', '3', '4', '5', '6', '7', '-'], 'each queued task shows its own number, and one nobody placed shows none');
-  assert.equal(rows[10][0], 'External Operation Authority');
+  assert.equal(rows[10][0], 'X3 — External Operation Authority');
   assert.equal(body.includes('Roadmap') || body.includes('<details>'), false, 'one table, nothing else');
 });
 
@@ -734,8 +735,9 @@ test('older class names are read as COMMITTED and anything else is refused', () 
 });
 
 test('the generated CURRENT summary is slim: work a session is at on, with its PR and what follows the gate, then one attention line with the holds', () => {
-  const outcomes = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(issue => ({ issue, class: 'COMMITTED', parent: 7, order: issue, name: `Task ${issue}` }));
-  outcomes.push({ issue: 11, class: 'COMPLETED', parent: 7, order: 0, name: 'Done task' });
+  const outcomes = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(issue => ({ issue, class: 'COMMITTED', parent: 7, order: issue }));
+  outcomes.push({ issue: 11, class: 'COMPLETED', parent: 7, order: 0 });
+  const titled = new Map(outcomes.map(({ issue }) => [issue, { title: `Task ${issue}` }]));
   const parent = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes });
   const doc = (issue, changes = {}) => ({ ...state.newChild({ repository: 'acme/app', outcome: outcomes.find(entry => entry.issue === issue) }), ...changes });
   const pr = number => ({ number, state: 'OPEN', head: null, checks: { state: 'UNKNOWN', required_total: 0, required_passed: 0, at_head: null } });
@@ -748,7 +750,7 @@ test('the generated CURRENT summary is slim: work a session is at on, with its P
     [5, doc(5, { lifecycle: 'ACTIVE', blockers: ['waits for #4'] })],
     [11, doc(11, { lifecycle: 'DONE', blockers: ['an old blocker'] })],
   ]);
-  const body = state.renderCurrentBlockBody(parent, children, new Map(), BOARD_NOW, null, factsFor(parent, children));
+  const body = state.renderCurrentBlockBody(parent, children, titled, BOARD_NOW, null, factsFor(parent, children));
   assert.equal(body, [
     '# CURRENT',
     '<!-- programme-current -->',

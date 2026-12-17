@@ -28,6 +28,15 @@ const BUMP_SCRIPT = [
 // A live member body whose UAT line matches the fixture member's manifest line, for land's --live facts.
 const MEMBER_BODY = 'Change.\n\nUAT: NOT_REQUIRED (internal)\n';
 
+// What land's route reads of GitHub beside the train itself, in find's --live format, as the merge hold reads
+// it: the signed-in account, which opened train #50, and each member's review verdict ([pr, head, tier]).
+const VIEWER = 'example-builder';
+const routeFacts = (trainHead, members) => ({
+  viewer: VIEWER,
+  pulls: [{ number: 50, draft: false, user: { login: VIEWER, type: 'User' }, base: { ref: 'main' }, head: { sha: trainHead } }],
+  comments: Object.fromEntries(members.map(([pr, head, tier = 'NORMAL']) => [pr, [{ body: `Toolkit-G2: PASS ${head} tier=${tier}`, user: { login: VIEWER }, author_association: 'OWNER', created_at: '2026-12-16T00:00:00Z' }]])),
+});
+
 // A branch's changelog fragment, which the train reads its release level from: a patch, or with ADDED a minor.
 const notesFile = name => `repo/docs/changelog.d/${name.replaceAll('/', '-')}.md`;
 const FIXED = '### Fixed\n\n- A change.\n';
@@ -124,4 +133,4 @@ function built(f, members, extra = {}) {
   return { result, out, open, boarded: JSON.parse(fs.readFileSync(out, 'utf8')) };
 }
 
-module.exports = { ADDED, FIXED, fixture, built, MEMBER_BODY, notesFile };
+module.exports = { ADDED, FIXED, fixture, built, MEMBER_BODY, notesFile, routeFacts };
