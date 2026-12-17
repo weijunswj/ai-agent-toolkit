@@ -15,6 +15,9 @@ const repoRoot = path.resolve(__dirname, '..', '..');
 const trailer = 'Co-Authored-By: Claude <noreply@anthropic.com>';
 const fakeToken = () => ['gh', 'p_', 'A1b2C3d4E5f6G7h8'.repeat(2), 'Q9r0'].join('');
 const quiet = () => ({});
+// The refusal of a push or pull request line the closed reader does not wholly understand
+// (toolkit-push-reader.cjs, whose own tests hold the shapes).
+const UNREAD = /^Toolkit could not work out exactly what the push or pull request in this command line would send/;
 const claudeHook = path.join(repoRoot, 'repo', 'scripts', 'toolkit-claude-attribution-hook.cjs');
 const codexHook = path.join(repoRoot, 'repo', 'scripts', 'toolkit-codex-helper-hook.cjs');
 const runHook = (hook, tool, cwd, command, env = process.env) => spawnSync(process.execPath, [hook], { input: JSON.stringify({ tool_name: tool, cwd, tool_input: { command } }), encoding: 'utf8', env });
@@ -129,8 +132,6 @@ test('commit and push in one command: what the commit could add is refused befor
     ['newline-separated lines', newFile, 'git add -A\ngit commit -m x\ngit push origin feature', /uat-config\.txt:1 \(not committed yet\)/],
     ['commit -am && push, a tracked file', (repo) => writeFiles(repo, { 'README.md': secret }), 'git commit -am x && git push origin feature', /README\.md:1 \(not committed yet\)/],
     ['commit; push with only staged changes', (repo) => { newFile(repo); git(repo, 'add', 'uat-config.txt'); }, 'git commit -m x; git push origin feature', /uat-config\.txt:1 \(not committed yet\)/],
-    ['nested bash -c', newFile, 'bash -c "git add -A && git commit -m x && git push origin feature"', /uat-config\.txt:1 \(not committed yet\)/],
-    ['nested pwsh -Command', newFile, 'pwsh -Command "git add -A; git commit -m x; git push origin feature"', /uat-config\.txt:1 \(not committed yet\)/],
     ['git -C from another folder', newFile, null, /uat-config\.txt:1 \(not committed yet\)/],
     ['a new pull request after the commit', (repo) => { newFile(repo); git(repo, 'add', '-A'); }, 'git commit -m x && gh pr create --fill', /uat-config\.txt:1 \(not committed yet\)/],
   ];
@@ -142,6 +143,8 @@ test('commit and push in one command: what the commit could add is refused befor
     assert.match(reason, expected, name);
     assert.match(reason, /If that file will not be in this commit, run the commit and the push as separate commands\./, name);
   }
+  // The same steps handed to another shell are refused before they are read.
+  for (const command of ['bash -c "git add -A && git commit -m x && git push origin feature"', 'pwsh -Command "git add -A; git commit -m x; git push origin feature"']) assert.match(outgoingRefusal(command, dir, quiet()), UNREAD, command);
   // A first commit in a new repository: there is no commit to read yet, only what it could add.
   const fresh = path.join(dir, 'fresh');
   git(dir, 'init', '--quiet', fresh);
@@ -213,7 +216,7 @@ test('Git Bash drive paths in cd, git -C and file options reach every check in t
   assert.equal(attributionDecision({ tool_name: 'exec_command', cwd: session, tool_input: { cmd: 'git push --force origin feature', workdir: drive } }, quiet()).hookSpecificOutput?.permissionDecisionReason, FORCE_MESSAGE, 'a Codex workdir in Git Bash form');
 });
 
-test('a leading ~ or home variable is the home folder for every check; a folder written as a command is refused as unreadable', (t) => {
+test('a leading ~ is the home folder for every check; a folder the line works out as it runs is refused', (t) => {
   const support = require('./toolkit-governed-fixture-support.cjs');
   // A scratch home for this process and the hooks it starts, never the real one.
   const home = support.governedHome();
@@ -227,9 +230,10 @@ test('a leading ~ or home variable is the home folder for every check; a folder 
   writeFiles(repo, { 'uat-config.txt': `token = "${fakeToken()}"\n` });
   fixtureGit(repo, ['add', '-A'], session);
   fixtureGit(repo, ['commit', '--quiet', '-m', 'key'], session);
-  for (const command of ['cd ~/tilde-repo && git push origin feature', 'git -C ~/tilde-repo push origin feature', 'git -C ~\\tilde-repo push origin feature', 'cd ~/tilde-repo && gh pr create --fill']) {
-    assert.match(outgoingRefusal(command, session, quiet()), /uat-config\.txt:1 \(commit [0-9a-f]{7}\)/, command);
-    const result = runHook(claudeHook, 'Bash', session, command);
+  // Only PowerShell takes `~\` for the home folder: bash reads the backslash as a quote.
+  for (const [command, tool] of [['cd ~/tilde-repo && git push origin feature', 'Bash'], ['git -C ~/tilde-repo push origin feature', 'Bash'], ['git -C ~\\tilde-repo push origin feature', 'PowerShell'], ['cd ~/tilde-repo && gh pr create --fill', 'Bash']]) {
+    assert.match(outgoingRefusal(command, session, { ...quiet(), shell: tool === 'Bash' ? 'posix' : 'powershell' }), /uat-config\.txt:1 \(commit [0-9a-f]{7}\)/, command);
+    const result = runHook(claudeHook, tool, session, command);
     assert.equal(result.status, 2, `${command}: ${result.stderr}`);
     assert.match(JSON.parse(result.stdout).hookSpecificOutput.permissionDecisionReason, /uat-config\.txt:1 /, command);
   }
@@ -239,15 +243,13 @@ test('a leading ~ or home variable is the home folder for every check; a folder 
   t.after(() => fs.rmSync(path.join(home, 'tilde-msg.txt'), { force: true }));
   assert.equal(attributionDecision({ tool_name: 'Bash', cwd: session, tool_input: { command: 'cd ~/tilde-governed && git push --force origin main' } }, quiet()).hookSpecificOutput?.permissionDecisionReason, FORCE_MESSAGE);
   assert.equal(attributionDecision({ tool_name: 'Bash', cwd: session, tool_input: { command: 'git commit -F ~/tilde-msg.txt' } }, quiet()).hookSpecificOutput?.permissionDecisionReason, MESSAGE);
-  // A leading home variable reads as the home folder, as the merge hold reads it; a folder written
-  // with a command, or a variable no earlier command assigned, cannot be read: refused, saying so.
+  // A folder in a variable the line did not set to plain text, or written with a command, is not known.
+  for (const command of ['cd $HOME/tilde-repo && git push origin feature', 'cd $env:USERPROFILE\\tilde-repo; git push origin feature', 'd=~/tilde-repo; git -C "$d" push origin feature', 'git -C "$(pwd)/x" push', 'git -C "$REPO" push origin feature']) {
+    assert.match(outgoingRefusal(command, session, quiet()), UNREAD, command);
+  }
+  // Spelled out in text the line only stores, such a push is still judged, and its folder named as the cause.
   const pushCheck = require('../scripts/toolkit-push-check.cjs');
-  for (const command of ['cd $HOME/tilde-repo && git push origin feature', 'cd $env:USERPROFILE\\tilde-repo; git push origin feature', 'd=~/tilde-repo; git -C "$d" push origin feature']) {
-    assert.match(outgoingRefusal(command, session, quiet()), /uat-config\.txt:1 \(commit [0-9a-f]{7}\)/, command);
-  }
-  for (const command of ['git -C "$(pwd)/x" push', 'git -C "$REPO" push origin feature']) {
-    assert.equal(outgoingRefusal(command, session, quiet()), pushCheck.FOLDER_UNREADABLE, command);
-  }
+  assert.equal(outgoingRefusal("cat > run.sh <<'EOF'\ngit -C \"$REPO\" push origin feature\nEOF", session, { ...quiet(), shell: 'posix' }), pushCheck.FOLDER_UNREADABLE);
   assert.match(pushCheck.FOLDER_UNREADABLE, /could not read the folder .* variable or a command/);
 });
 
@@ -319,10 +321,11 @@ test('matrix: a Codex call that names no folder is checked in the working tree i
   const pendingFile = (reason) => /uat-new\.txt:1 \(not committed yet\)/.test(reason);
   const committedKey = (reason) => /uat-config\.txt:1 \(commit [0-9a-f]{7}\)/.test(reason);
   const unconfirmed = (reason) => reason === pushCheck.FOLDER_UNCONFIRMED;
+  const unread = (reason) => UNREAD.test(reason);
   const allowed = (reason) => reason === '';
   const rows = [
     ['lanes: add, commit, push a named branch', repo, 'git add -A; git commit -m t2; git push uat lane/one', pendingFile],
-    ['lanes: the same in a nested pwsh -Command', repo, 'pwsh -Command "git add -A; git commit -m t2; git push uat lane/one"', pendingFile],
+    ['lanes: the same in a nested pwsh -Command', repo, 'pwsh -Command "git add -A; git commit -m t2; git push uat lane/one"', unread],
     ['lanes: push a branch with a committed credential', repo, 'git push uat lane/two', committedKey],
     // HEAD is checked in every reachable working tree: lane/two's committed credential refuses it.
     ['lanes: bare push', repo, 'git push', committedKey],
@@ -334,14 +337,15 @@ test('matrix: a Codex call that names no folder is checked in the working tree i
     ['clean lanes: status before a push of HEAD', clean, 'git status; git push uat HEAD', unconfirmed],
     ['clean lanes: output before a push of HEAD', clean, 'Write-Output ready; git push uat HEAD', unconfirmed],
     ['clean lanes: output after a push of HEAD', clean, 'git push uat HEAD; Write-Output ready', unconfirmed],
-    ['clean lanes: quoted location call', clean, "& 'Set-Location' -LiteralPath .\\other; git push uat HEAD:feature", unconfirmed],
+    ['clean lanes: quoted location call', clean, "& 'Set-Location' -LiteralPath .\\other; git push uat HEAD:feature", unread],
     ['clean lanes: quoted cmd variable', clean, 'git push -o "%NAME%" uat HEAD', allowed],
     ['clean lanes: unquoted cmd variable', clean, 'git push -o %NAME% uat HEAD', unconfirmed],
-    ['clean lanes: quoted substitution', clean, 'git push -o "$(run)" uat HEAD', unconfirmed],
+    ['clean lanes: quoted substitution', clean, 'git push -o "$(run)" uat HEAD', unread],
     ['clean lanes: pull request of HEAD', clean, 'gh pr create --title test', unconfirmed],
     ['clean lanes: status before a named branch push', clean, 'git status; git push uat lane/one', allowed],
     ['lanes: a relative cd keeps the folder unconfirmed', repo, 'cd .tmp/worktrees/lane-one; git push', unconfirmed],
-    ['lanes: Set-Location with an option keeps the folder unconfirmed', repo, 'Set-Location -LiteralPath .tmp/worktrees/lane-two; git push uat HEAD', unconfirmed],
+    ['lanes: Set-Location keeps the folder unconfirmed', repo, 'Set-Location .tmp/worktrees/lane-two; git push uat HEAD', unconfirmed],
+    ['lanes: Set-Location with an option is not followed', repo, 'Set-Location -LiteralPath .tmp/worktrees/lane-two; git push uat HEAD', unread],
     ['lanes: cd to the full path checks its credential', repo, `cd "${path.join(repo, '.tmp', 'worktrees', 'lane-two')}"; git push uat HEAD`, committedKey],
     ['clean lanes: a relative cd keeps the folder unconfirmed', clean, 'cd .tmp/worktrees/lane-one; git push', unconfirmed],
     ['clean lanes: a commit before a push of HEAD', clean, 'git add -A; git commit -m x; git push uat HEAD', unconfirmed],
@@ -424,7 +428,8 @@ test('push check: every target of one command shares one deadline', () => {
 // PowerShell may run the command (Claude Code's PowerShell tool, and Codex, which names no shell),
 // the force-push, store-push and credential checks read it both ways; where bash runs it (Claude
 // Code's Bash tool), only the bash reading counts. Each row: [command, Claude Bash, Claude PowerShell,
-// Codex Bash, Codex exec_command], true for a refusal.
+// Codex Bash, Codex exec_command]: F for a force-push refusal, U for a line that is not read in a shell
+// that may run it, '' for none.
 test('two readings: a force push hidden from bash by backslash quoting is refused where PowerShell may run it', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-two-readings-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -432,22 +437,23 @@ test('two readings: a force push hidden from bash by backslash quoting is refuse
   fs.mkdirSync(path.join(governed, '.git'), { recursive: true });
   fs.mkdirSync(path.join(governed, '.github'), { recursive: true });
   fs.writeFileSync(path.join(governed, '.github', 'toolkit-programme.json'), '{ "schema": "toolkit.programme-binding.v2", "governance": "enabled" }\n');
+  const [F, U] = [(reason) => reason === FORCE_MESSAGE, (reason) => UNREAD.test(reason)];
   const rows = [
-    ['echo "a\\" ; git push --force origin feature ; echo \\"b"', false, true, true, true],
-    ['echo "a\\" ; git push origin +feature ; echo \\"b"', false, true, true, true],
-    ['echo "a\\" ; git push -f origin feature', false, true, true, true],
-    ['echo "a\\" ; git push --force-with-lease origin feature ; echo \\"b"', false, true, true, true],
-    ['Write-Output "C:\\work\\"; git push --mirror', false, true, true, true],
-    ['git push --force origin feature', true, true, true, true],
-    // A script handed to PowerShell is read both ways wherever it starts; one handed to bash, as bash.
-    ['pwsh -Command \'echo "a\\" ; git push --force origin feature ; echo \\"b"\'', true, true, true, true],
-    ['iex \'echo "a\\" ; git push --force origin feature ; echo \\"b"\'', true, true, true, true],
-    ['bash -c \'echo "a\\" ; git push --force origin feature ; echo \\"b"\'', false, false, false, false],
-    // Controls: no force push in either reading.
-    ['echo "a\\" ; git push origin feature ; echo \\"b"', false, false, false, false],
-    ['git commit -m "Explain why \\"git push --force\\" is refused"', false, false, false, false],
-    ['echo "C:\\work\\" ; git status', false, false, false, false],
-    ['echo "use git push --force with care"', false, false, false, false],
+    ['echo "a\\" ; git push --force origin feature ; echo \\"b"', '', F, F, F],
+    ['echo "a\\" ; git push origin +feature ; echo \\"b"', '', F, F, F],
+    ['echo "a\\" ; git push -f origin feature', U, F, U, U],
+    ['echo "a\\" ; git push --force-with-lease origin feature ; echo \\"b"', '', F, F, F],
+    ['Write-Output "C:\\work\\"; git push --mirror', U, F, U, U],
+    ['git push --force origin feature', F, F, F, F],
+    // A script handed to another shell is not read.
+    ['pwsh -Command \'echo "a\\" ; git push --force origin feature ; echo \\"b"\'', U, U, U, U],
+    ['iex \'echo "a\\" ; git push --force origin feature ; echo \\"b"\'', U, U, U, U],
+    ['bash -c \'echo "a\\" ; git push --force origin feature ; echo \\"b"\'', U, U, U, U],
+    // Controls: no force push in either reading. PowerShell ends the quoted text at `\"`.
+    ['echo "a\\" ; git push origin feature ; echo \\"b"', '', '', '', ''],
+    ['git commit -m "Explain why \\"git push --force\\" is refused"', '', U, U, U],
+    ['echo "C:\\work\\" ; git status', '', '', '', ''],
+    ['echo "use git push --force with care"', '', '', '', ''],
   ];
   const shapes = [
     ['Claude Bash', 'claude', 'Bash'],
@@ -455,11 +461,11 @@ test('two readings: a force push hidden from bash by backslash quoting is refuse
     ['Codex Bash', 'codex', 'Bash'],
     ['Codex exec_command', 'codex', 'exec_command'],
   ];
-  for (const [command, ...refused] of rows) {
+  for (const [command, ...expected] of rows) {
     shapes.forEach(([label, host, tool_name], index) => {
       const input = { tool_name, cwd: governed, tool_input: { command } };
       const reason = attributionDecision(input, { host, check: () => ({}) }).hookSpecificOutput?.permissionDecisionReason || '';
-      assert.equal(reason, refused[index] ? FORCE_MESSAGE : '', `${label}: ${command}`);
+      assert.ok(expected[index] ? expected[index](reason) : reason === '', `${label}: ${command}: ${reason}`);
     });
   }
   // Through both hooks as processes.

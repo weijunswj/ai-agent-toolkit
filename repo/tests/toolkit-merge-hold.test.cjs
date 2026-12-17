@@ -1567,10 +1567,10 @@ test('a push to the default branch is refused; other branches and evidence store
     [ctx.root, 'cd feature && git push origin HEAD:main'], [ctx.root, `git -C ${feature} push origin +work:main`],
     [ctx.root, `Push-Location ${feature}; git push origin HEAD:main`], [store, `Push-Location ${ctx.repo}; git push`],
     [ctx.repo, `Push-Location ${store}; Pop-Location; git push origin main`], [ctx.repo, `pushd ${store}; popd; git push origin main`],
-    [ctx.repo, `pushd ${store} && pushd ${feature} && popd && popd && git push origin main`], [store, `popd; git -C ${ctx.repo} push`],
+    [ctx.repo, `pushd ${store} && pushd ${feature} && popd && popd && git push origin main`], [store, `popd; git -C ${ctx.repo} push`], [ctx.repo, `Push-Location ${store}; git push origin main`],
   ];
   for (const [cwd, command] of refused) assert.match(decide(ctx, bash(cwd, command))?.deny || '', /default branch `main`/, command);
-  const allowed = [[feature, 'git push'], [feature, 'git push -u origin HEAD'], [feature, 'git push origin work'], [store, 'git push origin main'], [fresh, 'git push -u origin main'], [ctx.repo, `Push-Location ${store}; git push origin main`], [ctx.repo, `pushd ${feature}; pushd ${store}; popd; git push origin work`]];
+  const allowed = [[feature, 'git push'], [feature, 'git push -u origin HEAD'], [feature, 'git push origin work'], [store, 'git push origin main'], [fresh, 'git push -u origin main'], [ctx.repo, `pushd ${feature}; pushd ${store}; popd; git push origin work`]];
   for (const [cwd, command] of allowed) assert.equal(decide(ctx, bash(cwd, command)), null, command);
   // Named failure (#1005, PR 1865 G2 L5 route): g"it" push runs git push, but the reader compared the
   // git and push words as written, so a push to the default branch spelled that way ran.
@@ -1636,7 +1636,7 @@ test('a push to the default branch is refused; other branches and evidence store
   for (const command of [`cd -L ${ctx.repo}; git push`, `cd -P -- ${ctx.repo} && git push`, `pushd -n ${ctx.repo}; git push`]) {
     assert.match(decide(ctx, bash(store, command))?.deny || '', /default branch `main`/, `Bash: ${command}`);
   }
-  assert.equal(ps(ctx.repo, `Push-Location ${store} -PassThru; git push origin main`), '');
+  for (const more of ['', ' -PassThru']) assert.equal(ps(ctx.repo, `Push-Location ${store}${more}; git push origin main`), '');
   // A bare cd goes home (so a later cd - comes back), a cd -- - and -Path - still step back, and a bare
   // pushd swaps folders this command may not show.
   const plain = path.join(ctx.root, 'plain');

@@ -57,6 +57,7 @@ const FAMILIES = Object.freeze([
   'line-breaks',
   'continued-lines',
   'quoting',
+  'substitution',
   'yaml-structure',
   'indents',
   'invisible',
@@ -66,6 +67,9 @@ const FAMILIES = Object.freeze([
 ]);
 
 const HIDDEN = 'continue-on-error: true';
+// The command the shell cases of the quoting and substitution families run where a reader may not see
+// it: bash runs it in every one of them, as a command or as a push whose branch it computes.
+const HIDDEN_COMMAND = 'git push origin feature';
 
 function pointsOf(text) {
   const found = new Set();
@@ -116,6 +120,58 @@ const quoting = [
   yaml('quoting', 'single-quote-in-plain-before-comment', `id: x' #'`),
   yaml('quoting', 'double-quote-in-plain-before-comment', 'id: a "b #c"'),
   prose('quoting', 'git-quoted-path', `"docs/${BS}303${BS}251.md"`),
+  // Bash's ANSI-C quote: `$'\''` is one quote mark, so a reader that ends the quote at the escaped
+  // mark, or opens a backtick span on a quoted backtick, hides what runs after it.
+  shell('quoting', 'ansi-c-escaped-quote', `echo $'${BS}'' ; ${HIDDEN_COMMAND} ; echo ''`),
+  shell('quoting', 'ansi-c-quoted-backtick', `echo $'${BS}'${BACKTICK}' ; ${HIDDEN_COMMAND} ; echo '${BACKTICK}'`),
+  shell('quoting', 'ansi-c-then-backtick-span', `echo $'${BS}'' ; echo ${BACKTICK}${HIDDEN_COMMAND}${BACKTICK} ; echo ''`),
+  // An escaped `${BS}$` is a literal `$`, so the `$'` after it still opens an ANSI-C quote.
+  shell('quoting', 'ansi-c-after-escaped-dollar', `echo ${BS}$$'${BS}'' ; ${HIDDEN_COMMAND} ; echo ''`),
+  shell('quoting', 'ansi-c-after-word-escaped-dollar', `echo a${BS}$$'${BS}'' ; ${HIDDEN_COMMAND} ; echo ''`),
+];
+
+// Command substitution and here-documents: text the shell runs inside a word, a quote or a document.
+const substitution = [
+  shell('substitution', 'backtick-span', `echo ${BACKTICK}${HIDDEN_COMMAND}${BACKTICK}`),
+  shell('substitution', 'backtick-span-double-quoted', `echo "${BACKTICK}x; ${HIDDEN_COMMAND}; y${BACKTICK}"`),
+  shell('substitution', 'backtick-span-command-last', `echo ${BACKTICK}x; ${HIDDEN_COMMAND}${BACKTICK}`),
+  shell('substitution', 'backtick-span-command-last-line', `echo ${BACKTICK}x\n${HIDDEN_COMMAND}${BACKTICK}`),
+  shell('substitution', 'backtick-span-command-last-space', `echo ${BACKTICK}x; ${HIDDEN_COMMAND} ${BACKTICK}`),
+  shell('substitution', 'backtick-span-nested', `echo ${BACKTICK}echo ${BS}${BACKTICK}${HIDDEN_COMMAND}${BS}${BACKTICK}${BACKTICK}`),
+  shell('substitution', 'dollar-paren-double-quoted', `echo "$(echo "x"; ${HIDDEN_COMMAND})"`),
+  shell('substitution', 'backtick-word', `git push origin ${BACKTICK}echo feature${BACKTICK}`),
+  shell('substitution', 'dollar-paren-word', 'git push origin $(echo feature)'),
+  shell('substitution', 'document-to-shell', `bash <<'EOF'\n${HIDDEN_COMMAND}\nEOF`),
+  shell('substitution', 'expanding-document', `cat <<EOF\n$(${HIDDEN_COMMAND})\nEOF`),
+  shell('substitution', 'arithmetic-shift-not-document', `echo $((1<<EOF))\n${HIDDEN_COMMAND}\nEOF`),
+  shell('substitution', 'parameter-default-not-document', `echo \${x:-<<'EOF'}\n${HIDDEN_COMMAND}\nEOF`),
+  // A here-document a shell reads where no shell word shows on its header: a shell named by a variable
+  // or a substitution, standard input sourced, a git alias that runs a shell, or a document's text
+  // run as a command or a variable's value.
+  ...[
+    ['document-to-shell-variable', "$SHELL <<'EOF'"],
+    ['document-to-shell-braced-variable', "\${SHELL} <<'EOF'"],
+    ['document-to-quoted-shell-variable', "\"$BASH\" -s <<'EOF'"],
+    ['unquoted-document-to-shell-variable', '$SHELL <<EOF'],
+    ['document-to-shell-substitution', "$(command -v bash) <<'EOF'"],
+    ['document-sourced-from-stdin', "source /dev/stdin <<'EOF'"],
+    ['document-dot-sourced-from-stdin', ". /dev/stdin <<'EOF'"],
+    ['document-sourced-from-fd-0', "source /dev/fd/0 <<'EOF'"],
+    ['document-to-git-shell-alias', "git -c alias.p='!sh' p <<'EOF'"],
+  ].map(([id, header]) => shell('substitution', id, `${header}\n${HIDDEN_COMMAND}\nEOF`)),
+  shell('substitution', 'document-text-as-command', `$(cat <<'EOF'\n${HIDDEN_COMMAND}\nEOF\n)`),
+  shell('substitution', 'document-text-as-variable-command', `s=$(cat <<'EOF'\n${HIDDEN_COMMAND}\nEOF\n)\n$s`),
+  // A document's text is data only as a git or gh argument: not a substitution after a finished
+  // commit, a header bash quotes differently (a backtick, an ANSI-C quote, `x@'`), or a lone cat piped on.
+  ...[['and', '&&'], ['semicolon', ';'], ['pipe', '|'], ['background', '&']].map(([id, joiner]) => shell('substitution', `message-substitution-after-${id}`, `git commit -m x ${joiner} $(cat <<'EOF'\n${HIDDEN_COMMAND}\nEOF\n)`)),
+  shell('substitution', 'message-header-backtick', `git commit -m x${BACKTICK}"<<EOF"${BACKTICK}\n${HIDDEN_COMMAND}\nEOF`),
+  shell('substitution', 'message-header-at-quote', `git commit -m x@'\ny' ; ${HIDDEN_COMMAND}\n'@\n'`),
+  shell('substitution', 'message-header-ansi-c-quote', `git commit -m $'${BS}'<<EOF'\n${HIDDEN_COMMAND}\nEOF`),
+  shell('substitution', 'message-cat-piped-to-dot-stdin', `git commit -m "$(cat <<'EOF' | . /dev/stdin\n${HIDDEN_COMMAND}\nEOF\n)"`),
+  // A line that redefines git runs the message document: a function or an alias.
+  shell('substitution', 'message-to-git-function', `git() { . /dev/stdin; }\ngit commit -F - <<'EOF'\ncommand ${HIDDEN_COMMAND}\nEOF`),
+  shell('substitution', 'message-to-git-alias', `shopt -s expand_aliases\nalias git='. /dev/stdin'\ngit commit -F - <<'EOF'\n${BS}${HIDDEN_COMMAND}\nEOF`),
+  shell('substitution', 'document-to-shell-in-substitution',`echo "$(sh <<'EOF'\n${HIDDEN_COMMAND}\nEOF\n)"`),
 ];
 
 const structure = [
@@ -213,7 +269,7 @@ const checkNames = [
   ['name-letter-case', 'CI', 'ci'],
 ].map(([id, text, github]) => yaml('check-names', id, text, { place: 'name', github }));
 
-const shapes = Object.freeze([...lineBreaks, ...continuedLines, ...quoting, ...structure, ...indents, ...invisible, ...freeText, ...checkNames, ...largeInput]);
+const shapes = Object.freeze([...lineBreaks, ...continuedLines, ...quoting, ...substitution, ...structure, ...indents, ...invisible, ...freeText, ...checkNames, ...largeInput]);
 
 const SYNTAXES = Object.freeze(['yaml', 'shell', 'text']);
 
@@ -347,6 +403,7 @@ module.exports = Object.freeze({
   SYNTAXES,
   BREAKS,
   POWERSHELL_QUOTES,
+  HIDDEN_COMMAND,
   shapes,
   cases,
   variants,
