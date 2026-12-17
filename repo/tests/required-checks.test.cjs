@@ -72,6 +72,10 @@ const CASES = [
   ['C17', 'only another Actions workflow file passes; its own file has no run', [{ id: 1, workflow: OTHER_WORKFLOW }], [], 'PENDING', 'missing', false],
   ['C18', 'its own file passes; another workflow file\'s same-named run fails', [{ id: 1 }, { id: 2, workflow: OTHER_WORKFLOW, conclusion: 'failure' }], [], 'RED', 'failed', false],
   ['C19', 'its own file passes; another workflow file\'s same-named run passes', [{ id: 1 }, { id: 2, workflow: OTHER_WORKFLOW }], [], 'GREEN', 'passed', false],
+  // Red on the parent: another repository's required workflow at validate.yml's own path read as this one's file.
+  ['C22', 'only another repository\'s required workflow, at the same path, passes', [{ id: 1, rules: 'example/rules' }], [], 'PENDING', 'missing', false],
+  ['C22b', 'its own file passes; another repository\'s required workflow at the same path fails', [{ id: 1, minute: 5 }, { id: 2, rules: 'example/rules', conclusion: 'failure', minute: 2 }], [], 'RED', 'failed', false],
+  ['C22c', 'its own file fails; a newer pass is another repository\'s required workflow at the same path', [{ id: 1, conclusion: 'failure' }, { id: 2, rules: 'example/rules' }], [], 'RED', 'failed', false],
 ];
 
 // C16: a read that is not at the exact head, or is cut short, is never GREEN.

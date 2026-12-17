@@ -64,15 +64,19 @@ class LoneLanding {
 
   #landing() { return (this.#survey ??= new (this.#finder().LandingSurvey)(this.#cwd, { facts: this.#facts, maxMembers: TRAIN_CAP, registryOptions: this.#registryOptions })); }
 
-  #find(args = '') { return new (require('./toolkit-landing-commands.cjs').LandingCommands)().train('find', args); }
+  // The find step for `number` alone: a plain find would also board a ready pull request held back on purpose.
+  #find(number) { return new (require('./toolkit-landing-commands.cjs').LandingCommands)().train('find', `--pr ${number}`); }
 
   // Why the check could not be made and what to do about it, from `error`: a read stopped at its time limit is
-  // this computer's, so it names no GitHub fault and no sign-in check.
-  #unread(subject, error, end) {
+  // this computer's, so it names no GitHub fault and no sign-in check. A read about another open pull request
+  // (`error.pull`) that GitHub refuses every time would hold every landing back, so the way past it is named.
+  #unread(number, error, end) {
     const late = this.#facts?.outOfTime;
+    const subject = number ? `#${number}` : 'this pull request';
+    const other = !late && error.pull && error.pull !== number ? ` If GitHub refuses that read of #${error.pull} every time, make #${error.pull} a draft or close it, then retry; or the owner can merge ${subject} with GitHub's own Merge button.` : '';
     return `whether ${subject} may land alone could not be read (${late ? OUT_OF_TIME : error.message})${end} ${late
       ? 'Retry it; a retry keeps what was already read about the same commits. The reads were too slow for this check\'s time, as on a busy computer.'
-      : 'Retry it; if this repeats, run gh auth status.'}`;
+      : `Retry it; if this repeats, run gh auth status.${other}`}`;
   }
 
   // Why pull request `number` does not land alone while an open train carries it, with the way out, or null.
@@ -95,14 +99,18 @@ class LoneLanding {
   // Why ready pull request `number` does not land alone now, with the step that lands it, or null.
   #trains(number) {
     const survey = this.#landing();
+    const ejected = survey.ejection(this.#facts.pulls().find(pull => pull.number === number));
+    if (ejected) return `#${number} does not land alone while that train is open: ${ejected}.`;
     let plan = survey.route([number]);
     const other = plan.route === 'LAND_ALONE' ? survey.otherReady(number) : null;
     if (other) plan = survey.route([number, other].sort((a, b) => a - b));
     if (plan.route === 'LAND_ALONE') return null;
     // Another account's train is waited for whatever its checks say (landing-route.cjs theirLandings).
-    if (plan.route === 'WAIT_FOR') return `#${plan.wait_for} is landing now, so #${number} waits for it (WAIT_FOR). Once #${plan.wait_for} lands or closes${survey.foreign.has(plan.wait_for) ? '' : ', or its checks finish'}, run ${this.#find(`--pr ${number}`)}, alone, and follow its next step.`;
+    if (plan.route === 'WAIT_FOR') return `#${plan.wait_for} is landing now, so #${number} waits for it (WAIT_FOR). Once #${plan.wait_for} lands or closes${survey.foreign.has(plan.wait_for) ? '' : ', or its checks finish'}, run ${this.#find(number)}, alone, and follow its next step.`;
     const why = plan.tip ? `train #${plan.tip.pr} is open` : other ? `#${other} is ready too` : 'main\'s required checks are still running after a merge';
-    return `${why}, so #${number} lands with a merge train, not alone (${plan.route}). Run ${this.#find()}, alone, and follow its next step.${other ? ` If #${other} is being held back, run ${this.#find(`--pr ${number}`)} instead: it writes a train of only the pull requests it names.` : ''}`;
+    const step = other ? `Run ${new (require('./toolkit-landing-commands.cjs').LandingCommands)().train('find')}, alone, and follow its next step. If #${other} is being held back, run ${this.#find(number)} instead: it writes a train of only the pull requests it names.`
+      : `Run ${this.#find(number)}, alone, and follow its next step. It boards only the pull requests it names, so for each other ready one that lands now add its number (--pr ${number},<n>).`;
+    return `${why}, so #${number} lands with a merge train, not alone (${plan.route}). ${step}`;
   }
 
   // The merge step: the refusal for merging pull request `number` of `repository` by itself, or null. One
@@ -119,7 +127,7 @@ class LoneLanding {
       const trains = this.#trains(number);
       return trains && `${trains} An approval does not change this, and none is used up. If the owner wants #${number} alone anyway, they merge it with GitHub's own Merge button.`;
     } catch (error) {
-      return this.#unread(`#${number}`, error, ', so this merge is refused.');
+      return this.#unread(number, error, ', so this merge is refused.');
     }
   }
 
@@ -140,11 +148,11 @@ class LoneLanding {
       if (aboard) return { refuse: aboard };
       const judged = this.#judged(pull);
       if (judged.alone) return { note: `#${number} boards no merge train: ${judged.skip}.` };
-      if (judged.skip) return { refuse: `#${number} is not ready to land (${judged.skip}), and a version bump would keep it off every merge train. Bump it only once ${this.#find(`--pr ${number}`)} says to merge it alone.` };
+      if (judged.skip) return { refuse: `#${number} is not ready to land (${judged.skip}), and a version bump would keep it off every merge train. Bump it only once ${this.#find(number)} says to merge it alone.` };
       const trains = this.#trains(number);
       return trains && { refuse: `${trains} The train makes the one version bump.` };
     } catch (error) {
-      return { refuse: this.#unread(number ? `#${number}` : 'this pull request', error, '.') };
+      return { refuse: this.#unread(number, error, '.') };
     }
   }
 

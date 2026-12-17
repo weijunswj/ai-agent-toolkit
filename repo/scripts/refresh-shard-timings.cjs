@@ -30,6 +30,7 @@ const path = require('node:path');
 const { randomBytes } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const shards = require('./ci-test-shards.cjs');
+const { SETTING_NAMES, remoteGroupRefusal } = require('./toolkit-push-destinations.cjs');
 
 const WORKFLOW_FILE = 'toolkit-tests.yml';
 const ARTIFACT_PATTERN = 'test-summary-*';
@@ -286,8 +287,11 @@ function openPr(root, run, out) {
     command('git', ['add', shards.MANIFEST_REL], { cwd: tree });
     command('git', ['commit', '--quiet', '-m', `Refresh test shard timings from ${BRANCH} run ${run.databaseId}`], { cwd: tree });
     const env = publishEnv();
-    command('git', ['push', '--quiet', '-u', 'origin', branch], { cwd: tree, ...(env ? { env } : {}) });
-    const url = command('gh', ['pr', 'create', '--base', BRANCH, '--head', branch, '--title', 'Refresh test shard timings', '--body', prBody(run, plan)], { cwd: tree, ...(env ? { env } : {}) }).trim();
+    const publish = { cwd: tree, ...(env ? { env } : {}) };
+    const group = remoteGroupRefusal(command('git', SETTING_NAMES, publish).split(/\r?\n/));
+    if (group) throw new Error(`${group.stopped} Next: ${group.next}`);
+    command('git', ['push', '--quiet', '-u', 'origin', branch], publish);
+    const url = command('gh', ['pr', 'create', '--base', BRANCH, '--head', branch, '--title', 'Refresh test shard timings', '--body', prBody(run, plan)], publish).trim();
     out.write(`Opened ${url}\n`);
     command('git', ['worktree', 'remove', '--force', tree], { cwd: root });
     return 0;

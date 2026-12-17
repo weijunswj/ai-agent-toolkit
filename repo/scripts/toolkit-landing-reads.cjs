@@ -41,9 +41,10 @@ const pullsQuery = after => `query($owner:String!,$name:String!) { viewer { logi
 const userOf = author => (author ? { login: author.__typename === 'Bot' ? `${author.login.replace(/\[bot\]$/, '')}[bot]` : author.login, type: author.__typename } : null);
 
 // The workflow file REST names for a check suite's workflow run: a file in `repository`, or the `dynamic/...`
-// name of a workflow GitHub manages itself, which has no file here. Null when the answer names neither.
+// name of a workflow GitHub manages itself, which has no file here. Null when the answer names neither, as for
+// an organisation's required workflow, whose file is another repository's.
 function workflowPath(run, repository) {
-  if (run.file) return run.file.repositoryName === repository ? run.file.path : null;
+  if (run.file) return run.file.repositoryName === repository && !requiredChecks.REQUIRED_WORKFLOW.test(run.workflow?.resourcePath || '') ? run.file.path : null;
   const managed = run.event === 'dynamic' && /^\/[^/]+\/[^/]+\/actions\/workflows\/([\w.-]+(?:\/[\w.-]+)+)$/.exec(run.workflow?.resourcePath || '');
   return managed ? `dynamic/${managed[1]}` : null;
 }
