@@ -12,6 +12,8 @@
 //                                                      --turn-end rechecks the blockers of every started task
 //   init-parent --catalogue <file>                     validate a catalogue
 //   inventory [--deadline-ms <n>]                      classify every open issue (read-only)
+//   number --check                                     the live open tasks with no queue number or a shared one;
+//                                                      exit 1 while there is one
 //   attention [--refresh] [--deadline-ms <n>]          the parent's attention findings; --refresh first runs
 //                                                      the refresh pass below
 //   trace <n>                                          the decision records on issue n (and on the parent)
@@ -41,6 +43,10 @@
 //   init-parent --catalogue <file> --apply
 //   init-parent --catalogue <file> --apply --setup     the one create setup runs (no controller): held by toolkit-setup
 //   update-parent --patch <file>
+//   number --set <task>=<number>[,...] --reason <why> [--shift]
+//                                                      give or change open tasks' queue numbers, 1 first: the only way
+//                                                      one is ever set; two open tasks never share one (--shift moves
+//                                                      the tasks in the way to the next number free)
 //   takeover --session <new name> --surface <text> --next <text> [--owner-stop <the owner's words>] [--session-copy <folder>] [--apply]
 //                                                      without --apply, a dry run anyone may make: the facts, the stop
 //                                                      proof and the record it would post; with it, the record, then the
@@ -116,15 +122,17 @@ const holderOrder = require('./programme-holder-order.cjs');
 const { OrderQueue } = require('./programme-order-queue.cjs');
 const takeoverRun = require('./programme-takeover.cjs');
 const takeoverWork = require('./programme-takeover-work.cjs');
+const programmeNumber = require('./programme-number.cjs');
+const queueNumbers = require('./programme-queue-numbers.cjs');
 const { takeLock, lockState, lockMinutes, LOCK_STALE_MS, LOCK_ABANDONED_MS } = require('./programme-lock.cjs');
 
 const { ProgrammeError } = state;
 const VERSION_FILE = path.resolve(__dirname, '..', '..', '..', 'repo', 'contracts', 'toolkit-local-bridge', 'version.json');
-const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent', 'takeover', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'bind', 'checkpoint',
+const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent', 'number', 'takeover', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'bind', 'checkpoint',
   'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows', 'shape', 'row-write'];
-const FLAGS = new Set(['--owner', '--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--seen', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild', '--full', '--add']);
+const FLAGS = new Set(['--owner', '--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--seen', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild', '--full', '--shift', '--check', '--add']);
 const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
-  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr', '--tick', '--untick', '--reword', '--move', '--to']);
+  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr', '--set', '--tick', '--untick', '--reword', '--move', '--to']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
 const LANE_COMMANDS = ['assign', 'interrupt'];
 const DRY_RUN_COMMANDS = ['run-order', 'closing-comment', 'migrate-state', 'file', 'shape', 'rows', 'row-write'];
@@ -270,6 +278,8 @@ function parseArgs(argv) {
     needs(!extra.length, `status takes only --issue, --open, --turn-end, --json and --repo-root (got --${extra[0]}); it reads and writes nothing.`);
     needs([args.issues, args.open, args['turn-end']].filter(Boolean).length === 1, 'status needs one of --issue <n>[,<n>...], --open or --turn-end.');
   } else needs(!args.open && !args['turn-end'], '--open and --turn-end go with status.');
+  const numberProblem = programmeNumber.argsProblem(args);
+  needs(!numberProblem, numberProblem);
   if (command === 'done-when-rows') {
     const extra = Object.keys(args).filter(key => !['command', 'issue', 'apply', 'json', 'repo-root', 'session', 'controller', 'prefix'].includes(key));
     needs(!extra.length, `done-when-rows takes only --issue, --apply, --json, --repo-root and, with --apply, --session and --controller (got --${extra[0]}).`);
@@ -284,6 +294,7 @@ function parseArgs(argv) {
 function isWrite(args) {
   if (['reconcile', 'init-parent', 'migrate-state', 'takeover', 'done-when-rows'].includes(args.command)) return Boolean(args.apply);
   if (['rows', 'shape', 'row-write'].includes(args.command)) return !args['dry-run'];
+  if (args.command === 'number') return !args.check;
   return ['update-parent', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'ack', 'dispose', 'mark-archive', 'gate-session'].includes(args.command);
 }
 
@@ -734,51 +745,19 @@ function parentOf(issue) {
 // Read-only: nothing is written. Verdicts that could not be read leave a waiting task's merge as the
 // chore, and the result says so (`verdicts_unread`). `lanes` holds the tasks their lanes hold
 // (state.heldTasks) and this computer's live lanes (toolkit-controller-settings.cjs), or null where it
-// keeps none, for the lane-hop flag (laneHop).
+// keeps none, for the lane-hop flag (programme-number.cjs laneHop).
 function queueOf(context, deps = {}) {
   const parentDoc = readParent(context);
   const snapshot = context.store.readSnapshot();
   const children = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
   const read = state.readBoardVerdicts({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), binding: context.binding, now: nowText(deps) });
   const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps), verdicts: read.verdicts, verdictsUnread: read.unread }).facts(parentDoc, children);
-  const queue = state.explainQueue(parentDoc, children, facts);
   const held = state.heldTasks(parentDoc, children, facts);
   const live = context.settingsHome ? require('../../../repo/scripts/toolkit-controller-settings.cjs').liveLanes({ ...context.settingsHome, repository: context.repository }) : null;
   const lanes = { held, live: Number.isSafeInteger(live) || live === 'uncapped' ? live : null };
-  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue, lanes: { ...lanes, hop: laneHop(lanes, queue.next) },
+  const queue = state.explainQueue(parentDoc, children, facts, { lanesFree: Number.isSafeInteger(live) ? Math.max(0, live - state.lanesInUse(parentDoc, children, facts)) : Infinity });
+  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue, lanes: { ...lanes, hop: programmeNumber.laneHop(lanes) },
     ...(read.unread ? { verdicts_unread: read.unread } : {}) };
-}
-
-// The lane-hop flag (INT-TK421-1603, -1604): a lane stays on its task until every row is done, so a new
-// task starts only while fewer tasks are held than there are live lanes. More held tasks than lanes means
-// a lane already left a task with open rows (`over`); as many means the next pick, if it is not a held
-// task, would (`next`). Null when nothing hops, the live lanes are unknown, or there is no lane cap
-// (`uncapped`, INT-TK421-1673).
-function laneHop({ held, live }, next) {
-  if (live === null || live === 'uncapped') return null;
-  if (held.length > live) return { kind: 'over', held: held.length, live };
-  if (held.length >= live && next !== null && next !== undefined && !held.includes(next)) return { kind: 'next', held: held.length, live, next };
-  return null;
-}
-
-function formatQueue(result) {
-  const { rows, cycles } = result.queue;
-  const lines = [`Pick order of #${result.parent_issue} (state revision ${result.revision}): WORKING · IN PROGRESS tasks first in work order (a lane is at work on each, so the pick skips them), then a blocked home whose lent lane comes back, then the task that borrowed it, then WORKING · LANE HELD tasks (a lane stays on its task until every row is done, through BLOCKED too), then WORKING · PAUSED tasks (in each, prerequisites met first), then QUEUED tasks in work order (priority, then quick wins (size S), then other work, then tasks marked last; a task follows the tasks it waits for (after)); a task that waits keeps its place and is skipped. Next: ${result.queue.next ? `#${result.queue.next}` : 'none'}.`,
-    ...(rows.length ? rows.map(row => `${row.place}. #${row.issue} · ${{ QUEUED: 'queued', [state.NOW_IN_PROGRESS]: 'working', [state.NOW_LANE_HELD]: 'held' }[row.band] || 'paused'} · ${row.step} · ${row.why}`) : ['No paused or queued tasks.']),
-    ...cycles.map(loop => `Loop (after set aside, DEPENDENCY_CYCLE): ${loop.map(number => `#${number}`).join(', ')}`),
-    ...(result.verdicts_unread ? [`G2 verdicts not read (${result.verdicts_unread}): a merge due here may be a builder's fix due.`] : []),
-    ...laneLines(result.lanes)];
-  return `${lines.join('\n')}\n`;
-}
-
-// The held tasks and the lane-hop flag under the pick order.
-function laneLines(lanes) {
-  if (!lanes) return [];
-  const named = lanes.held.length ? lanes.held.map(number => `#${number}`).join(', ') : 'none';
-  const lines = [`Held by their lanes (open rows, no prerequisite block): ${named}; live lanes: ${lanes.live === null ? 'unknown on this computer, so lane-hops were not checked' : lanes.live === 'uncapped' ? 'no cap, so nothing is a lane-hop' : lanes.live}.`];
-  if (lanes.hop?.kind === 'over') lines.push(`Lane-hop: ${lanes.hop.held} tasks are held for ${lanes.hop.live} lanes, so a new task started while a lane's task still had open rows. Finish a held task before starting another.`);
-  if (lanes.hop?.kind === 'next') lines.push(`Lane-hop: every lane holds a task (${lanes.hop.held} of ${lanes.hop.live}), so starting #${lanes.hop.next} now would leave a task with open rows. Go back to a held task, or record its prerequisite block.`);
-  return lines;
 }
 
 // The tasks waiting on the owner (state.ownerWaits), from the children's documents as they stand
@@ -938,7 +917,7 @@ function laneFacts(context, parentDoc, docs, deps) {
     // The builds the open-PR cap counts, and the chats at work; a list past the cache's limit is unknown (null), never cut short.
     const { builds } = state.buildTasks(docs);
     const working = [...docs].flatMap(([issue, doc]) => workingChats(doc).map(session => ({ issue, session })));
-    return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks: takeoverWork.lanePicks(parentDoc, docs, board, attentionCache.LANE_PICKS), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
+    return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks: takeoverWork.lanePicks(parentDoc, docs, board), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
       held: state.heldTasks(parentDoc, docs, board).slice(0, attentionCache.LANES_HELD_LIMIT), builds: builds.length > attentionCache.BUILDER_LIMIT ? null : builds, working: working.length > attentionCache.BUILDER_LIMIT ? null : working } };
   } catch (error) {
     if (!error.code) throw error;
@@ -1729,7 +1708,10 @@ const commands = {
   'init-parent'(args, context, deps = {}) {
     if (!args.catalogue) throw usage('init-parent needs --catalogue <file>.');
     const catalogue = readJsonFile(args.catalogue, 'catalogue');
-    const doc = state.newParent({ repository: context.repository, parentIssue: context.binding.parent_issue, outcomes: catalogue.outcomes || [], releasePlan: catalogue.release_plan || null });
+    // A catalogue carries no queue numbers: the controller gives each with the number command.
+    const { outcomes, refused } = queueNumbers.keepNumbers([], catalogue.outcomes || []);
+    if (refused) throw usage(`The catalogue was refused: ${refused}.`);
+    const doc = state.newParent({ repository: context.repository, parentIssue: context.binding.parent_issue, outcomes, releasePlan: catalogue.release_plan || null });
     if (!args.apply) {
       const errors = state.validateParent(doc);
       try { state.refuseNewLegacy(null, doc); } catch (error) { errors.push(error.message); }
@@ -1750,6 +1732,12 @@ const commands = {
     const patch = args.patchValue !== undefined ? args.patchValue : readJsonFile(args.patch, 'patch');
     const result = context.store.mutate('parent', context.binding.parent_issue, { writer, change: doc => state.applyPatch('parent', doc, patch) });
     return writeResult('parent', context.binding.parent_issue, result, writer);
+  },
+
+  // The queue numbers (programme-number.cjs): --set gives or changes them, --check reads the live task list.
+  number(args, context, deps = {}) {
+    return new programmeNumber.NumberCommand({ context, now: nowText(deps), holder: doc => requireParentHolder(context, doc), paint: run => painted(paint(context, deps, run)),
+      written: (result, writer) => writeResult('parent', context.binding.parent_issue, result, writer) }).run(args, readParent(context));
   },
 
   // One controller takeover of the parent (programme-takeover.cjs); its context is opened there too.
@@ -2532,11 +2520,13 @@ function finish(args, deps, out, opened = null) {
   if (pass && !args.json) out.write(formatReport(result));
   else if (args.command === 'attention' && !args.json) out.write(formatAttention(result));
   else if (args.command === 'inventory' && !args.json) out.write(formatInventory(result));
-  else if (args.command === 'show' && args.queue && !args.json) out.write(formatQueue(result));
+  else if (args.command === 'show' && args.queue && !args.json) out.write(programmeNumber.formatQueue(result));
+  else if (args.command === 'number' && args.check && !args.json) out.write(`${result.text}\n`);
   else if (args.command === 'status' && !args.json) out.write(require('./programme-status.cjs')[args['turn-end'] ? 'formatTurnEnd' : 'formatStatus'](result));
   else if (args.command === 'takeover' && !args.json) out.write(takeoverRun.formatTakeover(result));
   else out.write(`${JSON.stringify(result, null, 2)}\n`);
   if (pass) return result.holds.length ? 1 : 0;
+  if (args.command === 'number' && args.check) return result.problems ? 1 : 0;
   return args.command === 'done-when-rows' && result.outcome === 'PARTIAL' ? 1 : 0;
 }
 

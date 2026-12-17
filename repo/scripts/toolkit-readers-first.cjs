@@ -43,7 +43,7 @@ const SCHEMA_SUFFIX = '.schema.json';
 // (inlineSurface), and a check there that tests a capitalised list not named here is a problem.
 const STORED_VALUE_LISTS = Object.freeze({
   [STATE_REL_PATH]: Object.freeze([
-    'CLASSES', 'LEGACY_CLASSES', 'QUEUE_PRIORITIES', 'QUEUE_SIZES', 'LIFECYCLES', 'GATE_ROLES', 'GATE_STATES', 'VERDICTS',
+    'CLASSES', 'LEGACY_CLASSES', 'LIFECYCLES', 'GATE_ROLES', 'GATE_STATES', 'VERDICTS',
     'RETURN_MODES', 'REQUESTED_VERDICTS', 'PR_STATES', 'CHECK_STATES', 'UAT_STATES', 'REVIEW_STATES', 'REVIEW_VERDICTS',
     'EFFECT_KINDS', 'EFFECT_STATES', 'FINDING_STATES', 'AGENT_UAT_STATES', 'GATE_SESSION_HOSTS', 'SWEEP_STOP_REASONS',
     'PASS_PHASES', 'BODY_SECTION_KINDS', 'BINDING_V2_KEYS', 'HEAD_BOUND_UAT', 'DECIDED_REVIEW', 'KEPT_FIELDS',
@@ -138,7 +138,7 @@ const firstRelease = text => {
 // Finding codes, record fields and the inline lists of its checks in programme-state.cjs text, as a
 // map of key to { label, name }; `problems` names any block the check cannot read, so nothing is
 // skipped unseen.
-function stateSurface(text, where, read) {
+function stateSurface(text, where, read, { atBase = false } = {}) {
   const normalised = String(text).replace(/\r\n/g, '\n');
   const lines = normalised.split('\n');
   const items = new Map();
@@ -177,7 +177,7 @@ function stateSurface(text, where, read) {
     problems.push(`${where} is not JavaScript the readers-first check can read (${code.error})`);
     return { items, problems, bodies: new Map() };
   }
-  const inline = inlineSurface(lines, where, code);
+  const inline = inlineSurface(lines, where, code, { atBase });
   for (const [key, item] of inline.items) items.set(key, item);
   problems.push(...inline.problems);
   return { items, problems, bodies: inline.bodies };
@@ -413,8 +413,9 @@ function treeListSets(tree, lineOf) {
 // function changes or hands to other code or another name), a shape whose `all` or `optional` is not
 // an array, a shape given to checkShape other than as a quoted SHAPES name, a SHAPES or PUBLIC_SHAPES entry or an inline object, another
 // joined-string comparison (a loose `==` included), and a capitalised list tested with `includes` or
-// `has` that is not in STORED_VALUE_LISTS.
-function inlineSurface(lines, where, code) {
+// `has` that is not in STORED_VALUE_LISTS. A list only the base tests (`atBase`) is one this branch took away:
+// it adds nothing, so it is passed over, and were it still here the branch's own read would name it.
+function inlineSurface(lines, where, code, { atBase = false } = {}) {
   const items = new Map();
   const problems = [];
   // Local lists each function changes (push, unshift, splice, fill, copyWithin; an index or length
@@ -510,7 +511,7 @@ function inlineSurface(lines, where, code) {
       if (/\.join\([^)]*\)\s*[!=]=|[!=]=\s*[\w$.()]+\.join\(/.test(rest)) cannot(offset, 'compares a joined key set in a check other than as `.join(\'<separator>\') === \'<keys>\'`');
       if (/\b(?:all|optional)\s*:(?!\s*\[)/.test(line)) cannot(offset, 'gives a shape in a check whose keys are not an array of quoted values');
       for (const [, list] of line.matchAll(/\b([A-Z][A-Z0-9_]*)\.(?:includes|has)\(/g)) {
-        if (!READ_LISTS.has(list)) cannot(offset, `tests ${list} in a check, a list not in STORED_VALUE_LISTS (toolkit-readers-first.cjs)`);
+        if (!atBase && !READ_LISTS.has(list)) cannot(offset, `tests ${list} in a check, a list not in STORED_VALUE_LISTS (toolkit-readers-first.cjs)`);
       }
       for (const [spread] of line.matchAll(new RegExp(SPREAD, 'g'))) {
         const list = spread.split('.').pop().replace(/\(\)$/, '');
@@ -643,7 +644,7 @@ function surface(files, base, read) {
   const state = files.read(STATE_REL_PATH);
   if (state === null && !base) problems.push(`${STATE_REL_PATH} cannot be read, so the readers-first check cannot run; if it moved, update toolkit-readers-first.cjs`);
   if (state !== null) {
-    const parsed = stateSurface(state, `${STATE_REL_PATH}${where}`, read);
+    const parsed = stateSurface(state, `${STATE_REL_PATH}${where}`, read, { atBase: Boolean(base) });
     for (const [key, item] of parsed.items) items.set(key, item);
     problems.push(...parsed.problems);
     bodies = parsed.bodies;

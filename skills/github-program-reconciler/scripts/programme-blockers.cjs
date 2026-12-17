@@ -64,20 +64,21 @@ function isOwnerRecord(entry) {
 // or full stop) when that reason is a wait for a build slot, a free lane or the pick order (#1808 row 63,
 // owner, 14 Dec 2026), in one of these shapes: slots or lanes that are full or in use ("build slots are
 // full", "build slots: all in use", "all 6 non-v4 build slots are in use"), a slot or lane cap reached, slots
-// that go by the pick order or a wait for it, no free slot, a wait for a free slot or lane, or a start in one
+// that go by the pick order or queue number or a wait for it, no free slot, a wait for a free slot or lane, or a start in one
 // or when one frees ("its G1 starts when a build slot frees"). Default-deny: the slot, lane or pick-order
 // word must end its phrase ("waits for the slot reader", "waits for the pick order redesign" and "no lane
 // for OpenCode until ..." are no slot waits), and only that first reason is read, so a real prerequisite
 // that mentions a slot later ("lands first; that frees a build slot") holds.
 const COUNT = String.raw`(?:(?:all|every|the) )?(?:[0-9]{1,3}(?:/[0-9]{1,3}| of [0-9]{1,3})? )?`;
 const SLOT = String.raw`(?:non-[a-z0-9]+ )?(?:(?:next|free|open|build) )*(?:slots?|lanes?)`;
+const ORDER = String.raw`(?:(?:the|its) )?(?:pick order|queue numbers?)`;
 const ENDS = String.raw`(?=$|,| \(| -)`;
-const SLOT_ENDS = String.raw`(?=$|,| \(| -| (?:by|in) (?:the )?pick order\b| (?:after|when|frees?|opens?|is free|free|open|left|available|yet|now)\b)`;
+const SLOT_ENDS = String.raw`(?=$|,| \(| -| (?:by|in) ${ORDER}\b| (?:after|when|frees?|opens?|is free|free|open|left|available|yet|now)\b)`;
 const SUBJECT = String.raw`(?:(?:its|this task's|the|a|new|next) )*(?:(?:G[0-9]|build|slice|gate|task)s? )*`;
 const SLOT_REASON = [
   new RegExp(String.raw`^${COUNT}${SLOT}(?: \([^)]*\))?(?::| (?:are|is|were|stay|stays|remain|remains))? (?:all |still )?(?:full|in use|taken|busy|occupied|at capacity)${ENDS}`, 'i'),
   new RegExp(String.raw`^(?:the )?(?:build )?(?:slot|lane) (?:cap|limit) (?:is )?(?:reached|hit)${ENDS}`, 'i'),
-  new RegExp(String.raw`^(?:${COUNT}${SLOT} (?:go|goes) by |(?:waits?|waiting) (?:for|on) (?:its turn in )?|by |in |next in )(?:the )?pick order${ENDS}`, 'i'),
+  new RegExp(String.raw`^(?:${COUNT}${SLOT} (?:go|goes) by |(?:waits?|waiting) (?:for|on) (?:its turn in )?|by |in |next in )${ORDER}${ENDS}`, 'i'),
   new RegExp(String.raw`^no (?:(?:free|open) (?:build )?(?:slots?|lanes?)(?=$|,| \(| -| (?:until|yet|now|left|available)\b)|(?:build )?(?:slots?|lanes?) (?:free|open|left|available)(?: yet| now)?${ENDS})`, 'i'),
   new RegExp(String.raw`^(?:waits?|waiting|queued) (?:for|on) (?:a |an |the |the next )?${SLOT}${SLOT_ENDS}`, 'i'),
   new RegExp(String.raw`^${SUBJECT}(?:starts?|runs?|builds?|goes) (?:in|into|at|with) (?:a |an |the |the next )?${SLOT}${SLOT_ENDS}`, 'i'),

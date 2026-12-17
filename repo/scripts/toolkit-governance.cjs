@@ -972,7 +972,7 @@ class ToolkitGovernanceCli {
         step = journey.protectionLines(outcome, { parent });
         // The controller's tasks step 5 filed, the ones a held setting waits for marked first, for the parent
         // step 7 writes.
-        const tasks = (outcome.controller || []).filter(item => Number.isSafeInteger(item.task?.number)).map(item => ({ issue: item.task.number, first: Boolean(item.waits) }));
+        const tasks = (outcome.controller || []).filter(item => Number.isSafeInteger(item.task?.number)).map(item => ({ issue: item.task.number }));
         if (step.done) records.keep(id, { protection: 'done', tasks });
       } finally { lock.release(); }
       this.#print(false, {}, [...step.lines, '']);

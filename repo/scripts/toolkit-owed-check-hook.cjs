@@ -89,12 +89,12 @@
 //   tasks that wait only on tasks closing or pull requests merging (its `waits`), each prerequisite read
 //   live and read-only in one GraphQL request (unblockRead, sharing one 8-second deadline with the parent
 //   re-check, so with the landing read's own 8 seconds the live reads take at most 16 of the hook's 60);
-//   a task whose every prerequisite cleared is named first for the next free lane, before the next sweep
+//   a task whose every prerequisite cleared is named to start at its own queue number, before the next sweep
 //   raises UNBLOCKED; one that waited only on its own pull request never left its lane, so it is named to
 //   continue in its own lane (#1467). The failure it prevents: a task freed between sweeps sat for up to a
 //   sweep while lanes idled.
 // - free build slots (#1467), in a controller's session, from the same live landing read and the attention
-//   cache's builds and pick order: one pick per free slot under the open-PR cap, leaving out a task whose own
+//   cache's builds and next picks, lowest queue number first: one per free slot under the open-PR cap, leaving out a task whose own
 //   ready pull request waits to land (toolkit-owed-landing-items.cjs freeSlots).
 // - pull requests whose head moved with no review running (#1808, INT-TK421-1703), in a controller's
 //   session, from the same live landing read: every open pull request whose head moved past its last
@@ -636,7 +636,7 @@ function slotsHere({ root, repository, cache, landing, ready, deps, cover }) {
 // holds no lane. The live lanes are kept only on this computer (toolkit-controller-settings.cjs, one file
 // per repository), so the sweep cannot count them; this check does, at the controller's turn end. While the
 // live landing read finds a merge that waits only for the owner and fewer lanes are in use than live_lanes
-// allows (the attention cache's `lanes`, programme-state.cjs lanesInUse), the next task in the pick order
+// allows (the attention cache's `lanes`, programme-state.cjs lanesInUse), the lowest queue number that can start
 // (freeLanePick; a task whose own pull request is the one waiting, or that the sweep already names to start
 // stacked, is left out) is named to start in a free lane, with the controller's chores as its own to-do. With every lane in use, the sweep's stacked-wait findings read "start it when a lane
 // frees" (`full`). Lanes or settings that cannot be read are a note while it matters, never a guess. With no
@@ -669,7 +669,7 @@ function freeLanes({ root, repository, cache, landing, deps, cover }) {
   const more = chores.count > chores.items.length ? `, and ${chores.count - chores.items.length} more` : '';
   const todo = chores.items.length ? `; the controller's to-do now, never a lane's: ${chores.items.map(entry => `#${entry.issue} ${CONTROLLER_CHORES[entry.kind]}`).join(', ')}${more}` : '';
   out.items.push({ key: `freelane:${pick}:${waits.join(',')}`, section: 'freelane', daily: true, live: true,
-    text: `${uncapped ? 'no lane cap' : `${free} of ${live} lanes free`} (${cache.lanes.in_use} in use) while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: start #${pick}, the next task in the pick order (held, then paused work first, then the queue; a controller chore is never the pick), in a free lane${todo}` });
+    text: `${uncapped ? 'no lane cap' : `${free} of ${live} lanes free`} (${cache.lanes.in_use} in use) while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: start #${pick}, the lowest queue number that can start (a task that waits, is at work or is a controller chore is skipped), ${(cache.lanes.held || []).includes(pick) ? 'in its own lane' : 'in a free lane'}${todo}` });
   return out;
 }
 
@@ -1184,8 +1184,8 @@ const SECTIONS = Object.freeze({
   landing: { title: 'Ready pull requests left waiting (read live from GitHub)', step: (command, rows, landing) => landing.landingRule(rows.find(row => row.red)?.red) },
   reviewcap: { title: 'G2 findings with no row, or verdicts that cannot land (round cap, read live from GitHub)', step: () => 'For each finding with no row, add the DONE WHEN row on the named task page this turn, its text starting `**PR <n> G2 <id> (` (one row may name several ids, `L1 and L2`; a delta review writes `G2d`), so the pull request lands; for a `then=text` Low, fix the pull request body or wording first and tick its row. Never send these findings back to the builder for a fix round. For a verdict that cannot land, ask its reviewer to post it again with `Lows:`, `Mediums:` and one `Finding:` line per finding, each Low marked `then=row|fix|text`.' },
   agentuat: { title: 'Landed tasks whose agent UAT has not started', step: command => `Start each now in its own lane, in parallel with the gate lane, with the line Agent UAT: #<n> at <its head> in its brief, then record its start: ${command('update --issue <n> --patch <file>')} with private.agent_uat { "state": "STARTED", "at_head": "<its head>", "evidence": "<where it runs>" }. A landing is not done until each start is recorded.` },
-  slots: { title: 'Free build slots (read live from GitHub)', step: (command, rows, landing, turn) => `Each free build slot is owed work: start one gate per free slot${turn.automated ? '' : ' this turn'}, the named tasks unless your own rules rank or reserve slots differently (${command('show --queue')} shows the pick order and why; a build takes its slot from its assign). If you hold a slot on purpose, such as for the usage pace, record the wait.` },
-  freelane: { title: 'Free lanes while a merge waits for the owner', step: (command, rows, landing, turn) => `A lane is free while a merge waits for the owner: start the named task's gate${turn.automated ? '' : ' this turn'} (${command('show --queue')} shows the pick order and why). If you hold the lane on purpose, such as for the usage pace, record the wait.` },
+  slots: { title: 'Free build slots (read live from GitHub)', step: (command, rows, landing, turn) => `Each free build slot is owed work: start one gate per free slot${turn.automated ? '' : ' this turn'}, the named tasks (${command('show --queue')} shows every queue number and what can start; a build takes its slot from its assign). If you hold a slot on purpose, such as for the usage pace, record the wait.` },
+  freelane: { title: 'Free lanes while a merge waits for the owner', step: (command, rows, landing, turn) => `A lane is free while a merge waits for the owner: start the named task's gate${turn.automated ? '' : ' this turn'} (${command('show --queue')} shows every queue number and what can start). If you hold the lane on purpose, such as for the usage pace, record the wait.` },
   lanehop: { title: 'Lane-hops: a new task started while every lane holds a task', step: command => `A lane stays on its task until every row is done: CI, a review, a merge or the owner never free it, only a prerequisite on another task does. Send the lane back to its held task (${command('show --queue')} lists them), or record that prerequisite on the held task as a readable blocker (\`task #<n>: ...\` or \`pr #<n>: ...\`). If the owner chose the start, record the wait with that reason.` },
   fixdue: { title: 'Fixes owed, with the builder idle', step: () => 'Send each builder its findings this turn (the verdict comment and its report) and ask for the sibling check (gate rules), so it fixes them and every sibling case at its next turn; or say in the PR why the fix waits.' },
   ready: { title: 'Ready for the next gate', step: (command, rows, landing, turn) => (rows.every(row => row.parked) ? 'Send each parked session its go-ahead this turn.' : `Send the parked session its go-ahead, or start the next gate${turn.automated ? '' : ', this turn'}.`) },
@@ -1208,12 +1208,12 @@ const SECTIONS = Object.freeze({
   unlaunched: { title: 'Gate assignments with no launch recorded', step: command => `Start each gate now in its lane with its brief, or stop a live one: ${command('interrupt --issue <n> --reason <why>')}. If its session already runs (an earlier chat may have launched it), record it: ${command('gate-session --issue <n> --assignment <id> --host <host> [--host-session <id>]')}. If the assignment already ended (accepted, replaced or interrupted from another computer), close it here: ${command('gate-session --issue <n> --assignment <id> --closed')}.` },
 });
 
-// The unblocked step (#1467 row 49): a task freed by another task or pull request is named first for
-// the next free lane; one whose wait was only its own pull request never left its lane and continues there.
+// The unblocked step (#1467 row 49): a task freed by another task or pull request starts at its own queue
+// number; one whose wait was only its own pull request never left its lane and continues there.
 function unblockedStep(command, rows) {
   const update = command('update --issue <n> --patch <file>');
   const own = rows.filter(item => item.own).length;
-  const free = `Name each${own ? ' other one' : ''} first for the next free lane, ahead of the pick order: remove its met blockers (${update}), then start or resume its gate in that lane. A task that only waited on its \`after\` list starts as it stands.`;
+  const free = `Each${own ? ' other one' : ''} can start again at its own queue number, never ahead of a lower one that can start: remove its met blockers (${update}), then start or resume its gate when its number comes up (${command('show --queue')}). A task that only waited on its \`after\` list starts as it stands.`;
   if (!own) return free;
   if (own === rows.length) return `Each waited only on its own pull request, so it never left its lane: it continues in its own lane. Remove its met blockers (${update}), then resume its gate there.`;
   // The count decides the words (G2 PR 1877 L2): one such task, or several.
