@@ -8,6 +8,8 @@
 //
 // A run spec: { name = 'validate', id = 1, status = 'completed', conclusion = 'success' (null while
 // running), workflow = '.github/workflows/validate.yml', event = 'pull_request', app = 15368,
+// rules = null (the repository of an organisation's required workflow, whose file `workflow` then is: read live
+// on 17 December 2026, its run gives the plain path, and only the workflow's address names the other repository),
 // minute = id (when it completed), joined = true (false: its workflow run is not listed), suite = id (its
 // check suite; a re-run of a job keeps its workflow run's suite, and the run list shows that run once) }.
 
@@ -15,11 +17,15 @@ const ACTIONS = 15368;
 const START = Date.UTC(2026, 11, 6, 8, 0);
 
 function spec(run) {
-  return { name: 'validate', id: 1, status: 'completed', conclusion: 'success', workflow: '.github/workflows/validate.yml', event: 'pull_request', app: ACTIONS, joined: true, ...run, minute: run.minute ?? run.id ?? 1 };
+  return { name: 'validate', id: 1, status: 'completed', conclusion: 'success', workflow: '.github/workflows/validate.yml', event: 'pull_request', app: ACTIONS, rules: null, joined: true, ...run, minute: run.minute ?? run.id ?? 1 };
 }
 
 const suiteOf = run => 128577000000 + (run.suite ?? run.id);
 const completedAt = run => (run.status === 'completed' ? new Date(START + run.minute * 60000).toISOString() : null);
+
+const REPOSITORY = 'example/repo';
+// A workflow's page in this repository, as GraphQL gives it.
+const workflowPage = run => `/${REPOSITORY}/actions/workflows/${run.rules ? `required/${run.rules}/${run.workflow}` : run.workflow.split('/').at(-1)}`;
 
 // REST: { check_runs, workflow_runs }. Only Actions runs belong to a workflow run.
 function rest(runs) {
@@ -27,7 +33,8 @@ function rest(runs) {
   return {
     check_runs: all.map(run => ({ id: 145767000000 + run.id, name: run.name, status: run.status, conclusion: run.conclusion, completed_at: completedAt(run), app: { id: run.app }, check_suite: { id: suiteOf(run) } })),
     workflow_runs: [...new Map(all.filter(run => run.app === ACTIONS && run.joined).map(run => [suiteOf(run), run])).values()]
-      .map(run => ({ id: 47550000000 + (run.suite ?? run.id), check_suite_id: suiteOf(run), event: run.event, path: run.workflow, status: run.status, conclusion: run.conclusion })),
+      .map(run => ({ id: 47550000000 + (run.suite ?? run.id), check_suite_id: suiteOf(run), event: run.event, path: run.workflow, status: run.status, conclusion: run.conclusion,
+        workflow_url: `https://api.github.com/repos/${REPOSITORY}/actions/${run.rules ? 'required_workflows' : 'workflows'}/372043429` })),
   };
 }
 
@@ -58,7 +65,7 @@ function rollup(runs, statuses = [], { required = false } = {}) {
   return [
     ...runs.map(spec).map(run => ({ __typename: 'CheckRun', databaseId: 145767000000 + run.id, name: run.name, status: run.status.toUpperCase(), conclusion: run.conclusion ? run.conclusion.toUpperCase() : null,
       completedAt: completedAt(run), isRequired: required,
-      checkSuite: { app: { databaseId: run.app }, workflowRun: run.app === ACTIONS && run.joined ? { event: run.event, file: { path: run.workflow } } : null } })),
+      checkSuite: { app: { databaseId: run.app }, workflowRun: run.app === ACTIONS && run.joined ? { event: run.event, file: { path: run.workflow }, workflow: { resourcePath: workflowPage(run) } } : null } })),
     ...statuses.map(entry => ({ __typename: 'StatusContext', context: entry.context, state: entry.state.toUpperCase(), isRequired: required })),
   ];
 }

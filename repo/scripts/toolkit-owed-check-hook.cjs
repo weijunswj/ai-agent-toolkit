@@ -1008,7 +1008,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const capHeld = reviewCapItems(landing);
   items.push(...capHeld.items);
   unread.addAll(capHeld.notes);
-  const slots = controller ? slotsHere({ root, repository, cache, landing, ready: waiting.map(item => ({ number: item.pr, head: item.head })), deps, cover }) : { items: [], notes: [], picked: false };
+  const slots = controller ? slotsHere({ root, repository, cache, landing, ready: [...waiting.map(item => ({ number: item.pr, head: item.head })), ...(landing.ejected || [])], deps, cover }) : { items: [], notes: [], picked: false };
   items.push(...slots.items);
   unread.addAll(slots.notes);
   const lanes = controller ? freeLanes({ root, repository, cache, landing, deps, cover }) : { items: [], notes: [], full: null };

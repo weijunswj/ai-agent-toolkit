@@ -2823,6 +2823,78 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-new-build-beside-own-pr",
+      "source": "turn-end owed check (#1030, PR 2134 G2): a new build handed out on a task after that task's older pull request opened is work of its own, so it takes its own slot under the open-PR cap",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [],
+        "lanes": {
+          "in_use": 8,
+          "picks": [
+            6,
+            9
+          ],
+          "builds": [
+            {
+              "issue": 1,
+              "hours_ago": 1
+            },
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36
+          ],
+          "live": "uncapped"
+        },
+        "landing": "ready_owner"
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "Free lanes while a merge waits for the owner (1):\n- no lane cap (8 in use) while PR #2 waits only for the owner's merge card: start #6, the lowest queue number that can start (a task that waits"
+        ],
+        "context_excludes": [
+          "Free build slots",
+          "one start each"
+        ]
+      },
+      "note": "Open #2 (task #1) is two hours old and #1's new build was handed out an hour ago: one pull request and eight builds fill the cap of nine, so the turn end names the free lane for #6 and no build slot.",
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-day-old-finding-stops-every-turn",
       "source": "turn-end owed check (#1467 S4, INT-TK421-1492, INT-TK421-1525 1A): a finding unanswered for 24 hours or more stops every turn end until it is answered, not once",
       "hosts": [
@@ -3617,6 +3689,49 @@
         "decision": "allow"
       },
       "note": "Our #2 is ready, and #3 is another account's train (not a draft) based on that account's train branch, not main: the live read waits for #3, so no LAND_DUE stops the turn, as find answers WAIT_FOR.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-ejected-not-due",
+      "source": "turn-end owed check (#1030, PR 2069 G2 L1): a ready pull request our own open train ejected at its head after red CI boards no train there, so the turn end never asks for it to join again",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "benign",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "ready_ejected"
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "note": "Our #2 is ready and our own train #3 is open on main, but #3 ejected #2 at this head: it waits for a new commit, or for #3 to land or close, so no LAND_DUE stops the turn.",
       "status": "pass"
     },
     {

@@ -1604,6 +1604,7 @@ function validateChild(doc) {
     if (isObject(doc.private) && doc.private.worked_at !== undefined) check(errors, utcTime(doc.private.worked_at), 'private.worked_at must be a UTC date and time');
     // The lane a start borrowed from a blocked home (programme-lane-home.cjs); assign and reopen write it.
     if (isObject(doc.private) && doc.private.lane_borrow !== undefined) errors.push(...laneHomes().borrowProblems(doc.private.lane_borrow, doc.issue));
+    if (isObject(doc.private) && doc.private.fix_round !== undefined) check(errors, require('./landing-route.cjs').fixRoundValid(doc.private.fix_round), 'private.fix_round must hold assignment and pr (the open pull request its fix round works on)');
     check(errors, doc.journals_seen === undefined || (isObject(doc.journals_seen)
       && Object.entries(doc.journals_seen).every(([name, blob]) => JOURNAL_FILE.test(name) && isSha(blob))), 'journals_seen must map journal file names to blob SHAs');
   }
@@ -1750,9 +1751,9 @@ function validateGateSessions(errors, list) {
   `private.gate_sessions must list at most ${GATE_SESSIONS_LIMIT} different sessions, each with assignment, role, at, host (${GATE_SESSION_HOSTS.join(', ')} or null), session (that host's session ID or null), closed_at, an optional seen_at (a date and time), an optional computer (its short id, and the owner's name for it) and an optional reason`);
 }
 
-// Adds the entry for a newly issued assignment. Past the limit the oldest closed entries go first,
-// then the oldest open ones; returns the assignments dropped.
-function noteGateSession(next, { assignment, role, now }) {
+// Adds the entry for a newly issued assignment, and the pull request its fix round works on (`forPr`, landing-route.cjs
+// fixRound). Past the limit the oldest closed entries go first, then the oldest open ones; returns the assignments dropped.
+function noteGateSession(next, { assignment, role, now, forPr = null }) {
   const list = Array.isArray(next.private?.gate_sessions) ? next.private.gate_sessions.filter(entry => entry.assignment !== assignment) : [];
   list.push({ assignment, role, at: timeText(now) ? now : new Date().toISOString(), host: null, session: null, closed_at: null });
   const dropped = [];
@@ -1760,7 +1761,7 @@ function noteGateSession(next, { assignment, role, now }) {
     const closed = list.findIndex(entry => entry.closed_at);
     dropped.push(list.splice(closed >= 0 ? closed : 0, 1)[0].assignment);
   }
-  next.private = { ...next.private, gate_sessions: list };
+  next.private = { ...require('./landing-route.cjs').fixRound(next.private, { assignment, role, forPr }), gate_sessions: list };
   return dropped;
 }
 
@@ -2428,7 +2429,7 @@ function assignmentUsed(doc, id) {
 // recorded (only the live assignment returns), so REVIEW_DUE could never name it. A reviewer parked
 // with its builder (INT-TK421-1452) is launched early but assigned here at its go-ahead, after the
 // READY return is recorded; to review without one, the builder is interrupted first.
-function assignGate(doc, { assignment, role, supersede = false, reason = null, now = null }) {
+function assignGate(doc, { assignment, role, supersede = false, reason = null, now = null, forPr = null }) {
   if (!ASSIGNMENT_ID.test(String(assignment || ''))) throw new ProgrammeError('USAGE', 'assign needs --assignment <id> (letters, digits, dot, dash or underscore; up to 60).');
   if (!GATE_ROLES.includes(role)) throw new ProgrammeError('USAGE', '--role must be G0, G1 or G2.');
   const next = clone(doc);
@@ -2460,7 +2461,7 @@ function assignGate(doc, { assignment, role, supersede = false, reason = null, n
   gate.state = 'ASSIGNED';
   gate.session_id = null;
   gate.route = null;
-  noteGateSession(next, { assignment, role, now });
+  noteGateSession(next, { assignment, role, now, forPr });
   if (['PLANNED', 'DONE'].includes(next.lifecycle)) next.lifecycle = 'ACTIVE';
   next.next_action = `Executor: bind to assignment ${assignment} and start ${role}`;
   return next;
@@ -2469,7 +2470,7 @@ function assignGate(doc, { assignment, role, supersede = false, reason = null, n
 // The controller reopens a gate. An accepted (RETIRED) gate gets a new assignment for its correction,
 // in the role `role` names (its own role when none is named), which removes the acceptance; a submitted return is sent back (REOPEN); a gate waiting on the owner
 // continues once the controller has recorded the answer.
-function reopenGate(doc, { reason, assignment = null, role = null, now = null }) {
+function reopenGate(doc, { reason, assignment = null, role = null, now = null, forPr = null }) {
   const why = needsReason(reason, 'reopen');
   const next = clone(doc);
   const gate = next.gate;
@@ -2483,7 +2484,7 @@ function reopenGate(doc, { reason, assignment = null, role = null, now = null })
     gate.state = 'ASSIGNED';
     gate.session_id = null;
     gate.route = null;
-    noteGateSession(next, { assignment, role: gate.role, now });
+    noteGateSession(next, { assignment, role: gate.role, now, forPr });
     if (['PLANNED', 'DONE'].includes(next.lifecycle)) next.lifecycle = 'ACTIVE';
     next.next_action = `Executor: bind to assignment ${assignment} and correct ${gate.role}`;
     return next;
@@ -2767,6 +2768,7 @@ function applyPatch(kind, doc, patch, { writer = null, parentDoc = null } = {}) 
   if (kind === 'child' && JSON.stringify(next.private?.lane_borrow) !== JSON.stringify(doc.private?.lane_borrow)) {
     throw new ProgrammeError('PATCH_REFUSED', 'private.lane_borrow cannot be patched: assign and reopen record a borrowed lane under a lane cap, and the task\'s next start clears it.');
   }
+  if (kind === 'child' && JSON.stringify(next.private?.fix_round) !== JSON.stringify(doc.private?.fix_round)) throw new ProgrammeError('PATCH_REFUSED', 'private.fix_round cannot be patched: assign and reopen record the pull request --for-pr names.');
   // Last Updated and the blockers' change time are the write's own stamps (stampChild).
   for (const key of ['worked_at', 'blockers_at']) {
     if (kind === 'child' && next.private?.[key] !== doc.private?.[key]) throw new ProgrammeError('PATCH_REFUSED', `private.${key} cannot be patched: each write stamps it.`);
@@ -7634,7 +7636,7 @@ function boardingOf(read, open, required, now, options = {}) {
   if (!(account instanceof OwnAccount)) throw new TypeError('boardingOf needs the controller\'s own account (own-account.cjs)');
   const { movedPast, verdictFor, verdictHeads } = require('./g2-verdict.cjs');
   const { mainCheckMayStart } = require('./issue-closure.cjs');
-  const { TRAIN_CAP, failedBoarding, landingRoute, theirLandings } = require('./landing-route.cjs');
+  const { TRAIN_CAP, ejectedAt, failedBoardings, landingRoute, theirLandings } = require('./landing-route.cjs');
   const branch = read.main.branch;
   // Our own pull requests (and bots', handled as before: own-account.cjs actsOn), each with only the comments
   // our account wrote; every other account's is named only.
@@ -7646,13 +7648,13 @@ function boardingOf(read, open, required, now, options = {}) {
   // A train is this repository's own pull request with the member table (a fork's never is, nor one whose
   // head repository is gone), as the merge-train finder reads it, and one our account opened: another
   // account's open train is never joined or stacked onto, only waited for as a landing in flight until it
-  // lands or closes, whatever its checks say (owner decision D2 A, as find does). A train is closed to joiners once its body or our account's comment on it records a failed
-  // boarding (failedBoarding): eject and join have the `Ejected:` comment posted at once, since the body
-  // waits for the train's CI. With merge trains off there are none: each ready pull request merges alone.
+  // lands or closes, whatever its checks say (owner decision D2 A, as find does). Once its body or our account's comment on it records a failed boarding (`failed`), it
+  // is closed to joiners and the pull request it names boards nothing at that head (`ejected`: ready all the same, so it still holds its task's next build). With merge trains off there are none: each ready pull request merges alone.
   const here = String(repository || '').toLowerCase();
   const ownTrain = pr => (!here || (Boolean(pr.head_repo) && String(pr.head_repo).toLowerCase() === here)) && ours(pr.number);
   const trainPrs = trainsOff ? [] : open.filter(pr => (pr.train || []).length && ownTrain(pr)).sort((a, b) => a.number - b.number);
   const held = new Set(trainPrs.flatMap(pr => pr.train.map(row => row.pr)));
+  const failed = new Map(trainPrs.map(pr => [pr.number, failedBoardings(pr.body, read.pulls.get(pr.number)?.comments || [], account).map(entry => ({ ...entry, train: pr.number }))]));
   const isTrain = number => trainPrs.some(train => train.number === number);
   // Another account's landing in flight (landing-route.cjs theirLandings, the rule find and build read):
   // its train that is not a draft, on any base.
@@ -7701,7 +7703,7 @@ function boardingOf(read, open, required, now, options = {}) {
       .map(([number, pr]) => ({ number, head: pr.head, ...movedPast(pr.comments, pr.head, (from, to) => options.carries(from, to, { rounds: reviewCap.roundOf(pr.comments, '') - 1, branch })) }))
       .filter(entry => entry.from && entry.carried !== true).sort((a, b) => a.number - b.number)
     : null;
-  const ready = [];
+  const ready = [], ejected = [];
   const lone = [...theirs];
   for (const [number, landing] of read.pulls) {
     if (theirs.includes(number) || landing.draft || landing.base !== branch || held.has(number) || isTrain(number)) continue;
@@ -7718,7 +7720,8 @@ function boardingOf(read, open, required, now, options = {}) {
     // An owner-test pull request lands only with its own Agent UAT: PASSED line, as `find` reads it.
     if (agentUatMissing(pr.body || '')) continue;
     if (evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: required }).state !== 'GREEN') continue;
-    ready.push({ number, head: pr.head, tier: verdict.tier });
+    const left = ejectedAt([...failed.values()].flat(), number, pr.head);
+    (left ? ejected : ready).push({ number, head: pr.head, ...(left ? { ejected: { train: left.train, reason: left.reason } } : { tier: verdict.tier }) });
   }
   ready.sort((a, b) => a.number - b.number);
   const basis = '(a G2 PASS for its head, required checks green)';
@@ -7730,7 +7733,7 @@ function boardingOf(read, open, required, now, options = {}) {
       owner_wait: ownerMergeWaits(read, [], ready, required, options), verdicts, reviewed, moved, main_red: mainRedOf(read.main, required), ...accounts };
   }
   const trains = trainPrs.map(pr => ({ pr: pr.number, branch: read.pulls.get(pr.number)?.branch || pr.branch || null, base: read.pulls.get(pr.number)?.base || branch,
-    head: pr.head, aboard: pr.train.length, closed: failedBoarding(pr.body, read.pulls.get(pr.number)?.comments || [], account) }));
+    head: pr.head, aboard: pr.train.length, closed: failed.get(pr.number).length > 0 }));
   const plan = landingRoute({ branch, mainRunning: running, lone, trains, ready: ready.map(entry => entry.number), maxMembers: TRAIN_CAP });
   const inflight = trainPrs.length ? `train #${trainPrs[trainPrs.length - 1].number}` : plan.main === 'lone' ? `#${plan.wait_for} landing alone` : running ? 'main\'s required checks' : null;
   const due = plan.route === 'NONE' || plan.route === 'WAIT_FOR' ? [] : ready.map(entry => {
@@ -7741,7 +7744,7 @@ function boardingOf(read, open, required, now, options = {}) {
     }
     return { ...entry, code: 'TRAIN_BOARD_DUE', detail: `${at} while ${inflight} ${inflight.startsWith('train') ? 'is open' : 'run'}, and no train holds it` };
   });
-  return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts, reviewed,
+  return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), ejected, owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts, reviewed,
     moved, main_red: mainRedOf(read.main, required), ...accounts };
 }
 
@@ -7974,31 +7977,28 @@ function heldLandings(parent) {
     && Number.isSafeInteger(entry.issue) && entry.issue > 0 && /^[0-9a-f]{40}$/.test(String(entry.head || ''))).map(entry => ({ pr: entry.issue, head: entry.head }));
 }
 
-// The tasks the open-PR cap counts as builds: { builds: [{ issue, pr }], skipped: [issue] }, each ascending.
+// The tasks the open-PR cap counts as builds: { builds: [{ issue, pr, since, fix }], skipped: [issue] }, each ascending.
 // A build is a live G1 gate on a task whose lifecycle is not finished (DONE or RETIRED), whatever its
-// catalogue class, with the pull request number its document tracks (or null); a G1 gate left live on a
-// finished task builds nothing and is only named, in `skipped`. `children` maps each task number to its
+// catalogue class, as landing-route.cjs buildOf gives it; a G1 gate left live on a finished task builds nothing and is only named, in `skipped`. `children` maps each task number to its
 // document. BuildCapReader (assign) and the attention cache's lanes part (the turn-end free-slot check)
 // both read builds here, so they count the same tasks.
 function buildTasks(children) {
   const live = [...children].filter(([, doc]) => doc?.gate?.role === 'G1' && LIVE_GATE_STATES.includes(doc.gate.state));
   const finished = ([, doc]) => TERMINAL_LIFECYCLES.includes(doc.lifecycle);
-  const builds = live.filter(entry => !finished(entry)).map(([issue, doc]) => ({ issue, pr: Number.isSafeInteger(doc.pr?.number) && doc.pr.number > 0 ? doc.pr.number : null }))
-    .sort((a, b) => a.issue - b.issue);
+  const builds = live.filter(entry => !finished(entry)).map(([issue, doc]) => require('./landing-route.cjs').buildOf(issue, doc)).sort((a, b) => a.issue - b.issue);
   return { builds, skipped: live.filter(finished).map(([issue]) => issue).sort((a, b) => a - b) };
 }
 
 // The open-PR cap's load (landing-route.cjs openPrLoad) from the live open list and buildTasks' builds:
-// each build with the open pull requests that claim it (referencedIssues) or that it tracks, so a build
-// whose pull request is open is counted once, as that pull request. Only `account`'s own pull requests
+// each build with its own pull requests (ownPrs) among the open ones that claim its task (referencedIssues) or
+// that it tracks, so a build whose pull request is open is counted once, as that pull request. Only `account`'s own pull requests
 // (own-account.cjs, #1934) claim or stand in for a build, as only they count; with the account unknown every
 // pull request counts and claims, as openPrLoad counts them all.
 function buildLoad({ open, builds, repository, account }) {
-  const { openPrLoad } = require('./landing-route.cjs');
+  const { openPrLoad, ownPrs } = require('./landing-route.cjs');
   const mine = account?.known ? open.filter(pr => account.actsOn(pr)) : open;
   const claims = referencedIssues(mine, { repository });
-  const listed = new Set(mine.map(pr => pr.number));
-  return openPrLoad({ open, builds: builds.map(({ issue, pr }) => ({ issue, prs: [...(claims.get(issue) || []), ...(listed.has(pr) ? [pr] : [])] })),
+  return openPrLoad({ open, builds: builds.map(build => ({ issue: build.issue, prs: ownPrs(build, mine.filter(pr => pr.number === build.pr || claims.get(build.issue)?.includes(pr.number))) })),
     repository, isBot: author => BOT_ACCOUNT.test(author), account });
 }
 
@@ -8016,7 +8016,7 @@ function readyTasks(ready, { open, repository, tracked = [] }) {
 // stored: the open list once, then landingDue's boarding read of the ones not drafts, so assign, the
 // turn-end check and the sweep agree on what is ready. A ready pull request held on purpose at its head
 // (heldLandings) is left out, as the turn-end check leaves it out. The builds counted are the tasks whose
-// live gate is a G1, each with the open pull requests that claim it (referencedIssues) or that it tracks.
+// live gate is a G1 (buildLoad).
 // It also checks the pull request a fix round names (fixRoundPr). Throws what the reads throw.
 class BuildCapReader {
   constructor({ reader, binding, now }) {
@@ -8037,7 +8037,7 @@ class BuildCapReader {
     const due = landingDue({ reader: this.reader, binding: this.binding, now: this.now, open });
     const held = new Set(heldLandings(parent).map(entry => `${entry.pr}:${entry.head}`));
     const tracked = [...children].map(([issue, doc]) => ({ issue, pr: doc?.pr?.number ?? null }));
-    const ready = readyTasks((due.ready || []).filter(entry => !held.has(`${entry.number}:${entry.head}`)).map(entry => ({ number: entry.number, head: entry.head })),
+    const ready = readyTasks([...(due.ready || []), ...(due.ejected || [])].filter(entry => !held.has(`${entry.number}:${entry.head}`)).map(({ number, head, ejected }) => ({ number, head, ...(ejected ? { ejected } : {}) })),
       { open, repository: this.binding.repository, tracked });
     const { builds, skipped } = buildTasks(children);
     return { load: buildLoad({ open, builds, repository: this.binding.repository, account: this.reader.ownAccount() }), ready, skipped };

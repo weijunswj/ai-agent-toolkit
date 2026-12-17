@@ -478,7 +478,7 @@ test('both GraphQL check reads and the REST fallback carry each run\'s id, app, 
   const pr = { number: 7, title: 't', body: '', state: 'OPEN', isDraft: false, merged: false, mergedAt: null, mergeCommit: null, headRefOid: SHA_A, baseRefName: 'main', mergeable: 'MERGEABLE',
     commits: { nodes: [{ commit: { oid: SHA_A, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [node] } } } }] } };
   const queries = [];
-  const fields = /\.\.\. on CheckRun \{[^}]*\bdatabaseId\b[^}]*\bcheckSuite\s*\{\s*app\s*\{\s*databaseId\s*\}\s*workflowRun\s*\{\s*event\s+file\s*\{\s*path\s*\}\s*\}\s*\}/;
+  const fields = /\.\.\. on CheckRun \{[^}]*\bdatabaseId\b[^}]*\bcheckSuite\s*\{\s*app\s*\{\s*databaseId\s*\}\s*workflowRun\s*\{\s*event\s+file\s*\{\s*path\s*\}\s*workflow\s*\{\s*resourcePath\s*\}\s*\}\s*\}/;
   const single = new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { graphql: query => { queries.push(query); return { repository: { defaultBranchRef: { name: 'main' }, pullRequest: pr } }; } } });
   assert.deepEqual(single.pullRequest(7).contexts, [expected]);
   const batched = new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { request: (method, apiPath, body) => { queries.push(body.query); return { status: 200, json: { data: { repository: { defaultBranchRef: { name: 'main' }, p7: pr } } } }; } } });

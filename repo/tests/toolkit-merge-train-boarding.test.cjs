@@ -10,7 +10,7 @@ const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { fixture, built } = require('./support/merge-train-fixture.cjs');
 const checkFacts = require('./support/check-facts.cjs');
-const { failedBoarding } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
+const { failedBoardings } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 const { userStateDirectory } = require('../scripts/toolkit-user-state.cjs');
 
@@ -66,7 +66,7 @@ test('M1 path 1: a lone joiner that conflicts closes the train at once; the mani
   // The manifest now lists the dropped joiner, so the body carries it for every other reader.
   const manifest = JSON.parse(fs.readFileSync(first.out, 'utf8'));
   assert.deepEqual(manifest.ejected.map(row => [row.pr, row.reason]), [[3, 'conflicts with the train']]);
-  assert.equal(failedBoarding(train.body(train.checkManifest(manifest))), true);
+  assert.equal(failedBoardings(train.body(train.checkManifest(manifest))).length > 0, true);
   // The same drop again adds no second row.
   train.run(['join', '--manifest', first.out, '--add', add, '--main', 'main', '--live', f.noTrains], f.repo, f.opts);
   assert.equal(JSON.parse(fs.readFileSync(first.out, 'utf8')).ejected.length, 1);
@@ -118,6 +118,6 @@ test('R2-L1: on another computer, the posted Ejected comment closes the train; a
   assert.equal(after.manifest.onto.pr, 50);
   // The same line read by the rule itself, in GraphQL's shape (the sweep's boarding read).
   const account = OwnAccount.of(ME);
-  assert.equal(failedBoarding('', [{ body: out.comment, author: { login: ME }, authorAssociation: 'MEMBER' }], account), true);
-  assert.equal(failedBoarding('', [{ body: `Notes\n${out.comment}`, author: { login: ME }, authorAssociation: 'CONTRIBUTOR' }], account), false);
+  assert.equal(failedBoardings('', [{ body: out.comment, author: { login: ME }, authorAssociation: 'MEMBER' }], account).length > 0, true);
+  assert.equal(failedBoardings('', [{ body: `Notes\n${out.comment}`, author: { login: ME }, authorAssociation: 'CONTRIBUTOR' }], account).length > 0, false);
 });

@@ -110,7 +110,7 @@ test('a retry goes on from the answers about exact commits a late check finished
   // A new head is read afresh, and a failed read was never kept.
   const moved = carried(f, 'c'.repeat(40));
   const down = check(f, moved, { refuse: args => (args.at(-1).includes(`${OLD}...${'c'.repeat(40)}`) ? 'gh: Server Error (HTTP 502)' : null) });
-  assert.match(down.answer, /could not be read .*HTTP 502.*run gh auth status\.$/);
+  assert.match(down.answer, /could not be read .*HTTP 502.*run gh auth status\. If GitHub refuses that read of #4 every time, make #4 a draft or close it, then retry; or the owner can merge #2 with GitHub's own Merge button\.$/);
   assert.match(check(f, moved).answer, /^#4 is ready too/);
   assert.ok(check(f, moved).calls.every(call => !call.includes('c'.repeat(40))));
 });
@@ -197,6 +197,8 @@ const UNROLLED = [
     f.governed(null, { required_checks: ['validate', CODEQL.name] });
     return [2, 4].reduce((live, number) => checksAt(live, sha(number), [{ id: 1 }, CODEQL]), facts(f, { ready: [2, 4] }));
   }, /^#4 is ready too/],
+  ['a same-named status is pending on main, beside its pass', f => amend(facts(f, { ready: [2] }), value => Object.assign(value, checkFacts.live(null, [{ id: 1 }], [checkFacts.status('pending')]))), /^main's required checks are still running/],
+  ['a same-named status failed at another pull request\'s head, beside its pass', f => amend(facts(f, { ready: [2, 4] }), value => { value.statuses[sha(4)] = [checkFacts.status('failure')]; }), null],
 ];
 for (const [what, make, expected] of UNROLLED) {
   test(`the one read sees every check the separate reads see: ${what}`, t => {
@@ -238,8 +240,8 @@ test('check suites past the first page are read on, and checks the one read cann
   read(late, null, ['graphql', 'graphql', ...apartly(sha(4))], nth(3, 'gh: Server Error (HTTP 502)'));
   // Over a hundred runs in one suite, as one workflow's matrix makes.
   read([{ id: 1 }, ...others(130).map(run => ({ ...run, suite: 7 })), { ...failed, suite: 7 }], null, ['graphql', 'graphql', ...apartly(sha(4))]);
-  // A workflow file of another repository at the same path never counts as this one's.
-  read([{ id: 1, workflow: '.github/workflows/validate.yml@refs/heads/main' }], null, ['graphql', 'graphql', ...apartly(sha(4))]);
+  // An organisation's required workflow never counts as this repository's file at the same path.
+  read([{ id: 1, rules: 'example/rules' }], null, ['graphql', 'graphql', ...apartly(sha(4))]);
   // A run whose workflow run GitHub does not give, beside one it does.
   read([{ id: 1 }, { id: 9, joined: false }], null, ['graphql', 'graphql', ...apartly(sha(4))]);
 });
