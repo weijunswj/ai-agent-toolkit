@@ -238,7 +238,7 @@ test('a failed step stops with what was made, and answering again reuses it inst
   assert.equal(failed.code, 2);
   assert.match(failed.out, /The parent issue could not be opened \(gh-request-failed\)\. No pull request was prepared\./);
   assert.match(failed.out, /Already made, and reused when you answer again: private evidence store toolkit-test-fixture\/TRANSPORT-fresh\./);
-  assert.match(failed.out, /^Once the cause is fixed, type toolkit governance and answer again\.$/m);
+  assert.match(failed.out, /^\*\*Next: once the cause is fixed, type toolkit governance and answer again\.\*\*$/m);
   assert.equal(failed.published.length, 0);
 
   const retry = fakeGitHub({ repos: github.world.repos });
@@ -298,7 +298,7 @@ test('another repository\'s store is never picked on its own: the own TRANSPORT 
   const selfCtx = fixture(t);
   const self = await run(selfCtx, ['setup'], itself, { interactive: true, answers: ['1A', `2B ${SLUG.toUpperCase()}`] });
   assert.notEqual(self.code, 0);
-  assert.match(self.out, /^Stopped: TOOLKIT-TEST-FIXTURE\/FRESH is this repository itself, so it was not used as the evidence store: the store must be a separate private repository\. Fix: name a separate private repository you can write to\.$/m);
+  assert.match(self.out, /^Stopped: TOOLKIT-TEST-FIXTURE\/FRESH is this repository itself, so it was not used as the evidence store: the store must be a separate private repository\.\n\n\*\*Next: name a separate private repository you can write to\.\*\*$/m);
   assert.deepEqual(itself.calls, [], 'no parent issue, store or file');
   assert.equal(self.published.length, 0);
   assert.equal(fs.existsSync(path.join(selfCtx.repo, '.github', 'plain-text.json')), false, 'no local write either');
@@ -317,7 +317,7 @@ test('when GitHub cannot be searched, the questions are not shown and nothing is
   for (const answers of [[''], ['1A']]) {
     const shown = await run(ctx, ['setup'], offline, { interactive: true, answers });
     assert.equal(shown.code, 1);
-    assert.match(shown.out, /^GitHub could not be read just now, so Toolkit cannot find or suggest the evidence store and parent issue yet, and the setup questions are not shown\. Nothing changed; type toolkit governance again in a moment\.$/m);
+    assert.match(shown.out, /^GitHub could not be read just now, so Toolkit cannot find or suggest the evidence store and parent issue yet, and the setup questions are not shown\. Nothing changed\.\n\n\*\*Next: type toolkit governance again in a moment\.\*\*$/m);
     assert.doesNotMatch(shown.out, /Question: |gh-unavailable/, 'no questions, and no internal reason');
   }
   assert.deepEqual(github.calls, [], 'no store or issue is made on a guess');
@@ -422,7 +422,7 @@ test('the setup reads the open governance pull requests again: one closed outsid
   const open = await run(ctx, ['setup'], fakeGitHub(), { interactive: true, answers: [], opened: [PROPOSAL] });
   assert.equal(open.code, 0, open.err + open.out);
   assert.equal(open.published.length, 0, 'never a second one');
-  assert.match(open.out, /Merge it, or close it and type toolkit governance to answer again\. Nothing was written\.$/m);
+  assert.match(open.out, /^Nothing was written\.\n\n\*\*Next: merge it, or close it and type toolkit governance to answer again\.\*\*$/m);
   assert.doesNotMatch(open.out, /Question: /, 'no questions while it is open');
 });
 

@@ -97,11 +97,11 @@ test('row 1: live lanes change in the file, and the rendered project lines and G
 test('show states the live lanes and the stack profile with where each comes from, with or without a file', t => {
   const file = path.join(scratch(t), 'settings.json');
   const first = text => text.split('\n')[0];
-  assert.equal(first(cli(['show', '--file', file], { environment: CLAUDE }).out), 'Controller settings: 1 live lane (Toolkit\'s default), stack profile owner-claude (from Claude Code).');
-  assert.equal(first(cli(['show', '--file', file], { environment: CODEX }).out), 'Controller settings: 1 live lane (Toolkit\'s default), stack profile owner-gpt (from Codex).');
-  assert.equal(first(cli(['show', '--file', file], { environment: {} }).out), 'Controller settings: 1 live lane (Toolkit\'s default), no stack profile yet for an app Toolkit cannot name by its markers; ask the owner once which stack profile the controller uses in an app Toolkit cannot name by its markers, then save their answer with toolkit-controller-settings.cjs set --here --stack-profile <id> --app <this app\'s name> --owner-said "<their words>".');
+  assert.equal(first(cli(['show', '--file', file], { environment: CLAUDE }).out), 'Controller settings: no live-lane cap (Toolkit\'s default), stack profile owner-claude (from Claude Code).');
+  assert.equal(first(cli(['show', '--file', file], { environment: CODEX }).out), 'Controller settings: no live-lane cap (Toolkit\'s default), stack profile owner-gpt (from Codex).');
+  assert.equal(first(cli(['show', '--file', file], { environment: {} }).out), 'Controller settings: no live-lane cap (Toolkit\'s default), no stack profile yet for an app Toolkit cannot name by its markers; ask the owner once which stack profile the controller uses in an app Toolkit cannot name by its markers, then save their answer with toolkit-controller-settings.cjs set --here --stack-profile <id> --app <this app\'s name> --owner-said "<their words>".');
   assert.equal(set(file, [...FIRST, '--owner-said', 'set it up']).code, 0);
-  assert.equal(first(cli(['show', '--file', file], { environment: CLAUDE }).out), 'Controller settings: 1 live lane (Toolkit\'s default), stack profile owner-claude (from Claude Code).', 'the owner gave no number');
+  assert.equal(first(cli(['show', '--file', file], { environment: CLAUDE }).out), 'Controller settings: no live-lane cap (Toolkit\'s default), stack profile owner-claude (from Claude Code).', 'the owner gave no number');
   // The owner says the number that is also the default: it is theirs now.
   assert.equal(set(file, ['--live-lanes', '1', '--owner-said', 'one lane'], { now: DAY('2026-11-26') }).code, 0);
   assert.equal(set(file, ['--stack-profile', 'owner-gpt', '--owner-said', 'gpt in claude code'], { environment: CLAUDE }).code, 0);
@@ -116,7 +116,7 @@ test('show states the live lanes and the stack profile with where each comes fro
 });
 
 // INT-TK421-1673: the owner wants no lane cap, only builds waiting while more than 8 PRs are open, but the
-// settings stopped at 9 live lanes, so lane-hop findings fired above 9. The owner can now say "no cap":
+// settings stopped at 9 live lanes, so checks fired above 9. The owner can now say "no cap":
 // `--live-lanes uncapped` stores the one word `uncapped`, show and liveLanes say so, and a number above 9
 // is still refused. Red on cac1ca1: `--live-lanes uncapped` was refused as not a number from 1 to 9.
 test('no lane cap: set --live-lanes uncapped stores it, show and liveLanes say there is no cap, and a count above 9 is still refused', t => {
@@ -481,15 +481,26 @@ test('this computer\'s settings file: made from the default or the store copy, n
   assert.ok(where.startsWith(home), 'inside the fake home');
   assert.throws(() => settingsModule.localFile('../escape', registryOptions), error => error.code === 'SETTINGS_ARGUMENTS');
   const lanes = (id, repository = 'example-owner/example-repo') => settingsModule.liveLanes({ repositoryId: id, repository, registryOptions });
-  assert.equal(lanes('repo-id-one'), null, 'none yet: null, never a guess');
-  // Made from the default: one lane, the guidance text, no profile (it follows the app), nothing said.
+  assert.equal(lanes('repo-id-one'), 'uncapped', 'none yet: Toolkit\'s default, no cap');
+  // Made from the default: no lane cap, the guidance text, no profile (it follows the app), nothing said.
   const made = settingsModule.localSettings({ repositoryId: 'repo-id-one', repository: 'example-owner/example-repo', registryOptions });
   assert.equal(made.made, 'default');
   const value = stored(made.file);
-  assert.deepEqual([value.live_lanes, value.stack_profile, value.said, value.changes], [1, undefined, {}, []]);
+  assert.deepEqual([value.live_lanes, value.stack_profile, value.said, value.changes], ['uncapped', undefined, {}, []]);
   assert.equal(value.guidance, settingsModule.defaultSettings().guidance);
   assert.equal(render(made.file).gate_route, ROUTE);
-  assert.equal(lanes('repo-id-one'), 1);
+  assert.equal(lanes('repo-id-one'), 'uncapped');
+  // A file an older Toolkit made holds its old default of 1, which the owner never said: no cap too, shown as
+  // Toolkit's default, and the next change of any setting leaves today's default in its place. A 1 the owner
+  // said stays (INT-TK421-1738 point 4). Red on 8e3bcb7: the old default capped this computer at 1.
+  const aged = settingsModule.localFile('repo-id-aged', registryOptions);
+  fs.writeFileSync(aged, pretty({ ...value, live_lanes: 1 }));
+  assert.equal(lanes('repo-id-aged'), 'uncapped');
+  assert.match(cli(['show', '--file', aged], { environment: CLAUDE }).out, /^Controller settings: no live-lane cap \(Toolkit's default\), /);
+  assert.equal(set(aged, ['--device', 'work-pc', '--owner-said', 'this pc']).code, 0);
+  assert.deepEqual([stored(aged).live_lanes, stored(aged).said.live_lanes], ['uncapped', undefined]);
+  assert.equal(set(aged, ['--live-lanes', '1', '--owner-said', 'one lane']).code, 0);
+  assert.equal(lanes('repo-id-aged'), 1, 'the owner\'s own 1');
   assert.equal(lanes('repo-id-one', 'example-owner/other'), null, 'another repository\'s file is not used');
   // A file that exists is never replaced, even by a store copy.
   const before = fs.readFileSync(made.file);
@@ -586,7 +597,7 @@ test('--here with no file names, for each governance state that is not ENABLED, 
     assert.equal(shown.code, 0, item.name);
     assert.match(shown.out, new RegExp(`^No controller settings file on this computer yet: ${quote(item.show || item.words)}\\.$`, 'm'), item.name);
     // The values are stated alike, governed or not (an ungoverned takeover runs this same show).
-    assert.match(shown.out, /^Controller settings: 1 live lane \(Toolkit's default\), no stack profile yet for /, item.name);
+    assert.match(shown.out, /^Controller settings: no live-lane cap \(Toolkit's default\), no stack profile yet for /, item.name);
     if (item.words) assert.doesNotMatch(`${changed.err}${shown.out}`, /governance is not on/, `${item.name}: Toolkit could not tell, so it does not say governance is off`);
     assert.equal(fs.existsSync(settingsModule.localFile(state.repository_id, registryOptions)), false, `${item.name}: nothing is written`);
   }

@@ -364,7 +364,7 @@ test('check: a note that names an earlier controller or epoch is flagged with wh
   assert.deepEqual(row(sheet, TAKEOVER).named, { 'controller-superseded': ['claude-code-desktop-controller-4', 'claude-code-desktop-controller-3', 'epoch 10', 'epoch 9'] });
   assert.deepEqual(row(sheet, 'takeover-pointer.md').flags, [], 'a note naming the holder may name its predecessor');
   assert.deepEqual(row(sheet, 'echo.md').named, {});
-  assert.deepEqual(sheet.programme, { holder: 'claude-code-desktop-controller-8', epoch: 14, lanes: null, note: 'lane counts were not checked: this computer has no controller settings file for this repository' });
+  assert.deepEqual(sheet.programme, { holder: 'claude-code-desktop-controller-8', epoch: 14, lanes: null, note: 'lane counts were not checked: this checkout has no remote, so no controller settings belong to it' });
   assert.match(checked.out, /Notes that disagree with this repository's programme facts or this release: 3\. toolkit-controller-takeover-20261122\.md \(an earlier controller\)\. .*a flag never removes a note/);
   // Only the index line names the old writer: still flagged, since that line loads in every chat.
   const indexOnly = takeoverWorld(t, { 'plain.md': note('plain', 'A plain note about merging pull requests one at a time.') });
@@ -448,7 +448,8 @@ test('check: a note naming a lane count other than this computer\'s controller s
   const result = cli(none, ['check', '--out', sheetFile(none)], { lanes: () => null });
   assert.equal(result.code, 0, result.err);
   assert.ok(readSheet(none).notes.every(entry => !entry.flags.length));
-  assert.match(result.out, /Note: .*lane counts were not checked: this computer has no controller settings file for this repository/);
+  // The one case left that gives null is a file that is there but cannot be used, so it is said as that.
+  assert.match(result.out, /Note: .*lane counts were not checked: this computer's controller settings file for this repository is damaged or names another repository/);
 });
 
 test('check: a note naming a Toolkit path this release lacks is flagged; present paths and placeholders are not (#1980 T4)', t => {

@@ -184,7 +184,7 @@ test('T5 an unreadable or malformed record gives the one fail-open line, the gov
   const gates = fixture({ cache: CONTROLLER_CACHE });
   fs.writeFileSync(attention.cacheFile(REPOSITORY, { home: gates.home }).replace(/\.json$/, '.gates'), 'not a folder');
   const context = start(gates, 'compact');
-  assert.ok(context.startsWith(`${GOV}\n\n${HEADER}`) && context.includes('\n- Lanes: 3 in use;') && context.includes('\n- Toolkit could not read this computer\'s records for this chat; read live state before acting.'), context);
+  assert.ok(context.startsWith(`${GOV}\n\n${HEADER}`) && context.includes('\n- Lanes: 3 in use, no lane cap;') && context.includes('\n- Toolkit could not read this computer\'s records for this chat; read live state before acting.'), context);
 });
 
 test('T6 governance text near the 10,000-byte cap: block lines drop lowest priority first, the governance text never shortens', () => {
