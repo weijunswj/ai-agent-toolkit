@@ -161,7 +161,8 @@ function alike(one, two) {
 
 // The row another edit made of one this change wrote, `{ row, unsure }`: the change is off `now`, and a row no page in `known` has
 // reads like it or, on a numbered page, has its number (one with another number is another row, however alike the two read). A row
-// that stood beside this one on any page in `seen` that this command did not write itself (`ours`) is a row of its own. One that did not may be either a new
+// that stood beside this one on any page in `seen` (newest first) that this command did not write itself (`ours`) is a row of its own,
+// unless that page is newer than one of ours that put the two together: a later writer carries on what it found. One that did not may be either a new
 // wording or a row added to an older page, which read the same, so an added row is then `unsure`. A reword's own row is changed only
 // when neither its old nor its new text is there. Null when the page only lost the change, as one drawn from an older page does.
 function changedRow({ wrote: texts, was }, known, now, seen, ours = []) {
@@ -171,12 +172,14 @@ function changedRow({ wrote: texts, was }, known, now, seen, ours = []) {
   if (!here) return null;
   const numberOf = new Map(list(now).map(row => [plain(row.text), row.number]));
   const held = new Set(known.flatMap(text => read(text) || []));
+  const pages = seen.map(text => ({ ours: ours.includes(text), rows: read(text) || [] }));
   for (const wrote of texts.map(plain)) if (!here.includes(wrote)) {
     if (was !== undefined && list(now).some(row => held.has(plain(row.text)) && names(was, row))) continue;
-    const beside = seen.filter(text => !ours.includes(text)).map(read).filter(list => list?.includes(wrote));
+    const together = text => pages.flatMap((page, at) => (page.rows.includes(wrote) && page.rows.includes(text) ? [{ ...page, at }] : []));
+    const apart = text => { const first = Math.max(-1, ...together(text).filter(page => page.ours).map(page => page.at)); return together(text).some(page => !page.ours && page.at > first); };
     const own = new Set(seen.flatMap(text => list(text).filter(row => row.number !== null && plain(row.text) === wrote).map(row => row.number)));
     const same = text => (own.size && numberOf.get(text) !== null ? own.has(numberOf.get(text)) : alike(wrote, text));
-    const row = here.find(text => !held.has(text) && same(text) && !beside.some(texts => texts.includes(text)));
+    const row = here.find(text => !held.has(text) && same(text) && !apart(text));
     if (row || was !== undefined) return { row: row ?? null, unsure: was === undefined };
   }
   return null;

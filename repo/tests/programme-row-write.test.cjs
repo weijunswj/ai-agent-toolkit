@@ -774,6 +774,30 @@ test('a sweep that puts an older page of a first row command back can undo its n
   }
 });
 
+// PR 2177 G2 L2 (row 188): an add command's row lost its first number to another add, a reword gave the newer wording that
+// number, and the add put the newer wording back beside its own row. The other add's next write carried both rows on, and
+// that later page was read as proof the two were rows of their own, so the add said DONE. The order is seed 1540 of the
+// review's probe. Red on ae5e126: the add said DONE.
+test('PR 2177 G2 L2: an add that put a newer wording of its own row back beside it does not say DONE', () => {
+  const { runRowWrite } = require(path.join(SCRIPTS, 'programme-row-write.cjs'));
+  const mine = 'Quick A item red fox', newer = `${mine} with tests`, other = 'Seven C item blue sheep';
+  const block = '<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN STATE v2 toolkit=3.0.0 sha256=000000000000 -->\nstamp 1\n<!-- AI-AGENT-TOOLKIT:programme-state:END STATE -->\n';
+  const github = pages({ 30: `${NUMBERED}\n${block}` });
+  const command = args => stepped(github, writer => runRowWrite({ args: { issue: 30, ...args }, tasks: [30], writer, binding: { min_toolkit: SINCE } }));
+  const run = { A: command({ add: [mine] }), C: command({ add: [other] }), B: null };
+  for (const who of 'CCAACACACCBBABBBBBAAAACCCACCCCACAA') {
+    if (who === 'B' && !run.B) run.B = command({ reword: mine, text: newer });
+    if (!run[who].done) run[who].step();
+  }
+  // The order still reaches the case: the reword is done and both wordings end on the page.
+  assert.ok(Object.values(run).every(writer => writer.done));
+  assert.equal(run.B.result?.outcome, 'DONE');
+  const now = rows.doneWhenChecks(bodyOf(github)).map(row => row.text);
+  assert.ok(now.includes(mine) && now.includes(newer), JSON.stringify(now));
+  assert.equal(run.A.result, null, 'the add does not say DONE');
+  assert.match(run.A.error.message, new RegExp(`put "${newer}" on the page, and both are on it now`));
+});
+
 // PR 2167 G2 L5: what a command says about a row that reads like its own is checked against the page it ends on.
 test('PR 2167 G2 L5: a like row that left the page is not named, and a newer wording the command brought its row back beside is', () => {
   const { PageWriter } = require(path.join(SCRIPTS, 'programme-row-write.cjs'));
