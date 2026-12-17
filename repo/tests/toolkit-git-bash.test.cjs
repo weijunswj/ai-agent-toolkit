@@ -239,11 +239,11 @@ const MISSING = 'Toolkit: Bash (part of Git for Windows) is missing on this comp
 
 const NO_GIT = { bash: '', gitOnPath: false };
 
+const START = 'const [script, argv, found] = process.argv.slice(1); process.exit(require(script).run(JSON.parse(argv), { gitBash: { find: () => JSON.parse(found) } }).status);';
+
 function sessionStart({ root, hub, app, found, env }) {
-  const program = path.join(root, 'start.cjs');
   const argv = ['--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', app];
-  fs.writeFileSync(program, `process.exit(require(${JSON.stringify(bridge.script)}).run(${JSON.stringify(argv)}, { gitBash: { find: () => (${JSON.stringify(found)}) } }).status);\n`);
-  const result = spawnSync(process.execPath, [program], { cwd: root, env: { ...env, PATH: found.gitOnPath ? process.env.PATH : '' }, encoding: 'utf8', timeout: 120000, windowsHide: true });
+  const result = spawnSync(process.execPath, ['-e', START, bridge.script, JSON.stringify(argv), JSON.stringify(found)], { cwd: root, env: { ...env, PATH: found.gitOnPath ? process.env.PATH : '' }, encoding: 'utf8', timeout: 120000, windowsHide: true });
   assert.equal(result.status, 0, result.stderr);
   return result.stdout.trim().split(/\r?\n/);
 }
