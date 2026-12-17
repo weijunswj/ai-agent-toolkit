@@ -143,8 +143,9 @@ const blocksMeet = (a, b) => a.some(x => b.some(y => x.start <= y.end && y.start
 //   against the first parent). Two edits that move lines yet leave both comparisons alike are not caught.
 //   A file fixed by hand is judged by its texts instead; any other file that differs is no short review;
 // - a file GitHub lists with no patch (it leaves out a large one, and every later one once a comparison is past its
-//   size limit, with a count of 0 changed lines) is judged by the blob each list gives for it: one that only one side
-//   changed, or both changed alike, must be that blob in the merge. Only where the sides changed it differently are its
+//   size limit, with a count of 0 changed lines) is judged by the blob each list gives for it, and so is a file both
+//   sides changed alike (git merges it with no conflict, though its patches meet): one that only one side changed, or
+//   both changed alike, must be that blob in the merge. Only where the sides changed it differently are its
 //   texts read: the merge must hold exactly both sides' changes there, and where those meet it is a generated
 //   file or a fix by hand, as above.
 // A merge whose only meeting files are generated text CI checks also carries (else each main merge that
@@ -325,9 +326,16 @@ function carryReader({ transport, repository }) {
     if (meet === 'hard') return false;
     const cannot = new Map();
     const unpatched = (...lists) => new Set(lists.flat().filter(file => typeof file.patch !== 'string').flatMap(names));
+    // The files judged by their blobs (blobMerge): each that a list gives with its blob and no patch, and each both
+    // sides changed alike (the same blob), whose patches meet although git merges them with no conflict. A file the
+    // other side's list gives with neither is still judged by the two patches compared here.
+    const byBlob = (...lists) => new Set(lists.flat().filter(file => typeof file.patch !== 'string' && SHA.test(shaOf(file))).flatMap(names));
+    const mainBlobs = new Map(mainFiles.flatMap(file => names(file).map(name => [name, shaOf(file)])));
+    const alike = new Set(branchFiles.filter(file => SHA.test(shaOf(file)) && names(file).some(name => mainBlobs.get(name) === shaOf(file))).flatMap(names));
     // The merge against each parent: the other side's changes, and nothing else, in every file both lists show
-    // (the files judged another way aside).
-    const same = (side, merged) => sameChanges(changedLines(side), changedLines(merged), new Set([...meet, ...unpatched(branchFiles, mainFiles, merged)]));
+    // (the files judged another way aside, and any with no patch in the two lists compared).
+    const same = (side, merged) => sameChanges(changedLines(side), changedLines(merged),
+      new Set([...meet, ...alike, ...byBlob(branchFiles, mainFiles, merged), ...unpatched(side, merged)]));
     const againstMain = get(`repos/${repository}/compare/${second}...${merge}`).files;
     if (!whole(againstMain)) return 'unknown';
     if (!same(branchFiles, againstMain)) return false;
@@ -335,12 +343,12 @@ function carryReader({ transport, repository }) {
     if (!whole(againstBranch)) return 'unknown';
     if (!same(mainFiles, againstBranch)) return false;
     const base = shaOf(branchCompare.merge_base_commit);
-    const noPatch = unpatched(branchFiles, mainFiles, againstMain, againstBranch);
-    if ((meet.size || noPatch.size) && !SHA.test(base)) return 'unknown';
+    const blobbed = new Set([...unpatched(branchFiles, mainFiles, againstMain, againstBranch), ...alike]);
+    if ((meet.size || blobbed.size) && !SHA.test(base)) return 'unknown';
     const commits = { base, first, second, merge, head };
     const listed = Object.entries({ branch: branchFiles, main: mainFiles, againstMain, againstBranch })
       .map(([list, files]) => [list, new Map(files.flatMap(file => names(file).map(name => [name, file])))]);
-    for (const file of noPatch) {
+    for (const file of blobbed) {
       const found = blobMerge(Object.fromEntries(listed.map(([list, files]) => [list, files.get(file)])), () => textMerge(file, [base, first, second, merge]));
       if (found === 'other') return false;
       if (found.why) cannot.set(file, found.why);
