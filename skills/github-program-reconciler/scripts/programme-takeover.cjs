@@ -904,7 +904,7 @@ class TakeoverRun {
 
   // The open gate chats and the build slots as the store holds them now, under the parent document `doc`.
   inherited(doc, facts) {
-    return new takeoverWork.TakeoverWork({ store: this.store, transport: this.transport, repository: this.repository, now: this.now(), here: this.here, records: this.gateRecords })
+    return new takeoverWork.TakeoverWork({ store: this.store, transport: this.transport, repository: this.repository, binding: this.binding, now: this.now(), here: this.here, records: this.gateRecords })
       .read(doc, { lanes: facts.settings?.lanes ?? null });
   }
 
@@ -989,22 +989,24 @@ class TakeoverRun {
     result.parent = { ...result.parent, epoch: back.fence.epoch, next_epoch: null, taken_from: facts.fence.epoch };
     result.record = { record_id: record.record_id, line: record.line, comment_id: record.id, url: record.url, created_at: record.created_at, author: record.login, resumed: record.resumed, ...(record.renumbered_from ? { renumbered_from: record.renumbered_from } : {}) };
     result.claim = { commit: sent.landed.commit, acting: { prefix: this.writer.prefix, session: this.writer.session } };
-    result.next_action = 'Controller: run reconcile (a dry run); it settles earlier intents by readback. Then continue.';
     facts.settings = settleSettings(facts.settings, { local: this.settingsHome, binding: this.binding, transport: this.transport });
     result.settings = { state: facts.settings.state, text: facts.settings.text };
     // Read after the claim, so a gate the old controller assigned in its last minutes is listed too.
     result.work = this.inherited(back, facts);
     result.owed = takeoverWork.owedLines(result.work, { controller: this.writer.session, commands: takeoverCommands(this), seen: readersReady(this.binding) });
-    result.done_line = this.doneLine(facts, result);
+    const settled = takeoverWork.numbersSettled(result.work);
+    result.next_action = `Controller: ${settled ? '' : `this takeover is not done: settle the queue numbers owed first, until ${takeoverCommands(this).read('number --check')} says every open task has its own. Then `}run reconcile (a dry run); it settles earlier intents by readback. Then continue.`;
+    result.done_line = this.doneLine(facts, result, settled);
     return result;
   }
 
-  doneLine(facts, result) {
+  // `Takeover done` only once every open task has its own queue number; the claim stands either way.
+  doneLine(facts, result, settled) {
     const handover = require('./programme-handover.cjs').handoverUrl(this.binding.store, this.parent);
-    return [`Takeover done: ${this.writer.session} holds #${this.parent} at epoch ${result.parent.epoch} (was ${facts.fence.epoch}${facts.oldName ? `, ${facts.oldName}` : ''})`,
+    return [`Takeover ${settled ? 'done' : 'claimed, not done yet'}: ${this.writer.session} holds #${this.parent} at epoch ${result.parent.epoch} (was ${facts.fence.epoch}${facts.oldName ? `, ${facts.oldName}` : ''})`,
       `record ${result.record.record_id} ${result.record.url}`, `Toolkit main ${short(facts.toolkit.main)}, Controller blob ${short(facts.toolkit.controller_blob)}`,
       facts.versions.line, `latest sweep run: ${facts.sweep.status}`, `controller settings: ${facts.settings.text}`,
-      takeoverWork.gatesLine(result.work), takeoverWork.slotsLine(result.work), `handover file ${handover}`, `next: ${this.input.next}`].join('; ') + '.';
+      takeoverWork.gatesLine(result.work), takeoverWork.slotsLine(result.work), takeoverWork.numbersLine(result.work), `handover file ${handover}`, `next: ${this.input.next}`].join('; ') + '.';
   }
 }
 
@@ -1060,14 +1062,14 @@ function takeover(args, context, { attention, git, here, gateRecords } = {}) {
   return args.apply ? run.apply() : run.dryRun();
 }
 
-// The open gate chats and build slots of a dry run.
+// The open gate chats, build slots and queue numbers of a dry run.
 function workLines(work) {
   if (!work) return [];
   const { unread, unreadable, gates } = work;
   return [...(unread.gates ? [`Open gate chats: not read (${unread.gates}): run this dry run again before you ask the owner or apply`]
     : [`Open gate chats the old controller leaves: ${gates.length || (unreadable.length ? 'none in the documents read' : 'none')}`, ...gates.map(gate => `- ${gate.line()}`),
       ...(unreadable.length ? [`Task documents that could not be read, so their gates are not listed: ${unreadable.map(issue => `#${issue}`).join(', ')}`] : [])]),
-    takeoverWork.slotsLine(work).replace(/^b/, 'B')];
+    takeoverWork.slotsLine(work).replace(/^b/, 'B'), takeoverWork.numbersLine(work).replace(/^q/, 'Q')];
 }
 
 function formatTakeover(result) {

@@ -30,7 +30,7 @@
 //   turn-end live landing read lists it no more at that head. Optional: an older cache holds none.
 // - the lanes the programme's tasks use (`lanes`: { in_use, picks }), for the free-lane half of the
 //   turn-end check (INT-TK421-1526): how many lanes the gate sessions at work take (programme-state.cjs
-//   lanesInUse) and the next tasks a free lane takes, in pick order (freeLanePick), each as its task
+//   lanesInUse) and the next tasks to start, lowest queue number first (freeLanePick), each as its task
 //   number and its open pull request's number or null, and the open tasks whose next step is a controller
 //   chore (`chores`: the first few by issue, each with its chore kind, and how many in all), and the open tasks their lanes
 //   hold (`held`: issue numbers, lowest first, programme-state.cjs heldTasks; a lane stays on its task until every row is
@@ -63,9 +63,11 @@ const OWNER_STEP_LIMIT = 200;
 const AGENT_UAT_LIMIT = 200;
 // At most this many builder entries are kept (one per task with an open pull request).
 const BUILDER_LIMIT = 200;
-// At most this many next tasks a free lane takes are kept: one per build slot (landing-route.cjs OPEN_PR_CAP),
-// so the turn-end check can name a pick for every free slot.
-const LANE_PICKS = require('./landing-route.cjs').OPEN_PR_CAP;
+// At most this many next tasks are kept, and a longer list is refused whole: one per build slot
+// (landing-route.cjs OPEN_PR_CAP) for the lowest queue numbers, and one per slot for the tasks that go on in their
+// own lanes, so the turn-end check can name a pick for every free slot even with no lane free
+// (programme-takeover-work.cjs lanePicks, which stops there).
+const LANE_PICKS = 2 * require('./landing-route.cjs').OPEN_PR_CAP;
 // The controller's chores the lanes part holds at most (programme-state.cjs laneChores, given this limit), and
 // their kinds (programme-state.cjs CONTROLLER_CHORES; a test holds the two lists equal).
 const CHORES_LIMIT = 8;
