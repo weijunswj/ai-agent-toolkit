@@ -662,7 +662,10 @@ class ToolkitGovernanceCli {
     const epochs = new gate.SessionEpochs({ registryOptions: this.#registryOptions });
     const epoch = sessionId ? epochs.get(sessionId) : null;
     let entry = null;
-    try { entry = sessionId ? new governanceBank.BankTickets({ registryOptions: this.#registryOptions }).take(ticket, sessionId, epoch) : null; } catch { entry = null; }
+    try { entry = sessionId ? new governanceBank.BankTickets({ registryOptions: this.#registryOptions }).take(ticket, sessionId, epoch) : null; } catch (error) {
+      if (error.code === governanceBank.SENDER_REFUSED) throw new GovernanceCliError(error.message);
+      entry = null;
+    }
     if (!entry || entry.repository_id !== state.repository_id) {
       throw new GovernanceCliError('No live reply ticket from the owner for this session and repository, so nothing was written. The owner can type toolkit governance to see the questions again. An agent cannot answer for the owner.');
     }
@@ -999,7 +1002,7 @@ class ToolkitGovernanceCli {
         step = journey.protectionLines(outcome, { parent });
         // The controller's tasks step 5 filed, the ones a held setting waits for marked first, for the parent
         // step 7 writes.
-        const tasks = (outcome.controller || []).filter(item => Number.isSafeInteger(item.task?.number)).map(item => ({ issue: item.task.number, first: Boolean(item.waits) }));
+        const tasks = (outcome.controller || []).filter(item => Number.isSafeInteger(item.task?.number)).map(item => ({ issue: item.task.number }));
         if (step.done) records.keep(id, { protection: 'done', tasks });
       } finally { lock.release(); }
       this.#print(false, {}, [...step.lines, '']);

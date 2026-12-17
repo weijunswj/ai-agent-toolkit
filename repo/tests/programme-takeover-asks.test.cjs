@@ -266,7 +266,7 @@ test('a numeric lane setting limits the starts, a full cap names none, and a rea
   tasks[510] = doc => ({ ...doc, pr: { ...doc.pr, number: 900, state: 'OPEN', head: 'c'.repeat(40) } });
   const fx = world(tasks);
   fx.github.addPr(900, { head: 'c'.repeat(40), body: 'Refs #510' });
-  const read = lanes => new TakeoverWork({ store: fx.other(), transport: fx.github, repository: REPO, now: fx.now() }).read(fx.parentDoc(), { lanes }).slots;
+  const read = lanes => new TakeoverWork({ store: fx.other(), transport: fx.github, repository: REPO, binding: fx.binding, now: fx.now() }).read(fx.parentDoc(), { lanes }).slots;
   const slotsLine = slots => lineOf({ slots, unread: {} });
   const two = read(2);
   assert.deepEqual([two.lanes_free, two.start.length, two.start.includes(510)], [2, 2, false]);
@@ -322,7 +322,7 @@ test('a task whose document cannot be read is named everywhere, counted as in us
   const { work } = fx.dry([], { deps: placed }).result;
   assert.deepEqual([work.unreadable, work.slots.in_use, work.slots.free, work.slots.start], [[501], 1, 8, [510]]);
   const { TakeoverWork } = require('../../skills/github-program-reconciler/scripts/programme-takeover-work.cjs');
-  const one = new TakeoverWork({ store: fx.other(), transport: fx.github, repository: REPO, now: fx.now() }).read(fx.parentDoc(), { lanes: 1 }).slots;
+  const one = new TakeoverWork({ store: fx.other(), transport: fx.github, repository: REPO, binding: fx.binding, now: fx.now() }).read(fx.parentDoc(), { lanes: 1 }).slots;
   assert.deepEqual([one.lanes_free, one.start], [0, []], 'it may hold the one lane');
   const text = fx.run(['takeover', '--session', NEW, '--surface', 'test harness', '--next', 'read the map'], placed).result;
   assert.match(text, /\nOpen gate chats the old controller leaves: none in the documents read\nTask documents that could not be read, so their gates are not listed: #501\nBuild slots: 1 of 9 in use \(#501 not read, counted as in use\), 8 free: start #510 now/);
@@ -331,6 +331,45 @@ test('a task whose document cannot be read is named everywhere, counted as in us
   assert.ok(done.result.done_line.includes('; open gate chats: #501 (not read); build slots: 1 of 9 in use (#501 not read, counted as in use), 8 free: start #510 now; '), done.result.done_line);
   assert.match(done.result.owed[0], /^#501: its task document could not be read, so its gate is not listed and nothing is started on it: run `node /);
   assert.equal(done.result.owed.filter(entry => entry.includes('#501')).length, 1, 'and nothing says to start it');
+});
+
+// INT-TK421-1744: a takeover is done only once every open task has its own queue number, read from the live task
+// list: #512 is open on GitHub and no sweep has added it yet, so no stored finding names it. Red on main: the line
+// read `Takeover done` and named neither task.
+test('red-first: a takeover is claimed, not done, while a live open task has no queue number or shares one, and names the command', () => {
+  const fx = world({ 510: doc => doc, 511: doc => doc });
+  const share = order => fx.aside(() => fx.other().mutate('parent', 421, { writer: controller, change: doc => ({ ...doc, outcomes: doc.outcomes.map(outcome => (outcome.issue === 511 ? { ...outcome, order } : outcome)) }) }));
+  share(1);
+  for (const issue of [510, 511, 512]) fx.github.addIssue(issue, { parent: 421 });
+  fx.wait(60);
+  const due = 'no queue number: #512; queue number 1 is shared by #510, #511';
+  const text = fx.run(['takeover', '--session', NEW, '--surface', 'test harness', '--next', 'read the map'], placed);
+  assert.equal(text.error, null, text.error?.message);
+  assert.ok(text.result.includes(`\nQueue numbers: ${due}\n`), text.result);
+  const done = fx.takeover([], { deps: placed });
+  assert.equal(done.error, null, done.error?.message);
+  assert.match(done.result.done_line, /^Takeover claimed, not done yet: /);
+  assert.ok(done.result.done_line.includes(`; queue numbers: ${due}; `), done.result.done_line);
+  assert.match(done.result.next_action, /^Controller: this takeover is not done: settle the queue numbers owed first, /);
+  const owed = done.result.owed[0];
+  assert.ok(owed.startsWith(`This takeover is not done until every open task has its own queue number: ${due}. Controller: `), owed);
+  assert.match(owed, /number --set 512=<number>,511=<number> --reason <why>/);
+  assert.doesNotMatch(owed, /[Oo]wner/, 'it is the controller\'s to settle, never the owner\'s');
+});
+
+test('a takeover that could not read the live task list is not done, and says which command shows it', () => {
+  const fx = world({ 510: doc => doc });
+  const { QueueNumberReader } = require('../../skills/github-program-reconciler/scripts/programme-number.cjs');
+  const { read } = QueueNumberReader.prototype;
+  QueueNumberReader.prototype.read = () => { throw new state.ProgrammeError('GH_FAILED', 'refused'); };
+  let done;
+  try { done = fx.takeover([], { deps: placed }); } finally { QueueNumberReader.prototype.read = read; }
+  assert.equal(done.error, null, done.error?.message);
+  assert.match(done.result.done_line, /^Takeover claimed, not done yet: .*; queue numbers: not read \(GH_FAILED\); /);
+  const [check] = printed(done.result.owed[0]);
+  const run = fx.run(check);
+  assert.equal(run.error, null, run.error?.message);
+  assert.match(run.result, /every open task has its own/);
 });
 
 test('another account\'s pull request claims no task and fills no build slot', () => {

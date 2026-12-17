@@ -110,7 +110,7 @@ test('the top line is never on and ready beside a Disabled row that waits for th
 test('filed controller tasks have no row; the protection row names the first task it waits on, and an unfiled one is one row', () => {
   const text = summary.renderSummary(FIXTURES['protection waiting for a controller task that is filed']);
   assert.equal(rowOf(text, 'Controller tasks'), undefined);
-  assert.equal(rowOf(text, 'Branch protection and rulesets'), '| 1.5 | Branch protection and rulesets | Set up with governance, as the visibility allows | OUT OF DATE - waits for task #41 (first in the queue) | A. UPDATE | - |');
+  assert.equal(rowOf(text, 'Branch protection and rulesets'), '| 1.5 | Branch protection and rulesets | Set up with governance, as the visibility allows | OUT OF DATE - waits for task #41 | A. UPDATE | - |');
   assert.match(text, /^- Your controller fixes this in a pull request: no workflow job is named "ghost-check"\. Filed as #41 under #1\.$/m, 'the filed task is named under the table');
   const unfiled = summary.renderSummary({ ...COMPLETE, settings: summary.withTasks(settingsOf(WAITS_ON_TASK), [{ note: NO_JOB, task: { state: 'not-filed', reason: 'GitHub refused' } }]) });
   assert.deepEqual(tableOf(unfiled).filter(line => line.includes('Controller tasks')), ["| 1.12 | Controller tasks | Fixes for this repository's CI, for your controller | OUT OF DATE - 1 task under #1; 1 not filed yet | A. UPDATE | - |"]);

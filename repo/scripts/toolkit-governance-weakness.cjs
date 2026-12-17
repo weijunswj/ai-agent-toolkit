@@ -115,7 +115,7 @@ function taskFor(finding, details = [finding.detail]) {
     `**Found:** ${[...new Set(details)].map(detail => plain(detail, 600)).join('; ').slice(0, 2000)}.`,
     `**Why it matters:** ${words.why}`,
     `**The fix:** ${words.fix}`,
-    ...(finding.waits ? [`**Waits on it:** ${plain(finding.waits, 60)} is not turned on until this fix lands, so this task goes first in the queue.`] : []),
+    ...(finding.waits ? [`**Waits on it:** ${plain(finding.waits, 60)} is not turned on until this fix lands, so the controller gives this task the lowest queue number.`] : []),
     '',
     '## DONE WHEN',
     '',

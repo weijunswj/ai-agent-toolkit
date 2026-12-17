@@ -162,8 +162,9 @@ function rowErrors(row) {
     if (!Array.isArray(row.steps) || row.steps.length < 1 || row.steps.length > 24) errors.push('steps must list 1 to 24 preceding hook events');
     else row.steps.forEach((step, index) => {
       if (!step || typeof step !== 'object' || Array.isArray(step)) { errors.push(`step ${index + 1} must be an object`); return; }
-      for (const key of Object.keys(step)) if (!['event', 'payload', 'expect', 'expect_by_host', 'note', 'host_session', 'desktop_self'].includes(key)) errors.push(`step ${index + 1} has unknown key ${key}`);
+      for (const key of Object.keys(step)) if (!['event', 'payload', 'expect', 'expect_by_host', 'note', 'host_session', 'desktop_self', 'transcript_after'].includes(key)) errors.push(`step ${index + 1} has unknown key ${key}`);
       if (step.desktop_self !== undefined && (!step.desktop_self || typeof step.desktop_self !== 'object' || Array.isArray(step.desktop_self) || row.fixture?.desktop_self === undefined)) errors.push(`step ${index + 1}: desktop_self must be an object of fields, in a row whose fixture has desktop_self`);
+      if (step.transcript_after !== undefined && (!Array.isArray(step.transcript_after) || !step.transcript_after.length || step.transcript_after.some(entry => !entry || typeof entry !== 'object' || Array.isArray(entry)))) errors.push(`step ${index + 1}: transcript_after lists transcript entries`);
       const candidate = { id: row.id, source: row.source, hosts: row.hosts, kind: row.kind, status: 'pass',
         event: step.event, payload: step.payload, expect: step.expect, expect_by_host: step.expect_by_host, note: step.note, host_session: step.host_session };
       errors.push(...rowErrors(candidate).map(error => `step ${index + 1}: ${error}`));
@@ -206,7 +207,7 @@ function fixtureErrors(fixture) {
   if (fixture.lanes !== undefined && (!Array.isArray(fixture.attention_net) || !fixture.lanes || typeof fixture.lanes !== 'object' || !Number.isInteger(fixture.lanes.in_use) || fixture.lanes.in_use < 0
     || !issues(fixture.lanes.picks) || !issues(fixture.lanes.builds) || Object.keys(fixture.lanes).some(key => !['in_use', 'picks', 'builds', 'working', 'reviews', 'live'].includes(key)) || (fixture.lanes.reviews !== undefined && !issues(fixture.lanes.reviews))
     || (fixture.lanes.working !== undefined && (!Array.isArray(fixture.lanes.working) || fixture.lanes.working.some(entry => !Number.isInteger(entry?.issue) || typeof entry.session !== 'string' || Object.keys(entry).length !== 2))) || (fixture.lanes.live !== undefined && (fixture.repo?.governance !== 'enabled' || !(fixture.lanes.live === settings.UNCAPPED || (Number.isInteger(fixture.lanes.live) && fixture.lanes.live >= 1 && fixture.lanes.live <= settings.MAX_LANES)))))) {
-    errors.push(`fixture.lanes needs attention_net, and is { in_use, picks: [issue], builds: [issue], working?: [{ issue, session }], reviews?: [issue], live? }: the lanes part of the attention cache, its picks in pick order, the builds with no PR yet and the chats with live work (not given: not known); reviews, the finished builds whose review goes first; live, in an enabled repository, is this computer's live lanes, 1 to ${settings.MAX_LANES} or uncapped`);
+    errors.push(`fixture.lanes needs attention_net, and is { in_use, picks: [issue], builds: [issue], working?: [{ issue, session }], reviews?: [issue], live? }: the lanes part of the attention cache, its picks by queue number, the builds with no PR yet and the chats with live work (not given: not known); reviews, the finished builds whose review goes first; live, in an enabled repository, is this computer's live lanes, 1 to ${settings.MAX_LANES} or uncapped`);
   }
   errors.push(...require(path.join(ROOT, 'repo', 'tests', 'support', 'landing-facts.cjs')).packErrors(fixture, LANDINGS));
   if (fixture.desktop_self !== undefined && (!fixture.desktop_self || typeof fixture.desktop_self !== 'object' || Array.isArray(fixture.desktop_self))) errors.push('fixture.desktop_self must be an object of fields for this session\'s own desktop file');
@@ -524,6 +525,7 @@ function git(cwd, args, options = {}) {
   return result.stdout;
 }
 
+const transcripts = () => require(path.join(ROOT, 'repo', 'tests', 'hook-pack', 'long-transcript.cjs'));
 class Fixture {
   #pluginRoot; // the plugin copy the row's hooks run from, for a fixture value read from it
   constructor(dir, spec = {}, { pluginRoot = null } = {}) {
@@ -583,7 +585,7 @@ class Fixture {
       const ownerSteps = (spec.attention_owner_steps || []).map(entry => ({ issue: entry.issue, kind: entry.kind, ...(entry.merge ? { merge: true } : {}), pr: entry.pr ?? null, at_head: null, needs: entry.kind === 'uat' ? entry.needs ?? null : null }));
       // The tasks waiting only on a close or a merge (none unless given); an older Toolkit's cache has none.
       const waits = (spec.waits || []).map(entry => ({ issue: entry.issue, on: entry.on.map(wait => ({ kind: wait.kind, number: wait.number, ...(wait.own ? { own: true } : {}) })) }));
-      // The lanes part (none unless given): the picks in pick order and the builds with no PR yet, each with no pull request.
+      // The lanes part (none unless given): the picks by queue number and the builds with no PR yet, each with no pull request.
       const named = spec.lanes || { in_use: 0, picks: [], builds: [] };
       const lanes = { in_use: named.in_use, picks: named.picks.map(issue => ({ issue, pr: null })), chores: { items: [], count: 0 }, held: [], ...(named.reviews ? { reviews: named.reviews } : {}),
         builds: named.builds.map(issue => ({ issue, pr: null })), ...(named.working ? { working: named.working.map(entry => ({ issue: entry.issue, session: cache.gateSessionHash(entry.session) })) } : {}) };
@@ -684,23 +686,20 @@ class Fixture {
       fs.mkdirSync(toolkit, { recursive: true });
       fs.symlinkSync(toolkit, path.join(this.dir, spec.toolkit_link), process.platform === 'win32' ? 'junction' : 'dir');
     }
-    // In this session's transcript and in side sessions' own, a top-level field written "{minutes_ago:N}"
-    // is that time as an ISO timestamp.
-    const dated = row => Object.fromEntries(Object.entries(row).map(([key, value]) => {
-      const ago = typeof value === 'string' && /^\{minutes_ago:(\d{1,5})\}$/.exec(value);
-      return [key, ago ? this.#now(Number(ago[1]) * 60000).toISOString() : value];
-    }));
-    if (spec.transcript || spec.transcript_older_mb !== undefined) require(path.join(ROOT, 'repo', 'tests', 'hook-pack', 'long-transcript.cjs')).writeTranscript(this.transcript, spec.transcript?.map(entry => JSON.stringify(this.expand(dated(entry)))), { olderMb: spec.transcript_older_mb, olderAt: this.#now(48 * 3600000) });
+    if (spec.transcript || spec.transcript_older_mb !== undefined) transcripts().writeTranscript(this.transcript, spec.transcript?.map(entry => this.#transcriptLine(entry)), { olderMb: spec.transcript_older_mb, olderAt: this.#now(48 * 3600000) });
     // Side sessions' own transcripts, in another project folder beside this session's (a worktree has its
     // own).
     if (spec.side_transcripts) {
       const folder = path.join(path.dirname(path.dirname(this.transcript)), 'hook-pack-side');
-      fs.mkdirSync(folder, { recursive: true });
-      for (const [id, rows] of Object.entries(spec.side_transcripts)) {
-        fs.writeFileSync(path.join(folder, `${id}.jsonl`), rows.map(row => JSON.stringify(this.expand(dated(row)))).join('\n') + '\n');
-      }
+      for (const [id, rows] of Object.entries(spec.side_transcripts)) transcripts().appendLines(path.join(folder, `${id}.jsonl`), rows.map(row => this.#transcriptLine(row)));
     }
   }
+
+  // One entry of this session's transcript or a side session's own, as its line.
+  #transcriptLine(entry) { return JSON.stringify(this.expand(transcripts().dated(entry, ms => this.#now(ms)))); }
+
+  // Entries the app adds to this session's transcript after a step's hooks ran (a step's transcript_after).
+  appendTranscript(entries) { transcripts().appendLines(this.transcript, entries.map(entry => this.#transcriptLine(entry))); }
 
   // This session's own desktop app session file, with these fields added, such as spawnedFrom for a
   // side session or the Rewind fields the app adds mid-chat (a step's desktop_self writes it again).
@@ -1341,6 +1340,7 @@ async function runOnHost(row, host, fixture, roots, start = startProcess) {
     // after the move.
     const observed = await runOnHost({ ...row, steps: undefined, expect_by_host: undefined, host_session: undefined, ...(row.fault?.type === 'next-release' ? { fault: undefined } : {}), ...step }, host, fixture, roots, start);
     if (!meets(step, host, observed)) return { ...observed, problems: [...observed.problems, `sequence step ${index + 1} did not meet its expectation`] };
+    if (step.transcript_after) fixture.appendTranscript(step.transcript_after);
     if (row.fixture?.owed_check_aged_hours) fixture.ageOwedCheck(row.fixture.owed_check_aged_hours);
   }
   const pluginRoot = roots.forFault(row.fault);

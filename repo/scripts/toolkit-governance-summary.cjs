@@ -513,7 +513,7 @@ function autoMergeSettings(result, protectionCause, protectionInYes) {
 // "filed" once and "already filed" after (governance bank parts).
 // The failure this prevents: SQAG's summary said "Your controller fixes this in a pull request" for a
 // skippable required job, and nothing was filed, because filing ran only after a settings yes (G-5).
-// `tasks` says the first task a held setting waits on ({ first: number or null }, the first in the queue)
+// `tasks` says the first task a held setting waits on ({ first: number or null })
 // and how many weaknesses were not filed ({ unfiled }), for the controller tasks row and the protection row.
 function withTasks(settings, filed) {
   if (!settings?.details || !Array.isArray(filed) || !filed.length) return settings;
@@ -960,7 +960,7 @@ function protectionCell(finish) {
   if (finish.free) return status('NOT AVAILABLE', 'GitHub Free (private): local guards stand in');
   if (isAllOn(finish.protection)) return 'ON';
   const first = finish.tasks?.first;
-  if (first && !/(^|; )(Drift|Waiting for you|Not checked here yet|Not available on GitHub Free)/.test(finish.protection)) return status('OUT OF DATE', `waits for task #${first} (first in the queue)`);
+  if (first && !/(^|; )(Drift|Waiting for you|Not checked here yet|Not available on GitHub Free)/.test(finish.protection)) return status('OUT OF DATE', `waits for task #${first}`);
   return settingsWord(finish.protection);
 }
 

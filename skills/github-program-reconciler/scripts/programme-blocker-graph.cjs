@@ -106,7 +106,7 @@ function blockerGraph({ tasks, state, gaining, moves }) {
 // stuck finding, and a page it did not read no whole-task one: those open findings are carried as they stand.
 // The caller writes them only once the binding's readers know the codes (newReadersReady).
 function blockerGraphFindings({ parent, docs, observed, findings, board, facts, helpers }) {
-  const { openFindings, isFinished, holdingWaits, taskStarted, pickOrder, workLive, laneParked, laneHeld, controllerChore, nextPick, ownerAsk, uatOwer, taskBand, cutText, publicText, closureRows } = helpers;
+  const { openFindings, isFinished, holdingWaits, taskStarted, pickOrder, workLive, laneParked, laneHeld, controllerChore, canStart, ownerAsk, uatOwer, taskBand, cutText, publicText, closureRows } = helpers;
   const added = [];
   const open = openFindings(parent.attention || []);
   const carry = (codes, issue = null) => added.push(...open.filter(entry => codes.includes(entry.code) && (issue === null || entry.issue === issue)).map(entry => ({ code: entry.code, issue: entry.issue, detail: entry.detail })));
@@ -138,7 +138,7 @@ function blockerGraphFindings({ parent, docs, observed, findings, board, facts, 
     const parked = taskStarted(doc) ? laneParked(doc) : null;
     if (parked && !live) return { moves: false, why: parked };
     const row = picks.get(number);
-    if (live || laneHeld(outcome, doc, board) || controllerChore(outcome, doc, board) || (row && nextPick(row))) return { moves: true };
+    if (live || laneHeld(outcome, doc, board) || controllerChore(outcome, doc, board) || (row && canStart(row))) return { moves: true };
     // The owner's decision, or a UAT owed by the owner or the agent (uatOwer; after merge too), clears without any task moving.
     if (ownerAsk(doc) === 'decision' || uatOwer(doc)) return { moves: true };
     // A wait outside the task graph (a pull request, a release, the owner, a note) moves on its own; its own findings cover it.
@@ -146,7 +146,7 @@ function blockerGraphFindings({ parent, docs, observed, findings, board, facts, 
     return { moves: false, why: cutText(publicText(taskBand(outcome, doc, board).reason), 120) };
   };
   const result = blockerGraph({ tasks, state: issueState, gaining, moves });
-  const label = number => `#${number}${byIssue.get(number)?.priority ? ` (${byIssue.get(number).priority})` : ''}`;
+  const label = number => `#${number}`;
   const quote = text => `"${cutText(publicText(text), 120)}"`;
   const names = list => list.map(label).join(', ');
   if (result.undecided.graph) carry(['BLOCKER_LOOP', 'BLOCKER_CLOSED', 'BLOCKER_CHAIN_STUCK']);

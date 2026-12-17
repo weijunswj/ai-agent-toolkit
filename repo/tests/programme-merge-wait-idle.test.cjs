@@ -16,6 +16,7 @@ const state = require('../../skills/github-program-reconciler/scripts/programme-
 const { queueOf } = require('../../skills/github-program-reconciler/scripts/programme.cjs');
 const checkpoint = require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+const { placed } = require('./support/queue-numbers.cjs');
 
 const START = Date.parse('2026-11-30T09:00:00Z');
 const iso = ms => new Date(ms).toISOString();
@@ -44,7 +45,7 @@ function fixture({ live = 3, tier = 'RISKY', files = ['skills/example/scripts/a.
   for (const issue of numbers) github.addIssue(issue, { parent: 421 });
   let storeNow = START;
   const store = new state.StateStore({ transport: github, store: binding.store, now: () => iso(storeNow), toolkitVersion: '3.9.0' });
-  store.write('parent', 421, state.claimDocument(state.newParent({ repository, parentIssue: 421, outcomes: catalogue }), controller, {}), { sha: null, previous: null });
+  store.write('parent', 421, placed(state.claimDocument(state.newParent({ repository, parentIssue: 421, outcomes: catalogue }), controller, {})), { sha: null, previous: null });
   const gate = id => ({ role: 'G1', state: 'ACTIVE', session_id: null, assignment: { id, role: 'G1' }, route: null, returns: [] });
   for (const outcome of catalogue) {
     const doc = state.newChild({ repository, outcome });
@@ -230,7 +231,7 @@ test('the free-lane pick skips blocked, finished and live tasks and the tasks na
   const parent = fx.parent();
   const docs = new Map(parent.outcomes.map(outcome => [outcome.issue, fx.store.read('child', outcome.issue).doc]));
   const board = new state.BoardFactsReader({ store: fx.store, now: iso(START) }).facts(parent, docs);
-  // #6 has no live gate (its PR waits), so it is paused work, first in the pick order; the turn-end check
+  // #6 has no live gate (its PR waits) and the lowest queue number of those that can start; the turn-end check
   // leaves it out by its PR number.
   assert.equal(state.freeLanePick(parent, docs, board), 6);
   const skip = new Set([6]);

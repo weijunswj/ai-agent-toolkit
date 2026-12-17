@@ -16,6 +16,7 @@ const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
 const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
 const checkpoint = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-checkpoint.cjs'));
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+const { placed } = require('./support/queue-numbers.cjs');
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -380,7 +381,7 @@ function fixture(tasks, { readers = false } = {}) {
   let now = T0 - 6 * HOUR;
   const clock = () => new Date(now).toISOString();
   const store = new state.StateStore({ transport: github, store: binding.store, now: clock, readers });
-  store.write('parent', 1, state.claimDocument(state.newParent({ repository: binding.repository, parentIssue: 1, outcomes }), holder, {}), { sha: null, previous: null });
+  store.write('parent', 1, placed(state.claimDocument(state.newParent({ repository: binding.repository, parentIssue: 1, outcomes }), holder, {})), { sha: null, previous: null });
   for (const [i, outcome] of outcomes.entries()) {
     const doc = state.newChild({ repository: binding.repository, outcome });
     doc.lifecycle = tasks[i].lifecycle || 'PLANNED';
@@ -464,18 +465,17 @@ test('the sweep reads the journals: a bound G0 is IN PROGRESS, one parked a day 
   const current = body.split('**In progress**')[1].split('\n\n')[0].trim().split('\n');
   assert.deepEqual(current, ['- #2 Issue 2 · G0 quiet since 2026-12-01 21:00 SGT, controller to confirm', '- #3 Issue 3 · G0'], 'CURRENT lists the IN PROGRESS rows, the quiet one with its marker');
   assert.match(body, /Holds: 2 /, 'the sign-off and blocked rows are holds');
-  assert.match(body, /Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED \(each in queue order: by Queue #, else in work order\), then QUEUED/);
+  assert.match(body, /Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED, QUEUED, each by Queue #, lowest first/);
 });
 
-// #1808 row 56 (INT-TK421-1715): inside every band rows follow the queue's priority order, never the last update,
-// and tasks at work get their Queue # too. Red on main 34a8e10: the band led with the most recently updated row and
-// the rows at work showed `-`.
-test('row 56: inside every band rows follow the queue order, not the last update; rows at work rank first in Queue #', () => {
-  const f = fixture([{ issue: 2, lifecycle: 'ACTIVE' }, { issue: 3, lifecycle: 'ACTIVE', priority: 'P1' }, { issue: 4, lifecycle: 'ACTIVE' },
-    { issue: 5, lifecycle: 'ACTIVE', priority: 'P0' }, { issue: 6 }, { issue: 7 }]);
+// #1808 row 56 (INT-TK421-1715, -1744): inside every band rows follow the tasks' own queue numbers, never the last
+// update, and tasks at work show theirs too.
+test('row 56: inside every band rows follow the queue numbers, not the last update, and every open row shows its own', () => {
+  const f = fixture([{ issue: 2, lifecycle: 'ACTIVE', order: 4 }, { issue: 3, lifecycle: 'ACTIVE', order: 2 }, { issue: 4, lifecycle: 'ACTIVE', order: 3 },
+    { issue: 5, lifecycle: 'ACTIVE', order: 1 }, { issue: 6, order: 6 }, { issue: 7, order: 5 }]);
   f.at(T0 - 5 * HOUR);
   f.run();
-  // Each band's lower-priority row is updated last, so the last update would put it first.
+  // Each band's higher-numbered row is updated last, so the last update would put it first.
   f.at(T0 - 4 * HOUR);
   f.mutate(3, () => ({ blockers: ['after Beta'] }));
   f.at(T0 - 3 * HOUR);
@@ -489,20 +489,20 @@ test('row 56: inside every band rows follow the queue order, not the last update
   const table = () => f.body().split('\n').filter(line => /^\|[^|]*\|#\d+\|/.test(line)).map(line => line.split('|'));
   assert.deepEqual(table().map(cells => `${cells[2]} ${cells[3]} ${cells[6]}`), [
     '#5 WORKING · IN PROGRESS 1',
-    '#4 WORKING · IN PROGRESS 2',
-    '#3 WORKING · LANE HELD 3',
+    '#4 WORKING · IN PROGRESS 3',
+    '#3 WORKING · LANE HELD 2',
     '#2 WORKING · LANE HELD 4',
-    '#6 QUEUED 5',
-    '#7 QUEUED 6',
+    '#7 QUEUED 5',
+    '#6 QUEUED 6',
   ]);
   const current = f.body().split('**In progress**')[1].split('\n\n')[0].trim().split('\n');
   assert.deepEqual(current.map(line => line.split(' ')[1]), ['#5', '#4'], 'CURRENT lists the rows at work in the same order');
-  assert.match(f.body(), /Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED \(each in queue order: by Queue #, else in work order\), then QUEUED/);
+  assert.match(f.body(), /Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED, QUEUED, each by Queue #, lowest first/);
   // A later update never moves a row inside its band.
   f.at(T0 + 10 * MIN);
   f.mutate(2, () => ({ blockers: ['after Alpha3'] }));
   f.run();
-  assert.deepEqual(table().map(cells => cells[2]), ['#5', '#4', '#3', '#2', '#6', '#7']);
+  assert.deepEqual(table().map(cells => cells[2]), ['#5', '#4', '#3', '#2', '#7', '#6']);
 });
 
 test('a single-task controller pass reads the other live gates\' journals, so their rows keep their band', () => {
@@ -703,15 +703,15 @@ test('lane hold: a started task with open rows comes back first whatever it wait
     ['#60 WORKING · LANE HELD', '#63 WORKING · LANE HELD', '#70 WORKING · PAUSED', '#71 WORKING · PAUSED', '#74 WORKING · PAUSED'], 'on hold, set back to planned or every row done: paused, free to drop');
   assert.deepEqual([61, 62, 72, 73].map(board.band), Array(4).fill('BLOCKED'), 'a blocked task keeps its band; only its place differs');
   assert.equal(state.lanesInUse(board.parent, board.docs, board.facts), 0, 'no gate chat works on any of them, so none takes a lane');
-  // A held task comes before any paused one in the pick order, and its lane goes back to it.
+  // Every open task keeps its place by number in the pick order, the blocked ones waiting.
   const picks = state.pickOrder(board.parent, board.docs, board.facts).rows.map(row => `#${row.outcome.issue} ${row.band}`);
-  assert.deepEqual(picks, ['#60 WORKING · LANE HELD', '#63 WORKING · LANE HELD', '#70 WORKING · PAUSED', '#71 WORKING · PAUSED', '#74 WORKING · PAUSED']);
+  assert.deepEqual(picks, ['#60 WORKING · LANE HELD', '#61 BLOCKED', '#62 BLOCKED', '#63 WORKING · LANE HELD', '#70 WORKING · PAUSED', '#71 WORKING · PAUSED', '#72 BLOCKED', '#73 BLOCKED', '#74 WORKING · PAUSED']);
   assert.equal(state.freeLanePick(board.parent, board.docs, board.facts), 60);
-  // Once the task prerequisite clears (an UNBLOCKED), the task is held again and leads the pick order.
+  // Once the task prerequisite clears (an UNBLOCKED), the task is held again at its own number.
   const cleared = laneBoard(tasks, { unblocked: [72] });
   assert.equal(cleared.band(72), 'WORKING · LANE HELD');
   assert.deepEqual(state.heldTasks(cleared.parent, cleared.docs, cleared.facts), [60, 61, 62, 63, 72]);
-  assert.equal(state.pickOrder(cleared.parent, cleared.docs, cleared.facts).rows[0].outcome.issue, 72, 'prerequisites met first');
+  assert.equal(state.freeLanePick(cleared.parent, cleared.docs, cleared.facts), 60, 'prerequisites met puts no task ahead of a lower number');
 });
 
 test('lane hold: a quiet gate still reads IN PROGRESS and counts until the controller confirms it; a returned one takes no lane, and a controller chore is never the pick', () => {
@@ -762,7 +762,7 @@ test('lane hold: a task waiting on its own pull request is held by its lane, nev
   assert.equal(state.waitingCell(own.outcome, own.doc, board.facts), 'Own PR: pr #610: G2 round 1 at aaaaaaa is running');
   assert.equal(state.lanesInUse(board.parent, board.docs, board.facts), 0);
   const picks = state.pickOrder(board.parent, board.docs, board.facts).rows.map(row => [row.outcome.issue, row.band, row.waits]);
-  assert.deepEqual(picks, [[61, 'WORKING · LANE HELD', true], [64, 'WORKING · LANE HELD', true]], 'nothing to start while its own PR moves');
+  assert.deepEqual(picks, [[61, 'WORKING · LANE HELD', true], [62, 'BLOCKED', true], [64, 'WORKING · LANE HELD', true], [65, 'BLOCKED', true]], 'nothing to start while its own PR moves');
   assert.equal(state.freeLanePick(board.parent, board.docs, board.facts), null);
 });
 

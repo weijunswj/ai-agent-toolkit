@@ -325,12 +325,10 @@ const SWEEP_WAIT_MINUTES = 15;
 function runningLine(what) { return `Running: ${String(what).replace(/\.$/, '')}. Toolkit waits for it, up to ${SWEEP_WAIT_MINUTES} minutes, and carries on.`; }
 
 // The parent's first catalogue from the tasks step 5 filed, in the programme's own shape: each task once
-// (two weaknesses can share one task), those a held setting waits for first.
+// (two weaknesses can share one task). None has a queue number: the first controller gives each one.
 function parentOutcomes(tasks, parent) {
   const { newOutcome } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-  const first = new Map();
-  for (const task of tasks || []) first.set(task.issue, Boolean(first.get(task.issue) || task.first));
-  return [...first].sort((a, b) => Number(b[1]) - Number(a[1])).map(([issue, waits], index) => newOutcome({ issue, parent, order: index + 1, ...(waits ? { priority: 'P0' } : {}) }));
+  return [...new Set((tasks || []).map(task => task.issue))].map(issue => newOutcome({ issue, parent }));
 }
 
 // The mark of the status block on a parent page (its digest), or null when the page has none.
@@ -411,7 +409,7 @@ const SHOWN = Object.freeze(['permissions', 'permissions-done', 'app']);
 
 // One record per repository id: { governance: 'yes', store: { repository, named, created }, task_auto_merge,
 // merged (the setup pull request's merge commit, read back), protection ('done' once step 5 read back),
-// tasks (the controller's CI tasks step 5 filed: { issue, first }), shown (step 6, step 6's done line and step 7, each shown once),
+// tasks (the controller's CI tasks step 5 filed: { issue }), shown (step 6, step 6's done line and step 7, each shown once),
 // old_block (the status block on the parent page before step 7's first sweep, 'none' without one, 'unread' when the
 // page could not be read), old_run (GitHub's time of the newest sweep run before the one step 7 started),
 // sweep_started (when step 7 started the first sweep, an ISO time), at }. The record is forgotten once
@@ -453,7 +451,7 @@ class JourneyRecords {
     if (/^[0-9a-f]{40}$/.test(String(entry.merged || ''))) out.merged = entry.merged;
     if (VALUES.protection.includes(entry.protection)) out.protection = entry.protection;
     if (Array.isArray(entry.shown)) out.shown = SHOWN.filter(step => entry.shown.includes(step));
-    if (Array.isArray(entry.tasks)) out.tasks = entry.tasks.filter(task => task && Number.isSafeInteger(task.issue) && task.issue > 0).slice(0, 50).map(task => ({ issue: task.issue, first: task.first === true }));
+    if (Array.isArray(entry.tasks)) out.tasks = entry.tasks.filter(task => task && Number.isSafeInteger(task.issue) && task.issue > 0).slice(0, 50).map(task => ({ issue: task.issue }));
     if (/^(?:[0-9a-f]{12}|none|unread)$/.test(String(entry.old_block || ''))) out.old_block = entry.old_block;
     for (const time of ['old_run', 'sweep_started']) if (typeof entry[time] === 'string' && Number.isFinite(Date.parse(entry[time]))) out[time] = entry[time];
     return out;
