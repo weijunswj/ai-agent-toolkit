@@ -1598,7 +1598,7 @@ const commands = {
 
   // The clean-up pass's one write to a task page's hand-written text (the #1540 plan 5.7): --file holds
   // the page's hand-written text brought to the fixed shape, written from its own words. Refused when a
-  // word is added or dropped or a row's tick changes (programme-task-shape.cjs wordProof), when the result lacks a part not
+  // word is added or dropped (a heading left with nothing under it may go) or a row's tick changes (programme-task-shape.cjs wordProof), when the result lacks a part not
   // marked `Not written yet.`, for a page that is not an open task page of this programme, or when the
   // page changed since it was read. The page as it is is saved to the private store first, then written
   // with its blocks as they are, and read back. --dry-run checks everything and writes nothing.
@@ -1633,11 +1633,12 @@ const commands = {
     const open = missing.filter(problem => !/is not written yet$/.test(problem));
     if (open.length) throw refuse(`the shaped page still lacks: ${open.join('; ')} (write the part, or mark it \`${shape.NOT_WRITTEN}\`)`);
     const notWritten = [...missing.filter(problem => /is not written yet$/.test(problem)), ...(text.split(/\r?\n/).some(line => line.trim() === shape.NEAREST_NOT_WRITTEN) ? ['the Nearest child line is not written yet'] : [])];
+    const said = { not_written: notWritten, ...(proof.gone.length ? { headings_gone: proof.gone } : {}) };
     if (body === page.body) return { outcome: 'NOOP', issue: args.issue, not_written: notWritten };
-    if (args['dry-run'] || deps.rehearsal) return { outcome: args['dry-run'] ? 'DRY_RUN' : 'WOULD_RUN', issue: args.issue, not_written: notWritten, ...(args['dry-run'] ? { body } : {}) };
+    if (args['dry-run'] || deps.rehearsal) return { outcome: args['dry-run'] ? 'DRY_RUN' : 'WOULD_RUN', issue: args.issue, ...said, ...(args['dry-run'] ? { body } : {}) };
     const copy = context.store.savePageCopy(args.issue, page.body);
     rowWrite.pageWriter(context, deps).replace(args.issue, page.body, body);
-    return { outcome: 'DONE', issue: args.issue, copy: copy.path, not_written: notWritten,
+    return { outcome: 'DONE', issue: args.issue, copy: copy.path, ...said,
       next_action: notWritten.length ? 'Controller: ask the owner for the parts not written yet, in one list' : 'The page has the fixed shape' };
   },
 

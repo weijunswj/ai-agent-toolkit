@@ -2145,7 +2145,7 @@ test('O-48d a task waiting on its own pull request stays held, so a new task sta
   const settings = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-controller-settings.cjs'));
   const quiet = { write: () => true };
   const task = (issue, pr, blockers = []) => {
-    const outcome = { issue, label: `Task ${issue}`, class: 'COMMITTED', parent: 1, order: issue };
+    const outcome = { issue, class: 'COMMITTED', parent: 1, order: issue };
     const doc = { ...state.newChild({ repository: 'example.test/app', outcome }), lifecycle: 'ACTIVE', blockers };
     doc.pr = { ...doc.pr, number: pr, state: 'OPEN', head: 'a'.repeat(40) };
     doc.private = { ...doc.private, done_when: { ticked: 2, total: 8 } };

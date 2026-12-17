@@ -53,7 +53,7 @@ function fixture({ held = 'controller' } = {}) {
     schema: state.SCHEMA.binding, repository, parent_issue: 421, record_prefix: 'INT-TK421-', writer_prefix: 'INT-TK421-',
     store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'],
   };
-  const outcomes = [{ issue: 423, label: 'C2', class: 'CORE', parent: 421, order: 1 }];
+  const outcomes = [{ issue: 423, class: 'CORE', parent: 421, order: 1 }];
   github.addIssue(421, { body: '## CURRENT\n' });
   github.addIssue(423, { body: 'Body of 423' });
   const store = new state.StateStore({ transport: github, store: binding.store, now: () => new Date(github.clock).toISOString(), toolkitVersion: '3.9.0' });

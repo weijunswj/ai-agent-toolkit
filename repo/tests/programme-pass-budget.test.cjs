@@ -185,7 +185,7 @@ test('A-T6: stopped passes retain size findings, parent lifecycle and watermark'
   let resolving = false; let failed = false;
   retry.github.intercept(call => {
     if (call.method === 'PATCH' && call.path.endsWith('/issues/421') && !call.body.body.includes('PASS_STOPPED #421')) resolving = true;
-    if (resolving && !failed && call.method === 'GET' && call.path.endsWith('/issues/421')) {
+    if (resolving && !failed && call.body?.query?.includes('pageHistory') && call.body.variables.number === 421) {
       failed = true; return { status: 502, json: { message: 'lost final redraw readback' } };
     }
   });
@@ -519,7 +519,7 @@ test('M1: one task read-back 502 holds only that task and writes the other pages
   let written = false; let failed = false;
   f.github.intercept(call => {
     if (call.method === 'PATCH' && call.path.endsWith('/issues/500')) written = true;
-    if (written && !failed && call.method === 'GET' && call.path.endsWith('/issues/500')) {
+    if (written && !failed && call.body?.query?.includes('pageHistory') && call.body.variables.number === 500) {
       failed = true; return { status: 502, json: { message: 'fixture read-back failure' } };
     }
   });

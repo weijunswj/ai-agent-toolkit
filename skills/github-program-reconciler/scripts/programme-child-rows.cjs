@@ -5,7 +5,7 @@
 // reader of what GitHub draws (github-page.cjs), so none of them skips a row the page shows or counts one it hides.
 // Pure functions over the page text; nothing here reads GitHub or writes anything.
 
-const { readPage } = require('./github-page.cjs');
+const { asDrawn, readPage } = require('./github-page.cjs');
 
 // The polish child's row cap: at this many rows it is full, above it over cap.
 const POLISH_CAP = 8;
@@ -43,7 +43,8 @@ function sectionOf(body, heading) {
 //   - a row is a list item GitHub draws with a task box, its marker in the line's first four columns, under a heading
 //     whose text starts `DONE WHEN` or `ROWS`, up to the next heading of the same or a higher level;
 //   - a line the page shows as a row's words with no box (after a comment's end, in an HTML block, a bare `- [ ]`)
-//     and a box under a raw tag such as `<del>` are unticked rows;
+//     and a box under a raw tag such as `<del>` are unticked rows, and so is a box GitHub draws from another spelling: in a raw
+//     `<li>` (in a table or a heading too), or with a character reference or a backslash in it (`&#91; ]`);
 //   - fenced code, a quote's lines and what a comment hides are no rows;
 //   - a page GitHub may draw in another way (`unsure`) counts no ticked row from that line on and one unticked row
 //     more, so it never reads as all done;
@@ -63,12 +64,17 @@ const MANAGED = /^<!-- AI-AGENT-TOOLKIT:[^\s:]+:(BEGIN|END) /;
 
 // The row a drawn line holds: { ticked, nested, text }, or null. `nested` is a row too deep to carry a row id.
 function rowOf(line) {
-  if (line.hidden || line.fenced || ['blank', 'heading', 'table'].includes(line.kind)) return null;
+  if (line.hidden || line.fenced || line.kind === 'blank') return null;
+  // Its own words first: an item's box is read below.
+  const raw = line.listed && line.kind !== 'code' ? line.parts.slice(line.item ? 1 : 0).map(part => asDrawn(part).trimStart()).find(part => BOX_WORDS.test(part)) : undefined;
+  if (raw !== undefined) return { ticked: false, nested: false, text: raw.replace(ROW_MARK, '').trim() };
+  if (['heading', 'table'].includes(line.kind)) return null;
   const column = line.item ? line.item.column : /^[ \t]*/.exec(line.text)[0].replace(/\t/g, '    ').length;
   const nested = column > 3 || (line.item ? line.item.quote : line.quote && !line.odd);
   if (line.item?.box) return { ticked: line.item.box === 'x' && line.sure && !line.odd, nested, text: line.text.replace(/^[\s>]*/, '').replace(ROW_MARK, '').trim() };
   // Words that read as a row with no box: text on the page, never a tick. Code four columns in holds a nested one.
-  const words = line.item && BOX_WORDS.test(line.item.text) ? line.item.text : line.parts.find(part => ROW_WORDS.test(part));
+  const own = line.item ? [line.item.text, asDrawn(line.item.text)].find(text => BOX_WORDS.test(text)) : undefined;
+  const words = own ?? line.parts.find(part => ROW_WORDS.test(part));
   if (words === undefined || (line.kind === 'code' && !/\[ \]/.test(words))) return null;
   return { ticked: false, nested, text: words.replace(ROW_MARK, '').trim() };
 }

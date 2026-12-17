@@ -30,7 +30,7 @@ function fixture({ blockers = {}, pages = {}, outcomes: extra = {}, docs: docCha
     store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'],
     ...(readers ? { min_toolkit: require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-readers.cjs')).NEW_READERS_SINCE } : {}) };
   const numbers = [1047, 1256, 1467, 1546, 1678, ...Object.keys(extra).map(Number).filter(n => ![1047, 1256, 1467, 1546, 1678].includes(n))];
-  const outcomes = numbers.map((issue, i) => ({ issue, label: `Task ${issue}`, class: 'COMMITTED', parent: 421, order: i + 1, ...(extra[issue] || {}) }));
+  const outcomes = numbers.map((issue, i) => ({ issue, class: 'COMMITTED', parent: 421, order: i + 1, ...(extra[issue] || {}) }));
   github.addIssue(421);
   for (const outcome of outcomes) github.addIssue(outcome.issue, { parent: 421, body: pages[outcome.issue] ?? (outcome.issue === 1467 ? GAINING : PAGE) });
   github.addIssue(1293, { title: 'Closed task', state: 'closed' });
