@@ -1,7 +1,7 @@
 'use strict';
 
 // Blocker checks find wait loops and waits that can never clear (#1808, owner 13 Dec 2026, INT-TK421-1721).
-// On 13 Dec #1256 and #1546 waited on each other, so #1047 and the P0 #1678 behind them could never start and
+// On 13 Dec #1256 and #1546 waited on each other, so #1047 and #1678 behind them could never start and
 // the queue left them out with no finding; #1256 also waited on all of #1467, which gains review rows as fast
 // as it ticks them; and #1047 still named closed #1293. Every pass now follows each `task #n` blocker through
 // the graph and raises one finding per case, naming the tasks and the one step that clears it. The fixture is
@@ -22,7 +22,7 @@ const PAGE = 'Nearest child: none, a new area\n\n## DONE WHEN\n\n- [ ] The task 
 const GAINING = 'Nearest child: none, a new area\n\n## DONE WHEN\n\n- [x] The controller fix.\n- [ ] **PR 2062 G2 L2 (wording, row):** three texts are out of date.\n';
 
 // The 13 Dec graph: `blockers` per task (the loop #1256 <-> #1546, #1256 on all of #1467, #1047 on #1256 and
-// closed #1293, the P0 #1678 on #1047). Each task listed with blockers is started (an accepted G0 plan); #1467
+// closed #1293, #1678 on #1047). Each task listed with blockers is started (an accepted G0 plan); #1467
 // is a lane's work in progress (rows ticked, nothing blocks it). `extra` adds outcomes or changes them.
 function fixture({ blockers = {}, pages = {}, outcomes: extra = {}, docs: docChanges = {}, readers = true } = {}) {
   const github = new FakeGitHub({ repository: 'example.test/app', store: 'example.test/store' });
@@ -30,7 +30,7 @@ function fixture({ blockers = {}, pages = {}, outcomes: extra = {}, docs: docCha
     store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'],
     ...(readers ? { min_toolkit: require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-readers.cjs')).NEW_READERS_SINCE } : {}) };
   const numbers = [1047, 1256, 1467, 1546, 1678, ...Object.keys(extra).map(Number).filter(n => ![1047, 1256, 1467, 1546, 1678].includes(n))];
-  const outcomes = numbers.map((issue, i) => ({ issue, label: `Task ${issue}`, class: 'COMMITTED', parent: 421, order: i + 1, ...(issue === 1678 || issue === 1546 ? { priority: 'P0' } : {}), ...(extra[issue] || {}) }));
+  const outcomes = numbers.map((issue, i) => ({ issue, label: `Task ${issue}`, class: 'COMMITTED', parent: 421, order: i + 1, ...(extra[issue] || {}) }));
   github.addIssue(421);
   for (const outcome of outcomes) github.addIssue(outcome.issue, { parent: 421, body: pages[outcome.issue] ?? (outcome.issue === 1467 ? GAINING : PAGE) });
   github.addIssue(1293, { title: 'Closed task', state: 'closed' });
@@ -68,9 +68,9 @@ test('red-first (#1808, INT-TK421-1721): the 13 Dec graph raises one finding per
   assert.deepEqual(f.open(), ['BLOCKER_CLOSED #1047', 'BLOCKER_LOOP #1256', 'BLOCKER_WHOLE_TASK #1256'], 'the loop, the closed blocker and the whole-task wait; the chain ends in the loop, so no stuck finding');
   // (a) the loop names every task in it, its blockers and the tasks waiting behind it.
   const loop = f.detail('BLOCKER_LOOP', 1256);
-  assert.match(loop, /^#1256, #1546 \(P0\) wait on each other in a loop/);
-  assert.match(loop, /#1256 "task #1546: the plug-and-play switches land first"; #1546 \(P0\) "task #1256: the automation catch-up row/);
-  assert.match(loop, /waiting behind it: #1047, #1678 \(P0\)/);
+  assert.match(loop, /^#1256, #1546 wait on each other in a loop/);
+  assert.match(loop, /#1256 "task #1546: the plug-and-play switches land first"; #1546 "task #1256: the automation catch-up row/);
+  assert.match(loop, /waiting behind it: #1047, #1678/);
   assert.match(loop, /one of these blockers removed or narrowed clears it/);
   // (b) the closed task's blocker, to remove.
   assert.match(f.detail('BLOCKER_CLOSED', 1047), /names closed #1293: "task #1293: the old audit lands first".*remove it/);
@@ -100,7 +100,7 @@ test('#1808 (INT-TK421-1721): (d) a chain ending at a task no lane holds and no 
   f.run();
   assert.deepEqual(f.open(), ['BLOCKER_CHAIN_STUCK #1785']);
   const stuck = f.detail('BLOCKER_CHAIN_STUCK', 1785);
-  assert.match(stuck, /^#1047, #1256, #1678 \(P0\) wait on it through their blockers, but no lane holds it and no build can start \(put on hold\)/);
+  assert.match(stuck, /^#1047, #1256, #1678 wait on it through their blockers, but no lane holds it and no build can start \(put on hold\)/);
   assert.match(stuck, /it is the first task that could move/);
   // Taken off hold, it is a free lane's pick: the chain moves and the finding resolves.
   f.mutate(1785, () => ({ lifecycle: 'ACTIVE' }));

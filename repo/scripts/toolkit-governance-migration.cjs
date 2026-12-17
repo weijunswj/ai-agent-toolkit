@@ -422,7 +422,7 @@ class GovernanceMaintenance {
       const waiting = [...offer.unproduced, ...offer.silent];
       const settings = protection.SETTINGS_CHECKS.flatMap(id => (result.checks[id]?.status === 'drift' ? result.checks[id].details : []))
         .filter(detail => !waiting.some(check => detail.startsWith(`"${check}" `)));
-      // The fixes protection waits for are marked, so each one's task says it goes first in the queue.
+      // The fixes protection waits for are marked, so each one's task says it takes the lowest queue number.
       const workflows = workflowFindings(result).map(finding => (waiting.includes(finding.check) ? { ...finding, waits: 'default-branch protection' } : finding));
       controller.push(...workflows);
       const wait = waiting.length ? `it waits until your controller's workflow fix above has landed, since requiring ${waiting.map(check => `"${check}"`).join(', ')} before a job reports it on every pull request would block every merge.` : '';
