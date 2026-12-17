@@ -164,23 +164,35 @@ function unreadableRepositoryText(reason) { return UNREADABLE_TEXT[reason] || nu
 // is never read. A git that cannot be started or answered there counts as refused (fail closed).
 function configValues(cwd, file, bytes, section, subsection, key, runGit) {
   if (bytes.includes(0)) return null;
-  const wantSection = section.toLowerCase();
-  const wantKey = key.toLowerCase();
-  const values = [];
-  const unplaced = scanGitConfig(bytes.toString('utf8'), (name, sub, variable, hasValue, raw) => {
-    if (name === wantSection && sub === subsection && variable === wantKey) values.push(hasValue ? parseGitConfigValue(raw) : '');
-  });
-  if (unplaced === 0) return values;
-  let run;
-  try { run = (runGit || bindingCache.defaultRunGit)(['config', '--no-includes', '--file', file, '--list', '-z'], { cwd, timeout: bindingCache.GIT_TIMEOUT_MS }); } catch { return null; }
-  if (!run || run.status !== 0) return null;
-  // Each entry is `key` NEWLINE `value` NUL, or `key` NUL for a key with no value. Git lowercases the
-  // section and key and prints a quoted subsection as written.
-  const want = subsection === null ? `${wantSection}.${wantKey}` : `${wantSection}.${subsection}.${wantKey}`;
-  return String(run.stdout || '').split('\0').filter(Boolean).flatMap((entry) => {
+  let entries = placedConfig(bytes);
+  if (entries === null) {
+    let run;
+    try { run = (runGit || bindingCache.defaultRunGit)(['config', '--no-includes', '--file', file, '--list', '-z'], { cwd, timeout: bindingCache.GIT_TIMEOUT_MS }); } catch { return null; }
+    if (!run || run.status !== 0) return null;
+    entries = listedConfig(run.stdout);
+  }
+  const [wantSection, wantKey] = [section.toLowerCase(), key.toLowerCase()];
+  return entries.filter(entry => entry.section === wantSection && entry.subsection === subsection && entry.key === wantKey).map(entry => entry.value ?? '');
+}
+
+// Every variable in one git config file's bytes, in order, as { section, subsection, key, value } (value
+// null for a key with no `=`), or null when the file holds a NUL byte or a line the reader cannot place:
+// git must then be asked. Includes are not followed.
+function placedConfig(bytes) {
+  if (bytes.includes(0)) return null;
+  const entries = [];
+  const unplaced = scanGitConfig(bytes.toString('utf8'), (section, subsection, key, hasValue, raw) => entries.push({ section, subsection, key, value: hasValue ? parseGitConfigValue(raw) : null }));
+  return unplaced === 0 ? entries : null;
+}
+
+// The same entries from `git config --list -z`: each is `name` NEWLINE `value` NUL, or `name` NUL for a
+// key with no value. Git lowercases the section and key and prints a quoted subsection as written.
+function listedConfig(stdout) {
+  return String(stdout || '').split('\0').filter(Boolean).map((entry) => {
     const newline = entry.indexOf('\n');
     const name = newline === -1 ? entry : entry.slice(0, newline);
-    return name === want ? [newline === -1 ? '' : entry.slice(newline + 1)] : [];
+    const [first, last] = [name.indexOf('.'), name.lastIndexOf('.')];
+    return { section: name.slice(0, first), subsection: first === last ? null : name.slice(first + 1, last), key: name.slice(last + 1), value: newline === -1 ? null : entry.slice(newline + 1) };
   });
 }
 
@@ -1056,6 +1068,8 @@ module.exports = Object.freeze({
   userStateDirectory,
   bindingProblems,
   configValues,
+  placedConfig,
+  listedConfig,
   UNREADABLE_REPOSITORY,
   unreadableRepositoryText,
   findGitRoot,
