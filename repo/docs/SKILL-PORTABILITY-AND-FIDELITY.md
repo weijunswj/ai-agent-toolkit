@@ -40,7 +40,7 @@ Use `catalogue_summary` only for catalogues, descriptions, navigation tables, or
 
 Run:
 
-```powershell
+```bash
 node repo/scripts/audit-skill-portability.cjs
 ```
 

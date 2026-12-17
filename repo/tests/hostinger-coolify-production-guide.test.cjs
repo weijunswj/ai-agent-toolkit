@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const test = require('node:test');
+const { GitBash } = require('../scripts/toolkit-git-bash.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const scripts = [
@@ -15,19 +16,8 @@ const generatedDailyCheck = authoritativeDailyCheck;
 const hostingerDocsPath = 'docs/hostinger-coolify/';
 
 function findBash() {
-  const candidates = process.platform === 'win32'
-    ? [
-        'C:\\Program Files\\Git\\bin\\bash.exe',
-        'C:\\Program Files\\Git\\usr\\bin\\bash.exe',
-        'bash.exe'
-      ]
-    : ['bash'];
-
-  for (const candidate of candidates) {
-    const result = spawnSync(candidate, ['--version'], { encoding: 'utf8' });
-    if (!result.error && result.status === 0) return candidate;
-  }
-  return null;
+  const bash = new GitBash().find().bash;
+  return bash && spawnSync(bash, ['--version'], { encoding: 'utf8' }).status === 0 ? bash : null;
 }
 
 function toBashPath(filePath) {

@@ -20,6 +20,8 @@ This skill is most useful for coding agents on Windows. Use it before attempting
 
 If the platform cannot run shell commands, do not claim the service was started. Provide the exact commands and checks for the user to run.
 
+Run the commands here in Bash. PowerShell is only for the Windows jobs Bash cannot do: the hidden detached start and its launcher, the `Path`/`PATH` fix before it, execution policy, and finding leftover processes by command line.
+
 ## Core Rule
 
 A localhost workflow is not done until both are true:
@@ -79,10 +81,9 @@ Reuse an existing `.env` when present. If the project expects one and it is miss
 
 Adjust the port number to match the project.
 
-```powershell
-$port = 3000
-$conn = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($conn) { Get-Process -Id $conn.OwningProcess | Select-Object Id,ProcessName,Path }
+```bash
+netstat -ano | awk '$2 ~ /:3000$/ && $3 ~ /:0$/'
+tasklist -FI "PID eq <PID from the last column>"
 ```
 
 Before launching, check whether the intended port is already listening. If the port is already listening, health-check it first.
@@ -97,22 +98,16 @@ Before launching, check whether the intended port is already listening. If the p
 
 Do not hardcode a user-specific path as the default. Find the runtime or package manager first:
 
-```powershell
-Get-Command pnpm.cmd -ErrorAction SilentlyContinue
-Get-Command npm.cmd -ErrorAction SilentlyContinue
-Get-Command yarn.cmd -ErrorAction SilentlyContinue
-Get-Command bun.exe -ErrorAction SilentlyContinue
-Get-Command python.exe -ErrorAction SilentlyContinue
-Get-Command py.exe -ErrorAction SilentlyContinue
+```bash
+command -v pnpm npm yarn bun python py
 ```
 
 For Python apps, check `python.exe`, then `py.exe`, then any platform-provided or bundled Python runtime exposed by the current agent environment. Use the platform/bundled runtime only as a discovered fallback, not as a hardcoded default. Explain which runtime was selected.
 
 If a wrapper script fails, or PATH discovery does not find the expected command, call the resolved executable directly:
 
-```powershell
-$pnpm = (Get-Command pnpm.cmd -ErrorAction Stop).Source
-& $pnpm dev
+```bash
+"$(command -v pnpm)" dev
 ```
 
 Use hardcoded paths only as a last-resort local fallback, and explain why.
@@ -123,7 +118,7 @@ When the launch failure mode is unknown, run a short bounded diagnostic command 
 
 Examples:
 
-```powershell
+```bash
 npm run dev
 pnpm dev
 yarn dev
@@ -319,10 +314,10 @@ If `python.exe` and `py.exe` are unavailable, substitute a discovered platform-p
 
 ### 7. Verify from logs and HTTP
 
-```powershell
-Get-Content -Tail 40 .\.tmp\localhost\dev-server.out.log
-Get-Content -Tail 40 .\.tmp\localhost\dev-server.err.log
-Invoke-WebRequest -Uri 'http://localhost:3000' -UseBasicParsing -TimeoutSec 15
+```bash
+tail -n 40 .tmp/localhost/dev-server.out.log
+tail -n 40 .tmp/localhost/dev-server.err.log
+curl -sS -o /dev/null -w '%{http_code}\n' --max-time 15 http://localhost:3000
 ```
 
 Prefer a documented health endpoint when available, such as:
@@ -355,7 +350,7 @@ If the script still fails, stop retrying it and run the underlying start command
 
 ### Corepack or OneDrive `.corepack` `EPERM`
 
-If Corepack-managed launch fails on a `.corepack` path, bypass Corepack and call the installed package-manager binary directly, such as the `pnpm.cmd` returned by `Get-Command pnpm.cmd`.
+If Corepack-managed launch fails on a `.corepack` path, bypass Corepack and call the installed package-manager binary directly, such as the one `command -v pnpm` names.
 
 ### Duplicate `Path` and `PATH` environment keys
 
@@ -392,7 +387,7 @@ After a user interrupts a long localhost, validation, package-manager, or test c
 
 On Windows, stopping a parent process does not stop its children, so a `node` test run or dev server started from a shell (`cmd`, PowerShell or bash) keeps running after a timeout, an interrupt or `Stop-Process` on the shell. Node itself stops the non-detached children it started when it exits; detached ones, and the ones a shell or another program started, keep running.
 
-- To stop a run, stop its whole tree: `taskkill /PID <pid> /T /F`, not `Stop-Process` on the parent alone.
+- To stop a run, stop its whole tree: `taskkill -PID <pid> -T -F`, not the parent alone. Write the options with a dash: Git Bash turns `/PID` into a file path.
 - Note the PID of each long or background command you start, and start it with absolute paths so its command line names your worktree. After stopping a run, after an interruption and before the session ends, list leftovers from your own run and stop only those:
 
   ```powershell
@@ -401,13 +396,13 @@ On Windows, stopping a parent process does not stop its children, so a `node` te
   Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like "*$worktree*" -or $_.ParentProcessId -in $myPids } | Select-Object ProcessId,ParentProcessId
   ```
 
-  `taskkill /T` cannot follow children whose parent already exited, but a leftover still shows the stopped parent's PID as its `ParentProcessId`, and a command started with a relative path does not name your worktree, so match by both. Never stop by name (`taskkill /IM node.exe`) or a process from outside your run; ask about any that are unclear. Do not paste full command lines into reports, as they can hold tokens.
+  `taskkill -T` cannot follow children whose parent already exited, but a leftover still shows the stopped parent's PID as its `ParentProcessId`, and a command started with a relative path does not name your worktree, so match by both. Never stop by name (`taskkill -IM node.exe`) or a process from outside your run; ask about any that are unclear. Do not paste full command lines into reports, as they can hold tokens.
 
 On Windows, start with bounded, read-only process and port checks:
 
-```powershell
-Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 5
-Get-Process python,pip,node,npm,pnpm,yarn,bun -ErrorAction SilentlyContinue | Select-Object Id,ProcessName,CPU,Path
+```bash
+netstat -ano | awk '$2 ~ /:3000$/ && $3 ~ /:0$/'
+tasklist | grep -iE '^(python|py|pip|node|bun)'
 ```
 
 Do not kill unrelated user processes. Stop a process only when it is clearly from the current agent run or after the user approves the specific PID/process name. After stopping a stale process, re-check the port or health endpoint with a short timeout before restarting.
