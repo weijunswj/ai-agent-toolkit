@@ -10,6 +10,7 @@
 // moved with the files of `main`, merged in with the files of `own` edited into that merge. With `byHand` the
 // members are merged by hand, so no boarding commit says what the branch is. With `alone` there are no members:
 // the pull request is one plain commit, and GitHub's default branch is at a commit this folder does not have.
+// With `rest` GitHub refuses GraphQL, as in a cloud session, and answers the same reads through REST.
 const VERSIONED = 'scripts/setup-fixture.json';
 const version = number => `{\n  "version": "${number}"\n}\n`;
 const KINDS = Object.freeze({
@@ -23,6 +24,8 @@ const KINDS = Object.freeze({
   'hand-commit': { risky: false, rows: ['NORMAL', 'NORMAL'], after: { commit: { 'scripts/setup-fixture.cjs': 'by hand\n' } } },
   'by-hand': { risky: true, rows: [], byHand: true },
   'by-hand-normal': { risky: false, rows: [], byHand: true },
+  'by-hand-rest': { risky: true, rows: [], byHand: true, rest: true },
+  'by-hand-normal-rest': { risky: false, rows: [], byHand: true, rest: true },
   wrapped: { risky: true, rows: [], after: { wrap: true } },
   'main-ahead': { rows: [], alone: true },
   'bumped-again': { risky: false, rows: ['NORMAL', 'NORMAL'], after: { commit: { [VERSIONED]: version('1.0.1') }, catchUp: { main: { [VERSIONED]: version('1.0.1'), 'main.txt': 'moved\n' }, own: { [VERSIONED]: version('1.0.2') } } } },
@@ -33,7 +36,7 @@ const LOGIN = 'fixture-owner';
 // Boards the members and gives GitHub's answers about the train. `git(args)` runs git in the fixture's
 // folder, `write(files)` writes files there and `branch` is the fixture's branch.
 function boardOwnTrain(kind, { repository, branch, git, write }) {
-  const { risky, rows, silent, byHand, alone, after = {} } = KINDS[kind];
+  const { risky, rows, silent, byHand, alone, rest, after = {} } = KINDS[kind];
   const commit = (files, message) => { write(files); git(['add', '-A']); git(['commit', '--quiet', '-m', message]); };
   const heads = (alone ? [] : [21, 22]).map(number => {
     git(['checkout', '--quiet', '-b', `member-${number}`, 'refs/remotes/origin/main']);
@@ -72,7 +75,13 @@ function boardOwnTrain(kind, { repository, branch, git, write }) {
   const member = index => ({ number: 21 + index, comments: { pageInfo: { hasPreviousPage: false },
     nodes: [{ body: `Toolkit-G2: PASS ${heads[index]} tier=NORMAL`, authorAssociation: 'OWNER', createdAt: at, updatedAt: at }] } });
   const open = [{ number: 5, headRefOid: pull.head.sha }, ...heads.map((headRefOid, index) => ({ number: 21 + index, headRefOid }))];
-  return { [`repos/${repository}/pulls/5`]: pull, [`repos/${repository}/commits?per_page=1`]: [{ sha: main }],
+  const answers = { [`repos/${repository}/pulls/5`]: pull, [`repos/${repository}/commits?per_page=1`]: [{ sha: main }] };
+  if (rest) {
+    return { ...answers, graphql: { fixtureStatus: 403 },
+      [`repos/${repository}/pulls?state=open&sort=created&direction=asc&per_page=100&page=1`]: open.map(({ number, headRefOid }) => ({ number, head: { sha: headRefOid } })),
+      ...Object.fromEntries(heads.map((head, index) => [`repos/${repository}/issues/${21 + index}/comments?per_page=100&page=1`, member(index).comments.nodes.map(node => ({ body: node.body, author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt }))])) };
+  }
+  return { ...answers,
     ...(silent ? {} : { graphql: { data: { repository: { defaultBranchRef: { target: { oid: main } }, pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: open }, ...(alone ? {} : { p21: member(0), p22: member(1) }) } } } }) };
 }
 
