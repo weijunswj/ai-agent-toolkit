@@ -96,8 +96,7 @@ test('on, but the programme file is only the one read earlier: not read, never i
 test('on, with the first read of the programme file out of time: read once more with the longer limit, then every row', async t => {
   const ctx = healthy(t);
   const budgets = [];
-  const real = ctx.cli.refresh;
-  ctx.cli = { ...ctx.cli, refresh: (cwd, budget) => { budgets.push(budget?.timeout || null); return budgets.length === 1 ? { refreshed: false, error: 'timed-out' } : real(cwd, budget); } };
+  ctx.cli = { ...ctx.cli, refresh: (cwd, budget) => { budgets.push(budget?.timeout || null); return budgets.length === 1 ? { refreshed: false, error: 'timed-out' } : { refreshed: true }; } };
   const said = await check(ctx);
   assert.deepEqual([said.state, said.in_order], ['on', true], said.text);
   assert.equal(budgets.length, 2);
