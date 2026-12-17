@@ -25,7 +25,7 @@ const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const steps = require('../scripts/toolkit-merge-train-steps.cjs');
 const checkFacts = require('./support/check-facts.cjs');
-const { fixture, built, MEMBER_BODY } = require('./support/merge-train-fixture.cjs');
+const { fixture, built, MEMBER_BODY, routeFacts } = require('./support/merge-train-fixture.cjs');
 const { buildTrain, commitOn, onMain, openPulls, read, run } = require('./support/merge-train-carried.cjs');
 const TRAIN = new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().script('toolkit-merge-train.cjs');
 
@@ -239,7 +239,7 @@ test('row 3: a ready land starts the landed check once, in its merge step', t =>
   const one = f.branch('pr-1', { 'b.txt': 'b\n' });
   const { result, out } = built(f, [f.member(1, one)]);
   const live = path.join(f.root, 'live.json');
-  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(result.head, checkFacts.GREEN), 50: { state: 'OPEN', base: 'main', head: result.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY } }));
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...routeFacts(result.head, [[1, one]]), ...checkFacts.live(result.head, checkFacts.GREEN), 50: { state: 'OPEN', base: 'main', head: result.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY } }));
   const landing = train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.equal(landing.ok, true, landing.problems.join('\n'));
   const check = `start ${new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().node('toolkit-landed-check.cjs', '--pr 50 --wait 45')} as one background wait (it reads main's push checks at the landed commit) and report a red main this turn, naming the failing jobs it names, before the next train or merge lands on it`;

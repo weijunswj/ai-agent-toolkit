@@ -6,8 +6,8 @@
 // rules themselves waits for the owner's typed merge whatever that answer says. The UAT verdict: the
 // one line in the pull request body that says whether the owner must test it. The scope is read from
 // the pull request's commits through git, so the controller runs it on the merge head before a merge
-// and the merge hold (toolkit-merge-hold.cjs) runs the scope half on this computer before letting a
-// merge with no typed approval through. In the Toolkit repository the scope half also walks the hook
+// and the merge hold (toolkit-merge-hold.cjs) runs both halves on this computer before letting a merge with
+// no typed approval through (the UAT line as GitHub has it then, toolkit-standing-merge.cjs). In the Toolkit repository the scope half also walks the hook
 // load graph (toolkit-hook-graph.cjs) at the merge base, the base tip and the head; the full check also reads whether the repository's
 // governance setup is complete (toolkit-governance-ready.cjs) and waits while it is not.
 //
@@ -112,6 +112,7 @@ const TOOLKIT = Object.freeze([
   [/^repo\/scripts\/toolkit-auto-merge-eligible\.cjs$/, 'this merge-scope check'],
   [/^repo\/scripts\/toolkit-merge-train\.cjs$/, 'the merge train, which names the auto-merge route'],
   [/^repo\/scripts\/toolkit-lone-landing\.cjs$/, 'the lone landing check the merge hold and the version bump read'],
+  [/^repo\/scripts\/toolkit-standing-merge\.cjs$/, 'the merge hold\'s check of the pull request a standing answer merges'],
   [/^repo\/scripts\/toolkit-train-owner\.cjs$/, 'the check that tells the merge hold which merge trains wait for the owner'],
   [/^repo\/scripts\/toolkit-merge-train-finder\.cjs$/, 'the merge train finder, which sets the member tiers the auto-merge route reads'],
   [/^skills\/github-program-reconciler\/scripts\/own-account\.cjs$/, 'the own-account check, which decides whose pull requests the merge train boards and lands'],
@@ -325,7 +326,7 @@ function hookReach(graphs, blobs, commits) {
 const SHA = /^[0-9a-f]{7,64}$/i;
 
 // The verdict for the pull request from `base` to `head` (commit IDs) in the repository at `cwd`, or null
-// when git cannot read it. `userHome` is for tests (minToolkitRaise); `deadline` (a performance.now() time)
+// when git cannot read it or `base` already holds `head` (no change would show). `userHome` is for tests (minToolkitRaise); `deadline` (a performance.now() time)
 // bounds the hook graph walk (hookReach), which past it makes the pull request wait.
 // A git process costs most of the time on a busy Windows computer, and the merge hold runs this
 // inside a hook call: one merge base, one tree listing per commit (the changed paths and the marker
@@ -337,7 +338,7 @@ function eligibilityOf(cwd, base, head, { userHome, deadline = Infinity } = {}) 
   // Compared from the merge base, as `git diff base...head` is; a file added or deleted is never
   // stamp-only, and its listed section always counts as changed.
   const from = (git(cwd, ['merge-base', base, head]) || '').trim();
-  if (!/^[0-9a-f]{40,64}$/.test(from)) return null;
+  if (!/^[0-9a-f]{40,64}$/.test(from) || from.startsWith(String(head).toLowerCase())) return null;
   const tip = from.startsWith(String(base).toLowerCase()) ? from : base;
   // Listed before the walk's clock starts, as the diff was.
   const blobs = new graphs.GitBlobs({ cwd });
@@ -695,7 +696,7 @@ function main(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = pro
   const head = value('--head');
   if (!base || !head || scopeOnly === withBody || (withBody && (!bodyFile || (bodyFile !== '-' && bodyFile.startsWith('--'))))) { stderr.write(USAGE); return 2; }
   const from = commandBase(cwd, base);
-  const scope = from.commit && !holdsHead(cwd, from.commit, head) ? eligibilityOf(cwd, from.commit, head) : null;
+  const scope = from.commit ? eligibilityOf(cwd, from.commit, head) : null;
   if (!scope) { stderr.write(`The pull request's changes could not be read from git, so nothing was decided about its merge.\n${from.problem || unreadReason(cwd, from.commit, head)}\nFix that, then run this check again before any merge.\n`); return 2; }
   const scopeLines = scope.eligible ? [] : [SCOPE_WAITS, ...scope.reasons.map(entry => `- ${entry.path}: ${entry.why}`)];
   if (scopeOnly) {

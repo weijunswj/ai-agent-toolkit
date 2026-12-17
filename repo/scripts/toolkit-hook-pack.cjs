@@ -58,6 +58,7 @@ const NEXT_RELEASE_LINE = 'Hook pack next release: this line exists only in the 
 const GOVERNANCE = Object.freeze(['enabled', 'disabled', 'undecided', 'none']);
 // The repository's task auto-merge switch in the fixture's merged binding: on, on but read over a day
 // ago, off, not set (the upgrade), not set with older per-app On answers planted, and a version 1 binding.
+const PR_UAT = Object.freeze({ valid: 'UAT: NOT_REQUIRED (fixture)', missing: 'Refs #1', invalid: 'UAT: NOT_REQUIRED' });
 const TASK_AUTO_MERGE = Object.freeze(['after-gates', 'after-gates-stale', 'off', 'unset', 'legacy-on', 'v1']);
 // The gate role a Toolkit launcher marks a gate run with (TOOLKIT_GATE_ROLE).
 const GATE_ROLES = Object.freeze(['G0', 'G1', 'G2']);
@@ -260,7 +261,7 @@ function fixtureErrors(fixture) {
   if (repo !== undefined) {
     if (!repo || typeof repo !== 'object') errors.push('fixture.repo must be an object');
     else {
-      for (const key of Object.keys(repo)) if (!['governance', 'name', 'owner', 'commits', 'worktrees', 'nested_worktrees', 'staged', 'branch', 'task_auto_merge', 'cached_binding_store', 'legacy_answer', 'binding_status', 'can_write', 'remote_main', 'min_toolkit', 'toolkit_refresh', 'origin_copies', 'proof_receipt', 'damaged', 'git_shape', 'cached_refresh_error', 'pr_opener', 'signed_in', 'own_train'].includes(key)) errors.push(`fixture.repo has unknown key ${key}`);
+      for (const key of Object.keys(repo)) if (!['governance', 'name', 'owner', 'commits', 'worktrees', 'nested_worktrees', 'staged', 'branch', 'task_auto_merge', 'cached_binding_store', 'legacy_answer', 'binding_status', 'can_write', 'remote_main', 'min_toolkit', 'toolkit_refresh', 'origin_copies', 'proof_receipt', 'damaged', 'git_shape', 'cached_refresh_error', 'pr_opener', 'pr_uat', 'signed_in', 'own_train'].includes(key)) errors.push(`fixture.repo has unknown key ${key}`);
       if (repo.damaged !== undefined && (!['config', 'head'].includes(repo.damaged) || repo.governance !== 'enabled')) errors.push('fixture.repo.damaged needs governance enabled and is config or head');
       if (repo.git_shape !== undefined && (!Object.hasOwn(GIT_SHAPES, repo.git_shape) || repo.governance !== 'enabled' || repo.damaged !== undefined)) errors.push(`fixture.repo.git_shape needs governance enabled, no damaged, and is one of ${Object.keys(GIT_SHAPES).join(', ')}`);
       if (repo.cached_refresh_error !== undefined && (typeof repo.cached_refresh_error !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(repo.cached_refresh_error) || repo.governance !== 'enabled')) errors.push('fixture.repo.cached_refresh_error needs governance enabled and is a refresh failure code');
@@ -274,6 +275,7 @@ function fixtureErrors(fixture) {
       if (repo.nested_worktrees !== undefined && (!Array.isArray(repo.nested_worktrees) || repo.nested_worktrees.some(tree => !tree || !/^[a-z0-9-]+$/.test(tree.branch || '')
         || (tree.commits !== undefined && (!Array.isArray(tree.commits) || tree.commits.some(commit => !commit || typeof commit.files !== 'object')))))) errors.push('fixture.repo.nested_worktrees lists { branch, commits } objects');
       if (repo.pr_opener !== undefined && (repo.task_auto_merge === undefined || typeof repo.pr_opener !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?$/.test(repo.pr_opener))) errors.push('fixture.repo.pr_opener needs task_auto_merge and is a GitHub login');
+      if (repo.pr_uat !== undefined && (repo.task_auto_merge === undefined || !Object.hasOwn(PR_UAT, repo.pr_uat))) errors.push(`fixture.repo.pr_uat needs task_auto_merge and is one of ${Object.keys(PR_UAT).join(', ')}`);
       if (repo.signed_in !== undefined && (repo.task_auto_merge === undefined || repo.signed_in !== 'unread')) errors.push('fixture.repo.signed_in needs task_auto_merge and is unread or left out');
       if (repo.own_train !== undefined && (repo.task_auto_merge === undefined || repo.governance !== 'enabled' || !require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-own-train.cjs')).KINDS.includes(repo.own_train))) errors.push('fixture.repo.own_train needs governance enabled and task_auto_merge, and names one of its train kinds');
       if (repo.task_auto_merge !== undefined && (repo.governance !== 'enabled' || !TASK_AUTO_MERGE.includes(repo.task_auto_merge))) errors.push(`fixture.repo.task_auto_merge needs governance enabled and is one of ${TASK_AUTO_MERGE.join(', ')}`);
@@ -1073,7 +1075,7 @@ cp.spawnSync = function(file, args, options) {
   // Authority-only rows have a PR without closing references. Explicit closure fixtures override these safe PR facts; all unspecified issue and repository reads still fail.
   if (!body && args[0] === 'api' && args[3] === 'GET') {
     const pr = /^repos\\/[^/]+\\/[^/]+\\/pulls\\/(\\d+)$/.exec(args[4]);
-    if (pr) body = { number: Number(pr[1]), title: 'Fixture change', body: '', commits: 0, head: { sha: ${JSON.stringify(this.head || 'a'.repeat(40))} }, user: { login: ${JSON.stringify(spec.repo?.pr_opener || 'fixture-owner')}, type: ${JSON.stringify(/\[bot\]$/.test(spec.repo?.pr_opener || '') ? 'Bot' : 'User')} } };
+    if (pr) body = { number: Number(pr[1]), title: 'Fixture change', body: ${JSON.stringify(PR_UAT[spec.repo?.pr_uat || 'valid'])}, commits: 0, head: { sha: ${JSON.stringify(this.head || 'a'.repeat(40))} }, user: { login: ${JSON.stringify(spec.repo?.pr_opener || 'fixture-owner')}, type: ${JSON.stringify(/\[bot\]$/.test(spec.repo?.pr_opener || '') ? 'Bot' : 'User')} } };
     else if (/^repos\\/[^/]+\\/[^/]+\\/pulls\\/\\d+\\/commits\\?/.test(args[4])) body = [];
   }
   const status = body?.fixtureStatus || (body ? 200 : 404);

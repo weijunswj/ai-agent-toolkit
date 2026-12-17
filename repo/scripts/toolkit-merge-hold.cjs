@@ -84,9 +84,10 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 // --delete-branch, the API endpoint, connector auto-merge and any other repository still need a typed
 // approval. So does a pull request another GitHub account opened, or any while the signed-in login
 // cannot be read (one controller per GitHub account, own-account.cjs): the final pass reads the login
-// once and judges the pull request the closure check reads (otherAccountMerge). So does a merge train that
-// lands a RISKY pull request, or whose members or tiers cannot be read (toolkit-train-owner.cjs). The other
-// gate conditions (review, CI, testing) are the controller's to check before it merges; this hold cannot read them.
+// once and judges the pull request the closure check reads (toolkit-standing-merge.cjs). So does one whose
+// description has no valid UAT: line, which the eligibility check says no to, and a merge train that lands
+// RISKY work or cannot be read in full (toolkit-train-owner.cjs). The other gate conditions (review, CI, the
+// testing itself) are the controller's to check before it merges; this hold cannot read them.
 // `node repo/scripts/toolkit-merge-hold.cjs check` reports the standing checks through the hook's
 // native session context. The hook stops that shell call after reporting; it writes nothing and
 // consumes no approval. Outside a hook, the command has no native session context.
@@ -257,7 +258,7 @@ const { UNREAD_LANDING, alwaysRefusedApi, landingWords, mayHoldUnreadLanding, pr
 const { validateRemoteIdentity, repositoryIdForCanonicalRemote } = require('./toolkit-repository-identity.cjs');
 const { GitHubTransport, IssueClosureGuard, closureRows } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
-const { OwnAccount, openerOf, signedInThrough } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
+const { OwnAccount, signedInThrough } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 
 const APPROVALS_BASENAME = 'merge-approvals.v1.json';
 const APPROVALS_SCHEMA = 'toolkit.merge-approvals.v1';
@@ -1624,20 +1625,6 @@ function standingProblem(merge, standing) {
   return '';
 }
 
-// The refusal for a merge on the standing answer of pull request `pr` (REST, as the closure check read
-// it) that `account` (own-account.cjs) does not act on: one another GitHub account opened, or any while
-// the signed-in login is unread. Task auto-merge lands only this account's own work (and a bot's, as
-// before), so the user's own approval lands another account's, and the refusal names that account for
-// the merge summary. The failure it prevents: a teammate's eligible pull request landing with no card.
-// null when the account acts on it.
-function otherAccountMerge(merge, pr, account, repository) {
-  const name = `${merge.repository}#${merge.pr}`;
-  if (!account.known) return deny(`task auto-merge is on for ${repository}, but Toolkit could not read which GitHub account is signed in here (${account.reason}), so it cannot tell whether ${name} is this account's own pull request. Task auto-merge lands only pull requests this account opened, so this merge needs the user's typed approval.`);
-  if (account.actsOn(pr)) return null;
-  const opener = openerOf(pr) || 'an account GitHub did not name';
-  return deny(`task auto-merge is on for ${repository}, but ${name} was opened by ${opener}, not ${account.login}. Task auto-merge lands only pull requests this account opened (one controller per GitHub account), so this merge of another account's pull request needs the user's typed approval. Say in the merge summary that ${opener} opened it.`);
-}
-
 // ---- merge card -------------------------------------------------------------------------------
 
 const CARD_TOOL = 'AskUserQuestion';
@@ -1868,6 +1855,9 @@ function withCardFirst(refusal, offer) {
   return { deny: `Toolkit: ${refusal.first ? `${refusal.first} ` : ''}${offer} Why the merge was refused: ${reason} If the user would rather type: ${ASK_TEXT}` };
 }
 
+// deny for a merge on the standing answer: it also says why the newest approval noted for it does not count.
+const denyNoting = (approvals, merge) => reason => deny(`${reason}${approvals.uncounted(merge.repository, merge.pr)}`);
+
 // The refusal for one requested merge, or the approval it uses. `standing` is the owner's standing
 // answer evaluation for this folder's repository, including a safe reason when unavailable.
 function judge(merge, approvals, standing = null, evidence = null) {
@@ -1889,19 +1879,20 @@ function judge(merge, approvals, standing = null, evidence = null) {
       return { refusal: refuse(`no unused approval is recorded for ${name} from the last day, so this merge is refused, and this chat cannot record one: ${why}.${evidenceReason}${why.includes(MERGE_ROUTES) ? '' : ` Approve it ${MERGE_ROUTES}.`} Do not ask the user to type it again in this chat. ${NEVER_TYPE}`) };
     }
     if (!standing?.eligible) return { refusal: { deny: `Toolkit has no unused approval recorded for ${name} from the last day, so this merge is refused. Standing task auto-merge is unavailable: ${standingReason(standing?.reason)}.${evidenceReason} ${ASK_TEXT}` } };
+    const ask = denyNoting(approvals, merge);
     const problem = standingProblem(merge, standing);
-    if (problem) return { refusal: deny(`task auto-merge is on for ${standing.repository}, but this merge of ${name} ${problem}, so it needs the user's typed approval. A merge without one must be exactly \`gh pr merge ${merge.pr} --merge --match-head-commit <full head sha>\` from this repository's folder, or the connector's merge tool with merge_method "merge" and its head SHA field, once the gate rules' task auto-merge conditions hold.`) };
+    if (problem) return { refusal: ask(`task auto-merge is on for ${standing.repository}, but this merge of ${name} ${problem}, so it needs the user's typed approval. A merge without one must be exactly \`gh pr merge ${merge.pr} --merge --match-head-commit <full head sha>\` from this repository's folder, or the connector's merge tool with merge_method "merge" and its head SHA field, once the gate rules' task auto-merge conditions hold.`) };
     const scope = standing.scope(merge.sha);
-    if (!scope) return { refusal: deny(`task auto-merge is on for ${standing.repository}, but Toolkit cannot read the changes of ${name} at ${merge.sha} on this computer (fetch the pull request's head and the default branch first), so its merge scope is unknown and it waits for the user's typed merge.`) };
+    if (!scope) return { refusal: ask(`task auto-merge is on for ${standing.repository}, but Toolkit cannot read the changes of ${name} at ${merge.sha} on this computer (fetch the pull request's head and the default branch first; a head the default branch already holds shows none), so its merge scope is unknown and it waits for the user's typed merge.`) };
     const rules = scope.eligible ? '' : scope.reasons.map(entry => `${entry.path}: ${entry.why}`).join('; ');
     // A refresh whose proof may still pass (it ran out of time, or something is not fetched yet) gets
     // the step that finishes it, not the user's merge.
     // The user's approval (the card, then the typed line) stays the fallback after that step, so a
     // refresh that will never prove (an edited copy, a removal) on a machine too slow to prove it in
     // the hook's time still reaches the user (G2 M1).
-    if (!scope.eligible && scope.proof_hold) return { refusal: { ...deny(`task auto-merge is on for ${standing.repository}, and ${name} is a Toolkit refresh, but its copy proof is not done here: ${scope.proof}. Until it is proved it changes the merge rules (${rules}), so this merge is refused for now. If that step says the refresh is not proved, or this merge is refused again, the user's approval lands it.`),
+    if (!scope.eligible && scope.proof_hold) return { refusal: { ...ask(`task auto-merge is on for ${standing.repository}, and ${name} is a Toolkit refresh, but its copy proof is not done here: ${scope.proof}. Until it is proved it changes the merge rules (${rules}), so this merge is refused for now. If that step says the refresh is not proved, or this merge is refused again, the user's approval lands it.`),
       first: `${name} is a Toolkit refresh whose copy proof is not done here (${scope.proof}); do that first. Only if that step says the refresh is not proved, or this merge is refused again:` } };
-    if (!scope.eligible) return { refusal: deny(`${name} changes the merge rules (${rules})${scope.proof ? ` and is not a proved Toolkit refresh (${scope.proof})` : ''}, so it waits for the user's typed merge whatever the task auto-merge answer says.`) };
+    if (!scope.eligible) return { refusal: ask(`${name} changes the merge rules (${rules})${scope.proof ? ` and is not a proved Toolkit refresh (${scope.proof})` : ''}, so it waits for the user's typed merge whatever the task auto-merge answer says.`) };
     return { standing: true };
   }
   // Connector auto-merge cannot name a head commit, so it is refused; gh can.
@@ -2744,12 +2735,11 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
       read = guard.checkPullRequest(merge.pr, { head: merge.sha, mergeTexts });
       if (read.status !== 'allowed') return refuse(read.reason);
     } catch { return refuse('gh is unavailable for issue closure safety. Run setup toolkit and gh auth login, then retry.'); }
-    // Task auto-merge lands only this account's own pull requests (one controller per GitHub account), as
-    // the closure check just read them: another account's, or any while the signed-in login is unread, waits
-    // for the user's own approval, and so does a merge train with a RISKY member or one not read in full. A
-    // proved Toolkit refresh is exempt: its content is Toolkit's own render, whoever opened it.
+    // What the pull request the closure check just read still makes wait (toolkit-standing-merge.cjs). A proved
+    // Toolkit refresh is exempt: its content is Toolkit's own render, whoever opened it.
     if (byStanding && !standing.scope(merge.sha)?.proved_refresh) {
-      const other = otherAccountMerge(merge, read.pr, ownAccount(), standing.repository) || require('./toolkit-train-owner.cjs').riskyTrain(merge, read.pr, standing, { transport: github, deadline, deny });
+      const { StandingMerge } = require('./toolkit-standing-merge.cjs');
+      const other = new StandingMerge({ standing, account: ownAccount, transport: github, deadline }).refusal(merge, read.pr, denyNoting(approvals, merge));
       if (other) {
         const cloud = cloudCard(other, merge, environment);
         return cloud !== other ? cloud : withCardFirst(other, cardOffer(merge, input, { environment: environment || {}, registryOptions, now, host, continuation }));
