@@ -1828,14 +1828,6 @@ test('a push names its folder through a variable the same command assigned, and 
   const binding = JSON.stringify({ schema: 'toolkit.programme-binding.v1', repository: 'owner/governed', parent_issue: 1, record_prefix: 'INT-G', writer_prefix: 'G', store: { kind: 'github', repository: 'owner/evidence', branch: 'main', path: 'state/' }, required_checks: ['validate'] });
   require('./toolkit-governed-fixture-support.cjs').recordMerged(governed, { registryPath: ctx.options.registryOptions.registryPath, text: binding });
   assert.equal(decide(ctx, bash(named, 'git push origin main')), null, 'a store the binding names');
-  // The same store spelled for SSH in its push URL is still that store; another repository is not.
-  const settings = path.join(named, '.git', 'config');
-  const plain = fs.readFileSync(settings, 'utf8');
-  fs.writeFileSync(settings, `${plain}[remote "origin"]\n\tpushurl = git@github.com:owner/evidence.git\n`);
-  assert.equal(decide(ctx, bash(named, 'git push origin main')), null, 'the same store over SSH');
-  fs.writeFileSync(settings, `${plain}[remote "origin"]\n\tpushurl = https://github.com/owner/a.git\n`);
-  assert.match(decide(ctx, bash(named, 'git push origin main'))?.deny || '', /default branch `main`/, 'a push URL that is another repository');
-  fs.writeFileSync(settings, plain);
   assert.match(decide(ctx, bash(governed, 'git push origin main'))?.deny || '', /default branch `main`/, 'the governed repository itself');
 });
 

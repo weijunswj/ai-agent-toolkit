@@ -500,3 +500,24 @@ test('the default-branch push refusal starts no git for a plain config, and stay
     withoutGit(ctx, () => assert.match(denied(), /default branch `main`.*git did not answer in time, or could not be started/, text));
   }
 });
+
+test('a store only the governance binding names passes by its own address, spelled any way, and no other', (t) => {
+  const ctx = scratch(t);
+  const { decide, denied, write } = pushFixture(ctx);
+  const evidence = 'https://github.com/owner/evidence.git';
+  write(origin(`url = ${evidence}`));
+  assert.match(denied(), /default branch `main`/, 'not a store before the binding is cached');
+  // The governed repository whose merged binding names the store.
+  const governed = path.join(ctx.root, 'governed');
+  fs.mkdirSync(path.join(governed, '.git'), { recursive: true });
+  fs.writeFileSync(path.join(governed, '.git', 'config'), origin('url = https://github.com/owner/governed.git'));
+  const binding = JSON.stringify({ schema: 'toolkit.programme-binding.v1', repository: 'owner/governed', parent_issue: 1, record_prefix: 'INT-G', writer_prefix: 'G', store: { kind: 'github', repository: 'owner/evidence', branch: 'main', path: 'state/' }, required_checks: ['validate'] });
+  require('./toolkit-governed-fixture-support.cjs').recordMerged(governed, { registryPath: ctx.options.registryPath, text: binding });
+  assert.equal(decide(), null, 'the store itself');
+  write(origin(`url = ${evidence}`, 'pushurl = git@github.com:owner/evidence.git'));
+  assert.equal(decide(), null, 'the same store over SSH');
+  for (const extra of [`pushurl = ${REAL}`, `pushurl = ${evidence}`, `url = ${REAL}`]) {
+    write(origin(`url = ${evidence}`, extra, ...(extra.includes('evidence') ? [`pushurl = ${REAL}`] : [])));
+    assert.match(denied(), /default branch `main`/, extra);
+  }
+});

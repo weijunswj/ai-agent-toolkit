@@ -264,8 +264,9 @@ const MAX_APPROVALS = 100;
 const MAX_PROMPT_CHARS = 8000;
 const MAX_COMMAND_CHARS = 1024 * 1024;
 
-const { STORE_PUSH_MESSAGE, braceBudget, githubSlug, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, plainGitLine, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
+const { STORE_PUSH_MESSAGE, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, plainGitLine, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
+const { PushDestinations, gitDirs, pushTarget } = require('./toolkit-push-destinations.cjs');
 // A connector's merge or auto-merge tool, whatever its server is called (a claude.ai connector's
 // server name is a UUID): the tool name ends in one of these after a _ or -.
 const AUTO_MERGE_NAME = 'enable[_-]?(?:pr[_-]?|pull[_-]?request[_-]?)?auto[_-]?merge';
@@ -1301,163 +1302,6 @@ function unjudgedMerge(text, shell) {
 
 // ---- git push to the default branch -----------------------------------------------------------
 
-// { gitDir, common } for a repository's git folder `dotGit` (a folder, or a file pointing at one),
-// common being a worktree's shared folder; null when it cannot be read.
-function gitDirsAt(dotGit) {
-  let gitDir = dotGit;
-  try {
-    if (fs.statSync(dotGit).isFile()) {
-      const line = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, 'utf8'));
-      if (!line) return null;
-      gitDir = path.resolve(path.dirname(dotGit), line[1].trim());
-    }
-  } catch { return null; }
-  let common = gitDir;
-  try { common = path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim()); } catch { /* not a worktree */ }
-  return { gitDir, common };
-}
-
-function gitDirs(root) { return gitDirsAt(path.join(root, '.git')); }
-
-function hasRef(common, ref) {
-  if (fs.existsSync(path.join(common, ...ref.split('/')))) return true;
-  try { return fs.readFileSync(path.join(common, 'packed-refs'), 'utf8').split('\n').some(line => line.endsWith(` ${ref}`)); } catch { return false; }
-}
-
-const REMOTE_NAME = /^[A-Za-z0-9._-]+$/;
-
-// { default, current, root, dirs } for a push from `cwd` to `remote`, or null outside a repository.
-// `gitDir` (from --git-dir or GIT_DIR) names the repository's git folder itself, in place of the one
-// `cwd` is in.
-function pushTarget(cwd, remote, gitDir = null) {
-  let root = null;
-  let dirs;
-  if (gitDir) {
-    dirs = gitDirsAt(gitDir);
-    if (dirs && path.basename(dirs.common) === '.git') root = path.dirname(dirs.common);
-  } else {
-    try { root = governance.findGitRoot(cwd); } catch { root = null; }
-    if (!root) return null;
-    dirs = gitDirs(root);
-  }
-  if (!dirs) return null;
-  let current = null;
-  try { current = (/^ref:\s*refs\/heads\/(.+)$/m.exec(fs.readFileSync(path.join(dirs.gitDir, 'HEAD'), 'utf8')) || [])[1] || null; } catch { current = null; }
-  const remoteName = REMOTE_NAME.test(remote) ? remote : null;
-  let defaultBranch = null;
-  if (remoteName) {
-    try { defaultBranch = (/^ref:\s*refs\/remotes\/[^/]+\/(.+)$/m.exec(fs.readFileSync(path.join(dirs.common, 'refs', 'remotes', remoteName, 'HEAD'), 'utf8')) || [])[1] || null; } catch { defaultBranch = null; }
-    if (!defaultBranch) defaultBranch = ['main', 'master'].find(name => hasRef(dirs.common, `refs/remotes/${remoteName}/${name}`)) || null;
-  } else defaultBranch = ['main', 'master'].find(name => hasRef(dirs.common, `refs/remotes/origin/${name}`)) || null;
-  return { default: defaultBranch, current, root, dirs };
-}
-
-// The repository ID of the checkout at `root` when the governance state names it an evidence store
-// (rule S1), else null. A state that cannot be read names none.
-function evidenceStoreId(root, registryOptions = {}) {
-  try { const state = governance.governanceState(root, registryOptions); return state.rule === 'S1' ? state.repository_id : null; } catch { return null; }
-}
-
-function repositoryIdOf(url) {
-  const remote = validateRemoteIdentity(url);
-  return remote.valid ? repositoryIdForCanonicalRemote(remote.canonical) : null;
-}
-
-// Where the pushes of one shell command go. Each repository's settings and each remote's addresses are
-// read once, so many pushes cost little more than one, and only for a push about to be refused.
-//
-// git pushes to every `pushurl` of a remote, else to every `url` (an empty value clears the ones before
-// it), after `pushInsteadOf` and `insteadOf`. A plain config is read here with no git: every line placed,
-// no include or worktree config, no URL rewrite, no empty value. For any other git gives its own list
-// (`git remote get-url --push --all`). What git cannot read, or does not answer in time, is no address,
-// so the refusal stays. Settings outside the repository's own files are the user's own and are read only
-// where git is asked.
-class PushDestinations {
-  #registryOptions;
-  #targets = new Map();
-  #settings = new Map();
-  #addresses = new Map();
-  #stores = new Map();
-  #gitTime = PUSH_GIT_MS;
-  // Whether git was needed and gave no answer (stopped at the time limit, or not started).
-  unanswered = false;
-  constructor(registryOptions = {}) { this.#registryOptions = registryOptions; }
-
-  #once(map, key, read) {
-    if (!map.has(key)) map.set(key, read());
-    return map.get(key);
-  }
-
-  target(root, remote, repository) {
-    return this.#once(this.#targets, `${root}\0${remote}\0${repository}`, () => pushTarget(root, remote, repository));
-  }
-
-  // git's output in this repository, or null when it refused or the command's time for git ran out.
-  #git(dirs, args) {
-    if (this.#gitTime <= 0) { this.unanswered = true; return null; }
-    const began = globalThis.performance.now();
-    const run = bindingCache.defaultRunGit(['--git-dir', dirs.gitDir, ...args], { cwd: dirs.common, timeout: Math.ceil(this.#gitTime) });
-    this.#gitTime -= globalThis.performance.now() - began;
-    if (run.status === null) this.unanswered = true;
-    return run.status === 0 ? run.stdout.toString('utf8') : null;
-  }
-
-  // The repository's settings as entries, or null when they cannot be read.
-  #settingsOf(dirs) {
-    return this.#once(this.#settings, dirs.gitDir, () => {
-      let entries;
-      try { entries = governance.placedConfig(fs.readFileSync(path.join(dirs.common, 'config'))); } catch { return null; }
-      const elsewhere = ({ section, key }) => /^include(?:if)?$/.test(section) || (section === 'extensions' && key === 'worktreeconfig');
-      if (entries && !entries.some(elsewhere)) return entries;
-      const listed = this.#git(dirs, ['config', '--list', '-z']);
-      return listed === null ? null : governance.listedConfig(listed);
-    });
-  }
-
-  // The remote git picks for a push that names none.
-  #unnamed({ dirs, current }) {
-    const last = (section, subsection, key) => this.#settingsOf(dirs)?.findLast(entry => entry.section === section && entry.subsection === subsection && entry.key === key)?.value;
-    return last('branch', current, 'pushremote') || last('remote', null, 'pushdefault') || last('branch', current, 'remote') || 'origin';
-  }
-
-  // Every address git pushes to for `remote` (a remote's name, or a URL or path), none when unreadable.
-  #addressesOf({ dirs }, remote) {
-    return this.#once(this.#addresses, `${dirs.gitDir}\0${remote}`, () => {
-      const entries = this.#settingsOf(dirs);
-      // A remote group of this name (`remotes.<name>`) wins over a remote, and is not followed.
-      const group = ({ section, subsection, key }) => section === 'remotes' && [subsection, key].filter(part => part !== null).join('.').toLowerCase() === remote.toLowerCase();
-      if (!entries || entries.some(group)) return [];
-      const values = key => entries.filter(entry => entry.section === 'remote' && entry.subsection === remote && entry.key === key).map(entry => entry.value);
-      const [pushUrls, urls] = [values('pushurl'), values('url')];
-      if (entries.some(({ section }) => section === 'url') || [...pushUrls, ...urls].some(value => !value)) {
-        return (this.#git(dirs, ['remote', 'get-url', '--push', '--all', remote]) || '').split('\n').filter(Boolean);
-      }
-      if (pushUrls.length || urls.length) return pushUrls.length ? pushUrls : urls;
-      return REMOTE_NAME.test(remote) ? [] : [remote];
-    });
-  }
-
-  // { store, bound } for a push to `remote` (null when the command names none): whether every address
-  // git pushes to is an evidence store, by its name (TRANSPORT-*) or, for origin, as the repository the
-  // governance state names one (rule S1), and whether every one is a store bound on this computer.
-  stores(target, remote) {
-    const names = remote ? [remote] : [...new Set(['origin', this.#unnamed(target)])];
-    const own = () => this.#once(this.#stores, target.root, () => evidenceStoreId(target.root, this.#registryOptions));
-    const isStore = (name, url) => /TRANSPORT-[^/\s]*?(?:\.git)?\/?$/i.test(url) || (name === 'origin' && target.root !== null && own() !== null && repositoryIdOf(url) === own());
-    const found = names.map(name => ({ name, urls: this.#addressesOf(target, name) }));
-    const every = test => found.every(({ name, urls }) => urls.length > 0 && urls.every(url => test(name, url)));
-    return { store: every(isStore), bound: every((name, url) => boundStore(url, this.#registryOptions)) };
-  }
-}
-
-// Whether a remote URL is an evidence store an enabled binding cached on this computer names, at
-// any freshness (the attribution guard's reading). A cache that cannot be read names none.
-function boundStore(url, registryOptions = {}) {
-  const slug = githubSlug(url);
-  if (!slug) return false;
-  try { return governance.evidenceStoreRepositories(registryOptions).stores.has(slug); } catch { return false; }
-}
-
 const UNKNOWN_FOLDER_PUSH = 'this command pushes after `cd -`, `Set-Location -` or `pushd +N`/`-N` returns to a folder Toolkit cannot see from this command alone, or after more folder changes than Toolkit follows, so it is refused. Name the folder with `cd <path>` or `git -C <path>` and retry.';
 
 // What a cd, chdir, pushd, Set-Location, sl or Push-Location segment moves to: { word } for a
@@ -1486,8 +1330,6 @@ function locationTarget(words, shell) {
   return { none: true };
 }
 
-// What one command may spend on git to learn where its pushes go.
-const PUSH_GIT_MS = 2 * bindingCache.GIT_TIMEOUT_MS;
 const UNANSWERED_PUSH = ' (git did not answer in time, or could not be started, when Toolkit asked where this push goes, so it could not be read as a push to an evidence store. If it is one, run it again.)';
 const PUSH_VALUE_OPTIONS = new Set(['--repo', '--receive-pack', '--exec', '-o', '--push-option', '--signed']);
 
