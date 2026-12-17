@@ -1,0 +1,206 @@
+'use strict';
+
+// The waiter that wakes a quiet controller chat (#1808; repo/scripts/toolkit-claude-session-waiter.cjs). On 7, 8 and
+// 17 December 2026 builders came back ready while another session still worked, so the app left the controller's
+// chat quiet for hours. Each test runs the real owed check and the real waiter over a temp home, checkout,
+// transcripts and session files, with the system's own file-change events; only the two waiting times are shorter.
+
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+
+const { SessionWaiter, StartedSessions, main } = require('../scripts/toolkit-claude-session-waiter.cjs');
+const { SESSION, SELF, CHILD, NOW, HOUR, READY_HEAD, fixture, builderCli, builderDoc, readyTurn, returnText, sectionOf, turnRows, writeSide } = require('./support/owed-check-fixture.cjs');
+
+const SCRIPT = path.join(__dirname, '..', 'scripts', 'toolkit-claude-session-waiter.cjs');
+const ASKS = 'Sessions still at work, with nothing set to wake this chat when one returns';
+const MINUTE = 60000;
+const gate = n => ({ spawnedFrom: { sessionId: SELF, title: `Gate ${n}` } });
+const working = { lastTurnEdgeAt: NOW - 3 * HOUR, latestUserFrameAt: NOW - HOUR };
+const running = command => [{ id: 'b1', type: 'shell', status: 'running', description: 'Wait for sessions', command }];
+
+// A controller chat with two builders at work, its last turn end behind it, and the waiter it starts.
+function controller(t, { builders = [1, 2] } = {}) {
+  const fx = fixture(t).controller().net([]);
+  for (const n of builders) fx.launch(n, { brief: `Assignment: g1-${n}-a1`, hoursAgo: 4 }).record(n, `g1-${n}-a1`, { issue: n });
+  fx.writeTranscript();
+  const docs = new Map(builders.map(n => [n, builderDoc(n, { ...gate(n), ...working })]));
+  fx.desktop({}, [...docs.values()]);
+  for (const n of builders) writeSide(fx, turnRows({ from: 'brief', cli: builderCli(n), endedAt: NOW - 3 * HOUR }), { cli: builderCli(n), folder: `builder-${n}` });
+  const env = { ...fx.deps.env, CLAUDE_CODE_SESSION_ID: SESSION, CLAUDE_CONFIG_DIR: fx.dir };
+  const started = new StartedSessions({ env, cwd: fx.work, deps: fx.deps });
+  const live = [];
+  t.after(() => { for (const close of live) close(); });
+  return Object.assign(fx, {
+    env,
+    // A builder ends its turn: its transcript first, then the app's session file, as the app writes them.
+    returns(n, text = returnText({ id: `g1-${n}-r1`, head: READY_HEAD }), endedAt = NOW - MINUTE) {
+      writeSide(fx, readyTurn({ n, text, endedAt }), { cli: builderCli(n), folder: `builder-${n}` });
+      fs.writeFileSync(path.join(fx.sessions, `${CHILD(n)}.json`), JSON.stringify({ ...docs.get(n), lastTurnEdgeAt: endedAt }));
+      return fx;
+    },
+    // Runs the waiter; `ended` is its result so far. Its watchers are closed when the test ends.
+    wait(options = {}) {
+      const state = { ended: null };
+      const watch = options.watch || ((folder, changed) => { const watcher = fs.watch(folder, changed); live.push(() => watcher.close()); return watcher; });
+      const waiter = new SessionWaiter({ sessions: started, settleMs: 150, limitMs: HOUR, ...options, watch });
+      state.done = waiter.run().then(result => { state.ended = result; return result; });
+      return state;
+    },
+  });
+}
+const pause = ms => new Promise(resolve => { setTimeout(resolve, ms); });
+
+test('red-first (#1808): a builder that turns ready while the controller is quiet and another still works wakes it', { timeout: 30000 }, async t => {
+  const fx = controller(t);
+  const stop = fx.run();
+  assert.match(sectionOf(stop, ASKS), /2 at work: Gate 1; Gate 2\n.*run_in_background true.*toolkit-claude-session-waiter\.cjs"/s);
+  const waiter = fx.wait();
+  await pause(400);
+  assert.equal(waiter.ended, null, 'nothing returned yet');
+  fx.returns(1);
+  const { outcome, text } = await waiter.done;
+  assert.equal(outcome, 'RETURNED');
+  assert.match(text, /^Toolkit session waiter: work came back here\.\n- PR #21 \(#1\) is ready for review at ccccccc; its review has not started\nAct on each now/);
+  assert.match(text, /Still at work: Gate 2\. Start the waiter now/);
+  // The turn it opens lists the same work until it is acted on, and then asks for the waiter again.
+  assert.match(sectionOf(fx.run(), 'Ready for the next gate'), /PR #21/);
+});
+
+test('red-first (#1808): a return between the last turn end and the start of watching is not missed', { timeout: 30000 }, async t => {
+  const fx = controller(t);
+  fx.run();
+  fx.returns(1);
+  assert.equal((await fx.wait().done).outcome, 'RETURNED');
+});
+
+test('red-first (#1808): two returns close together arrive as one, and what the chat was told already wakes nobody', { timeout: 30000 }, async t => {
+  const fx = controller(t, { builders: [1, 2, 3] });
+  fx.run();
+  const first = fx.wait({ settleMs: 1500 });
+  fx.returns(1);
+  await pause(300);
+  fx.returns(2);
+  const { text } = await first.done;
+  assert.match(text, /PR #21 [^\n]*\n- PR #22 /);
+  assert.match(text, /Still at work: Gate 3\./);
+  fx.run();
+  const second = fx.wait();
+  fx.returns(1);
+  await pause(800);
+  assert.equal(second.ended, null, 'both were listed at the turn end in between');
+  fx.returns(3);
+  assert.match((await second.done).text, /PR #23 /);
+});
+
+test('red-first (#1808): the waiter started again in the turn a return opened does not report that return a second time', { timeout: 30000 }, async t => {
+  const fx = controller(t);
+  fx.run();
+  fx.returns(1);
+  assert.match((await fx.wait().done).text, /PR #21 /);
+  // The controller starts it again before that turn ends, so no turn end has noted PR #21 yet.
+  const again = fx.wait();
+  await pause(800);
+  assert.equal(again.ended, null);
+  fx.returns(2);
+  const { text } = await again.done;
+  assert.match(text, /PR #22 /);
+  assert.doesNotMatch(text, /PR #21 /);
+});
+
+test('red-first (#1808): an older waiter ends without a return, and the newer one goes on', { timeout: 30000 }, async t => {
+  const fx = controller(t);
+  fx.run();
+  const older = fx.wait();
+  const newer = fx.wait();
+  assert.deepEqual(await older.done, { outcome: 'REPLACED', text: 'Toolkit session waiter: a newer waiter of this chat took over. Nothing to do.' });
+  fx.returns(2);
+  assert.equal((await newer.done).outcome, 'RETURNED');
+});
+
+test('red-first (#1808): a waiter that cannot watch or read says so at once, and one at its time limit too', { timeout: 30000 }, async t => {
+  const fx = controller(t);
+  fx.run();
+  const full = Object.assign(new Error('no more watches'), { code: 'ENOSPC' });
+  const refused = await fx.wait({ watch: () => { throw full; } }).done;
+  assert.equal(refused.outcome, 'FAILED');
+  assert.match(refused.text, /it could not watch the sessions this chat started \(ENOSPC\), so nothing wakes this chat/);
+  const watchers = [];
+  const later = fx.wait({ watch: () => { const watcher = Object.assign(new EventEmitter(), { close() {} }); watchers.push(watcher); return watcher; } });
+  watchers.at(-1).emit('error', full);
+  assert.equal((await later.done).outcome, 'FAILED', 'a watch that breaks later');
+  const limit = await fx.wait({ limitMs: 2 * MINUTE / 1000 }).done;
+  assert.equal(limit.outcome, 'LIMIT');
+  assert.match(limit.text, /its time limit passed.*Still at work: Gate 1; Gate 2\. Check that each still runs\. Start the waiter now/);
+  fs.writeFileSync(path.join(fx.sessions, `${SELF}.json`), 'damaged');
+  assert.match((await fx.wait().done).text, /not in the format this check knows/);
+});
+
+// Seen on 17 December 2026: the app's file said a builder's turn had ended while the same turn went on for another
+// half hour, and the list named it as a result.
+test('red-first (#1808): a turn the app marked as ended that still writes to its transcript is at work, and wakes nobody', { timeout: 30000 }, async t => {
+  const fx = controller(t);
+  fx.run();
+  const waiter = fx.wait();
+  const rows = readyTurn({ n: 1, text: 'Reading on.', endedAt: NOW - 30 * MINUTE });
+  rows.push({ ...rows.find(row => row.type === 'assistant'), timestamp: new Date(NOW - MINUTE).toISOString() });
+  writeSide(fx, rows, { cli: builderCli(1), folder: 'builder-1' });
+  fs.writeFileSync(path.join(fx.sessions, `${CHILD(1)}.json`), JSON.stringify({ ...builderDoc(1, gate(1)), lastTurnEdgeAt: NOW - 30 * MINUTE }));
+  await pause(800);
+  assert.equal(waiter.ended, null);
+  const stop = fx.run();
+  assert.equal(sectionOf(stop, 'Session results not acted on'), '');
+  assert.equal(stop.outcome, 'SHOWN', 'both are still at work, as the last turn end was told');
+  // The same once the turn wrote so much that its marked end is no longer in the part of the transcript read.
+  writeSide(fx, [rows.at(-1)], { cli: builderCli(1), folder: 'builder-1' });
+  assert.equal(sectionOf(fx.run(), 'Session results not acted on'), '');
+  // Silent for 2 hours, it is listed to be checked.
+  fx.deps.nowMs = NOW + 2 * HOUR;
+  assert.match(sectionOf(fx.run(), 'Session results not acted on'), /Gate 1: .* paused for 2 hours/);
+  fx.deps.nowMs = NOW;
+  fx.returns(1);
+  assert.match((await waiter.done).text, /PR #21 /);
+});
+
+test('#1808: with nothing at work the time limit opens no turn', { timeout: 30000 }, async t => {
+  const fx = controller(t, { builders: [1] });
+  fx.returns(1);
+  assert.equal(sectionOf(fx.run(), ASKS), '', 'it is not asked for either');
+  const waiter = fx.wait({ limitMs: 100 });
+  await pause(600);
+  assert.equal(waiter.ended, null);
+});
+
+test('red-first (#1808): the turn end asks for the waiter only while one is needed and none runs', t => {
+  const fx = controller(t);
+  assert.equal(sectionOf(fx.run({ background_tasks: running(`node "${SCRIPT}"`) }), ASKS), '', 'one runs');
+  assert.match(sectionOf(fx.run({ background_tasks: running('gh pr checks 5 --watch') }), ASKS), /2 at work/, 'another command is none');
+  assert.equal(fx.run({ stop_hook_active: true, background_tasks: running(`node "${SCRIPT}"`) }).outcome, 'ALREADY_BLOCKED');
+  assert.match(sectionOf(fx.run({ background_tasks: [] }), ASKS), /2 at work/, 'it ended: asked again');
+  assert.equal(fx.run({ background_tasks: [] }).outcome, 'SHOWN', 'but not at every turn end');
+  // A builder whose turn ended while its own CI watch runs is at work; one that returned with a job left over is not.
+  const watch = { name: 'Bash', input: { command: 'gh pr checks 21 --watch', run_in_background: true } };
+  const alone = text => {
+    const one = controller(t, { builders: [1] });
+    writeSide(one, readyTurn({ n: 1, text, endedAt: NOW - MINUTE, calls: [watch] }), { cli: builderCli(1), folder: 'builder-1' });
+    one.desktop({}, [builderDoc(1, { ...gate(1), lastTurnEdgeAt: NOW - MINUTE })]);
+    return sectionOf(one.run(), ASKS);
+  };
+  assert.match(alone('Waiting for CI.'), /1 at work: Gate 1/);
+  assert.equal(alone(returnText()), '');
+});
+
+test('#1808: the program itself ends at once, and says why, when it cannot serve the chat', async t => {
+  const fx = controller(t);
+  const run = spawnSync(process.execPath, [SCRIPT], { cwd: fx.work, encoding: 'utf8', timeout: 60000, windowsHide: true,
+    env: { ...process.env, USERPROFILE: fx.home, HOME: fx.home, LOCALAPPDATA: path.join(fx.dir, 'none'), CLAUDE_CONFIG_DIR: fx.dir, CLAUDE_CODE_SESSION_ID: SESSION, CLAUDE_CODE_HOST_SESSION_ID: SELF } });
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stdout, /^Toolkit session waiter: it could not watch .*no session files here/);
+  // No turn end has run, so nothing says what this chat was told: it must not wake it for old work.
+  let said = '';
+  assert.equal(await main({ env: fx.env, cwd: fx.work, deps: fx.deps, stdout: { write: text => { said += text; } } }), 1);
+  assert.match(said, /what this chat was already told could not be read/);
+});

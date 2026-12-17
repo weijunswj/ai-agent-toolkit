@@ -114,13 +114,13 @@ function questionsIn(message) {
     if (asked) {
       open = { text: asked[1], choices: [], tail: '' };
       found.push(open);
-      near = false;
+      near = true;
       continue;
     }
     const before = found.at(-1);
     const choice = open && CHOICE_LINE.exec(line);
     // A choice past H, or with its letter out of order, is never left out unsaid: its empty label makes the question not whole.
-    if (choice) { open.choices.push(choice[1] === LETTERS[open.choices.length] ? choice[2] : ''); open.tail += `\n${line}`; continue; }
+    if (choice) { open.choices.push(choice[1] === LETTERS[open.choices.length] ? choice[2] : ''); open.tail += `\n${line}`; near = false; continue; }
     if (line.trim() && !/^[ \t]/.test(line)) open = null;
     const bold = [...line.matchAll(BOLD_QUESTION)];
     if (bold.length) found.push(...bold.map((match, index) => ({ text: match[1] || match[2], choices: [], tail: line.slice(match.index + match[0].length, bold[index + 1]?.index) })));
@@ -280,12 +280,12 @@ class OwnerQuestions {
         if (twin) twins.push([twin, entry]);
       } catch (error) { failed.push({ question: ask.question, why: error.code === 'TOO_LONG' ? `over ${TEXT_MAX} characters, or ${LABEL_MAX} in a choice` : error.code || 'error' }); }
     }
-    const { open, unread } = this.read();
+    const { open, closed, unread } = this.read();
     // The only open question needs no label to be answered, so one just asked alone and without a label is seen whole.
     const alone = open.length === 1 && !unread.length && asked.length === 1 && asked[0].number === null && sameQuestion(asked[0], open[0]);
     const missing = alone ? [] : open.filter(entry => !showsWhole(reply, entry));
     const was = new Set(before.open.map(entry => entry.number));
-    return { open, unread, failed, missing, relabelled, twins, dropped: needsYou ? missing.filter(entry => was.has(entry.number)) : [] };
+    return { open, closed, unread, failed, missing, relabelled, twins, dropped: needsYou ? missing.filter(entry => was.has(entry.number)) : [] };
   }
 
   // `question add --text "<question>" --option "<label>" --option "<label>"... | close Q<n> --answer "<the owner's
@@ -367,15 +367,17 @@ function showsWhole(reply, entry) {
 const stopText = open => (open.length ? [`Questions the owner has not answered (${open.length}):`, ...open.map(entry => `- ${nameOf(entry.number)}: ${entry.question} ${choicesOf(entry)}`),
   `Each is the owner's step until it is closed: put every one on the Needs you list with its label, its words and all its lettered choices. Once the owner answers one, record the answer and run ${CLOSE_ANY}; close one no longer needed with --because "<why>".`].join('\n') : '');
 
-// The faults of a reply against the list (atTurnEnd), as ownerFormat.replyNote gives its own: a question asked under
-// a label that is not its own, one asked again with other choices, and a Needs-you list that leaves one out; or null.
-function listFault({ dropped = [], relabelled = [], twins = [] }) {
+// The faults of a reply against the list (atTurnEnd), as ownerFormat.replyNote gives its own: a question in a shape
+// that cannot be kept (unshaped), one asked under a label that is not its own, one asked again with other choices, and
+// a Needs-you list that leaves one out; or null.
+function listFault({ dropped = [], relabelled = [], twins = [], unkept = [] }) {
   const said = [
+    ...unkept.map(({ question }) => `your question "${cut(question, NAME_MAX)}" was not kept on the list of open questions: that reads only a numbered, fully bold question that ends in "?", each lettered choice nested under it, or the app's box with two reply buttons or more. Keep it with ${command('add --text "<question>?" --option "<choice>" --option "<choice>"')}.`),
     ...relabelled.map(({ entry, label }) => `your question "${cut(entry.question, NAME_MAX)}" carries the label ${nameOf(label)}, which is not its own. It is kept as ${nameOf(entry.number)}: ask it under that label, so the owner's answer reaches it.`),
     ...twins.map(([older, newer]) => `${nameOf(older.number)} and ${nameOf(newer.number)} ask the same words with other choices, or in another order, and both are open: close the one no longer needed.`),
     ...(dropped.length ? [`your Needs you list left out ${dropped.map(entry => nameOf(entry.number)).join(', ')}, which the owner has not answered.`] : []),
   ];
-  return said.length ? { outcome: dropped.length ? 'QUESTION_DROPPED' : 'QUESTION_UNCLEAR', note: `Toolkit owed check: ${said.join(' Also, ')} Now reply with only the whole **Needs you:** list, with every open question on it as "Q<n>: <question> A. <choice>; B. <choice>".` } : null;
+  return said.length ? { outcome: dropped.length ? 'QUESTION_DROPPED' : unkept.length ? 'QUESTION_NOT_KEPT' : 'QUESTION_UNCLEAR', note: `Toolkit owed check: ${said.join(' Also, ')} Now reply with only the whole **Needs you:** list, with every open question on it as "Q<n>: <question> A. <choice>; B. <choice>".` } : null;
 }
 
 // ---- reading the owner's reply ----
@@ -413,6 +415,13 @@ function notKept(asks, { open, closed }) {
   }
   return loose;
 }
+
+// Lettered choices as a reply can show them: one that starts a line, or an A and a B in one.
+const LETTERED = /(?:^|\n)[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?\(?A[.)]|(?:^|[\s(*_])A[.)][\s\S]*[\s(*_]B[.)]/;
+// Of `asks` (as shaped; `box` marks the app's box), the questions that ask for a choice, in a shape that cannot be
+// kept, and are not on the list: the controller is told of each once, with how to keep it (listFault).
+const unshaped = (asks, list) => notKept(asks.filter(ask => !ask.whole && ask.question.includes('?') && (ask.box || LETTERED.test(ask.tail)) && !toolkitsOwn(ask.question)
+  && !list.open.some(entry => entry.number === ask.number && textKey(entry.question) === textKey(ask.question))), list);
 
 // What the controller is told when the owner's message arrives while questions are open: which one it answers, where
 // its shape alone says so, and how to close it. Only exact shapes are read: "Q12 A" (one or more), a letter alone, or
@@ -455,4 +464,4 @@ function replyContext(prompt, open, { unread = [], unkept = [], governance = fal
   return say(...(reminded.length ? [`still open: ${reminded.join('; ')}.`] : []), `If the owner sent this message and it answers one, record it, act on it and run ${CLOSE_ANY}; if one is no longer needed, close it with --because "<why>" instead.`);
 }
 
-module.exports = Object.freeze({ KEEP_MS, NAME_MAX, OwnerQuestions, answerShaped, lineOf, listFault, notKept, questionsIn, replyContext, shaped, stopText, unreadContext });
+module.exports = Object.freeze({ KEEP_MS, NAME_MAX, OwnerQuestions, answerShaped, lineOf, listFault, notKept, questionsIn, replyContext, shaped, stopText, unreadContext, unshaped });

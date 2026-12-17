@@ -53,16 +53,10 @@ const PREFIX = 'Toolkit gate launch check: ';
 
 // The failure it prevents: the app continues a controller's chat only once none of the sessions it
 // started is working, so with two gates running the first result waits for the second (25 November 2026:
-// 34 minutes). Tried on 26 November 2026: the host's idle notice refuses a session's id; by its listed name
-// it subscribes, and the one notice wakes the asking chat once that chat's own turn has ended (seen twice:
-// once at the end of a turn, once while the chat was already idle). The host offers it for sessions on this
-// computer only, so the GitHub watch stays for the rest and for a notice that never comes. Remote Control does
-// not stop it (#2069): a report read the host's answer "no idle subscription was made", which names Remote Control
-// sessions among the kinds it cannot watch, as Remote Control being on. On the owner's computer, where every
-// asking chat was connected to Remote Control, all 26 such answers from 20 Oct to 14 Dec 2026 were calls to a
-// local_ id, and 631 calls to a listed name subscribed, 401 of them to a session also connected to it. The same
-// session can also be listed twice under one name, once as on another machine, so the line says to add the [ref].
-const WAKE_LINE = 'With more than one gate session running, ask for a wake on this one once it is at work. For a session on this computer, with Remote Control on or off: SendMessage to the exact name ListAgents shows for it (never its local_ id; where two share the name, add the [ref] of the one on this machine) with notify_when_idle true and no message; its one notice wakes this chat once this chat has ended its turn. An answer that no idle subscription was made means the call used the id: send it again to the name. If that is refused or no notice comes, and for a cloud session or one on another computer, watch GitHub in the background for its verdict comment or pull request instead. The app continues this chat by itself only once no session it started is working.';
+// 34 minutes). The turn-end check asks for one waiter for all of them (toolkit-claude-session-waiter.cjs), which
+// sees sessions on this computer only, so the GitHub watch stays for the rest. That check runs only where Toolkit
+// governance is on; elsewhere the host's idle notice does it, by a session's listed name (its id is refused).
+const WAKE_LINE = 'While sessions on this computer are at work, the turn-end check gives one command to run in the background that wakes this chat when any of them returns: no watch per session. Where that check does not run (Toolkit governance off), ask for this session\'s idle notice once it is at work: SendMessage to the exact name ListAgents shows for it, never its local_ id, with notify_when_idle true and no message. For a cloud session or one on another computer, watch GitHub in the background for its verdict comment or pull request. The app continues this chat by itself only once no session it started is working.';
 
 const gateRoute = () => require('./toolkit-gate-route.cjs');
 const programmeCommand = args => require('./toolkit-user-state.cjs').programmeCommand(args);

@@ -313,6 +313,57 @@ test('red-first (PR 2160 G2 M2): a busy file is tried again, for about a second 
   assert.match(fx.prompt('A'), /2 are open: Q2 \([^)]+\); one not found on the list \("Which region\?"\)\. Apply it to none/);
 });
 
+// 31 of the 62 bare letters the owner sent in 30 days followed a question in a shape the list does not read.
+test('red-first (PR 2160 G2 M5, probe N10): a question with choices in another shape is said once, with how to keep it, and its letter never goes to another', t => {
+  const fx = controller(t);
+  fx.end(STORE);
+  const near = '**Which region?**\n\n- **A.** Near\n- **B.** Far';
+  const first = fx.end(near);
+  assert.equal(first.outcome, 'QUESTION_NOT_KEPT');
+  assert.match(first.output.reason, /^Toolkit owed check: your question "Which region\?" was not kept on the list of open questions: .*numbered, fully bold.* question add --text/);
+  assert.equal(first.output.reason.split('was not kept').length, 2);
+  // The stop's own row, then the same words again in that turn: told once.
+  const stopped = () => fx.rows.push({ type: 'attachment', sessionId: SESSION, timestamp: iso(NOW), attachment: { type: 'hook_blocking_error', hookEvent: 'Stop', toolUseID: `stop-${fx.rows.length}` } });
+  stopped();
+  assert.notEqual(fx.end(near, { stop_hook_active: true }).outcome, 'QUESTION_NOT_KEPT');
+  assert.equal(fx.question(['add', '--text', 'Which region?', '--option', 'Near', '--option', 'Far']).code, 0);
+  // One automated turn later both are open, so a letter names neither.
+  fx.rows.push({ type: 'user', sessionId: SESSION, promptId: 'auto', timestamp: iso(NOW), turnPosition: { promptIndex: 90, turnIndex: 90 }, origin: { kind: 'task-notification' }, message: { role: 'user', content: 'A side session ended.' } });
+  assert.equal(shown(fx.end('.')).length, 2);
+  assert.match(fx.prompt('A'), /"A" names no question and 2 are open/);
+});
+
+test('red-first (PR 2160 G2 L7): every shape that asks with choices and is not kept is said, and nothing else is', t => {
+  for (const [why, reply, asked] of [
+    ['no number', '**Which?**\n- **A. One:** x\n- **B. Two:** y'],
+    ['choices not nested', '1. **Question: Which?**\n- **A. One:** x\n- **B. Two:** y'],
+    ['text between', '1. **Question: Which?**\n\nText.\n   - **A. One:** x\n   - **B. Two:** y'],
+    ['on one line', '**Which?** A. One, B. Two'],
+    ['not bold', 'Which?\nA. x\nB. y'],
+    ['one choice', '1. **Question: Which?**\n   - **A. Only:** one'],
+    ['a letter out of order', '1. **Question: Which?**\n   - **A. One:** x\n   - **B. Two:** y\n   - **D. Four:** z'],
+    ['a box with one button', 'Built.', box('Which?', ['One'])],
+    ['a box with none', 'Built.', box('Which?', [])],
+  ]) {
+    const said = controller(t).end(reply, {}, asked || null);
+    assert.equal(said.outcome, 'QUESTION_NOT_KEPT', why);
+    assert.match(said.output.reason, /question "[^"]*Which\?[^"]*" was not kept/, why);
+  }
+  for (const [why, reply, asked] of [
+    ['the house format', STORE],
+    ['a box with two buttons', 'Built.', box('Which?', ['One', 'Two'])],
+    ['a box that runs an app action', 'Built.', box('Commit it?', [{ action: 'commit' }, 'Not now'])],
+    ['a question with no choices', '**Why now?** Because it is due.'],
+    ['choices that ask nothing', 'Two ways:\nA. x\nB. y'],
+    ['Toolkit\'s own card', '1. **Question: Merge o/r#5 at abcdef1?** A. Merge, B. Not now'],
+    ['fenced code', '```\n**Which?** A. One, B. Two\n```'],
+  ]) assert.notEqual(controller(t).end(reply, {}, asked || null).outcome, 'QUESTION_NOT_KEPT', why);
+  // One on the list already, shown in a Needs you list with its choices shortened, is kept.
+  const fx = controller(t);
+  fx.end(STORE);
+  assert.doesNotMatch(fx.end('**Needs you:**\n1. **Q1: Which store do we use?** A. Old; B. New').output?.reason || '', /was not kept/);
+});
+
 test('red-first (PR 2160 G2 M3): a question in the box beside one in the reply is kept too', t => {
   const fx = controller(t);
   const both = fx.end(`Two things are open.\n\n${STORE}`, {}, box('Which fix first?', ['Parser', 'Docs']));
