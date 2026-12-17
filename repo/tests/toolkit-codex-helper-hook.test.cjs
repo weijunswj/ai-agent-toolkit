@@ -417,7 +417,7 @@ test('A19: a repository with the Toolkit-governed rules block is governed on Cod
 
 // The Windows launcher decides alone when Node cannot start: exit 2 with a deny blocks the call on Codex,
 // any other exit lets it run. Runs the real launcher from a plugin-shaped folder without runtime metadata.
-function runBrokenWindowsLauncher(t, input, { runtime } = {}) {
+function runBrokenWindowsLauncher(t, input, { runtime, timeout = 30000 } = {}) {
   const pluginRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-codex-hook-launcher-'));
   t.after(() => fs.rmSync(pluginRoot, { recursive: true, force: true }));
   const scripts = path.join(pluginRoot, 'repo', 'scripts');
@@ -430,9 +430,25 @@ function runBrokenWindowsLauncher(t, input, { runtime } = {}) {
   }
   const powershell = path.join(process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const r = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(scripts, 'toolkit-codex-helper-hook.ps1')],
-    { input: typeof input === 'string' ? input : JSON.stringify(input), env: { ...process.env, PATH: '' }, encoding: 'utf8', timeout: 30000, windowsHide: true });
+    { input: typeof input === 'string' ? input : JSON.stringify(input), env: { ...process.env, PATH: '' }, encoding: 'utf8', timeout, windowsHide: true });
   return { status: r.status, stdout: r.stdout, stderr: r.stderr, pluginRoot };
 }
+
+// PR 1967 G2d L3 (#1005): the launcher's screen took time that grew with the square of the command (80,000
+// characters of git words took 35 s), so a long command outlasted Codex's hook limit and Codex ran it. The
+// limit here is that one, from hooks.json, and no smaller one: a busy computer may be slow, and at this
+// length the old screen needs several times it. Red before: the launcher was stopped with no decision.
+test('the broken Windows launcher decides a long command within the hook limit', { skip: process.platform !== 'win32' }, t => {
+  const hooks = JSON.parse(fs.readFileSync(path.join(ROOT, '.codex-plugin', 'hooks', 'hooks.json'), 'utf8')).hooks.PreToolUse;
+  const timeout = 1000 * Math.min(...hooks.flatMap(group => group.hooks).filter(hook => /toolkit-codex-helper-hook/.test(JSON.stringify(hook))).map(hook => hook.timeout));
+  assert.equal(timeout, 120000);
+  const long = 'git '.repeat(100000);
+  const guarded = runBrokenWindowsLauncher(t, { tool_name: 'Bash', tool_input: { command: `gh pr create --fill # ${long}` } }, { timeout });
+  assert.equal(guarded.status, 2, guarded.stderr);
+  assert.equal(JSON.parse(guarded.stdout).hookSpecificOutput.permissionDecision, 'deny');
+  const read = runBrokenWindowsLauncher(t, { tool_name: 'Bash', tool_input: { command: `echo hi # ${long}` } }, { timeout });
+  assert.equal(read.status, 1, read.stderr);
+});
 
 test('AT10: broken Windows launcher refuses issue close and pr create, new, edit or merge in any gh spelling, with recovery', { skip: process.platform !== 'win32' }, t => {
   for (const tool_name of ['Bash', 'exec_command', 'shell', 'local_shell', 'PowerShell']) {
@@ -833,6 +849,17 @@ test('6A: the Codex quick screen flags a command whose brace expansions may spen
   for (const command of ['ls src/{a,b}', 'cp file{,.bak}', 'mkdir -p dir/{a,b,c}/{x,y}', 'echo {1..5}', `echo '${'{,}'.repeat(40)}'`, `echo "${'{,}'.repeat(40)}"`, `echo ${'\\{,\\}'.repeat(40)}`, 'node -e "const { a, b } = require(\'x\')"', `jq '{a,b,c}' f.json`]) {
     assert.equal(hook.flagged(shell(command)), false, command.slice(0, 40));
   }
+  // PR 2114 G2 L1 (#1005): a $(...) or backtick span inside double quotes is a command of its own, and
+  // bash expands its braces, but the screen skipped all of a double-quoted string. The word around a
+  // span goes on after it. Red before: none of these was flagged.
+  const groups = '{,}'.repeat(13);
+  for (const command of [`echo "$(echo ${groups})"`, `echo "\`echo ${groups}\`"`, `echo "a $(echo "b $(echo ${groups})") c"`, `x="$( (cd src; echo ${groups}) )"`, `echo "$(echo "q")$(echo ${groups})"`,
+    `echo ${'{,}'.repeat(5)}$(true)${'{,}'.repeat(5)}$(true)${'{,}'.repeat(5)}`]) {
+    assert.equal(hook.flagged(shell(command)), true, command);
+  }
+  for (const command of ['echo "$(ls src/{a,b})"', `echo "$(echo '${groups}')"`, `echo "$(date) ${groups}"`, `echo '$(echo ${groups})'`]) {
+    assert.equal(hook.flagged(shell(command)), false, command);
+  }
   // The bound: no group, no cost; each group multiplies it.
   assert.equal(hook.braceCost('echo hello world'), 0);
   assert.equal(hook.braceCost('a{b,c}'), 2 * 2 * 2 * 7);
@@ -846,7 +873,7 @@ test('6A: the Codex quick screen flags a command whose brace expansions may spen
 test('6A: the quick screens stay linear on long commands', () => {
   const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
   const claude = require('../scripts/toolkit-claude-attribution-hook.cjs');
-  for (const unit of ['git ', 'gh ', 'claude ', '{,', '{', 'cd', '.ai-agent', 'issue close ', 'merge ', 'pwsh -x ', '$1', 'g ', 'a/', '{a,b}', "'", '"\\', 'iex ']) {
+  for (const unit of ['git ', 'gh ', 'claude ', '{,', '{', 'cd', '.ai-agent', 'issue close ', 'merge ', 'pwsh -x ', '$1', 'g ', 'a/', '{a,b}', "'", '"\\', 'iex ', '"$(', '$(', '`', '"`', '$({,}']) {
     const command = unit.repeat(Math.ceil(200000 / unit.length));
     for (const [name, screen] of [['codex', hook.flagged], ['claude', claude.flagged]]) {
       const started = process.hrtime.bigint();

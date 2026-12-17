@@ -166,7 +166,7 @@
       },
       {
         "path": "repo/tests/hook-pack/corpus/governance.json",
-        "count": 287
+        "count": 284
       },
       {
         "path": "repo/tests/programme-board-due.test.cjs",

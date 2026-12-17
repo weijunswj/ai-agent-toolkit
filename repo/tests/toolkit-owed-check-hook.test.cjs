@@ -1245,6 +1245,9 @@ const SIDE_TURNS = [
   ['a held session\'s READY at its first turn, no tool call', { from: 'brief' }, false],
   ['a background-task wake that only read (CI still running)', { from: 'task', calls: [READ_CI, READ_CI] }, false],
   ['a background-task wake that pushed', { from: 'task', calls: [READ_CI, PUSH] }, true],
+  // PR 2114 G2 L3 (#1005): gh pr new is gh's alias of gh pr create; it was read as no write, so this turn was dropped.
+  ['a background-task wake that opened its pull request', { from: 'task', calls: [READ_CI, { name: 'Bash', input: { command: 'gh pr create --fill' } }] }, true],
+  ['a background-task wake that opened its pull request by the alias', { from: 'task', calls: [READ_CI, { name: 'Bash', input: { command: 'gh pr new --fill' } }] }, true],
   ['a background-task wake that sent a message', { from: 'task', calls: [READ_CI, SEND] }, true],
   ['a background-task wake that edited a file', { from: 'task', calls: [{ name: 'Edit', input: { file_path: 'a', old_string: 'b', new_string: 'c' } }] }, true],
   ['a verdict turn: tool calls, a store save and a message', { from: 'message', calls: [READ_CI, SAVE, SEND] }, true],

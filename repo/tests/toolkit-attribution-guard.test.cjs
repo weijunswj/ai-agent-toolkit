@@ -190,7 +190,7 @@ test('a command whose brace expansions spend the reader budget is refused where 
 // PR 2072 G2 L2 (#1005): `gh pr new` is gh's own alias of `gh pr create`, but the attribution reader
 // and the credential check's pull request reader read only `create`, so a Co-Authored-By trailer or a
 // generated footer on `gh pr new` got no decision. Red before: each one passed.
-test('gh pr new, the alias of gh pr create, is read as gh pr create', () => {
+test('gh pr new, the alias of gh pr create, is read as gh pr create', t => {
   const reason = command => attributionDecision({ tool_name: 'Bash', cwd: os.tmpdir(), tool_input: { command } }).hookSpecificOutput?.permissionDecisionReason || '';
   for (const command of [
     'gh pr new --title x --body "Co-Authored-By: Claude <noreply@anthropic.com>"',
@@ -199,6 +199,16 @@ test('gh pr new, the alias of gh pr create, is read as gh pr create', () => {
     'gh --% pr new --title x --body "Co-Authored-By: Claude <noreply@anthropic.com>"',
   ]) assert.match(reason(command), /attribution|Co-Authored-By|Generated/i, command);
   assert.equal(reason('gh pr new --title x --body "Adds the Claude Code settings question"'), '');
+  // PR 2114 G2 L4 (#1005): no test held these two branches. The first two shapes are caught only by the
+  // raw screen (the reader finds no gh command of their own), the rest only by the message reader.
+  const body = `--title x --body "${trailer}"`;
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-pr-new-'));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(folder, 'body.md'), `Summary\n\n${trailer}\n`);
+  for (const command of [`echo "$(gh pr new ${body})"`, `bash -c 'gh pr new ${body}'`, `gh.exe pr new ${body}`,'gh.exe pr new --title x --body-file body.md', '"C:\\tools\\gh.exe" pr new --title x -F body.md']) {
+    const decision = attributionDecision({ tool_name: 'Bash', cwd: folder, tool_input: { command } });
+    assert.equal(decision.hookSpecificOutput?.permissionDecision, 'deny', command);
+  }
   const { outgoingTargets } = require('../scripts/toolkit-attribution-guard.cjs');
   const [target] = outgoingTargets('gh pr new --base main --head topic --title x --body y', os.tmpdir(), 'bash');
   assert.deepEqual([target?.pullRequest, target?.base, target?.sources], [true, 'main', ['topic']]);
