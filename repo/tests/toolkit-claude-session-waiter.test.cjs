@@ -35,7 +35,7 @@ function controller(t, { builders = [1, 2] } = {}) {
   const live = [];
   t.after(() => { for (const close of live) close(); });
   return Object.assign(fx, {
-    env,
+    env, started,
     // A builder ends its turn: its transcript first, then the app's session file, as the app writes them.
     returns(n, text = returnText({ id: `g1-${n}-r1`, head: READY_HEAD }), endedAt = NOW - MINUTE) {
       writeSide(fx, readyTurn({ n, text, endedAt }), { cli: builderCli(n), folder: `builder-${n}` });
@@ -169,16 +169,19 @@ test('red-first (#1808): a file the app is writing at the moment of the read is 
   for (const name of [SELF, CHILD(1)]) {
     const fx = controller(t);
     fx.run();
-    const waiter = fx.wait({ settleMs: 500 });
     fx.returns(1);
-    await pause(150);
     const file = path.join(fx.sessions, `${name}.json`);
     const whole = fs.readFileSync(file, 'utf8');
-    fs.writeFileSync(file, whole.slice(0, 20));
-    await pause(600);
-    assert.equal(waiter.ended, null, name);
-    fs.writeFileSync(file, whole);
+    let reads = 0;
+    // The read at the start sees the return; the one after it has settled meets a half-written file.
+    const read = () => {
+      reads += 1;
+      if (reads === 2) fs.writeFileSync(file, whole.slice(0, 20));
+      try { return fx.started.read(); } finally { if (reads === 2) fs.writeFileSync(file, whole); }
+    };
+    const waiter = fx.wait({ sessions: { claim: fx.started.claim, folders: fx.started.folders, returned: () => false, read } });
     assert.match((await waiter.done).text, /PR #21 /, name);
+    assert.equal(reads, 3, name);
   }
 });
 
