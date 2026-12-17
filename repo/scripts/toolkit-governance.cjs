@@ -713,11 +713,12 @@ class ToolkitGovernanceCli {
   // The governance state from a read made now: { state, refreshed, unread }. Unread: an enabled binding read
   // too long ago, or no read at all (UNAVAILABLE), where nothing can say whether governance is decided. One
   // failed read is often a moment's network or git trouble, so it is read once more.
-  #freshState() {
+  // `live`: a programme file read earlier is not enough, so a first read that failed is made again too.
+  #freshState({ live = false } = {}) {
     const unread = read => read.state === 'UNAVAILABLE' || (read.state === 'ENABLED' && !read.programme_records_bind);
     let refreshed = this.#refresh(this.#cwd) || {};
     let state = this.#state();
-    if (unread(state)) {
+    if (unread(state) || (live && refreshed.refreshed === false)) {
       refreshed = this.#refresh(this.#cwd, { timeout: BANK_REREAD_TIMEOUT_MS }) || {};
       state = this.#state();
     }
@@ -1471,7 +1472,7 @@ class ToolkitGovernanceCli {
   // anything to say, the table and its own questions, noted for the owner's reply as any showing of them is.
   // Off: only whether off is real. Nothing is changed and no setup is offered or carried on.
   #takeoverCheck() {
-    const { state, refreshed, unread } = this.#freshState();
+    const { state, refreshed, unread } = this.#freshState({ live: true });
     const print = value => { this.#stdout.write(`${JSON.stringify(value)}\n`); return 0; };
     if (state.state !== 'ENABLED') return print(takeoverCheck.offCheck(state, { unread, ...this.#offReaders }));
     // A programme file read earlier still binds, but it is not a read made now.

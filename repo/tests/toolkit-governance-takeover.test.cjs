@@ -92,6 +92,18 @@ test('on, but the programme file is only the one read earlier: not read, never i
   assert.match(said.text, /Nothing here says it is in order/);
 });
 
+// Seen on a computer at full load: the first read's short limit ran out, and a cached file kept the longer one from being tried.
+test('on, with the first read of the programme file out of time: read once more with the longer limit, then every row', async t => {
+  const ctx = healthy(t);
+  const budgets = [];
+  const real = ctx.cli.refresh;
+  ctx.cli = { ...ctx.cli, refresh: (cwd, budget) => { budgets.push(budget?.timeout || null); return budgets.length === 1 ? { refreshed: false, error: 'timed-out' } : real(cwd, budget); } };
+  const said = await check(ctx);
+  assert.deepEqual([said.state, said.in_order], ['on', true], said.text);
+  assert.equal(budgets.length, 2);
+  assert.ok(budgets[1] > 5000, 'the second read has the longer limit');
+});
+
 // ---- governance off ---------------------------------------------------------------------------------
 
 const NO = Object.freeze({ rule: 'L1', state: 'DISABLED', repository: SLUG });
