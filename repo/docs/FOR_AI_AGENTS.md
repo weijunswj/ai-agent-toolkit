@@ -106,6 +106,8 @@ Automated Toolkit gate workers start only through the Toolkit launchers, on rout
 
 Report auto-open is no longer an ordinary setup question. Action-required reports open automatically; successful update and cache refresh reports remain closed; no-op checks remain report-free. Persisted legacy all-report auto-open state and compatibility flags are reinterpreted as failure-only behavior.
 
+Setup checks for Bash, which comes with Git for Windows, before its questions and does not finish without it. When Bash is missing it stops with a question for the owner; only on their yes, run the line it prints, which adds `--install-git-bash`. After an install the owner restarts the app and says `setup toolkit` again.
+
 Never commit or install:
 
 - `.env` or `.env.*` except safe `.env.example`.

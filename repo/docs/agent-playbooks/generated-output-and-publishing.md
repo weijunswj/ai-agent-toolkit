@@ -14,14 +14,14 @@ Edit the direct canonical surface. Do not create a second source or publishing t
 
 Use the narrow sync/check path that matches the touched surface. For managed root blocks and shims, run:
 
-```powershell
+```bash
 node repo/scripts/sync-repo-doc-contract.cjs --check
 node repo/scripts/sync-agent-instruction-shims.cjs --check
 ```
 
 For managed root/shim instruction outputs, run:
 
-```powershell
+```bash
 node repo/scripts/sync-agent-instruction-shims.cjs --write
 ```
 
