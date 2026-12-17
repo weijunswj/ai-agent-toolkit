@@ -262,7 +262,7 @@ function messageTarget(name, input) {
 // A resume after a restart, and a compaction, keep the session id, so those rows are the chat's own.
 //
 // It also reads the chat's turn openings and turn-end stops for the waiting launches (#1467 S1): `turns`,
-// in order, each opening row (toolkit-claude-waiting-launches.cjs turnOpening: a user row with a turn number,
+// in order, each opening row (toolkit-message-sender.cjs turnOpening: a user row with a turn number,
 // never tool results or a compaction summary, #2069 S1) that carries a new turn number, `owner` when it is
 // the owner's own message (ownerOpening: origin and turnOrigin human, not meta; a message the owner sends
 // into a running turn is a queued_command attachment instead and opens nothing, F5 of the G0 plan);
@@ -299,7 +299,7 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
   const results = new Map();
   // When this chat itself began: its first assistant row that was not carried over.
   let beganMs = null;
-  const { turnOpening, ownerOpening } = require('./toolkit-claude-waiting-launches.cjs');
+  const { turnOpening } = require('./toolkit-message-sender.cjs'), { ownerOpening } = require('./toolkit-claude-waiting-launches.cjs');
   // The messages sessions sent here (peer rows), in order.
   const peers = [];
   for (const [index, line] of lines.entries()) {

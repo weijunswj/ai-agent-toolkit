@@ -735,7 +735,10 @@ class ToolkitGovernanceCli {
     const epochs = new gate.SessionEpochs({ registryOptions: this.#registryOptions });
     const epoch = sessionId ? epochs.get(sessionId) : null;
     let entry = null;
-    try { entry = sessionId ? new governanceBank.BankTickets({ registryOptions: this.#registryOptions }).take(ticket, sessionId, epoch) : null; } catch { entry = null; }
+    try { entry = sessionId ? new governanceBank.BankTickets({ registryOptions: this.#registryOptions }).take(ticket, sessionId, epoch) : null; } catch (error) {
+      if (error.code === governanceBank.SENDER_REFUSED) throw new GovernanceCliError(error.message);
+      entry = null;
+    }
     if (!entry || entry.repository_id !== state.repository_id) {
       throw new GovernanceCliError('No live reply ticket from the owner for this session and repository, so nothing was written. The owner can type toolkit governance to see the questions again. An agent cannot answer for the owner.');
     }
