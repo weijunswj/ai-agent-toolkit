@@ -1,5 +1,42 @@
 # Toolkit Changelog
 
+## 3.321.0 (Hook notes reach whoever can act on them)
+
+### Added
+
+- **Waits can be recorded:** `toolkit-owed-check-hook.cjs wait <ref> --because "<reason>"` holds a listed entry back for 24 hours, or until it changes.
+
+### Changed
+
+- **Only your own steps reach you (Claude Code):** every other note a Toolkit hook makes (a check that could not run, a failed read, slow CI) now goes to the agent or the controller chat with the step to take. A note never loosens a refusal.
+- **A list passed over goes back:** when the controller's turn-end list shows something for the first time and the reply does nothing about it and records no wait, the reply is sent back once. One turn is stopped at most three times, and passed-over entries go back at most once an hour.
+
+### Fixed
+
+- **Turn-end checks on a busy computer:** a GitHub read that runs out of time is named as that, not as a GitHub fault, a used-up GitHub request limit is not told as a sign-in problem, and the list still comes out from the last good answer. After one such read no other starts for 15 minutes, and the check has 60 seconds instead of 30.
+- **A turn-end check the app cut off is made up:** the next turn end lists what the missed one would have, and says so.
+- **Builders waiting on CI are not finished work:** a side session that is waiting on its own background job, or already working on a newer message, is no longer listed as a result to act on. One paused for 2 hours is.
+- **The right builder for each open pull request:** each is listed once, with its newest builder, also when more than one task names the pull request.
+
+## 3.320.4
+
+### Changed
+
+- **Push checks read a closed set of commands:** the force-push, evidence-store push and credential checks now read pushes and new pull requests with one new reader (`repo/scripts/toolkit-push-reader.cjs`), and the default-branch check judges its reading too. It reads a small stated set of command shapes exactly as the shell passes them, and refuses any other line that names a push or `gh pr create`, with the reason, the plain form to use, and what to do when the line pushes nothing. Before, a shape the checks did not recognise went out unchecked.
+- **Newly refused, with a plain form that works:** a push in backticks or `$(...)`, a branch the line works out (use `git push origin HEAD`), a branch or folder kept in a variable once a step that may change it has run, push text in an editor setting or exported variable, a push inside a loop, group, `bash -c`, `xargs` or another program, a push after a change to git settings or remotes in the same line, and push text written into a git alias or hook setting. On Codex, which does not name the shell, a line must read the same in bash and in PowerShell, so a push beside a here-document is refused there, and so is `gh pr create` beside one or with `\"` in its body (use `--body-file`).
+
+### Fixed
+
+- **Pushes that went out unchecked:** a push after a here-document whose text holds an apostrophe, a push inside backticks, a push whose branch came from a variable set twice, a push whose program word is worked out when the line runs, a push word with a carriage return in it, which Git Bash drops, and a push after `Push-Location` in the Bash tool, which has no such command.
+- **Windows hook tests:** the push family of the hook pack has a Windows CI job of its own, since together with the merge sequences it reached the time budget.
+
+## 3.320.3
+
+### Fixed
+
+- **A main merge where both sides may add a line at one place always gets a look:** when a conflict with main was fixed by hand, the earlier review still counted if both sides' changes were kept in place, even where main had added a guard and dropped or folded the line next to it. The line count stayed the same, so the pull request's own line could run before main's new guard with no review. Where two changes touch, the review now carries only when one of them just removes lines, or changes a single line for a single line. Every other pair goes to a short review. This narrows the 3.313.0 note, which said lines both sides add at the same place always got a look: they did only when both changes had more lines than before.
+- **A misplaced short-review line no longer counts as a full review:** a verdict that names the merge-resolution review class anywhere but in its one exact header line (below a blank line, in bold, in a list, or spelled another way) is now refused by `find`, the merge hold's landing check and the merge-time bump, instead of reading as a full PASS. A full review that only mentions that class needs the mention reworded.
+
 ## 3.320.2
 
 ### Changed

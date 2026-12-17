@@ -392,7 +392,7 @@ test('the hook pack groups of each system cover every corpus host case exactly o
   const bySystem = { linux: packGroups(WORKFLOW, 'linux'), windows: packGroups(WORKFLOW, 'windows') };
   assert.deepEqual(bySystem, { linux: [...shards.HOOK_PACK_LINUX_GROUPS], windows: [...shards.HOOK_PACK_WINDOWS_GROUPS] }, 'the workflow runs the groups the shard script names');
   assert.equal(bySystem.linux.length, 4, 'four Linux jobs');
-  assert.equal(bySystem.windows.length, 9, 'nine Windows jobs');
+  assert.equal(bySystem.windows.length, 10, 'ten Windows jobs');
   const families = [...new Set(corpus.rows.map(row => row.family))].sort();
   assert.deepEqual(packGroupProblems(bySystem, families, hookPackTexts()), []);
   const cases = rows => rows.flatMap(row => row.hosts.map(host => `${row.id}:${host}`)).sort();
@@ -608,8 +608,8 @@ function assertValidateGuard(WORKFLOW) {
     ['the Windows pack job removed', WORKFLOW.replace(/\n  hook-pack-windows:\n[\s\S]*?(?=\n  issue-closure:\n)/, '')],
     ['the closure matrix family dropped', WORKFLOW.replace(' closure-matrix,', '')],
     ['a Windows family dropped', WORKFLOW.replace(' fault+gate-chat+merge-auto+merge-launch,', ' gate-chat+merge-auto+merge-launch,')],
-    ['a Windows family duplicated', WORKFLOW.replace(', merge-sequence+push]', ', merge-sequence+push+merge]')],
-    ['a Windows group dropped', WORKFLOW.replace(', merge-sequence+push]', ']')],
+    ['a Windows family duplicated', WORKFLOW.replace(', merge-sequence, push]', ', merge-sequence, push+merge]')],
+    ['a Windows group dropped', WORKFLOW.replace(', merge-sequence, push]', ', merge-sequence]')],
     ['the Windows group left unquoted for PowerShell', WORKFLOW.replace('--family "${{ matrix.families }}" --budget-seconds 420', '--family ${{ matrix.families }} --budget-seconds 420')],
     ['the Windows pack budget raised', WORKFLOW.replace(' --family "${{ matrix.families }}" --budget-seconds 420', ' --family "${{ matrix.families }}" --budget-seconds 480')],
     ['a Linux group dropped', WORKFLOW.replace('[attribution+env-edit+fault-stall, closure-matrix+', '[closure-matrix+')],

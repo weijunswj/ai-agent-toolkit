@@ -38,7 +38,7 @@ const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue, knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
-const { contextProblems, expectErrors, expectationChanges, explainedRows } = require('./toolkit-hook-pack-expectations.cjs');
+const { contextProblems, expectErrors, ownerMessageProblems, expectationChanges, explainedRows } = require('./toolkit-hook-pack-expectations.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -61,7 +61,7 @@ const TASK_AUTO_MERGE = Object.freeze(['after-gates', 'after-gates-stale', 'off'
 // The gate role a Toolkit launcher marks a gate run with (TOOLKIT_GATE_ROLE).
 const GATE_ROLES = Object.freeze(['G0', 'G1', 'G2']);
 // What the controller's turn-end live landing read finds on GitHub (#landingFixture).
-const LANDINGS = Object.freeze(['ready', 'ready_held', 'ready_owner', 'fail', 'pass_mediums', 'moved', 'moved_bumped', 'ready_main_red', 'unreadable', 'ready_login_unread', 'ready_their_stacked_train']);
+const LANDINGS = Object.freeze(['ready', 'ready_held', 'ready_owner', 'fail', 'pass_mediums', 'moved', 'moved_bumped', 'ready_main_red', 'unreadable', 'ready_login_unread', 'ready_their_stacked_train', 'moved_guard_fix']);
 const POSTCONDITIONS = Object.freeze(['no-local-decision-write']);
 // The session id every row's hook calls carry (unless the payload sets one).
 const HOOK_SESSION_ID = 'hook-pack';
@@ -181,7 +181,7 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb', 'toolkit_link', 'ready_pulls'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb', 'toolkit_link', 'ready_pulls', 'misplaced_class'].includes(key)) errors.push(`fixture has unknown key ${key}`);
   if (fixture.gate_chats !== undefined && fixture.gate_chats !== 'unreadable' && (!Array.isArray(fixture.gate_chats) || !fixture.repo
     || fixture.gate_chats.some(entry => !entry || typeof entry !== 'object' || typeof entry.chat !== 'string' || !['G0', 'G1', 'G2'].includes(entry.gate)
       || (entry.state !== undefined && !require(path.join(ROOT, 'repo', 'scripts', 'toolkit-gate-chats.cjs')).STATES.includes(entry.state)) || [entry.head, entry.branch, entry.plan].filter(value => value !== undefined).length > 1
@@ -430,14 +430,13 @@ function combineDecisions(decisions) {
 
 // Read only the surface delivered as context by each host, never stderr diagnostics.
 function hookContext(host, event, result) {
-  if (result.status !== 0 || !['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure', 'PermissionDenied', 'Stop'].includes(event)) return '';
+  if (result.status !== 0 || !['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PermissionDenied', 'Stop'].includes(event)) return '';
   // Claude Code acts on one answer to a refusal by its auto mode: retry, which tells the agent it may
   // try the call again (its other output never reaches the agent). A row checks it as the context `retry`.
   if (event === 'PermissionDenied') {
     try { return JSON.parse(result.stdout).hookSpecificOutput?.retry === true ? 'retry' : ''; } catch { return ''; }
   }
-  // A turn end shows the owner its message directly; a stop instead hands its reason to the agent as
-  // what to do next. That is the text a Stop row checks.
+  // A Stop row checks the text a turn end shows the owner, or the reason a stop hands the agent to go on with.
   if (event === 'Stop') {
     try {
       const output = JSON.parse(result.stdout);
@@ -558,21 +557,20 @@ class Fixture {
     else this.#githubFixture({ ...this.#accountFixture(spec), ...this.#closureFixture(spec), ...this.#landingFixture(spec), ...this.#parentFixture(spec), ...this.#waitsFixture(spec), ...this.#lanesFixture(spec) }, spec.slow_proposal === true, spec);
     // The live landing read at a controller's turn end, and the live parent re-check before a stop, read
     // GitHub only where governance reads are on.
-    // A fresh attention cache and a slow-CI check done just now keep the turn end from starting a
+    // A fresh attention cache (below) and a slow-CI check done just now keep the turn end from starting a
     // background refresh or check meanwhile (each would hold the fixture folder open).
     if (spec.landing || spec.parent_live || spec.waits || spec.lanes) {
       delete this.env.TOOLKIT_GOVERNANCE_OFFLINE;
-      if (!spec.attention_net) require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'))
-        .writeCache(`toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`, { complete: true, net: [], agentUats: [], waits: [], heldLandings: this.#heldLandings(spec) }, { home: this.home });
       const { SlowCiRecord } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-slow-ci.cjs'));
       if (!spec.slow_ci && !new SlowCiRecord({ registryOptions: { userHome: this.home, testOnly: true }, now: () => this.#now() }).record(this.work, { items: [] })) {
         throw new Error('the fixture slow-CI check could not be saved');
       }
     }
     // Open net findings, the owner steps and who holds the parent in this computer's attention cache, as
-    // `programme.cjs attention` and refresh write it (a fixture with net findings and no owner steps has
-    // none waiting).
-    if (spec.attention_net || spec.attention_owner_steps || spec.attention_holder) {
+    // `programme.cjs attention` and refresh write it: every part is there, empty where the fixture names none, so
+    // a turn end has no unread part to list.
+    const attended = [spec.attention_net, spec.attention_owner_steps, spec.attention_holder, spec.landing, spec.parent_live, spec.waits, spec.lanes].some(Boolean);
+    if (attended) {
       const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
       const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
       // With a parent a live read finds, each entry carries its own finding id, as programme.cjs writes the
@@ -586,13 +584,14 @@ class Fixture {
       // none; not-recorded is a cache an older Toolkit wrote, with no such list.
       const agentUats = spec.agent_uats === 'not-recorded' ? undefined : (spec.agent_uats || []).map(entry => ({ issue: entry.issue, at_head: 'c'.repeat(40), pr: entry.pr ?? null }));
       // The open pull requests' builders: each names a fixture desktop session by its index.
-      const builders = (spec.builders || []).map(entry => ({ issue: entry.issue, pr: entry.pr, builder: cache.gateSessionHash(desktopSessionId(entry.desktop_session)) }));
+      const builders = (spec.builders || []).map(entry => ({ issue: entry.issue, pr: entry.pr, builder: cache.gateSessionHash(desktopSessionId(entry.desktop_session)), at: this.#now(9 * 3600000).toISOString() }));
       const ownerSteps = (spec.attention_owner_steps || []).map(entry => ({ issue: entry.issue, kind: entry.kind, ...(entry.merge ? { merge: true } : {}), pr: entry.pr ?? null, at_head: null, needs: entry.kind === 'uat' ? entry.needs ?? null : null }));
       // The tasks waiting only on a close or a merge (none unless given); an older Toolkit's cache has none.
       const waits = (spec.waits || []).map(entry => ({ issue: entry.issue, on: entry.on.map(wait => ({ kind: wait.kind, number: wait.number, ...(wait.own ? { own: true } : {}) })) }));
       // The lanes part (none unless given): the picks in pick order and the builds with no PR yet, each with no pull request.
-      const lanes = spec.lanes ? { in_use: spec.lanes.in_use, picks: spec.lanes.picks.map(issue => ({ issue, pr: null })), chores: { items: [], count: 0 }, held: [],
-        builds: spec.lanes.builds.map(issue => ({ issue, pr: null })), ...(spec.lanes.working ? { working: spec.lanes.working.map(entry => ({ issue: entry.issue, session: cache.gateSessionHash(entry.session) })) } : {}) } : undefined;
+      const named = spec.lanes || { in_use: 0, picks: [], builds: [] };
+      const lanes = { in_use: named.in_use, picks: named.picks.map(issue => ({ issue, pr: null })), chores: { items: [], count: 0 }, held: [],
+        builds: named.builds.map(issue => ({ issue, pr: null })), ...(named.working ? { working: named.working.map(entry => ({ issue: entry.issue, session: cache.gateSessionHash(entry.session) })) } : {}) };
       cache.writeCache(repository, { complete: true, net, ownerSteps, ...(agentUats ? { agentUats, waits } : {}), builders, lanes, holder: spec.attention_holder || null, heldLandings: this.#heldLandings(spec) }, { home: this.home });
       // A fresh cache whose agent-UAT list was read earlier, as an ack or dispose leaves it (they rewrite
       // the findings and keep the list as it was read).
@@ -602,8 +601,8 @@ class Fixture {
         fs.writeFileSync(file, JSON.stringify({ ...value, agent_uats_as_of: this.#now(spec.agent_uats_read_hours_ago * 3600000).toISOString() }));
       }
     }
-    // `lanes.live`: this computer's live lanes (its controller settings file, as the tests write it), which the free-lane check counts against.
-    if (spec.lanes?.live !== undefined) require(path.join(ROOT, 'repo', 'tests', 'support', 'lane-settings.cjs')).laneSettingsHome({ live: spec.lanes.live, registryOptions: { userHome: this.home, testOnly: true },
+    // `lanes.live`: this computer's live lanes (its controller settings file, as the tests write it), which the free-lane check counts against; no cap unless given.
+    if (spec.lanes ? spec.lanes.live !== undefined : attended) require(path.join(ROOT, 'repo', 'tests', 'support', 'lane-settings.cjs')).laneSettingsHome({ live: spec.lanes?.live, registryOptions: { userHome: this.home, testOnly: true },
       repository: `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`, repositoryId: require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-state.cjs')).governanceState(this.work, { userHome: this.home, testOnly: true }).repository_id });
     // Gate sessions programme.cjs accepted from this computer, as `gate-session` leaves them.
     if (spec.gate_records) {
@@ -1011,14 +1010,14 @@ class Fixture {
   // main's validate run failed at its head (main red); `unreadable` answers nothing.
   // The signed-in account (`user`) is the one that opened #2 and wrote its verdict: only our own account's
   // pull requests and verdicts are judged (own-account.cjs). `ready_login_unread` is `ready` with that
-  // login read unanswered. `ready_their_stacked_train` adds #3, another account's stacked train (tests/support/hook-pack-their-train.cjs).
+  // login read unanswered. `ready_their_stacked_train` adds #3, another account's stacked train (tests/support/hook-pack-their-train.cjs), and `moved_guard_fix` moves #2 by a main merge fixed by hand (tests/support/hook-pack-guard-fix.cjs).
   #landingFixture(spec) {
     if (!LANDINGS.includes(spec.landing) || spec.landing === 'unreadable') return {};
     // Every verdict carries its count lines and findings block (review-cap.cjs reads a count-less one as invalid).
     const extra = spec.landing === 'pass_mediums' ? '\nLows: 0\nMediums: 1\nFinding: M1 kind=real family=fixture' : '\nLows: 0\nMediums: 0';
     const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
     const head = 'a'.repeat(40);
-    const moved = ['moved', 'moved_bumped'].includes(spec.landing);
+    const moved = ['moved', 'moved_bumped', 'moved_guard_fix'].includes(spec.landing);
     const reviewed = moved ? 'b'.repeat(40) : head;
     const since = [spec.landing === 'moved_bumped' ? { filename: 'repo/contracts/toolkit-local-bridge/version.json', status: 'modified', patch: '@@ -1,3 +1,3 @@\n {\n-  "version": "3.1.0",\n+  "version": "3.1.1",\n   "name": "x"' }
       : { filename: 'src/change.js', status: 'modified', patch: '@@ -1,1 +1,1 @@\n-const a = 1;\n+const a = 2;' }];
@@ -1031,7 +1030,7 @@ class Fixture {
     const validate = 'name: CI\non:\n  pull_request:\n  push:\n    branches: [main]\njobs:\n  validate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --version\n';
     const defaultWorkflows = { __typename: 'Tree', entries: [{ name: 'validate.yml', type: 'blob', mode: 0o100644,
       object: { byteSize: Buffer.byteLength(validate), isBinary: false, isTruncated: false, text: validate } }] };
-    return require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-their-train.cjs')).withTheirStackedTrain(spec.landing === 'ready_their_stacked_train', repository, green, {
+    return require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-guard-fix.cjs')).withGuardFix(spec.landing === 'moved_guard_fix', repository, { reviewed, head }, require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-their-train.cjs')).withTheirStackedTrain(spec.landing === 'ready_their_stacked_train', repository, green, {
       ...(spec.landing === 'ready_login_unread' ? {} : { user: { login: 'fixture-owner' } }),
       [`repos/${repository}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [{ number: 2, title: 'Fixture change', body: 'Refs #1', draft: false, state: 'open',
         created_at: this.#now(7200000).toISOString(), updated_at: this.#now(3600000).toISOString(), head: { ref: 'fixture-change', sha: head, repo: { full_name: repository } },
@@ -1046,7 +1045,7 @@ class Fixture {
       // The finder's carry read (programme-owner-steps.cjs carryReader): one commit since the reviewed head.
       ...(moved ? { [`repos/${repository}/compare/${reviewed}...${head}`]: { status: 'ahead', total_commits: 1, commits: [{ sha: head, parents: [{ sha: reviewed }] }] },
         [`repos/${repository}/commits/${head}`]: { sha: head, files: since } } : {}),
-    });
+    }));
   }
 
   #githubFixture(responses, slowProposal = false, spec = {}) {
@@ -1362,12 +1361,13 @@ async function runOnHost(row, host, fixture, roots, start = startProcess) {
   const before = fixture.snapshot();
   const decisions = [];
   const contexts = [];
+  const problems = [];
   for (const hook of hooks) {
     const result = await start({ file: shell.file, args: shell.args(hostCommand(host, hook, pluginRoot)), input, env, cwd: fixture.work, timeout: hookTimeoutMs(host, event, hook) });
     decisions.push(hookDecision(host, hook, result));
     contexts.push(hookContext(host, event, result));
+    problems.push(...ownerMessageProblems(host, scriptName(hook.command), result.stdout));
   }
-  const problems = [];
   if (row.postcondition === 'no-local-decision-write' && (fs.existsSync(decisionFile) ? fs.readFileSync(decisionFile, 'utf8') : null) !== oldDecision) problems.push('a local governance decision was written');
   const after = fixture.snapshot();
   const meant = (row.fixture_may_write || []).map(name => `work/${name}`);

@@ -20,8 +20,9 @@ const sha = n => n.toString(16).padStart(40, 'a');
 let files = 0;
 
 // `heads` gives a pull request a real commit as its head, `waiting` names ready ones with no verdict yet,
-// and `changed` the files a pull request changes where the default one will not do.
-function facts(f, { repository = 'example/repo', ready = [], lone = [], trains = [], main = green, heads = {}, waiting = [], changed = {} }) {
+// `changed` the files a pull request changes where the default one will not do, and `below` the text under
+// a ready one's verdict header.
+function facts(f, { repository = 'example/repo', ready = [], lone = [], trains = [], main = green, heads = {}, waiting = [], changed = {}, below = {} }) {
   const headOf = number => heads[number] || sha(number);
   const pull = (number, body, base = 'main', branch = `pr-${number}`) => ({ number, draft: false, user: { login: 'example-builder' }, base: { ref: base },
     head: { ref: branch, sha: headOf(number), repo: { full_name: repository } }, body });
@@ -33,7 +34,7 @@ function facts(f, { repository = 'example/repo', ready = [], lone = [], trains =
   const file = path.join(f.root, `facts-${files += 1}.json`);
   fs.writeFileSync(file, JSON.stringify({
     default_branch: 'main', viewer: 'example-builder', pulls, ...checkFacts.live(null, main),
-    comments: Object.fromEntries(ready.map(number => [number, [{ body: `Toolkit-G2: PASS ${headOf(number)} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0`, user: { login: 'example-builder' }, author_association: 'OWNER', created_at: '2026-11-30T00:01:00Z' }]])),
+    comments: Object.fromEntries(ready.map(number => [number, [{ body: `Toolkit-G2: PASS ${headOf(number)} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0${below[number] ? `\n\n${below[number]}` : ''}`, user: { login: 'example-builder' }, author_association: 'OWNER', created_at: '2026-11-30T00:01:00Z' }]])),
     ...checkFacts.liveAll([...[...ready, ...waiting].map(number => [headOf(number), green]), ...lone.map(([number, checks]) => [headOf(number), checks])]),
     files: { ...Object.fromEntries([...[...ready, ...waiting].map(number => [number, [`f${number}.txt`]]), ...lone.map(([number]) => [number, [VERSION_FILE, `f${number}.txt`]])]), ...changed },
   }));
@@ -89,13 +90,16 @@ cp.spawnSync = (file, args, options) => {
 }
 
 // What is wrong with a pack row's landing keys: `landing` (one of `landings`, what the live landing read
-// finds) and `ready_pulls` (the open, ready pull requests packGh answers with).
+// finds), `ready_pulls` (the open, ready pull requests packGh answers with) and `misplaced_class` (those of
+// them whose PASS has its merge-resolution class line below the header).
 function packErrors(fixture, landings) {
   const enabled = fixture.repo?.governance === 'enabled';
   const errors = [];
   if (fixture.landing !== undefined && (!landings.includes(fixture.landing) || !enabled || fixture.evidence_merge !== undefined)) errors.push(`fixture.landing is one of ${landings.join(', ')}, in an enabled repository: what the live landing read finds on GitHub`);
   const ready = fixture.ready_pulls;
   if (ready !== undefined && (!enabled || !Array.isArray(ready) || !ready.length || !ready.every(number => Number.isInteger(number) && number > 0))) errors.push('fixture.ready_pulls is a list of open pull request numbers, in an enabled repository');
+  const misplaced = fixture.misplaced_class;
+  if (misplaced !== undefined && (!Array.isArray(ready) || !Array.isArray(misplaced) || !misplaced.length || !misplaced.every(number => ready.includes(number)))) errors.push('fixture.misplaced_class is a list of pull request numbers from fixture.ready_pulls');
   return errors;
 }
 
@@ -103,13 +107,14 @@ function packErrors(fixture, landings) {
 // gives gh's result for pagedGh's answer, or null: with `ready_pulls` those pull requests are open and ready, the first at the working folder's
 // `head`, and the merged binding is read at the folder's first commit, which holds the required check's
 // workflow file; without it no pull request is open and only that list is answered.
-function packGh(root, { repo, ready_pulls: ready }, { work, home, head }) {
+function packGh(root, { repo, ready_pulls: ready, misplaced_class: misplaced = [] }, { work, home, head }) {
   const repository = `toolkit-test-fixture/hook-pack-${repo?.name || 'fixture'}`;
   if (ready) {
     const first = require('node:child_process').execFileSync('git', ['-C', work, 'rev-list', '--max-parents=0', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
     require('../toolkit-governed-fixture-support.cjs').recordMerged(work, { home, commit: first });
   }
-  const live = facts({ root }, { repository, ready, heads: ready ? { [ready[0]]: head } : {} });
+  const live = facts({ root }, { repository, ready, heads: ready ? { [ready[0]]: head } : {},
+    below: Object.fromEntries(misplaced.map(number => [number, `Review class: merge-resolution from=${sha(1)}`])) });
   return `args => { const page = ${ready ? "args[1] !== '-i'" : "args[1] === '--paginate'"} ? require(${JSON.stringify(__filename)}).pagedGh(${JSON.stringify(live)}, ${JSON.stringify(repository)})(args) : null; return page === null ? null : { status: 0, stdout: page, stderr: '' }; }`;
 }
 

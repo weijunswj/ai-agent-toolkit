@@ -173,7 +173,7 @@ function respond(event, input, options = {}) {
     const notes = [];
     const route = gateRouteDecision(input, { ...options, gateNotes: notes });
     if (route) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: route } };
-    if (notes.length) return withNotes(respondSteady(event, input, options), notes);
+    if (notes.length) return withNotes(event, respondSteady(event, input, options), notes);
   }
   // The bridge hook may be fast-forwarding the Toolkit checkout this hook runs from at this same
   // session start: the whole session-start read runs as a reader, so no move runs during it.
@@ -275,19 +275,19 @@ function respondSteady(event, input, options) {
         try { (options.mergeHold || mergeHold()).cardAsked(input, cardOptions); } catch { /* an unnoted card records nothing */ }
       }
       const closure = closureDecision(input, options);
-      if (closure.hookSpecificOutput) return closure;
+      if (closure.hookSpecificOutput?.permissionDecision) return closure;
       // The final pass: one exact merge the hold has checked in full gets Claude Code's allow.
       const merge = mergeDecision(input, { ...options, checked: true });
       if (merge?.deny) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: merge.deny } };
       const allow = cloud ? null : hostAllow(input, merge);
-      if (allow && !closure.systemMessage) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: allow } };
+      if (allow) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: allow } };
       // A landing step auto mode refused just before, tried again: its answer (the merge card, or the
       // exact allowed land command), never auto mode's same refusal (toolkit-refused-landing.cjs).
       if (!allow) {
         const refused = refusedLanding(input, options);
         if (refused) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: refused.deny } };
       }
-      // A cloud closure advisory (closure.systemMessage) shows only when nothing refuses the call.
+      // A cloud closure advisory (a note for the agent) is given only when nothing refuses the call.
       return closure;
     }
     if (event === 'PostToolUse') {
@@ -510,12 +510,13 @@ function gateRouteDecision(input, options) {
   }
 }
 
-// A PreToolUse answer with fail-open notes added as a message to the person, unless it refuses.
-function withNotes(output, notes) {
-  if (output && output.hookSpecificOutput && output.hookSpecificOutput.permissionDecision === 'deny') return output;
-  return { ...(output || {}), systemMessage: [output && output.systemMessage, ...notes].filter(Boolean).join('\n') };
+// An answer already decided, with notes for the agent that made the call (toolkit-claude-hook-route.cjs). A
+// note that cannot be added, its module missing included, leaves the answer as it is.
+function withNotes(event, output, notes) {
+  try { return require('./toolkit-claude-hook-route.cjs').addNotes(event, output, notes); } catch { return output || {}; }
 }
 
+const CLOUD_CLOSURE_STEP = 'Required CI must verify closure safety: check yourself that each issue this closes has no open sub-issue and no owed test, and reopen one that does.';
 function closureDecision(input, options) {
   let closure;
   try { closure = require('./toolkit-issue-closure.cjs').issueClosureDecision(input, options); }
@@ -523,7 +524,7 @@ function closureDecision(input, options) {
     try { if (require('./toolkit-shell-call.cjs').closureWriteCandidate(input)) closure = { status: 'unknown', deny: 'Toolkit: the issue closure check is unavailable, so this GitHub write is refused. Run setup toolkit to repair the plugin, then retry.' }; }
     catch { closure = { status: 'unknown', deny: 'Toolkit: executable command reader is unavailable. Run setup toolkit to repair the plugin.' }; }
   }
-  if (options.cloud && closure?.status !== 'refused') return closure ? { systemMessage: 'Toolkit advisory: ' + closure.deny.replace(/^Toolkit: /, '') + ' Required CI must verify closure safety.' } : {};
+  if (options.cloud && closure?.status !== 'refused') return closure ? withNotes('PreToolUse', {}, [{ text: `Toolkit advisory: ${closure.deny.replace(/^Toolkit: /, '')}`, step: CLOUD_CLOSURE_STEP }]) : {};
   return closure ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: closure.deny } } : {};
 }
 

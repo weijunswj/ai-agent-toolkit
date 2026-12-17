@@ -32,7 +32,7 @@ function ghTransport(spawn = spawnSync) {
   } };
 }
 
-// The class line a short resolution review's brief and verdict carry (g2-verdict.cjs RESOLUTION).
+// The class line a short resolution review's brief and verdict carry (g2-verdict.cjs resolutionFrom).
 const classLine = from => `Review class: merge-resolution from=${from}`;
 
 // The answer as text for the agent that asked.
@@ -41,7 +41,7 @@ function describe({ verdict, files = [] }, from, to) {
   if (verdict === 'CARRY') return `CARRY: the PASS at ${a} stands at ${b}: every commit since is a version bump or a main merge whose conflicts, if any, keep both sides' changes in place. No review.`;
   if (verdict === 'FULL') return `FULL: ${b} needs a full delta review from ${a}: a commit since is more than a version bump or a main merge whose conflict fixes alone differ, or the lines to check are too many for a short review.`;
   if (verdict === 'UNKNOWN') return `UNKNOWN: the commits from ${a} to ${b} could not be read in full, so ${b} needs a full delta review.`;
-  const out = [`SHORT: ${b} needs a short resolution review of only these lines (each keeps the pull request's intent on main and drops or loosens nothing main added). Brief and verdict both carry:`, classLine(from)];
+  const out = [`SHORT: ${b} needs a short resolution review of only these lines (each keeps the pull request's intent on main and drops or loosens nothing main added). Brief and verdict both carry this line, the verdict in its header and nowhere else:`, classLine(from)];
   for (const entry of files) out.push('', `${entry.file} (merge ${entry.merge.slice(0, 12)}):`, ...entry.lines.map(line => `  ${line}`));
   return out.join('\n');
 }
