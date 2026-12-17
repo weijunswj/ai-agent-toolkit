@@ -977,10 +977,10 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**G1 Builder** starts in a fresh session",
-      "rule_sha": "3cdf29c725e4",
+      "rule_sha": "5b262c9ed457",
       "instruction_only": {
         "basis": "judgement",
-        "why": "Whether a fix is in scope and the builder's own diff self-check happen inside the builder's session; the one-chat-per-pull-request part is mapped on the fresh-contexts rule."
+        "why": "Whether a fix is in scope and the builder's own diff self-check happen inside the builder's session; the test runner's default set is the touched tests, but which command a session types is its own; the one-chat-per-pull-request part is mapped on the fresh-contexts rule."
       }
     },
     {
@@ -1100,7 +1100,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Deployment branches:**",
-      "rule_sha": "23e8f20e1bba",
+      "rule_sha": "401ae425ef03",
       "instruction_only": {
         "basis": "judgement",
         "why": "Whether a repository has its own convention is read from that repository, and a branch name grants nothing, so a wrong name costs only a rename."

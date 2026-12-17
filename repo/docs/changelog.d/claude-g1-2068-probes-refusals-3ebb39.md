@@ -1,10 +1,13 @@
 ### Added
 
 - **Build and review probes stop everything they start:** `repo/tests/support/probe-runner.cjs` runs a real program with a time limit and a program limit for each case. When the case ends, fails, passes a limit or is cancelled, every program it started is stopped too, so a program that keeps starting itself can no longer fill a computer. The gate rules send every probe through it.
+- **The wider local test set is one flag away:** `run-tests.cjs --affected` (`npm run test:affected`) runs every test file that names a changed file, as the default run did before.
 
 ### Changed
 
 - **Refusals end with the command that works:** a raw push to an evidence store, pull request text Toolkit cannot read, a review comment it cannot read, a command in Toolkit's own folder and a command that feeds a hook script are refused as before, and each refusal now ends with the command to run instead. The gate rules, the evidence store section of `setup toolkit` and the pull request body steps lead with the same commands.
+- **A local test run no longer repeats CI:** `run-tests.cjs` and `npm run test:changed` now run only the changed test files and each changed file's own test, and say how many test files they leave to CI. A usual change picked 150 to 290 of 500 files before, because most test files name a README, a manifest or a version file. What CI runs is unchanged.
+- **The rules say the same for every change:** the global rules no longer ask for a full local run for broad, risky or security-sensitive changes. Only a repository with no CI gets one.
 
 ### Fixed
 
