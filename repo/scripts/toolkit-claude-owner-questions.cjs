@@ -5,7 +5,7 @@
 // shows it (toolkit-owed-check-hook.cjs); and the prompt hook's line (toolkit-governance-hook.cjs). The scripts that
 // call it hand over what it needs of them, so it requires neither.
 
-const { NAME_MAX, OwnerQuestions, answerShaped, lineOf, notKept, questionsIn, replyContext, shaped, unreadContext } = require('./toolkit-owner-questions.cjs');
+const { NAME_MAX, OwnerQuestions, answerShaped, lineOf, notKept, questionsIn, replyContext, shaped, unreadContext, unshaped } = require('./toolkit-owner-questions.cjs');
 const { turnOpening } = require('./toolkit-message-sender.cjs');
 
 // The end-of-turn box is the turn's last call, so the transcript's end holds it.
@@ -31,6 +31,7 @@ function lastTurn(rows, { atPrompt = false } = {}) {
 }
 
 const timeOf = row => Date.parse(row.timestamp) || 0;
+const stopRow = row => row.type === 'attachment' && row.attachment?.type === 'hook_blocking_error' && row.attachment.hookEvent === 'Stop';
 
 // The question the app's end-of-turn box shows, as shaped with `at`: the turn's last wrap_up call, or null. Its
 // choices are the reply buttons; one that runs an app action (commit, open a pull request) is the app's own step.
@@ -40,7 +41,8 @@ function boxOf(turn) {
     if (!call) continue;
     const { ask, actions } = call.input || {};
     if (typeof ask !== 'string' || !ask.trim()) return null;
-    return { ...shaped(ask, (Array.isArray(actions) ? actions : []).filter(action => !action?.action).map(action => action?.label)), at: timeOf(row) };
+    const buttons = Array.isArray(actions) ? actions : [];
+    return { ...shaped(ask, buttons.filter(action => !action?.action).map(action => action?.label)), at: timeOf(row), box: !buttons.some(action => action?.action) };
   }
   return null;
 }
@@ -65,12 +67,16 @@ function turnEnd({ input, repository, sessionId, needsYou, deps }) {
     const questions = OwnerQuestions.of(repository, deps);
     const end = chatEnd(input, sessionId);
     const found = questions.atTurnEnd({ reply: input.last_assistant_message, box: boxQuestion(end), needsYou });
+    // After a stop, a question asked before it was told then.
+    const before = input.stop_hook_active ? asksOf(lastTurn(end?.slice(0, Math.max(0, end.findLastIndex(stopRow))))) : [];
+    const box = boxOf(lastTurn(end));
+    const unkept = unshaped([...questionsIn(input.last_assistant_message), ...(box ? [box] : [])], found).filter(({ question }) => !before.some(ask => ask.question === question));
     const notes = [
       ...(found.unread.length ? [`${found.unread.join(', ')} of the questions the owner has not answered could not be read in ${questions.folder}`] : []),
       ...found.failed.map(({ question, why }) => `this question to the owner could not be kept in ${questions.folder} (${why}): "${question.slice(0, NAME_MAX)}"`),
       ...(end ? [] : ['the end of this chat could not be read, so a question in the app\'s end-of-turn box may not be on the list']),
     ];
-    return { ...found, notes: notes.map(text => ({ kind: 'questions', text })) };
+    return { ...found, unkept, notes: notes.map(text => ({ kind: 'questions', text })) };
   } catch (error) {
     return { open: [], missing: [], notes: [{ kind: 'questions', text: `the list of questions the owner has not answered could not be read (${String(error?.code || error?.name || 'error').slice(0, 40)})` }] };
   }

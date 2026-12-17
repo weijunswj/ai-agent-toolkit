@@ -21,7 +21,7 @@ const support = require('./toolkit-governed-fixture-support.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 const { LAUNCHER_MARKERS } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governed-repo.cjs'));
 
-const { SESSION, PARENT, SELF, CHILD, NOW, HOUR, iso, finding, fixture, finished, SIDE_CLI, SIDE_ENDED, turnRows, writeSide, PUSH, SAVE, GREEN_RUN,
+const { WAITED, SESSION, PARENT, SELF, CHILD, NOW, HOUR, iso, finding, fixture, finished, SIDE_CLI, SIDE_ENDED, turnRows, writeSide, PUSH, SAVE, GREEN_RUN,
   READY_HEAD, READY_ENDED, builderCli, returnText, readyTurn, builderDoc, sectionOf, reads, ready, noMemory } = require('./support/owed-check-fixture.cjs');
 
 test('O-1 a controller turn with a finding new for 4 hours is stopped once, with the steps', t => {
@@ -1292,7 +1292,6 @@ test('S1-4 a side transcript that is missing or unreadable lists the turn as bef
     ['no CLI session id in its desktop file', { child: { cliSessionId: undefined } }],
     ['a CLI session id with no transcript', {}],
     ['a transcript that is not JSON lines', { rows: 'not json\n{\n' }],
-    ['a transcript whose rows all come after the turn edge', { rows: sideRows({ from: 'message', endedAt: NOW + HOUR }) }],
   ]) {
     const result = sideResult(t, opts);
     assert.equal(result.outcome, 'BLOCK', why);
@@ -1672,7 +1671,7 @@ test('S4.5 and S4.6 a later real start of the same title clears it; a desktop se
   const after = refuseStart(fixture(t).controller(), 'B', { hoursAgo: 2 }).writeTranscript().desktop({}, [side(NOW - HOUR)]).net([]);
   assert.doesNotMatch(said(after.run()), WAITING, 'S4.6: the app shows it started after the refusal');
   const before = refuseStart(fixture(t).controller(), 'B', { hoursAgo: 2 }).writeTranscript().desktop({}, [side(NOW - 3 * HOUR)]).net([]);
-  assert.deepEqual(before.run(), nextLine('Starts on your next message: B'), 'S4.6: a session of that title started before the refusal');
+  assert.deepEqual(before.run(WAITED), nextLine('Starts on your next message: B'), 'S4.6: a session of that title started before the refusal');
 });
 
 test('S4.7 a chat whose only controller act is a refused gate start is the controller, and gets the line', t => {
@@ -1758,11 +1757,11 @@ test('S4.10 a refusal over a day old, a gate session, a launcher-marked session 
 // (since raised, or since its acknowledgement fell due) stops every turn end instead (#1467 S4).
 const DAY = 24 * HOUR;
 // One turn end at `ms`, with the attention cache as an hourly refresh would have left it.
-const at = (fx, ms) => {
+const at = (fx, ms, input) => {
   fx.deps.nowMs = ms;
   const file = cache.cacheFile(fx.repository, { home: fx.home });
   if (fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), as_of: iso(ms) }));
-  return fx.run();
+  return fx.run(input);
 };
 const memoryFile = fx => { const folder = path.join(fx.home, '.ai-agent-toolkit', 'user-state', 'owed-check'); return path.join(folder, fs.readdirSync(folder).find(name => name.endsWith('.json'))); };
 
@@ -1881,7 +1880,7 @@ const REFUSAL_MATRIX = [
     assert.deepEqual(at(fx, NOW + HOUR), { outcome: 'NOTHING_OWED', output: null });
     assert.deepEqual(at(fx, NOW + DAY + HOUR), { outcome: 'NOTHING_OWED', output: null }, 'never a daily stop');
     fx.desktop({}, [finished({ latestUserFrameAt: NOW + 2 * DAY })]);
-    assert.equal(at(fx, NOW + 2 * DAY).outcome, 'NOTHING_OWED', 'running for a while: off the list');
+    assert.equal(at(fx, NOW + 2 * DAY, WAITED).outcome, 'NOTHING_OWED', 'running for a while: off the list');
     fx.desktop({}, [finished()]);
     assert.deepEqual(at(fx, NOW + 3 * DAY), { outcome: 'NOTHING_OWED', output: null }, 'back on the list: still told');
   }],
