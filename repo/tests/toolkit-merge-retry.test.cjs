@@ -56,9 +56,8 @@ const NOT_GITHUB = {
 };
 
 // One computer: the fixture's clone, a words file, and a reader that answers each read from a list (the last
-// answer stays). `waits` are the sleeps asked for; no test waits.
-function computer(t, { pulls = [READY], runs = [{ id: 1 }] } = {}) {
-  const f = fixture(t);
+// answer stays). `waits` are the sleeps asked for; no test waits. Cases that keep nothing share one clone (`f`).
+function computer(t, { pulls = [READY], runs = [{ id: 1 }], f = fixture(t) } = {}) {
   const file = path.join(f.root, 'refusal.txt');
   const waits = [];
   let reads = 0;
@@ -93,9 +92,10 @@ test('a refusal that names no reason is read again, waited on, read once more, a
 });
 
 test('a refusal whose words name the reason is never tried again, and nothing is read or waited for', async t => {
+  const f = fixture(t);
   for (const [reason, words] of Object.entries(NAMED)) {
     await t.test(reason, async t => {
-      const pc = computer(t);
+      const pc = computer(t, { f });
       const result = await pc.run(words);
       assert.deepEqual([result.state, result.exit], ['named', 1], result.summary);
       assert.ok(result.summary.includes(`GitHub named the reason for refusing #12, ${reason},`), result.summary);
@@ -105,9 +105,10 @@ test('a refusal whose words name the reason is never tried again, and nothing is
 });
 
 test('a refusal by the merge hold, a hook, the app or the person is never tried again', async t => {
+  const f = fixture(t);
   for (const [who, words] of Object.entries(NOT_GITHUB)) {
     await t.test(who, async t => {
-      const pc = computer(t);
+      const pc = computer(t, { f });
       const result = await pc.run(words);
       assert.deepEqual([result.state, result.exit], ['not-github', 1], result.summary);
       assert.match(result.summary, /not tried again/);
@@ -129,11 +130,12 @@ const FOUND = [
 ];
 
 test('a reason found on the pull request, before the wait or after it, stops the retry and names it', async t => {
+  const f = fixture(t);
   for (const [name, change, state, text] of FOUND) {
     for (const when of ['before', 'after']) {
       await t.test(`${name}, ${when} the wait`, async t => {
         const found = { ...READY, ...change };
-        const pc = computer(t, { pulls: when === 'before' ? [found] : [READY, found] });
+        const pc = computer(t, { f, pulls: when === 'before' ? [found] : [READY, found] });
         const result = await pc.run(UNEXPLAINED['not mergeable']);
         assert.deepEqual([result.state, result.exit], [state, 1], result.summary);
         assert.match(result.summary, text);
@@ -149,7 +151,7 @@ test('a reason found on the pull request, before the wait or after it, stops the
     ['a required check with no run', [{ name: 'other', id: 1 }], /has a required check with no run at a1a1a1a1a1a1 \(validate\)/],
   ]) {
     await t.test(name, async t => {
-      const pc = computer(t, { runs });
+      const pc = computer(t, { f, runs });
       const result = await pc.run(UNEXPLAINED['not mergeable']);
       assert.deepEqual([result.state, result.exit], ['named', 1], result.summary);
       assert.match(result.summary, text);
@@ -158,6 +160,7 @@ test('a reason found on the pull request, before the wait or after it, stops the
 });
 
 test('a read that fails, runs out of time or gives no answer decides nothing and never reads as a pass', async t => {
+  const f = fixture(t);
   const late = new Error('the read ran out of time after 3 minutes');
   for (const [name, setup, text] of [
     ['the pull request, before the wait', { pulls: [late] }, /ran out of time after 3 minutes/],
@@ -167,7 +170,7 @@ test('a read that fails, runs out of time or gives no answer decides nothing and
     ['GitHub still working out a conflict after the wait', { pulls: [{ ...READY, mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }] }, /has not worked out yet whether it conflicts/],
   ]) {
     await t.test(name, async t => {
-      const pc = computer(t, setup);
+      const pc = computer(t, { f, ...setup });
       const result = await pc.run(UNEXPLAINED['not mergeable']);
       assert.deepEqual([result.state, result.exit], ['unread', 2], result.summary);
       assert.match(result.summary, text);

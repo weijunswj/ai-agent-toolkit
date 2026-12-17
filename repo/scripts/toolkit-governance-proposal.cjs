@@ -44,10 +44,10 @@ function missingFiles(files) { return REQUIRED_FILES.filter(name => typeof files
 // existing ones (if any) still travel and the warning names the reason and the fix. `notes` names a
 // workflow left out because a file Toolkit did not write is in its place, or because this repository
 // lacks what it needs, and `added` the workflows this repository did not have.
-// The fix is shown on this computer only, so it names the installed commands (toolkit-landing-commands.cjs).
+// The fix is shown on this computer only, so it names the installed commands.
 function cloudFix(cwd) {
-  const commands = new (require('./toolkit-landing-commands.cjs').LandingCommands)();
-  return `with this computer's Toolkit checkout on the latest main, run ${commands.node('toolkit-cloud-workflows.cjs', `--repo "${String(cwd).replace(/\\/g, '/')}"`)}, commit the copies to the governance pull request, then run the governance check (${commands.node('toolkit-governance.cjs', 'check')}) in this repository`;
+  const { scriptCommand } = require('./toolkit-user-state.cjs');
+  return `with this computer's Toolkit checkout on the latest main, run ${scriptCommand('toolkit-cloud-workflows.cjs', `--repo "${String(cwd).replace(/\\/g, '/')}"`)}, commit the copies to the governance pull request, then run the governance check (${scriptCommand('toolkit-governance.cjs', 'check')}) in this repository`;
 }
 // `root` and `commit` (the Toolkit checkout and the commit to pin) are only for tests.
 // `source` is the Toolkit git checkout to render from (by default this copy, or the managed checkout

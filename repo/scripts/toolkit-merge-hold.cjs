@@ -1766,7 +1766,7 @@ function cardAnswered(input, { environment = process.env, registryOptions = {}, 
     return { context: `Toolkit: the user tapped Not now on Toolkit's merge card for ${name}, so no merge approval is recorded and any unused one for it is removed. Do not merge it, and do not show the card again for this commit unless the user asks.` };
   }
   approvals.add([{ repository: card.repository, pr: card.pr, sha: card.sha, session: session.sessionId, card: true }]);
-  return { context: `Toolkit recorded the user's tap on Merge as one approval for ${name} at ${card.sha}, from Toolkit's merge card. Run the merge again as exactly gh pr merge ${card.pr} --merge --match-head-commit ${card.sha}, alone in ${card.repository}'s own folder: the one merge shape this hold lets through by itself. Then, ${new (require('./toolkit-landing-commands.cjs').LandingCommands)().refused(card.pr, card.sha)}. A new head needs a new card.` };
+  return { context: `Toolkit recorded the user's tap on Merge as one approval for ${name} at ${card.sha}, from Toolkit's merge card. Run the merge again as exactly gh pr merge ${card.pr} --merge --match-head-commit ${card.sha}, alone in ${card.repository}'s own folder: the one merge shape this hold lets through by itself. Then, ${require('./toolkit-user-state.cjs').refusedMergeStep(card.pr, card.sha)}. A new head needs a new card.` };
 }
 
 // The merge card offer for a refusal that asks for the user's approval, when this session could

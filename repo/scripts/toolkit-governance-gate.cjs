@@ -1767,12 +1767,12 @@ function staleCopyLines(state, registryOptions = {}, deps = {}) {
 }
 
 // The copies command for one repository, named by the absolute path of the Toolkit checkout it runs from: the
-// session's own Toolkit clone (`toolkitRoot`), else this computer's installed one (toolkit-landing-commands.cjs).
+// session's own Toolkit clone (`toolkitRoot`), else this computer's installed one.
 function copiesCommand(root, flag, { toolkitRoot = null, home } = {}) {
   const slashes = value => String(value).replace(/\\/g, '/');
   const args = `--repo "${slashes(root)}" ${flag}`;
   if (toolkitRoot) return `node "${slashes(toolkitRoot)}/repo/scripts/toolkit-cloud-workflows.cjs" ${args}`;
-  return new (require('./toolkit-landing-commands.cjs').LandingCommands)({ userHome: home }).node('toolkit-cloud-workflows.cjs', args);
+  return require('./toolkit-user-state.cjs').scriptCommand('toolkit-cloud-workflows.cjs', args, home ? { userHome: home } : {});
 }
 
 // How each row's state reads in the line.

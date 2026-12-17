@@ -172,10 +172,9 @@ function cardFallback(result) {
   return `In Claude Code, if the app refuses that merge before Toolkit's merge hold answers, call AskUserQuestion once with exactly this input (Toolkit's merge card), then run the same merge after Toolkit says the tap was recorded; ask nothing else: ${JSON.stringify(card)}`;
 }
 
-// GitHub's own refusal with no reason is tried once more before the owner hears of it (LandingCommands.refused).
+// GitHub's own refusal with no reason is tried once more before the owner hears of it (refusedMergeStep).
 function refusedStep(result) {
-  const { LandingCommands } = require('./toolkit-landing-commands.cjs');
-  const step = new LandingCommands().refused(result.pr, result.head);
+  const step = require('./toolkit-user-state.cjs').refusedMergeStep(result.pr, result.head);
   return `${step[0].toUpperCase()}${step.slice(1)}.`;
 }
 

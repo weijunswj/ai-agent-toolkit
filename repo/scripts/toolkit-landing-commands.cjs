@@ -24,7 +24,7 @@ class LandingCommands {
   // A Toolkit script by its absolute path, forward slashes (Git Bash drops backslashes).
   script(name) { return require('./toolkit-user-state.cjs').managedScript(name, this.#options()).replace(/\\/g, '/'); }
 
-  node(name, args = '') { return `node "${this.script(name)}"${args ? ` ${args}` : ''}`; }
+  node(name, args = '') { return require('./toolkit-user-state.cjs').scriptCommand(name, args, this.#options()); }
 
   // The programme script, which sits with its skill, the same way.
   programme(args = '') {
@@ -58,12 +58,8 @@ class LandingCommands {
   // agent that took it for one sent a pull request that could land by itself to the owner (16 Dec 2026).
   static unread = 'on exit 2 nothing was decided: do what it names and run the check again, never straight to the merge (if it still exits 2 after that, treat it as exit 1)';
 
-  // What a landing step does when a merge is refused: GitHub's refusal with no reason is tried once more at
-  // the same head before the owner hears of it (17 Dec 2026: every check had passed, GitHub refused, and the
-  // owner's own click worked 15 minutes later). The command reads the pull request and decides.
-  refused(pr, head) {
-    return `if GitHub itself refuses the merge, save what it printed to a file and run ${this.node('toolkit-merge-retry.cjs', `--pr ${pr} --head ${head} --refusal <file>`)} as one background wait before telling the owner, then do what it says (never for a refusal by the merge hold or the app)`;
-  }
+  // What a landing step does when GitHub refuses the merge (toolkit-user-state.cjs refusedMergeStep).
+  refused(pr, head) { return require('./toolkit-user-state.cjs').refusedMergeStep(pr, head, this.#options()); }
 
   // One ready pull request landing alone: with task auto-merge on, the eligibility check for that
   // exact head comes before the merge (the owner's auto mode rule lets the merge through only after
