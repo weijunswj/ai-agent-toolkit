@@ -6,4 +6,4 @@
 - **Row edits tell the truth about other edits:** `row-write` says an edit was put back only when nothing of it was lost. It keeps a newer wording of its own row and reports it, keeps added and removed blank lines, and no longer brings back a row that another edit moved and the next one took out.
 - **Page clean-up leaves no empty headings:** `shape` lets a heading with nothing under it go and lists it under `headings_gone`; every other word is still kept. The page check names an empty hand-written heading.
 - **A failed agent test is seen however it is written:** an `Agent UAT` line with an emoji, picture or link, in a bullet with a count, `ERROR` or `INCOMPLETE`, with no colon or with a name before it, now stops a passed line beside it. A passed line that is struck out or linked over several lines no longer counts.
-- **A task box in raw HTML or written with character codes is an open row:** GitHub draws a box for `<li>[ ] row</li>` and `&#91; ] row`, which no check counted.
+- **A task box in raw HTML or written with character codes is an open row:** GitHub draws a box in a raw HTML list item and for `&#91; ] row`, which no check counted.

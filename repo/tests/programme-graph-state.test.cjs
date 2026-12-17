@@ -749,7 +749,7 @@ for (const count of [20,22,32]) {
 }
 
 // The titles on the programme page (#1467): the issue's own, never a copy an older Toolkit saved beside the task.
-const graphTitles = f => [...f.github.issues.get(1).body.matchAll(/^\|((?:\\.|[^|])*)\|#(\d+)\|/gm)].map(match => [Number(match[2]), match[1]]);
+const graphTitles = f => [...f.github.issues.get(1).body.matchAll(/^\|((?:\\.|[^|\\])*)\|#(\d+)\|/gm)].map(match => [Number(match[2]), match[1]]);
 
 test('red-first: the programme page shows a renamed task under its new title, and the saved names are gone',()=>{
   const f=fixture([2,3]);
