@@ -68,6 +68,10 @@ const HASH = /^[0-9a-f]{32}$/;
 
 const chatHash = id => crypto.createHash('sha256').update(String(id)).digest('hex').slice(0, 32);
 const short = value => String(value).slice(0, 7);
+// A fail-open note for the chat that made the call: what happened, and what that chat does about it.
+const CHECK_JOB = 'Check yourself that the call was for this chat\'s own job, and name this in your return so the controller repairs the record.';
+const CARRY_ON = 'Carry on, and name this in your return so the controller repairs the record.';
+const note = (text, step = CHECK_JOB) => ({ text: `${PREFIX}${text}`, step });
 
 // The `Job:` brief line, read default-deny: `plan <slug>` (G0), `PR <n>`, `PR new` (G1),
 // `PR <n> at <40-hex head>` (G2) or `review next` (a parked G2 spare). Anything else is no Job line.
@@ -281,7 +285,7 @@ class GateChats {
 
   // ---- The receiver-side decision ----
 
-  // { deny } or { notes }: what a gate chat may do for its job. `chat` is { id, host, gate, job,
+  // { deny } or { notes } (each { text, step }): what a gate chat may do for its job. `chat` is { id, host, gate, job,
   // assignment, name }: job is parseJob's result (or null), assignment the brief's Assignment text.
   // Writes the tie when the call is allowed.
   judge({ chat, effects }) {
@@ -292,10 +296,10 @@ class GateChats {
     if (!wanted.ties.length) return { notes };
     const hash = chatHash(chat.id);
     const read = this.read(hash);
-    if (read.unreadable) return { notes: [...notes, `${PREFIX}this computer's gate chat record could not be read (${read.unreadable}), so this ${chat.gate} call was let through unchecked.`] };
+    if (read.unreadable) return { notes: [...notes, note(`this computer's gate chat record could not be read (${read.unreadable}), so this ${chat.gate} call was let through unchecked.`)] };
     if (read.broken) {
       if (chat.gate === 'G2') return { deny: `${PREFIX}this review chat's record (${this.fileOf(hash)}) exists but cannot be read (${read.broken}), so a verdict that may be its second is refused. Stop here and report it to the controller: a fresh G2 chat posts this review.`, notes };
-      return { notes: [...notes, `${PREFIX}this chat's record could not be read (${read.broken}), so this ${chat.gate} call was let through unchecked.`] };
+      return { notes: [...notes, note(`this chat's record could not be read (${read.broken}), so this ${chat.gate} call was let through unchecked.`)] };
     }
     const record = read.record || null;
     if (record && record.state === 'lost') return { deny: `${PREFIX}this ${record.gate} chat was marked lost${record.lost_reason ? ` (${record.lost_reason})` : ''}, so its job went to a successor chat. Stop here and report to the controller.`, notes };
@@ -309,7 +313,7 @@ class GateChats {
       if (sameTie(own, tie)) {
         // A chat at work keeps its record: a refresh at most once a day, so the 30-day prune never frees a live job.
         if (!(this.now() - Date.parse(record.changed_at) < DAY_MS)) {
-          try { this.write(record); } catch (error) { notes.push(`${PREFIX}this chat's record could not be refreshed (${error.code || error.message}), so it is kept 30 days from its last change.`); }
+          try { this.write(record); } catch (error) { notes.push(note(`this chat's record could not be refreshed (${error.code || error.message}), so it is kept 30 days from its last change.`, CARRY_ON)); }
         }
         return { notes };
       }
@@ -335,7 +339,7 @@ class GateChats {
       successor_of: (record && record.successor_of) || successor, lost_reason: null,
     };
     try { this.write(next); } catch (error) {
-      return { notes: [...notes, `${PREFIX}this chat's tie to ${describe(chat.gate, tie)} could not be saved (${error.code || error.message}), so later calls are not checked against it.`] };
+      return { notes: [...notes, note(`this chat's tie to ${describe(chat.gate, tie)} could not be saved (${error.code || error.message}), so later calls are not checked against it.`)] };
     }
     return { notes };
   }
@@ -421,7 +425,7 @@ function tiesFor(chat, effects, notes) {
     if (chat.gate === 'G0' && effect.kind === 'plan' && typeof effect.plan === 'string' && effect.plan) add({ plan: effect.plan.toLowerCase() });
     if (chat.gate === 'G1' && (effect.kind === 'push' || effect.kind === 'pr-create')) {
       let target;
-      try { target = branchTarget(effect); } catch (error) { notes.push(`${PREFIX}the branch this call ${effect.kind === 'push' ? 'pushes' : 'proposes'} could not be read (${error.code || error.message}), so it was let through unchecked.`); continue; }
+      try { target = branchTarget(effect); } catch (error) { notes.push(note(`the branch this call ${effect.kind === 'push' ? 'pushes' : 'proposes'} could not be read (${error.code || error.message}), so it was let through unchecked.`)); continue; }
       // Only the checkout's own repository is the builder's job; the evidence store or another repository is not.
       if (!target || !target.repo || target.repo !== target.home) continue;
       if (target.all) return { error: `this push sends every branch of ${target.repo}. A G1 chat pushes its own pull request's branch only: push that branch by name.` };

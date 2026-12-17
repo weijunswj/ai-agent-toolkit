@@ -58,6 +58,8 @@ function transcript(dir, gate, extra = '') {
 // A verdict body with its stamp and counts, as the route check requires.
 const verdict = head => `Toolkit-G2: PASS ${head} tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md`;
 const comment = (head, number = 1790) => ({ tool_name: 'mcp__github__add_issue_comment', tool_input: { owner: 'acme', repo: 'app', issue_number: number, body: verdict(head) } });
+// The notes as the chat that made the call reads them: each with its step, or the test fails.
+const said = notes => notes.map(({ text, step }) => { assert.ok(text && step, 'a note names its step'); return `${text} ${step}`; }).join('\n');
 const bash = command => ({ tool_name: 'Bash', tool_input: { command } });
 // A G1 pull request body with this builder's own route stamp on its own line.
 const G1_BODY = '--body "Rows: 1\nRoute: host-verified opus-5.5/high pin=owner-claude/BUILDER"';
@@ -195,7 +197,7 @@ test('a broken record: the G2 verdict check refuses, everything else passes with
   assert.match(String(g2.deny), /exists but cannot be read \(format\), so a verdict that may be its second is refused/);
   const g1 = store.judge({ chat: { id: 'local_g1', gate: 'G1', job: null }, effects: [{ kind: 'push', folder: repo, remote: 'origin', destinations: ['feat-b'], all: false }] });
   assert.equal(g1.deny, undefined);
-  assert.match(g1.notes.join('\n'), /could not be read \(format\).*let through unchecked/);
+  assert.match(said(g1.notes), /could not be read \(format\).*let through unchecked\. Check yourself that the call was for this chat's own job/);
   // The folder itself unreadable (a file where the folder should be): G1 and G2 both pass with a note.
   const blocked = path.join(dir, 'blocked');
   fs.mkdirSync(blocked);
@@ -204,14 +206,14 @@ test('a broken record: the G2 verdict check refuses, everything else passes with
   for (const [gate, effect] of [['G2', { kind: 'verdict', head: B }], ['G1', { kind: 'push', folder: repo, remote: 'origin', destinations: ['feat-b'], all: false }]]) {
     const result = other.judge({ chat: { id: 'local_x', gate, job: null }, effects: [effect] });
     assert.equal(result.deny, undefined, gate);
-    assert.match(result.notes.join('\n'), /could not be (read|saved)/, gate);
+    assert.match(said(result.notes), /could not be (read|saved)/, gate);
   }
   // A record that cannot be saved: the call passes with a note.
   const readOnly = new chats.GateChats({ directory: path.join(dir, 'ro'), now: () => NOW });
   readOnly.write = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };
   const saved = readOnly.judge({ chat: { id: 'local_y', gate: 'G1', job: null }, effects: [{ kind: 'push', folder: repo, remote: 'origin', destinations: ['feat-a'], all: false }] });
   assert.equal(saved.deny, undefined);
-  assert.match(saved.notes.join('\n'), /could not be saved \(EACCES\)/);
+  assert.match(said(saved.notes), /could not be saved \(EACCES\)/);
 });
 
 // R-1 to R-9 and R-19 through Claude Code's reading of real tool calls, in a governed repository, a
@@ -281,7 +283,7 @@ for (const governance of ['enabled', 'disabled', 'none']) {
     fs.writeFileSync(noted.store.fileOf(chats.chatHash(noted.id)), '{');
     const result = noted.call(bash('git push origin feat-c'));
     assert.equal(result.deny, null, 'R-9 G1 passes');
-    assert.match(result.notes.join('\n'), /let through unchecked/, 'R-9 G1 note');
+    assert.match(said(result.notes), /let through unchecked/, 'R-9 G1 note');
 
     // No check here read a programme file, binding or store: the record folder is the only thing written.
     assert.deepEqual(fs.readdirSync(home), ['gate-chats']);
@@ -372,7 +374,7 @@ test('a gate chat check that cannot run refuses a G2 verdict and lets a G1 push 
     const notes = [];
     const deny = route.preToolUse({ session_id: `cli-${gate}`, transcript_path: file, cwd: work, effort: { level: EFFORT[gate] }, ...payload }, { environment: { CLAUDE_CODE_HOST_SESSION_ID: `local_${gate}` }, registry, notes, gateChats: broken });
     if (refused) assert.match(String(deny), /could not run \(module half-written\), so a verdict that may be this review chat's second is refused/);
-    else { assert.equal(deny, null); assert.match(notes.join('\n'), /let through unchecked/); }
+    else { assert.equal(deny, null); assert.match(said(notes), /let through unchecked/); }
   }
 });
 
