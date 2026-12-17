@@ -135,12 +135,15 @@ function landingRead({ root, repository, env, deps, gate = new LiveGate() }) {
     // is said as unread, never as owing a review (movedHeads).
     const unchecked = new Map();
     // At the round cap a head moved only by clean merges of main asks for no review: git here proves that without
-    // GitHub, and anything it does not prove is read as below.
-    const merges = new LocalMainMerges({ root, budgetMs: MERGES_DEADLINE_MS });
+    // GitHub, and anything it does not prove is read as below. When git ran out of time and GitHub gave no whole
+    // answer either (cut short), nothing is known: the head is said as unread, never as owing a review.
+    const merges = deps.localMerges || new LocalMainMerges({ root, budgetMs: MERGES_DEADLINE_MS });
     const carries = (from, to, { rounds, branch }) => {
       if (rounds >= ROUND_CAP && merges.only(from, to, branch)) return true;
       const answer = reading(from, to);
-      if (reading.resolution(from, to).unread && !unchecked.has(to)) unchecked.set(to, gate.failed(live.failure()));
+      const { unread: unanswered, verdict } = reading.resolution(from, to);
+      if (unanswered && !unchecked.has(to)) unchecked.set(to, gate.failed(live.failure()));
+      else if (verdict === 'UNKNOWN' && rounds >= ROUND_CAP && merges.late) unchecked.set(to, { cause: 'slow', why: `git here ran out of its ${MERGES_DEADLINE_MS / 1000} seconds and GitHub cut its comparison short` });
       return answer;
     };
     // The open list once, for the landing rule and the free build slot count (slotsHere) alike.

@@ -9,8 +9,9 @@
 // True only when all of it is shown here: every commit on the first-parent path from the new head back to the
 // reviewed one is a merge of two parents, each second parent is on the default branch as last fetched, and git
 // makes each merge again with the same result (`git show --remerge-diff` prints nothing: no conflict, and nothing
-// slipped into the merge). Anything else, a commit this clone does not hold and a git that fails or runs out of time
-// included, is false: not proved, so the caller's own rule stands. It only reads, and fetches nothing.
+// slipped into the merge). Anything else, a commit this clone does not hold and a git that fails included, is false:
+// not proved, so the caller's own rule stands. `late` says the time ran out, so false then means not judged, as on a
+// busy computer. It only reads, and fetches nothing.
 
 const { spawnSync } = require('node:child_process');
 
@@ -24,6 +25,7 @@ class LocalMainMerges {
   #clock;
   #budgetMs;
   #deadline = null;
+  #late = false;
   // `budgetMs` is shared by every question this object is asked, from the first one on.
   constructor({ root, budgetMs, run = spawnSync, clock = Date.now }) {
     this.#root = root;
@@ -32,13 +34,17 @@ class LocalMainMerges {
     this.#clock = clock;
   }
 
+  // Whether git ran out of time for any question so far.
+  get late() { return this.#late; }
+
   // Git's output, or null when it failed or the time is up.
   #git(args) {
     this.#deadline ??= this.#clock() + this.#budgetMs;
     const left = this.#deadline - this.#clock();
-    if (left <= 0) return null;
+    if (left <= 0) { this.#late = true; return null; }
     const result = this.#run('git', ['-C', this.#root, '--no-optional-locks', ...args], { encoding: 'utf8', windowsHide: true, timeout: left, maxBuffer: 1024 * 1024,
       env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' } });
+    if (result?.error?.code === 'ETIMEDOUT') this.#late = true;
     return !result || result.error || result.status !== 0 ? null : String(result.stdout);
   }
 

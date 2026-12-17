@@ -205,8 +205,11 @@ test('#1808 PR 2130 L6: the limit passing on the open list is still a whole fail
 // is cut short. `build(git, write)` makes the commits after the PASS.
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
-function capCase(t, build, { verdicts = 2, fetched = true } = {}) {
+const { LocalMainMerges } = require('../scripts/toolkit-local-main-merges.cjs');
+function capCase(t, build, { verdicts = 2, fetched = true, budgetMs = 120000, comparison = { status: 'ahead', total_commits: 300, commits: [] }, read = movedOf } = {}) {
   const fx = fixture(t).controller().writeTranscript().desktop().net([]);
+  // A busy computer running these tests never decides them: each says the time git gets.
+  fx.deps.localMerges = new LocalMainMerges({ root: fx.work, budgetMs });
   const git = (...args) => execFileSync('git', ['-C', fx.work, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   const write = (file, text) => fs.writeFileSync(path.join(fx.work, file), text);
   const commit = (file, text) => { write(file, text); git('add', file); git('commit', '--quiet', '-m', `Change ${file}`); return git('rev-parse', 'HEAD'); };
@@ -224,8 +227,8 @@ function capCase(t, build, { verdicts = 2, fetched = true } = {}) {
   fx.github.addPr(21, { head, contexts: GREEN_RUN, createdAt: iso(NOW - 8 * HOUR), body: 'Refs #11' });
   if (verdicts > 1) fx.github.addComment(21, { body: `Toolkit-G2: FAIL ${PASSED_AT} tier=RISKY\n${ROUTE}\nLows: 0\nMediums: 1`, association: 'OWNER', createdAt: iso(NOW - 7 * HOUR) });
   fx.github.addComment(21, { body: `Toolkit-G2: PASS ${from} tier=RISKY\n${ROUTE}\nLows: 0\nMediums: 0`, association: 'OWNER', createdAt: iso(NOW - 6 * HOUR) });
-  fx.github.intercept(call => (call.method === 'GET' && call.path.includes('/compare/') ? { status: 200, json: { status: 'ahead', total_commits: 300, commits: [] } } : undefined));
-  return movedOf(fx.run());
+  fx.github.intercept(call => (call.method === 'GET' && call.path.includes('/compare/') ? { status: 200, json: comparison } : undefined));
+  return read(fx.run());
 }
 const mergeMain = ({ git }) => git('merge', '--quiet', '--no-ff', '-m', 'Merge branch main', 'main');
 
@@ -247,8 +250,16 @@ test('#1808: at the round cap a code commit is still named, and below it the fin
   assert.match(capCase(t, mergeMain, { verdicts: 1 }), NAMED, 'one verdict');
 });
 
+// Found testing this change on a full computer: git ran out of its time and the head was said to need a review.
+test('red-first (#1808): at the round cap a git out of time is said as not checked, never as a review owed', t => {
+  const { output } = capCase(t, mergeMain, { budgetMs: 0, read: result => result });
+  assert.equal(movedOf({ output }), '');
+  assert.match(output.reason, /- Not checked live: [^\n]*#21[^\n]*This computer ran out of time \(git here ran out of its 3 seconds and GitHub cut its comparison short\)/);
+  // Control: GitHub's answer is whole and says the head was rewritten, so the review is owed whatever git did.
+  assert.match(capCase(t, ({ commit }) => commit('own.txt', 'changed after the review'), { budgetMs: 0, comparison: { status: 'diverged', total_commits: 1, commits: [] } }), /- PR #21 moved from its G2 PASS at /);
+});
+
 test('#1808: git proves only unbroken clean merges of main as last fetched, and nothing when it cannot tell', t => {
-  const { LocalMainMerges } = require('../scripts/toolkit-local-main-merges.cjs');
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'main-merges-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
