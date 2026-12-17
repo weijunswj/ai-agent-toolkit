@@ -124,8 +124,11 @@ test('an Agent UAT line GitHub draws inside a quote never passes', () => {
     const read = uat.agentUatVerdict(body);
     assert.deepEqual([read.passed, read.count], [false, 0], `${what} (${ending})`);
   }
+  // Nor is one a footnote takes in: GitHub drops a footnote nothing refers to, and moves one something does.
+  for (const refers of ['', '[^1]']) assert.equal(uat.agentUatVerdict(`Refs #1${refers}\n\n[^1]: a note\n${LINE}\n`).passed, false, `a footnote${refers}`);
   // Control: the same line after a blank line is the body's own.
   assert.equal(uat.agentUatVerdict(`> x\n\n${LINE}\n`).passed, true);
+  assert.equal(uat.agentUatVerdict(`Refs #1\n\n[^1]: a note\n\n${LINE}\n`).passed, true);
 });
 
 // PR 2026 G2 L5: a line the page shows counts, whatever stands around it.
@@ -138,6 +141,12 @@ test('a failed Agent UAT line the page shows is always counted', () => {
     ['a bullet', [`- ${FAILED}`, '', LINE]],
     ['a bold line', [`**${FAILED}**`, '', LINE]],
     ['a heading', [`### ${FAILED}`, '', LINE]],
+    // A line set over a rule is a heading to GitHub, whatever its state word is.
+    ['over a rule, linked', ['Agent UAT: [FAILED](https://example.com/run)', '---', '', LINE]],
+    ['over a rule, in raw bold', ['Agent UAT: <b>FAILED</b>', '---', '', LINE]],
+    ['over a rule, with another word for it', [LINE, '', 'Agent UAT: BROKEN (step 3)', '---']],
+    ['over a rule, as a count', [LINE, '', 'Agent UAT: 3/12 (Windows)', '---']],
+    ['right under the passed line, over a rule', [LINE, 'Agent UAT: CRASHED (step 3)', '===']],
     ['a table cell', ['| run | result |', '|---|---|', `| 1 | ${FAILED} |`, '', LINE]],
     ['after a comment ended by `--!>`', ['<!-- a note --!>', FAILED, '-->', '', LINE]],
     ['in a list item whose fence ended', ['- item', `  ${FENCE}`, FAILED, '', LINE]],
@@ -160,6 +169,8 @@ test('the owner UAT line is read only where GitHub draws it as the body\'s own t
   assert.equal(uat.uatVerdict(`Refs #1\n\n${OWNER}\n`).state, 'NOT_REQUIRED', 'control');
   for (const [what, body] of [
     ['a line the quote above it takes in', `> a note\n${OWNER}\n`],
+    ['a line an unused footnote takes in, which GitHub drops', `Refs #1\n\n[^1]: a note\n${OWNER}\n`],
+    ['a line a used footnote takes to the end of the page', `Refs #1[^1]\n\n[^1]: a note\n${OWNER}\n`],
     ['a line a list item\'s fence ended before, beside another', `- item\n  ${FENCE}\nUAT: OWNER_TEST_NEEDED (one step)\n\n${OWNER}\n`],
   ]) assert.notEqual(uat.uatVerdict(body).state, 'NOT_REQUIRED', what);
 });

@@ -210,17 +210,24 @@ test('two writes to one page at once are both kept, whatever order their request
   }
 });
 
-test('three writers at once all keep their rows', () => {
+test('three writers at once all keep their rows, and one that cannot tell which page an edit was made from says so', () => {
   const works = [writer => writer.write(30, change('add')(['Row from A'])), writer => writer.write(30, change('tick')(['second row'])), writer => writer.write(30, change('tick')(['third row']))];
   let unsure = 0;
   for (let seed = 0; seed < 250; seed += 1) {
     const github = pages(), roll = dice(seed * 104729 + 1), all = works.map(work => stepped(github, work));
     for (let at = 0; at < 400 && all.some(writer => !writer.done); at += 1) { const open = all.filter(writer => !writer.done); open[seed ? Math.floor(roll() * open.length) % open.length : at % open.length].step(); }
-    // Taking turns, every writer proves its write; one that is held up long enough may have another name its edit.
-    for (const writer of all) if (writer.error) { assert.ok(seed > 0, writer.error.message); assert.match(writer.error.message, /not proved/, `order ${seed}`); unsure += 1; }
+    // One writer's stale page may take another's row off while a third writes: whether that was on purpose cannot be told.
+    const failed = works.filter((work, at) => all[at].error);
+    for (const { error } of all) if (error) { assert.match(error.message, /not proved/, `order ${seed}`); unsure += 1; }
     assert.deepEqual(ticks(bodyOf(github)), ['x The first row holds', 'x The second row holds', 'x **PR 7 G2 L1 (real):** the third row', '  Row from A'], `order ${seed}`);
+    // The same command again writes nothing more.
+    const { PageWriter } = require(path.join(SCRIPTS, 'programme-row-write.cjs')), sent = writes(github).length;
+    for (const work of failed) {
+      try { assert.equal(work(new PageWriter({ transport: github, repository, pause: () => {} })).outcome, 'NOOP', `order ${seed}`); } catch (error) { assert.match(error.message, /older page/, `order ${seed}`); }
+    }
+    assert.equal(writes(github).length, sent, `order ${seed}`);
   }
-  assert.ok(unsure < 25, `${unsure} of 750 writes were not proved`);
+  assert.ok(unsure < 100, `${unsure} of 750 writes were not proved`);
 });
 
 test('running a finished command again later never brings an old page back', () => {
@@ -273,10 +280,11 @@ test('edits dropped at the moment of the write come back, and one that cannot is
   };
   const byHand = row => PAGE.replace('## Notes', `- [ ] ${row}\n\n## Notes`);
   const both = run([byHand('First by hand'), byHand('Second by hand')]);
-  assert.deepEqual([both.error, both.done?.kept], [undefined, 2]);
+  assert.ok(both.error?.code === 'BODY_MOVED' && /not proved.*older page/.test(both.error.message), both.error?.message);
   assert.deepEqual(ticks(bodyOf(both.github)).slice(3).sort(), ['  First by hand', '  Row from A', '  Second by hand']);
   const words = run([PAGE.replace('Rows get lost.', 'Rows get lost, said by hand.'), byHand('Second by hand')]);
-  assert.ok(words.error?.code === 'BODY_MOVED' && /may no longer be on it/.test(words.error.message), words.error?.message);
+  assert.ok(words.error?.code === 'BODY_MOVED' && /not proved.*older page/.test(words.error.message), words.error?.message);
+  assert.ok(bodyOf(words.github).includes('Rows get lost, said by hand.'));
   assert.deepEqual(ticks(bodyOf(words.github)).slice(3).sort(), ['  Row from A', '  Second by hand']);
 });
 
@@ -339,4 +347,158 @@ test('a whole-page write (shape, mark-archive, the backfill) that replaces an ed
   github.intercept((call, hub) => { if (call.method === 'PATCH' && once) { once = false; hub.request('PATCH', call.path, { body: late }); } return null; });
   assert.throws(() => new PageWriter({ transport: github, repository, pause: () => {} }).replace(30, PAGE, PAGE.replace('Rows get lost.', 'Reworded.')), error => error.code === 'BODY_MOVED' && /put back/.test(error.message));
   assert.equal(bodyOf(github), late);
+});
+
+// ---- Another edit at the moment of the write: kept for certain, or the command says it is not certain ----
+
+const RACE = '# TASK\n\n## WHY\n\nRows get lost.\n\n## DONE WHEN\n\n- [x] Alpha row\n- [ ] Bravo row\n- [ ] Charlie row\n\n## LATER\n\n- [ ] Delta row\n';
+const swap = (from, to) => page => { assert.ok(page.includes(from), from); return page.replace(from, to); };
+// Page 30 takes the `before` edits one by one, then the `during` edits at the moment of this write's first PATCH. Each is
+// the whole page its writer made, worked out from the page as it was at the start unless `on` the newest page.
+function race({ page = RACE, before = [], during = [], on = 'start', refuse = null, change: work }) {
+  const { PageWriter } = require(path.join(SCRIPTS, 'programme-row-write.cjs'));
+  const github = pages({ 30: page });
+  const put = body => github.request('PATCH', `repos/${repository}/issues/30`, { body });
+  for (const edit of before) put(edit(bodyOf(github)));
+  let sends = 0, theirs = false;
+  github.intercept((call, hub) => {
+    if (call.method !== 'PATCH' || theirs) return null;
+    sends += 1;
+    theirs = true;
+    if (sends === 1) for (const edit of during) hub.request('PATCH', call.path, { body: edit(on === 'start' ? page : bodyOf(hub)) });
+    theirs = false;
+    return refuse?.(sends, call) || null;
+  });
+  let done = null, error = null;
+  try { done = new PageWriter({ transport: github, repository, pause: () => {} }).write(30, work); } catch (thrown) { error = thrown; }
+  assert.ok(!error || error instanceof state.ProgrammeError, error?.stack);
+  return { rows: ticks(bodyOf(github)), body: bodyOf(github), done, error, said: error?.message || `${done.outcome}, ${done.kept} kept` };
+}
+const handLast = swap('- [ ] Charlie row\n', '- [ ] Charlie row\n- [ ] Hand row\n');
+const middle = swap('- [ ] Bravo row', '- [ ] Middle row\n- [ ] Bravo row');
+const tickCharlie = swap('- [ ] Charlie row', '- [x] Charlie row');
+
+test('putting an edit back never ticks a row nobody ticked', () => {
+  for (const [name, options] of [
+    ['a tick of Charlie, with a row added above it', { during: [handLast, middle], change: change('tick')(['Charlie row']) }],
+    ['a tick of Bravo, with a row added above it', { during: [handLast, middle], change: change('tick')(['Bravo row']) }],
+    ['one stale edit that adds a row above', { before: [tickCharlie], during: [middle], change: change('add')(['Command row']) }],
+    ['a row taken out and another put in', { before: [tickCharlie], during: [swap('- [ ] Bravo row\n- [ ] Charlie row', '- [ ] Charlie row\n- [ ] New row')], change: change('add')(['Command row']) }],
+  ]) {
+    const { rows: now, said } = race(options);
+    const ticked = now.filter(row => row[0] === 'x').map(row => row.slice(2)), may = ['Alpha row', 'Charlie row', ...(name.includes('of Bravo') ? ['Bravo row'] : [])];
+    assert.deepEqual(ticked.filter(row => !may.includes(row)), [], `${name}: ${said}`);
+    assert.ok(name === 'a row taken out and another put in' || now.includes('  Middle row'), `${name}: the row added above is on the page; ${JSON.stringify(now)}`);
+    assert.match(said, /not proved/, name);
+  }
+});
+
+test('an edit that only moves rows is kept', () => {
+  const intoDone = page => swap('- [ ] Charlie row\n', '- [ ] Charlie row\n- [ ] Delta row\n')(swap('- [ ] Delta row\n', '')(page));
+  const outOf = page => swap('- [ ] Delta row\n', '- [ ] Delta row\n- [ ] Charlie row\n')(swap('- [ ] Charlie row\n', '')(page));
+  const order = swap('- [ ] Bravo row\n- [ ] Charlie row', '- [ ] Charlie row\n- [ ] Bravo row');
+  for (const [name, edit, work, want] of [
+    ['into DONE WHEN', intoDone, change('reword')('Alpha row', 'Alpha row, reworded'), ['x Alpha row, reworded', '  Bravo row', '  Charlie row', '  Delta row']],
+    ['out of DONE WHEN', outOf, change('tick')(['Bravo row']), ['x Alpha row', 'x Bravo row']],
+    ['two rows swapped', order, change('add')(['Command row']), ['x Alpha row', '  Charlie row', '  Bravo row', '  Command row']],
+    ['words moved above the rows', swap('# TASK\n\n## WHY\n\nRows get lost.\n', '# TASK\n\nRows get lost.\n\n## WHY\n'), change('tick')(['Bravo row']), ['x Alpha row', 'x Bravo row', '  Charlie row']],
+  ]) {
+    const { rows: now, body, done, said } = race({ during: [edit], change: work });
+    assert.deepEqual([done?.outcome, done?.kept, now], ['DONE', 1, want], `${name}: ${said}`);
+    assert.equal(body, work(edit(RACE)), `${name}: the page is the other edit with this change on it, byte for byte`);
+  }
+  // With a second edit on top of the moved rows, the move is still there or the command says so.
+  const two = race({ during: [order, page => swap('Rows get lost.', 'Rows get lost, by hand.')(page)], on: 'newest', change: change('add')(['Command row']) });
+  assert.deepEqual([two.done?.outcome, two.rows], ['DONE', ['x Alpha row', '  Charlie row', '  Bravo row', '  Command row']], two.said);
+});
+
+test('an edit that may have been made from an older page is never called kept', () => {
+  // A finished tick, then a stale edit of the same row: from which page it was made cannot be told.
+  const reworded = race({ before: [tickCharlie], during: [swap('- [ ] Charlie row', '- [ ] Charlie row, said better')], change: change('add')(['Command row']) });
+  assert.match(reworded.said, /not proved.*the edit of \S+ may no longer be on it/, 'a tick followed by a reword of the same row with the tick gone');
+  assert.ok(reworded.rows.includes('x Charlie row'), 'the finished tick stays, and the edit that is off the page is named');
+  // The same without the race over one row: both stay on the page, and the command still says which edit to check.
+  const apart = race({ before: [tickCharlie], during: [swap('Rows get lost.', 'Rows get lost, by hand.')], change: change('add')(['Command row']) });
+  assert.match(apart.said, /not proved.*older page/);
+  assert.ok(apart.rows.includes('x Charlie row') && apart.rows.includes('  Command row') && apart.body.includes('by hand'), JSON.stringify(apart.rows));
+  // A tick taken off on purpose at that moment is not passed over.
+  const off = race({ before: [tickCharlie], during: [swap('- [x] Charlie row', '- [ ] Charlie row')], on: 'newest', change: change('add')(['Command row']) });
+  assert.ok(off.rows.includes('  Charlie row'), off.said);
+  // A swap from the page before the tick: the swap is put back and the tick stays.
+  const swapped = race({ before: [tickCharlie], during: [swap('- [ ] Bravo row\n- [ ] Charlie row', '- [ ] Charlie row\n- [ ] Bravo row')], change: change('add')(['Command row']) });
+  assert.match(swapped.said, /not proved/);
+  assert.ok(swapped.rows.includes('x Charlie row'), JSON.stringify(swapped.rows));
+  // An edit made from the newest page is plainly that.
+  const fresh = race({ before: [tickCharlie], during: [swap('Rows get lost.', 'Rows get lost, by hand.')], on: 'newest', change: change('add')(['Command row']) });
+  assert.deepEqual([fresh.done?.outcome, fresh.done?.kept], ['DONE', 1], fresh.said);
+});
+
+test('an edit of the very row this command changes is not called kept when the command wrote over it', () => {
+  const over = race({ during: [swap('- [ ] Bravo row', '- [ ] Bravo row, by hand')], change: change('reword')('Bravo row', 'Bravo row, by command') });
+  assert.match(over.said, /not proved.*same row/);
+  const undone = race({ during: [tickCharlie], change: page => change('tick')(['Charlie row'], false)(change('tick')(['Bravo row'])(page)) });
+  assert.match(undone.said, /not proved.*same row/);
+  // A tick and a reword of one row fit together.
+  const both = race({ during: [swap('- [ ] Bravo row', '- [x] Bravo row')], change: change('reword')('Bravo row', 'Bravo row, by command') });
+  assert.deepEqual([both.done?.kept, both.rows[1]], [1, 'x Bravo row, by command'], both.said);
+});
+
+test('an edit that came back and was then taken off again is named, not written over the newer page', () => {
+  const { PageWriter } = require(path.join(SCRIPTS, 'programme-row-write.cjs'));
+  const github = pages({ 30: RACE });
+  let sends = 0, waits = 0;
+  github.intercept((call, hub) => { if (call.method === 'PATCH') { sends += 1; if (sends === 1) hub.request('PATCH', call.path, { body: handLast(RACE) }); } return null; });
+  const writer = new PageWriter({ transport: github, repository, pause: () => { waits += 1; if (waits === 1) github.request('PATCH', `repos/${repository}/issues/30`, { body: bodyOf(github).replace('- [ ] Hand row\n', '') }); } });
+  assert.throws(() => writer.write(30, change('add')(['Command row'])), error => error.code === 'BODY_MOVED' && /may no longer be on it/.test(error.message));
+  assert.deepEqual(ticks(bodyOf(github)), ['x Alpha row', '  Bravo row', '  Charlie row', '  Command row']);
+});
+
+test('the same when the newer edit lands before the put-back was read', () => {
+  const { PageWriter } = require(path.join(SCRIPTS, 'programme-row-write.cjs'));
+  const github = pages({ 30: RACE }), put = body => github.request('PATCH', `repos/${repository}/issues/30`, { body });
+  const dropCharlie = swap('- [ ] Charlie row\n', '');
+  let sends = 0, newer = false;
+  const transport = {
+    request: (method, endpoint, body) => { sends += 1; if (sends === 1) put(dropCharlie(RACE)); const answer = github.request(method, endpoint, body); if (sends === 2) { newer = true; put(swap('- [ ] Bravo row\n', '- [ ] Bravo row\n- [x] Charlie row\n')(bodyOf(github))); } return answer; },
+    graphql: (query, variables) => github.graphql(query, variables),
+  };
+  assert.throws(() => new PageWriter({ transport, repository, pause: () => {} }).write(30, change('add')(['Command row'])), error => error.code === 'BODY_MOVED' && /may no longer be on it/.test(error.message));
+  assert.ok(newer);
+  assert.deepEqual(ticks(bodyOf(github)), ['x Alpha row', '  Bravo row', 'x Charlie row', '  Command row'], 'the newer tick is not written over');
+});
+
+test('when GitHub refuses to take a replaced edit back, the error names it or the page is left as that edit had it', () => {
+  const answer = (status, message) => (sends => (sends === 2 ? { status, json: { message } } : null));
+  const denied = race({ during: [handLast], change: change('add')(['Command row']), refuse: sends => (sends >= 2 ? { status: 403, json: { message: 'Resource not accessible' } } : null) });
+  assert.match(denied.said, /The edit of \S+ is off the page/);
+  assert.ok(!denied.rows.includes('  Hand row'));
+  // Both changes do not fit on the page: the other edit goes back as it was, and this change is refused.
+  const full = race({ during: [handLast], change: change('add')(['Command row']), refuse: answer(422, 'body is too long (maximum is 65536 characters)') });
+  assert.equal(full.body, handLast(RACE));
+  assert.match(full.said, /^#30 does not hold this change: .*too long/);
+});
+
+test('a whole-page write that cannot put a replaced edit back names it', () => {
+  const { PageWriter } = require(path.join(SCRIPTS, 'programme-row-write.cjs'));
+  const github = pages({ 30: RACE });
+  let sends = 0, theirs = false;
+  github.intercept((call, hub) => {
+    if (call.method !== 'PATCH' || theirs) return null;
+    sends += 1;
+    theirs = true;
+    if (sends === 1) hub.request('PATCH', call.path, { body: handLast(RACE) });
+    theirs = false;
+    return sends === 2 ? { status: 403, json: { message: 'Resource not accessible' } } : null;
+  });
+  assert.throws(() => new PageWriter({ transport: github, repository, pause: () => {} }).replace(30, RACE, RACE.replace('Rows get lost.', 'Reworded.')), error => error.code === 'BODY_MOVED' && /the edit of \S+ may no longer be on it/.test(error.message));
+});
+
+test('a reword or a move that finds its text taken by another row does not say it is done', () => {
+  const twice = `${RACE.replace('- [ ] Charlie row', '- [ ] Charlie row\n- [ ] Bravo row, better')}`;
+  assert.throws(() => change('reword')('Bravo row', 'Bravo row, better')(twice), /Another row already has that text/);
+  const fx = programme();
+  fx.github.issues.get(31).body = PAGE.replace('- [ ] The second row holds', '- [x] The second row holds');
+  const moved = fx.run(['row-write', '--issue', '30', '--move', 'second row', '--to', '31']);
+  assert.match(moved.error?.message || JSON.stringify(moved.result), /#31 already has this row, ticked/);
+  assert.equal(moved.sent, 0);
 });

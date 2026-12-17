@@ -302,7 +302,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Evidence, progress and finish](controller/evidence-and-finish.md)",
-      "rule_sha": "9e4d2411718e",
+      "rule_sha": "e21eb21e8987",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -927,8 +927,8 @@
     {
       "file": "repo/controller/evidence-and-finish.md",
       "rule": "**Rows:**",
-      "rule_sha": "787f2f38c3f7",
-      "covers": "row-write keeps every other edit made while it writes, proves its own from GitHub's edit list and refuses a page it cannot read for certain. Nothing stops an edit made another way; choosing the command is the controller's.",
+      "rule_sha": "28c6f9f51064",
+      "covers": "row-write keeps every other edit made while it writes or names the one it cannot show it kept, proves its own from GitHub's edit list and refuses a page it cannot read for certain. Nothing stops an edit made another way; choosing the command is the controller's.",
       "enforced_by": [
         {
           "kind": "script",

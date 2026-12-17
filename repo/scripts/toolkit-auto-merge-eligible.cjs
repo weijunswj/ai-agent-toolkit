@@ -558,7 +558,7 @@ function uatVerdict(body) {
   // Invisible, control and odd space characters could hide a second line or redraw this report.
   if (/[\p{C}\p{Zl}\p{Zp}]/u.test(line) || /[^\S ]/.test(line)) return verdict('invalid', null, `the line holds an invisible character, a tab or an unusual space; retype it with plain characters as ${UAT_FORMAT}`);
   if (!line.startsWith('UAT: ')) return verdict('invalid', null, `write it at the start of a line, with no bullet or bold, as ${UAT_FORMAT}`);
-  if (at.hidden || at.quote || at.odd || at.code || at.kind === 'code') return verdict('invalid', null, 'GitHub does not draw the UAT line as plain text of the body (it stands in a quote, code or other HTML); put a blank line above it, on its own');
+  if (at.hidden || at.quote || at.odd || at.code || at.footnote || at.kind === 'code') return verdict('invalid', null, 'GitHub does not draw the UAT line as plain text of the body (it stands in a quote, a footnote, code or other HTML); put a blank line above it, on its own');
   const parts = /^UAT: (\S+)(.*)$/.exec(line);
   if (!parts || !UAT_STATES.includes(parts[1])) return verdict('invalid', null, 'the verdict must be NOT_REQUIRED, OWNER_TEST_NEEDED or PASSED, in capitals');
   const detail = /^ \((.*)\)$/.exec(parts[2]);
@@ -573,9 +573,10 @@ function uatVerdict(body) {
 // template's `<evidence>` renders as `()`), in a body GitHub certainly draws so. Default-deny: every other line
 // the page shows that reads as an Agent UAT line counts too, however it is dressed (indented, a bullet, a heading,
 // bold, another letter case, after a tag or another break character, in a table, under a raw `<del>`, `<pre>` or
-// `<blockquote>`), so a FAILED line is never passed over. A bullet, heading or bold line counts only when a word for a
-// state follows (AGENT_STATE): bodies describe the runs in bullets of their own (`- Agent UAT: 9/9 runs`). Code, a comment's text and a quote's `>` lines do not
-// count; a plain line GitHub draws inside the quote above it counts once another line shows.
+// `<blockquote>`). A bullet, a `#` heading or a bold line counts only when a word for a state follows (AGENT_STATE):
+// bodies describe the runs in bullets of their own (`- Agent UAT: 9/9 runs`). A plain line set over a rule counts whatever
+// its word. Code, a comment's text and a quote's `>` lines do not count; a plain line GitHub draws inside the quote above
+// it counts once another line shows.
 // `count` is how many lines count, `state` the one line's state, `evidence` its trimmed bracket text, `line` the
 // line rebuilt as `Agent UAT: <state> (<evidence>)` and `has` what a refusal says the body holds ("none", a count,
 // the one line's state, or why the body cannot be read). The merge check itself does not read this line.
@@ -614,7 +615,7 @@ function agentUatVerdict(body) {
     const words = line.item ? line.item.text : line.parts[0];
     for (const piece of [words, ...line.parts.slice(1)].flatMap(part => part.split(OTHER_BREAKS))) {
       const [whole, dress, state] = AGENT_CANDIDATE.exec(piece.normalize('NFKC').replace(ODD_SPACE, ' ').replace(/[\p{C}\p{M}]/gu, '')) || [];
-      if (whole === undefined || ((dress || line.item || line.kind === 'heading') && !AGENT_STATE.test(state))) continue;
+      if (whole === undefined || ((dress || line.item) && !AGENT_STATE.test(state))) continue;
       if (!line.quote || line.odd) found.push({ line, state });
       else if (line.lazy) quoted.push(line);
     }
@@ -627,7 +628,7 @@ function agentUatVerdict(body) {
   const [{ line, state: dressed }] = found;
   // The line as written, less a comment that begins and ends on it.
   const written = AGENT_UAT.exec(withoutComments(line.text));
-  if (!written || line.odd || line.code || line.kind === 'table') return refused(`Agent UAT: ${dressed.replace(/[*_~`]+$/, '').slice(0, 40)}, not on a plain line as Agent UAT: PASSED (<evidence>)`, dressed);
+  if (!written || line.odd || line.code || line.footnote || line.kind === 'table') return refused(`Agent UAT: ${dressed.replace(/[*_~`]+$/, '').slice(0, 40)}, not on a plain line as Agent UAT: PASSED (<evidence>)`, dressed);
   const [, state, bracket] = written;
   // Whether any text shows (a test, not a clean-up: the line keeps its text as written).
   const evidence = bracket && showsText(bracket) ? bracket.trim() : null;
