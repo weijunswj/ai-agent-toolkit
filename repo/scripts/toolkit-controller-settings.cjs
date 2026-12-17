@@ -34,9 +34,11 @@
 // `--here` names the one for the repository the command runs in). Only the controller takeover makes a
 // missing file (localSettings): once from the copy an older Toolkit kept in the evidence store, which it
 // then removes, else from Toolkit's default file (repo/contracts/controller-kernel/
-// controller-settings-default.json: one live lane). `show` and `render --here` with no file say so and
-// write nothing, and `set --here` refuses, so nothing here can make a default file that would keep the
-// takeover from moving the store copy. A damaged file is refused, never replaced. Nothing here pushes. The reader
+// controller-settings-default.json: no lane cap). `show` and `render --here` with no file say so and
+// write nothing. `set --here` refuses with no file, so nothing here can make a default file that would keep
+// the store copy from being moved; the owner's change in the governance table makes the file the way the
+// takeover does (programme.cjs ownerSettings), then sets it. A damaged file is refused, never replaced.
+// Nothing here pushes. The reader
 // is default-deny: any key, type or character outside the stated forms, or a file not in the exact form
 // `set` writes, makes the whole file unreadable, and nothing is rendered from it.
 
@@ -50,9 +52,9 @@ const REGISTRY_REL = 'repo/contracts/controller-kernel/stack-registry-v3.json';
 const PLACES = Object.freeze(['remote_control', 'cloud', 'any']);
 const GATES = Object.freeze(['G0', 'G1', 'G2']);
 const MAX_LANES = 9;
-// The one word for no live-lane cap (INT-TK421-1673): the owner wants no lane cap, only builds waiting while
-// the open-PR cap is reached (landing-route.cjs OPEN_PR_CAP), and a count stopped at MAX_LANES made
-// the lane-hop checks fire above it. Every reader takes it as "no cap", never as a number.
+// A live lane is one working gate chat (G0, G1 or G2), whichever task it is on (INT-TK421-1738), and the
+// setting is the most of them at once. Every reader counts them with programme-state.cjs lanesInUse. The one
+// word for no cap, which every reader takes as "no cap", never as a number.
 const UNCAPPED = 'uncapped';
 const lanesValue = value => value === UNCAPPED || (Number.isInteger(value) && value >= 1 && value <= MAX_LANES);
 const MAX_CHANGES = 20;
@@ -200,18 +202,23 @@ function profileFor({ settings = null, app }) {
 // The step that saves the owner's answer where an app has no single profile: the takeover's one question.
 const askProfile = app => `ask the owner once which stack profile the controller uses in ${appLabel(app)}, then save their answer with toolkit-controller-settings.cjs set --here --stack-profile <id>${Object.hasOwn(APP_LABELS, app) ? '' : ' --app <this app\'s name>'} --owner-said "<their words>"`;
 
+// The lane cap `settings` (null for no file) give: the owner's value, else Toolkit's default. Only a value the
+// owner said counts: a file an older Toolkit made holds its old default of 1 with no words of the owner's
+// beside it, and that number was never the owner's cap.
+function lanesFrom(settings, root) { return settings?.said.live_lanes ? settings.live_lanes : defaultSettings(root).live_lanes; }
+
 // The values this computer's settings give, stated in one line for the takeover and `show`: the live
 // lanes and the stack profile with where each comes from. `settings` is null where there is no file
 // yet (then Toolkit's default lanes and the app's profile, as the takeover would make them).
 function stated({ settings = null, app, root } = {}) {
-  const lanes = settings ? settings.live_lanes : defaultSettings(root).live_lanes;
-  const lanesFrom = settings ? (settings.said.live_lanes ? 'the owner' : 'Toolkit\'s default') : 'Toolkit\'s default';
+  const lanes = lanesFrom(settings, root);
+  const lanesSource = settings?.said.live_lanes ? 'the owner' : 'Toolkit\'s default';
   const { profile, source } = profileFor({ settings, app });
   const profileText = source === 'saved' ? `stack profile ${profile} (saved for ${appLabel(app)})`
     : source === 'app' ? `stack profile ${profile} (from ${appLabel(app)})` : `no stack profile yet for ${appLabel(app)}`;
   // `text` holds the values; `ask` the one step left where this app has no profile, else null.
   const lanesText = lanes === UNCAPPED ? 'no live-lane cap' : `${lanes} live lane${lanes === 1 ? '' : 's'}`;
-  return { live_lanes: lanes, stack_profile: profile, source, text: `${lanesText} (${lanesFrom}), ${profileText}`, ask: source ? null : askProfile(app) };
+  return { live_lanes: lanes, stack_profile: profile, source, text: `${lanesText} (${lanesSource}), ${profileText}`, ask: source ? null : askProfile(app) };
 }
 
 // The lines rendered from the settings: the project instructions' lines and the GATE ROUTE memory line.
@@ -252,7 +259,7 @@ function localFile(repositoryId, registryOptions = {}) {
   return path.join(require('./toolkit-user-state.cjs').userStateDirectory(registryOptions), LOCAL_DIR, `${repositoryId}.json`);
 }
 
-// Toolkit's default settings: { live_lanes, guidance }.
+// Toolkit's default settings: { live_lanes, guidance }, live_lanes being no cap.
 function defaultSettings(root = path.resolve(__dirname, '..', '..')) {
   const value = JSON.parse(fs.readFileSync(path.join(root, DEFAULT_REL), 'utf8'));
   if (value.schema !== DEFAULT_SCHEMA || !lanesValue(value.live_lanes) || !GUIDANCE.test(String(value.guidance || ''))) {
@@ -296,12 +303,16 @@ function localSettings({ repositoryId, repository, registryOptions = {}, storeTe
   return { file, settings: next, made };
 }
 
-// The live lanes this computer's settings give `repository`, for a local check that must never write:
-// the count, UNCAPPED for no cap, or null when there is no readable file yet. Never throws.
+// The lane cap this computer's settings give `repository`, for a local check that must never write: the
+// owner's count, UNCAPPED for no cap (Toolkit's default, with no file or no number the owner said), or null
+// for a file that cannot be used: damaged, or another repository's. Never throws.
 function liveLanes({ repositoryId, repository, registryOptions = {} }) {
   try {
-    const value = readSettings(fs.readFileSync(localFile(repositoryId, registryOptions)), null);
-    return value.repository.toLowerCase() === String(repository || '').toLowerCase() ? value.live_lanes : null;
+    let bytes = null;
+    try { bytes = fs.readFileSync(localFile(repositoryId, registryOptions)); } catch (error) { if (error.code !== 'ENOENT') return null; }
+    if (bytes === null) return defaultSettings().live_lanes;
+    const value = readSettings(bytes, null);
+    return value.repository.toLowerCase() === String(repository || '').toLowerCase() ? lanesFrom(value) : null;
   } catch { return null; }
 }
 
@@ -361,7 +372,9 @@ class ControllerSettings {
     const bytes = this.#bytes();
     const before = bytes && readSettings(bytes, changes.stack_profile === undefined ? this.#profiles : null);
     if (!before && !changes.repository) throw new SettingsError('SETTINGS_ARGUMENTS', 'There are no controller settings yet: the first set needs --repository.');
-    const next = before ? JSON.parse(JSON.stringify(before)) : { schema: SCHEMA, repository: null, live_lanes: 1, said: {}, changes: [] };
+    const next = before ? JSON.parse(JSON.stringify(before)) : { schema: SCHEMA, repository: null, live_lanes: null, said: {}, changes: [] };
+    // A number the owner never said is only a default, so this write leaves today's default in its place.
+    next.live_lanes = lanesFrom(before);
     // Retired values leave with this write (readers before writers: an older file still reads).
     delete next.stack_profile;
     delete next.said.stack_profile;
@@ -501,5 +514,5 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
   }
 }
 
-module.exports = Object.freeze({ APP_PROFILES, MAX_LANES, UNCAPPED, ControllerSettings, DEFAULT_REL, defaultSettings, deviceName, gatePin, liveLanes, localFile, localSettings, profileFor, readSettings, refusedSession, renderLines, replaceFile, stated, storePath, main });
+module.exports = Object.freeze({ APP_PROFILES, MAX_LANES, UNCAPPED, ControllerSettings, DEFAULT_REL, defaultSettings, deviceName, gatePin, lanesFrom, liveLanes, localFile, localSettings, profileFor, readSettings, refusedSession, renderLines, replaceFile, stated, storePath, main });
 if (require.main === module) process.exitCode = main();

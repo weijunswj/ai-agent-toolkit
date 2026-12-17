@@ -79,17 +79,18 @@ class NumberCommand {
   }
 }
 
-// The lane-hop flag (INT-TK421-1603, -1604): a lane stays on its task until every row is done, so more held
-// tasks than live lanes means a lane already left a task with open rows. The next pick never hops: it is a held
-// task, or one a free lane takes (programme-queue-numbers.cjs startPicks). Null when nothing hops, the live
-// lanes are unknown, or there is no lane cap (`uncapped`, INT-TK421-1673).
-function laneHop({ held, live }) {
-  return Number.isSafeInteger(live) && held.length > live ? { kind: 'over', held: held.length, live } : null;
+// The queue with what can start in the lanes left (programme-state.cjs explainQueue), and those lanes: the gate chats
+// working now, the lane cap `live` (a count, 'uncapped', or null for a settings file that cannot be used), the finished
+// builds whose review goes first, and `unseen`, what the count cannot see (programme-takeover-work.cjs unseenNote).
+function queueLanes(parentDoc, children, facts, { live, now, unseen }) {
+  const lanes = { working: state.gatesWorking(parentDoc, children, facts), live, reviews: state.reviewsDue(parentDoc, children, now), unseen };
+  const lanesFree = Number.isSafeInteger(live) ? Math.max(0, live - lanes.working.length - lanes.reviews.length) : Infinity;
+  return { queue: state.explainQueue(parentDoc, children, facts, { lanesFree }), lanes };
 }
 
 function formatQueue(result) {
   const { rows, cycles, problems } = result.queue;
-  const lines = [`Queue of #${result.parent_issue} (state revision ${result.revision}): every open task by its own queue number, lowest first. A free slot takes the lowest number that can start; a task that cannot is skipped and keeps its number, and a lane goes back to its own task. Next: ${result.queue.next ? `#${result.queue.next}` : 'none'}.`,
+  const lines = [`Queue of #${result.parent_issue} (state revision ${result.revision}): every open task by its own queue number, lowest first. A free slot takes the lowest number that can start; a task that cannot is skipped and keeps its number, and a lent lane goes back to its own task. Next: ${result.queue.next ? `#${result.queue.next}` : 'none'}.`,
     ...(rows.length ? rows.map(row => `${row.number ?? '-'}. #${row.issue} · ${row.band} · ${row.why}`) : ['No open tasks.']),
     ...(problems ? [`Queue numbers due: ${state.queueDueText(problems)}.`] : []),
     ...cycles.map(loop => `Loop (after set aside, DEPENDENCY_CYCLE): ${loop.map(number => `#${number}`).join(', ')}`),
@@ -98,13 +99,14 @@ function formatQueue(result) {
   return `${lines.join('\n')}\n`;
 }
 
-// The held tasks and the lane-hop flag under the queue.
+// The gate chats working now against the lane cap, under the queue.
 function laneLines(lanes) {
   if (!lanes) return [];
-  const named = lanes.held.length ? lanes.held.map(number => `#${number}`).join(', ') : 'none';
-  const lines = [`Held by their lanes (open rows, no prerequisite block): ${named}; live lanes: ${lanes.live === null ? 'unknown on this computer, so lane-hops were not checked' : lanes.live === 'uncapped' ? 'no cap, so nothing is a lane-hop' : lanes.live}.`];
-  if (lanes.hop?.kind === 'over') lines.push(`Lane-hop: ${lanes.hop.held} tasks are held for ${lanes.hop.live} lanes, so a new task started while a lane's task still had open rows. Finish a held task before starting another.`);
-  return lines;
+  const cap = lanes.live === null ? 'not known (the controller settings file on this computer cannot be used)' : lanes.live === 'uncapped' ? 'no cap' : `${lanes.live} at once`;
+  const working = lanes.working.map(gate => `#${gate.issue} ${gate.role}${gate.quiet ? ' (quiet for a day)' : ''}`).join(', ') || 'none';
+  return [`Gate chats working now: ${working} (${lanes.working.length}; cap: ${cap}).`,
+    ...(lanes.reviews.length ? [`Reviews that go first: ${lanes.reviews.map(number => `#${number}`).join(', ')} (a finished build waits).`] : []),
+    ...(lanes.unseen ? [lanes.unseen] : [])];
 }
 
-module.exports = Object.freeze({ NumberCommand, QueueNumberReader, argsProblem, formatQueue, laneHop });
+module.exports = Object.freeze({ NumberCommand, QueueNumberReader, argsProblem, formatQueue, queueLanes });

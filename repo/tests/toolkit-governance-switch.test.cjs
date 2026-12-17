@@ -70,6 +70,9 @@ function legacyAnswers(ctx) {
   return () => governance.LEGACY_TASK_ANSWERS.filter(name => fs.existsSync(path.join(folder, name)));
 }
 
+// These runs read no GitHub, so a choice that is on shows as chosen, never as working now.
+const CHOSEN_ON = (detail = '') => `| 1.1 | Auto-merge | PRs, merge trains, dependabot | NOT READ - chosen ON${detail}; this run does not read GitHub | A. CHECK AGAIN | B. OFF |`;
+
 async function run(ctx, argv, { interactive = false, answers = [], switchTransport = null, proposalTransport = null, environment = { TOOLKIT_HOST_SESSION: SESSION }, missing = 0, appReader = null } = {}) {
   let out = ''; let err = '';
   const asked = [];
@@ -109,7 +112,7 @@ async function answerBank(ctx, answer, options = {}) {
   const result = await run(ctx, ['setup', '--answers', `${reference}: ${answer}`, '--ticket', ticket], options);
   return { ...result, shown, reference, ticket };
 }
-const row = (out, part) => out.split('\n').find(line => line.startsWith(`| ${part} |`));
+const row = (out, part) => out.split('\n').find(line => line.startsWith('| 1') && line.split(' | ')[1] === part);
 
 test('toolkit governance shows the summary where governance is on, and keeps the old per-app answers while no switch is set', async t => {
   const ctx = fixture(t);
@@ -124,10 +127,10 @@ test('toolkit governance shows the summary where governance is on, and keeps the
     assert.match(result.out, /^\*\*Governance: on, not ready: 3 steps left\.\*\*$/m);
     assert.match(result.out, /^- \*\*Programme file:\*\* It is behind this Toolkit: one pull request sets min_toolkit to \d+\.\d+\.\d+, so governance waits while a setup part is missing(?:\.| \(the default branch's required checks could not be read)/m, command);
     assert.match(result.out, /^1\. \*\*Question: Bring the programme file up to date\?\*\*$/m, command);
-    assert.match(result.out, /^\| What \| Description \| Status \| Recommended \| Other options \|$/m);
-    assert.equal(row(result.out, 'Governance'), '| Governance | Turns governance on | ON | A. CURRENT | B. OFF |');
-    assert.equal(row(result.out, 'Auto-merge'), '| Auto-merge | PRs, merge trains, dependabot | OFF | A. CURRENT | B. ON |');
-    assert.match(row(result.out, 'Permissions'), /\| OUT OF DATE - 6 to add \(this computer\) \| A\. MANDATORY \| - \|$/);
+    assert.match(result.out, /^\| # \| What \| Description \| Status \| Recommended \| Other options \|$/m);
+    assert.equal(row(result.out, 'Governance'), '| 1 | Governance | Turns governance on | ON | A. CURRENT | B. OFF |');
+    assert.equal(row(result.out, 'Auto-merge'), '| 1.1 | Auto-merge | PRs, merge trains, dependabot | OFF | A. CURRENT | B. ON |');
+    assert.match(row(result.out, 'Permissions'), /\| OUT OF DATE - 6 to add \(this computer\) \| A\. UPDATE \| - \|$/);
     assert.match(row(result.out, 'Toolkit instruction copies'), /\| OUT OF DATE - 1 file left; say clean up copies \|/);
     assert.doesNotMatch(result.out, /shard/i, 'no parallel CI shards row');
     assert.ok(result.out.includes('\n```powershell\nnode fixture-apply.cjs --apply\n```\n'), 'the owner\'s permissions command, in a PowerShell block');
@@ -147,12 +150,12 @@ test('once the merged switch is read back, refresh and status remove the old per
   ctx.merge(bindingText({ task_prs: { auto_merge: 'after-gates' } }), 25 * 60 * 60 * 1000);
   const stale = await run(ctx, ['refresh']);
   assert.equal(stale.code, 1);
-  assert.match(stale.out, /^Toolkit governance could not be shown because GitHub could not be read just now.*Nothing changed; type toolkit governance again in a moment\.$/m);
+  assert.match(stale.out, /^Toolkit governance could not be shown because GitHub could not be read just now.*Nothing changed\.\n\n\*\*Next: type toolkit governance again in a moment\.\*\*$/m);
   assert.equal(present().length, 2, 'a stale read is not a read-back');
   ctx.merge(bindingText(AUTO_MERGE_ON));
   const result = await run(ctx, ['refresh']);
   assert.equal(result.code, 0, result.err);
-  assert.equal(row(result.out, 'Auto-merge'), '| Auto-merge | PRs, merge trains, dependabot | ON | A. CURRENT | B. OFF |');
+  assert.equal(row(result.out, 'Auto-merge'), CHOSEN_ON());
   assert.equal(present().length, 0, 'the summary read the merged switch back, so the old answers went');
   present = legacyAnswers(ctx);
   ctx.merge(bindingText({ task_prs: { auto_merge: 'off' } }));
@@ -200,7 +203,7 @@ test('a change in words with the owner\'s ticket prepares one binding pull reque
   assert.match(moved.err, /changed since this computer read it/);
   const unread = await answerBank(ctx, 'maybe', { switchTransport });
   assert.equal(unread.code, 0, 'an answer that cannot be read is not a failure');
-  assert.match(unread.out, /This was not read as a change: "maybe"\..* Nothing was written\.\nTo change something, say turn off governance, task auto-merge on, task auto-merge off or change store\./);
+  assert.match(unread.out, /This was not read as a change: "maybe"\..* Nothing was written\.\n/);
   assert.doesNotMatch(unread.out, /^\| /m, 'the summary is not shown again');
   for (const bad of [['refresh', '--set', 'on'], ['setup', '--answers', 'x'], ['setup', '--answers', 'explain 1.1'], ['setup', '--answers', 'x', '--ticket', 'nothex'], ['status', '--answers', 'x', '--ticket', 'f'.repeat(32)]]) assert.equal((await run(ctx, bad)).code, 2, bad.join(' '));
 });
@@ -220,7 +223,7 @@ test('a ticket answers only what it was given for: a changed state shows the sum
   assert.equal(result.code, 0);
   // The ticket keeps what was shown part by part, so the line names the part that changed.
   assert.match(result.out, /^What Toolkit showed has changed since, so the answer was not used and nothing was written\. What changed: Auto-merge\. Here it is as it stands now:$/m);
-  assert.equal(row(result.out, 'Auto-merge'), '| Auto-merge | PRs, merge trains, dependabot | ON | A. CURRENT | B. OFF |');
+  assert.equal(row(result.out, 'Auto-merge'), CHOSEN_ON());
   assert.equal(calls.length, 0);
   const other = await run(ctx, ['setup', '--answers', `${reference}: task auto-merge off`, '--ticket', ticket], { switchTransport, environment: { TOOLKIT_HOST_SESSION: 'another-session' } });
   assert.equal(other.code, 2, 'another session cannot spend it either');
@@ -281,7 +284,7 @@ test('the one auto-merge answer sets task pull requests, merge trains and Depend
   startOwnerSession(ctx);
   ctx.merge(bindingText({ task_prs: { auto_merge: 'after-gates', merge_train: 'off' }, dependency_updates: { auto_merge: 'patch-minor', github_actions: 'auto-merge' } }));
   startOwnerSession(ctx);
-  assert.equal(row((await run(ctx, ['setup'])).out, 'Auto-merge'), '| Auto-merge | PRs, merge trains, dependabot | ON - merge trains off | A. CURRENT | B. OFF |');
+  assert.equal(row((await run(ctx, ['setup'])).out, 'Auto-merge'), CHOSEN_ON(', merge trains off'));
   const off = await answerBank(ctx, 'task auto-merge off', { switchTransport });
   assert.equal(off.code, 0, off.err);
   assert.deepEqual(calls.at(-1)[3], { task_prs: { auto_merge: 'off', merge_train: 'off' }, dependency_updates: { auto_merge: 'off' } });
@@ -289,7 +292,7 @@ test('the one auto-merge answer sets task pull requests, merge trains and Depend
   assert.deepEqual([written.task_prs, written.dependency_updates], [{ auto_merge: 'off', merge_train: 'off' }, { auto_merge: 'off', github_actions: 'auto-merge' }], 'the GitHub Actions answer stays');
   ctx.merge(bindingText({ task_prs: { auto_merge: 'off', merge_train: 'off' }, dependency_updates: { auto_merge: 'off', github_actions: 'owner' } }));
   startOwnerSession(ctx);
-  assert.equal(row((await run(ctx, ['setup'])).out, 'Auto-merge'), '| Auto-merge | PRs, merge trains, dependabot | OFF | A. CURRENT | B. ON |');
+  assert.equal(row((await run(ctx, ['setup'])).out, 'Auto-merge'), '| 1.1 | Auto-merge | PRs, merge trains, dependabot | OFF | A. CURRENT | B. ON |');
   const already = await answerBank(ctx, 'task auto-merge off', { switchTransport });
   assert.match(already.out, /^Auto-merge is already off for task pull requests, merge trains and Dependabot\. Nothing changed\.$/m);
   assert.equal(calls.length, 1, 'nothing prepared when every value is already set');
