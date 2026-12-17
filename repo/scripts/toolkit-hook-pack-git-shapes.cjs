@@ -25,6 +25,8 @@ const GIT_SHAPES = Object.freeze({
   // Git reads origin's own URL first (a carriage return is whitespace before a comment), then an
   // evidence store's URL added after it.
   'config-cr-in-origin-url': (gitDir) => rewrite(path.join(gitDir, 'config'), text => text.replace(/^(\s*)url = (\S+)\n/m, '$1url = $2\r# note\n$1url = https://github.com/toolkit-test-fixture/TRANSPORT-store.git\n')),
+  // Git pushes to every URL of a remote: an evidence store's, then the fixture's own (no carriage return).
+  'config-store-url-before-origin-url': (gitDir) => rewrite(path.join(gitDir, 'config'), text => text.replace(/^(\s*)url = /m, '$1url = https://github.com/toolkit-test-fixture/TRANSPORT-store.git\n$&')),
   // Git opens the repository (an object id in upper case is still an object id).
   'head-upper-case-id': (gitDir) => {
     const ref = /^ref: (\S+)/.exec(fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8'));

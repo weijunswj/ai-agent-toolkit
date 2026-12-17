@@ -152,3 +152,28 @@ test('global push settings that could widen a push are refused, and git is found
   assert.equal(w.act(['save', '--path', 'archives/g.md', '--message', 'g'], { run: (cmd, args, options) => { seen.push(cmd); return w.deps.run(cmd, args, options); } }).code, 0);
   assert.ok(seen.every(cmd => path.isAbsolute(cmd)), 'git is run by its full path');
 });
+
+// Git answers one push to `origin` with a new push for each member of a remote group of that name, so a
+// group that names itself never ends. Every push here is a stub: no real push runs with the group set.
+test('a remote group in any settings git reads stops the store command before a push', t => {
+  const w = world(t);
+  w.write('archives/group.md', 'group\n');
+  const before = w.remoteTip();
+  const group = '[remotes]\n\torigin = origin\n';
+  fs.writeFileSync(path.join(w.base, 'group.inc'), group);
+  for (const [name, global, local] of [['global', group, ''], ['included', '[include]\n\tpath = ../group.inc\n', ''], ['store checkout', '', group]]) {
+    fs.writeFileSync(path.join(w.home, '.gitconfig'), global);
+    const config = path.join(w.dir, '.git', 'config');
+    const saved = fs.readFileSync(config);
+    fs.appendFileSync(config, local);
+    let pushed = 0;
+    const run = w.act(['save', '--path', 'archives/group.md', '--message', 'group'], { run: (cmd, args, options) => {
+      if (args.includes('push')) { pushed += 1; return { status: 1, stdout: '', stderr: 'no push runs in this test' }; }
+      return w.deps.run(cmd, args, options);
+    } });
+    fs.writeFileSync(config, saved);
+    assert.equal(pushed, 0, `${name}: no push is started`);
+    assert.match(run.result.stopped, /\(remotes\.origin\)/, name);
+  }
+  assert.equal(w.remoteTip(), before);
+});
