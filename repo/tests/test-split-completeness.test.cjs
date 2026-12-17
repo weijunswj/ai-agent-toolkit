@@ -272,6 +272,7 @@ const RUNNER_MODES = [
   ['named files', [SELF]],
   ['all', ['--all']],
   ['changed', ['--changed']],
+  ['affected', ['--affected']],
   ['clock-ahead', ['--clock-ahead']],
 ];
 
