@@ -1436,9 +1436,11 @@ function owedCheck(input, deps = {}) {
   const { ownerFormat } = require('./toolkit-owner-format.cjs');
   // The questions the owner has not answered, the ones this reply asks included (#1808).
   const ownerQuestions = require('./toolkit-claude-owner-questions.cjs');
-  const asked = transcript ? ownerQuestions.turnEnd({ input, repository, sessionId, deps, needsYou: ownerFormat.asksOwner(input.last_assistant_message), turnOpening: require('./toolkit-message-sender.cjs').turnOpening })
-    : { open: [], missing: [], dropped: [], notes: [] };
-  const reply = transcript ? ownerFormat.replyNote(input.last_assistant_message) || require('./toolkit-owner-questions.cjs').droppedNote(asked.dropped) : null;
+  const asked = transcript ? ownerQuestions.turnEnd({ input, repository, sessionId, deps, needsYou: ownerFormat.asksOwner(input.last_assistant_message) })
+    : { open: [], missing: [], notes: [] };
+  // A fault of the reply's shape and one against the list are said together: the list gives its own only once.
+  const faults = transcript ? [ownerFormat.replyNote(input.last_assistant_message), require('./toolkit-owner-questions.cjs').listFault(asked)].filter(Boolean) : [];
+  const reply = faults.length ? { outcome: faults[0].outcome, note: faults.map(fault => fault.note).join('\n\n') } : null;
   const hostSession = String(env.CLAUDE_CODE_HOST_SESSION_ID || '');
   const self = CLAUDE_SESSION.test(hostSession) ? hostSession : null;
   const cacheModule = require(path.join(SCRIPTS, 'programme-attention-cache.cjs'));
@@ -1597,7 +1599,7 @@ function questionsHere(cwd, deps = {}) {
   return root ? require('./toolkit-owner-questions.cjs').OwnerQuestions.of(boundRepository(root), deps) : null;
 }
 // Whether this check keeps a memory of the chat, which it does for a controller's chat only.
-const controllersChat = (sessionId, deps = {}) => Boolean(sessionId) && chatMemory(String(sessionId), deps).read() !== null;
+const controllersChat = (sessionId, deps = {}) => Boolean(sessionId) && chatMemory(String(sessionId), deps).kept;
 // `question add|close|list` (OwnerQuestions.command), in a checkout of the repository.
 function questionMain(args, deps = {}) {
   const stderr = deps.stderr || process.stderr;

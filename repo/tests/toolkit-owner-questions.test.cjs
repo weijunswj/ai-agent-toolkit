@@ -16,9 +16,8 @@ const promptHook = require('../scripts/toolkit-governance-hook.cjs');
 const { ownerFormat } = require('../scripts/toolkit-owner-format.cjs');
 const { ownerFault } = require('../scripts/toolkit-claude-hook-route.cjs');
 const { KEEP_MS, OwnerQuestions, questionsIn, replyContext } = require('../scripts/toolkit-owner-questions.cjs');
-const { turnOpening } = require('../scripts/toolkit-message-sender.cjs');
-const boxQuestion = rows => require('../scripts/toolkit-claude-owner-questions.cjs').boxQuestion(rows, turnOpening);
-const { SESSION, SELF, NOW, HOUR, iso, fixture } = require('./support/owed-check-fixture.cjs');
+const { boxQuestion } = require('../scripts/toolkit-claude-owner-questions.cjs');
+const { SESSION, NOW, HOUR, iso, fixture } = require('./support/owed-check-fixture.cjs');
 
 const OTHER = '00000000-0000-4000-8000-0000000000b9';
 const ask = (text, labels, number = 1) => ownerFormat.questionText({ number, text, choices: labels.map((label, index) => ({ label, reason: 'it is simpler.', recommended: index === 0 })) });
@@ -27,30 +26,38 @@ const NAME = ask('What is it called?', ['Alpha', 'Beta']);
 const STORE_LINE = 'Open question Q1: Which store do we use? A. The old one; B. A new one. Reply "Q1 A" or in your own words.';
 const NAME_LINE = 'Open question Q2: What is it called? A. Alpha; B. Beta. Reply "Q2 A" or in your own words.';
 
-// A controller's chat the owner started, with nothing else owed.
+// The app's end-of-turn box, as the transcript holds it.
+const box = (text, labels, at = NOW) => ({ type: 'assistant', sessionId: SESSION, timestamp: iso(at), message: { role: 'assistant', content: [{ type: 'tool_use', id: 'w', name: 'mcp__ccd_turn__wrap_up', input: { recap: 'x', ask: text, actions: labels.map(label => (typeof label === 'string' ? { label } : label)) } }] } });
+
+// A controller's chat the owner started, with nothing else owed. Rows are written in the app's order: the agent's
+// before the turn-end check, the owner's message only after the prompt hook ran (toolkit-message-sender.cjs).
 function controller(t) {
   const fx = fixture(t).controller().writeTranscript().desktop().net([]);
+  const says = rows => { fx.rows.push(...rows); fx.writeTranscript(); };
   return Object.assign(fx, {
     folder: OwnerQuestions.of(fx.repository, fx.deps).folder,
-    end: (reply = '.', input = {}) => fx.run({ last_assistant_message: reply, ...input }),
+    file: name => path.join(fx.folder, name),
+    // The agent's text, with the app's box before it when the turn has one; `end` also runs the turn-end check.
+    says(reply, asked = null) { says([...(asked ? [asked] : []), { type: 'assistant', sessionId: SESSION, timestamp: iso(fx.deps.nowMs ?? NOW), message: { role: 'assistant', content: [{ type: 'text', text: reply }] } }]); },
+    end(reply = '.', input = {}, asked = null) { fx.says(reply, asked); return fx.run({ last_assistant_message: reply, ...input }); },
     question(args, cwd = fx.work) {
       const out = { code: 0, text: '' };
       const write = text => { out.text += text; };
       out.code = hook.questionMain(args, { ...fx.deps, cwd, stdout: { write }, stderr: { write } });
       return out;
     },
-    // The owner's message, its row written by the app before the prompt hook runs; `by` other than the owner is a
-    // message from another session. `recorded` merge approvals and a `governance` ticket are what Toolkit's own cards
-    // made of it first.
-    prompt(text, { by = 'owner', session = SESSION, recorded = 0, governance = '', deadline } = {}) {
+    list: () => fx.question(['list']).text,
+    // A message to this chat. A `governance` ticket is what Toolkit's own question made of it first; `rowFirst` is
+    // the rare order, the message's row written before the hook ran.
+    prompt(text, { session = SESSION, governance = '', deadline, rowFirst = false } = {}) {
       const index = fx.rows.length;
       const id = `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
-      fx.rows.push({ type: 'user', sessionId: session, promptId: id, timestamp: iso(NOW), turnPosition: { promptIndex: index, turnIndex: index },
-        ...(by === 'owner' ? { origin: { kind: 'human' }, turnOrigin: 'human' } : { isMeta: true, origin: { kind: 'peer', from: SELF }, turnOrigin: 'peer' }), message: { role: 'user', content: text } });
-      fx.writeTranscript();
+      const row = { type: 'user', sessionId: session, promptId: id, timestamp: iso(fx.deps.nowMs ?? NOW), turnPosition: { promptIndex: index, turnIndex: index }, origin: { kind: 'human' }, turnOrigin: 'human', message: { role: 'user', content: text } };
+      if (rowFirst) says([row]);
       const stubGate = { ...gate, PromptHold: class { decide() { return { action: 'pass', ...(governance ? { context: governance } : {}) }; } }, sessionIdOf: () => session };
       const out = promptHook.respond('UserPromptSubmit', { cwd: fx.work, prompt: text, session_id: session, transcript_path: fx.transcript, hook_event_name: 'UserPromptSubmit', prompt_id: id },
-        { gate: stubGate, mergeHold: { recordPromptNote: () => ({ count: recorded, note: '' }) }, sessionRules: { given: () => null }, environment: {}, nowMs: NOW, deadline, home: fx.home, localAppData: fx.deps.localAppData, governanceState: fx.deps.governanceState });
+        { gate: stubGate, mergeHold: { recordPromptNote: () => ({ count: 0, note: '' }) }, sessionRules: { given: () => null }, environment: {}, nowMs: NOW, deadline, home: fx.home, localAppData: fx.deps.localAppData, governanceState: fx.deps.governanceState });
+      if (!rowFirst) says([row]);
       return out.hookSpecificOutput?.additionalContext || '';
     },
   });
@@ -109,38 +116,35 @@ test('red-first (#1808): with two open a bare letter is applied to none; a label
   assert.match(fx.prompt('Q1 B, Q2 A'), /Q1 \([^)]+\): B, A new one\. .* Q2 \([^)]+\): A, Alpha\./);
   assert.match(fx.prompt('Q7 A'), /Q7 is not open: say so in one line\./);
   assert.match(fx.prompt('beta'), /one choice's own words\. Q2 \("What is it called\?"\): B, Beta\./, 'a tapped button sends its words');
-  assert.match(fx.prompt('let us keep the old one for now'), /^Toolkit owner questions still open: Q1 [^;]+; Q2 [^;]+\. If this message answers one, record it/);
+  assert.match(fx.prompt('let us keep the old one for now'), /^Toolkit owner questions: still open: Q1 [^;]+; Q2 [^;]+\. If the owner sent this message and it answers one, record it/);
 });
 
-test('#1808: Toolkit\'s own cards keep their own record, and a letter one of them took answers no open question', t => {
+test('#1808: Toolkit\'s own questions keep their own record, in their exact words only, and make a letter unclear', t => {
   const fx = controller(t);
-  fx.end([ask('Merge PR #12 now?', ['Merge', 'Not yet']), ask('Fix the drifted GitHub settings?', ['Yes', 'No'], 2)].join('\n\n'));
-  assert.equal(fx.question(['list']).text, 'No open questions.\n');
-  assert.match(fx.question(['add', '--text', 'Merge #12?', '--option', 'Yes', '--option', 'No']).text, /^Not saved: Toolkit keeps its own record/);
-  fx.end(STORE);
-  assert.match(fx.prompt('A', { recorded: 1 }), /recorded for the merge card, so it answers none of the questions still open: Q1/);
-  assert.match(fx.prompt('A', { governance: 'Governance ticket.' }), /^Governance ticket\.\nToolkit owner questions: "A" names no question and 2 are open: Q1 [^;]+; and Toolkit's own governance question\. Apply it to none of them, the governance question included/);
+  const own = ['Merge example-owner/example-repo#12 at abc1234?', 'Fix the drifted GitHub settings?', 'Turn on GitHub governance for example-owner/example-repo?'];
+  fx.end(own.map((text, index) => ask(text, ['Yes', 'No'], index + 1)).join('\n\n'));
+  assert.equal(fx.list(), 'No open questions.\n');
+  assert.equal(fx.prompt('A'), '', 'only Toolkit\'s own: each is read by its own card');
+  assert.match(fx.question(['add', '--text', own[0], '--option', 'Yes', '--option', 'No']).text, /^Not saved: Toolkit keeps its own record/);
+  // PR 2160 G2 L2: an ordinary question about a merge or governance was taken for one of them and never kept.
+  fx.end([ask('Merge the docs of #12 into the playbook, or drop them?', ['Merge them', 'Drop them']), ask('Turn on GitHub governance for the new one too, or wait?', ['Turn it on', 'Wait'], 2)].join('\n\n'));
+  assert.match(fx.list(), /^Open question Q1: Merge the docs [^\n]+\nOpen question Q2: Turn on GitHub governance for the new one/);
+
+  const one = controller(t);
+  one.end(STORE);
+  one.end(ask(own[0], ['Merge', 'Not now']));
+  assert.match(one.prompt('A'), /"A" names no question and 2 are open: Q1 \([^)]+\); one not found on the list \("Merge example-owner\/example-repo#12 at abc1234\?"\)\. Apply it to none/);
+  assert.match(one.prompt('A', { governance: 'Governance ticket.' }), /^Governance ticket\.\nToolkit owner questions: "A" names no question and 3 are open: Q1 [^;]+; one not found on the list [^;]+; Toolkit's own governance question\. Apply it to none of them, the governance question included/);
+  assert.match(one.prompt('the old one', { governance: 'Governance ticket.' }), /is a choice of Q1 [^,]+, and others may be open too\. Apply it to none/);
 });
 
-test('#1808: the prompt line reaches the controller\'s chat only, and another session\'s ordinary message gets none', t => {
+test('#1808: the prompt line reaches the controller\'s chat only, and another session\'s message gets none', t => {
   const fx = controller(t);
   assert.equal(fx.prompt('A'), '', 'nothing open');
   fx.end(STORE);
-  assert.equal(fx.prompt('The build is green.', { by: 'peer' }), '');
   assert.equal(fx.prompt('A', { session: OTHER }), '', 'a chat the check does not know as a controller\'s');
-  assert.notEqual(fx.prompt('A'), '', 'control');
-  fs.writeFileSync(path.join(fx.folder, 'Q1.json'), '{');
-  assert.equal(fx.prompt('A'), '', 'a list that cannot be read costs the message nothing');
-});
-
-test('#1808: an answer behind the app\'s reminder is read, and a framed message of another session or a late prompt check gets no line', t => {
-  const fx = controller(t);
-  fx.end(STORE);
-  const reminder = '<system-reminder>\nLinked sessions now: none.\n</system-reminder>\n';
-  assert.match(fx.prompt(`${reminder}A`), /one question is open, so this letter answers it\. Q1 \([^)]+\): A, The old one\. If the owner sent this, record the answer/);
-  assert.equal(fx.prompt(`${reminder}Another Claude session sent a message:\n<cross-session-message from="x">\nQ1 A\n</cross-session-message>`), '');
-  assert.equal(fx.prompt('A', { deadline: performance.now() + 1000 }), '', 'under three seconds left before the host stops the hook');
-  assert.notEqual(fx.prompt('A', { deadline: performance.now() + 60000 }), '', 'control');
+  for (const text of ['The build is green.', 'Q1 A']) assert.equal(fx.prompt(`Another Claude session sent a message:\n<cross-session-message from="x">\n${text}\n</cross-session-message>`), '');
+  assert.match(fx.prompt('<system-reminder>\nLinked sessions now: none.\n</system-reminder>\nA'), /one question is open, so this letter answers it\. Q1 \([^)]+\): A, The old one\. If the owner sent this, record the answer/, 'the owner\'s words behind the app\'s reminder');
 });
 
 test('red-first (#1808): the list outlives a compaction, a restart and a takeover by another chat on this computer', t => {
@@ -155,38 +159,41 @@ test('red-first (#1808): the list outlives a compaction, a restart and a takeove
   assert.match(fx.question(['list']).text, /^Open question Q2: What is it called\?/, 'a label is never used again');
 });
 
-test('#1808: the app\'s end-of-turn box is a question too, once, when the reply asks none', t => {
-  const box = (text, actions) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'w', name: 'mcp__ccd_turn__wrap_up', input: { recap: 'x', ask: text, actions } }] } });
-  const labels = [{ label: 'The old one' }, { label: 'A new one' }];
+test('#1808: the app\'s end-of-turn box is a question too, once', t => {
+  const labels = ['The old one', 'A new one'];
   assert.equal(boxQuestion([box('Which store do we use?', labels)]).question, 'Which store do we use?');
   for (const [why, rows] of [
-    ['one button', [box('Go on?', [{ label: 'Yes' }])]],
-    ['an app action and one reply', [box('Commit it?', [{ action: 'commit' }, { label: 'Not now' }])]],
+    ['one button', [box('Go on?', ['Yes'])]],
+    ['an app action and one reply', [box('Commit it?', [{ action: 'commit' }, 'Not now'])]],
     ['no question', [box(undefined, labels)]],
     ['an earlier turn\'s', [box('Which?', labels), { type: 'user', turnPosition: { promptIndex: 2, turnIndex: 2 }, origin: { kind: 'human' }, turnOrigin: 'human', message: { role: 'user', content: 'x' } }]],
   ]) assert.equal(boxQuestion(rows), null, why);
   const fx = controller(t);
-  fx.rows.push({ sessionId: SESSION, timestamp: iso(NOW), ...box('Which store do we use?', labels) });
-  fx.writeTranscript();
-  assert.deepEqual(shown(fx.end('It is built.')), [], 'the box shows it');
+  assert.deepEqual(shown(fx.end('It is built.', {}, box('Which store do we use?', labels))), [], 'the box shows it');
   fx.end('It is built.');
-  assert.equal(fx.question(['list']).text, `${STORE_LINE}\n`);
+  assert.equal(fx.list(), `${STORE_LINE}\n`);
 });
 
 test('#1808: what counts as a question in a reply', () => {
-  const read = text => questionsIn(text).map(entry => [entry.number, entry.question, entry.options.map(option => option.label).join('|')]);
+  const read = text => questionsIn(text).filter(entry => entry.whole).map(entry => [entry.number, entry.question, entry.options.map(option => option.label).join('|')]);
   assert.deepEqual(read(STORE.replace(/\n/g, '\r\n')), [[null, 'Which store do we use?', 'The old one|A new one']]);
   assert.deepEqual(read('1. **Question Q12: Which?**\n   - **A.** One: cheap\n   - **B. Two (my pick):** fast'), [[12, 'Which?', 'One|Two']]);
   assert.deepEqual(read('1. **Which: this or that?**\n   - **A. This:** x\n   - **B. That:** y'), [[null, 'Which: this or that?', 'This|That']]);
-  const none = ['```\n' + STORE + '\n```', '1. **Question: Which?**', '1. **Question: Which?**\n   - **A. Only:** one', 'Which?\n- A\n- B', '1. **Question: Which?**\n\nText.\n   - **A. One:** x\n   - **B. Two:** y', '', null];
-  for (const text of none) assert.deepEqual(read(text), [], String(text));
+  // Choices that would share a label keep what tells them apart.
+  assert.deepEqual(read('1. **Which?**\n   - **A. Mode: fast:** x\n   - **B. Mode: slow:** y'), [[null, 'Which?', 'Mode: fast|Mode: slow']]);
+  assert.deepEqual(read('1. **Which?**\n   - **A.** Mode: fast\n   - **B.** Mode: slow'), [[null, 'Which?', 'Mode: fast|Mode: slow']]);
+  const near = ['1. **Question: Which?**', '1. **Question: Which?**\n   - **A. Only:** one', 'Which?\nA. x\nB. y', '1. **Question: Which?**\n\nText.\n   - **A. One:** x\n   - **B. Two:** y', '**Which?** A. One, B. Two',
+    // One choice past H, or one letter out of order: never kept with that choice left out.
+    `1. **Question: Which?**\n${[...'ABCDEFGHI'].map(letter => `   - **${letter}. Way ${letter}:** x`).join('\n')}`, '1. **Question: Which?**\n   - **A. One:** x\n   - **B. Two:** y\n   - **D. Four:** z'];
+  for (const text of near) { assert.deepEqual(read(text), [], text); assert.ok(questionsIn(text).length, `still asked: ${text}`); }
+  for (const text of ['```\n' + STORE + '\n```', 'Which?\n- A\n- B', 'Done.', '', null]) assert.deepEqual(questionsIn(text), [], String(text));
   assert.equal(replyContext('A', []), '');
 });
 
 test('#1808: the command refuses what it cannot keep, and a list that cannot be read is said, never silent', t => {
   const fx = controller(t);
   assert.deepEqual(fx.question(['add', '--text', 'Which store do we use?', '--option', 'The old one', '--option', 'A new one']), { code: 0, text: 'Saved as Q1. Ask it with that label: **Question Q1: Which store do we use?**\n' });
-  assert.match(fx.question(['add', '--text', 'which store do we use?', '--option', 'x', '--option', 'y']).text, /^Saved as Q1\./, 'asked again in the same words');
+  assert.match(fx.question(['add', '--text', 'which store do we use?', '--option', 'the old one', '--option', 'a new one']).text, /^Saved as Q1\./, 'asked again');
   for (const args of [[], ['add', '--text', 'No mark', '--option', 'a', '--option', 'b'], ['add', '--text', 'One?', '--option', 'a'], ['close', 'Q1'], ['close', 'Q1', '--answer', 'a', '--because', 'b'], ['close', '1', '--answer', 'a'], ['close', 'Q9', '--answer', 'a'], ['list', '--text', 'x'], ['drop', 'Q1']]) assert.equal(fx.question(args).code, 1, args.join(' '));
   assert.equal(fx.question(['list'], fx.dir).code, 1, 'outside a governed checkout');
   fs.writeFileSync(path.join(fx.folder, 'Q1.json'), '{');
@@ -209,10 +216,193 @@ test('#1808: closed questions go after a month, the newest number stays, and cha
   at(NOW + KEEP_MS + HOUR).close(2, { because: 'done' });
   assert.equal(at(NOW + 3 * KEEP_MS).add(entry('Three?')).number, 3, 'never the number of one closed long ago');
   // Another chat takes the next number between the look and the save.
-  const { writeFileSync } = fs;
-  t.mock.method(fs, 'writeFileSync', (file, ...rest) => {
+  const { openSync, writeFileSync } = fs;
+  t.mock.method(fs, 'openSync', (file, ...rest) => {
     if (String(file).endsWith('Q4.json') && !fs.existsSync(file)) writeFileSync(file, '{}');
-    return writeFileSync(file, ...rest);
+    return openSync(file, ...rest);
   });
   assert.equal(at(NOW).add(entry('Four?')).number, 5);
+});
+
+// ---- PR 2160 G2 round 1: a second question did not reach the list, so a bare letter went to the first ----
+
+const NONE = /names no question(?: and \d+ are open|, and these may be open): .*Apply it to none of them: ask the owner, in one line, which question it answers/;
+const busy = code => Object.assign(new Error('busy'), { code });
+
+test('red-first (PR 2160 G2 M1): the same words with other choices, or in another order, are another question', t => {
+  for (const [why, first, second] of [
+    ['other choices', ask('Which one first?', ['The parser', 'The docs']), ask('Which one first?', ['Deploy staging', 'Delete the old database'])],
+    ['another order', STORE, ask('Which store do we use?', ['A new one', 'The old one'])],
+    ['one mark apart', ask('Which language?', ['C', 'C++']), ask('Which language?', ['C++', 'C'])],
+    ['alike for 400 characters', ask(`${'Long '.repeat(90)}one?`, ['Left', 'Right']), ask(`${'Long '.repeat(90)}two?`, ['Left', 'Right'])],
+    ['choices alike for 120 characters', ask('Which?', [`${'long '.repeat(30)}one`, 'x']), ask('Which?', [`${'long '.repeat(30)}two`, 'x'])],
+  ]) {
+    const fx = controller(t);
+    fx.end(first);
+    const again = fx.end(second);
+    assert.match(fx.list(), /^Open question Q1: .*\nOpen question Q2: .*\n$/, why);
+    if (why !== 'alike for 400 characters') assert.match(again.output.reason, /Q1 and Q2 ask the same words with other choices, or in another order, and both are open: close the one no longer needed\./, why);
+    assert.match(fx.prompt('A'), NONE, why);
+  }
+  const fx = controller(t);
+  fx.end(STORE);
+  fx.end(STORE.replace('it is simpler', 'another reason').replace('Which store', 'which  store'));
+  assert.equal(fx.list(), `${STORE_LINE}\n`, 'control: the same words, choices and order');
+  assert.match(fx.question(['add', '--text', 'Which store do we use?', '--option', 'A new one', '--option', 'The old one']).text, /^Saved as Q2\. .*\nQ1 asks the same words with other choices, or in another order, and is still open/);
+});
+
+test('red-first (PR 2160 G2 M2): a question or a list that cannot be read counts as open, and is said', t => {
+  const two = () => { const fx = controller(t); fx.end(STORE); fx.end(NAME); return fx; };
+  const damaged = two();
+  fs.writeFileSync(damaged.file('Q1.json'), '');
+  assert.match(damaged.prompt('A'), /names no question, and these may be open: Q2 \([^)]+\); .*Q1 \(not read\)\. Apply it to none .* Q1 could not be read and may be open too\.$/);
+  assert.match(damaged.prompt('Alpha'), /is a choice of Q2 [^,]+, and others may be open too\. Apply it to none/);
+  assert.match(damaged.prompt('Q1 A'), /Q1 could not be read: ask in one line what they mean\./);
+  assert.match(damaged.prompt('Q2 A'), /Q2 \([^)]+\): A, Alpha\./, 'a label still names its question');
+  assert.match(damaged.prompt('keep the old one'), /Q1 could not be read and may be open too/);
+  // It leaves the list by the command, never by hand.
+  assert.equal(damaged.question(['close', 'Q1', '--because', 'damaged']).text, 'Closed Q1.\n');
+  damaged.end('Working on it.');
+  assert.match(damaged.prompt('A'), /one question is open/);
+
+  const folder = two();
+  fs.rmSync(folder.folder, { recursive: true });
+  fs.writeFileSync(folder.folder, 'x');
+  for (const text of ['A', 'keep the old one']) assert.match(folder.prompt(text), /^Toolkit owner questions: the list could not be read \(\w+\), so which questions to the owner are open is not known\. Apply a letter to none of them/, text);
+
+  const late = two();
+  const deadline = performance.now() + 1000;
+  for (const text of ['A', 'Q1 A, Q2 B']) assert.match(late.prompt(text, { deadline }), /^Toolkit owner questions: this computer ran out of time before the list could be read, so which questions/, text);
+  assert.equal(late.prompt('thanks', { deadline }), '');
+  assert.match(late.prompt('A', { deadline: performance.now() + 60000 }), /2 are open/, 'control');
+
+  // The chat's own memory being damaged does not make it another chat.
+  const memory = two();
+  for (const name of fs.readdirSync(path.dirname(memory.folder), { recursive: true }).filter(entry => entry.includes(SESSION))) fs.writeFileSync(path.join(path.dirname(memory.folder), name), '{');
+  assert.match(memory.prompt('A'), /2 are open/);
+});
+
+test('red-first (PR 2160 G2 M2): a busy file is tried again, for about a second in all, and a failed save leaves nothing behind', t => {
+  const fx = controller(t);
+  fx.end(STORE);
+  fx.end(NAME);
+  const { readFileSync, renameSync, writeFileSync } = fs;
+  let left = 3;
+  const read = t.mock.method(fs, 'readFileSync', (file, ...rest) => { if (String(file).endsWith('Q1.json') && left-- > 0) throw busy('EBUSY'); return readFileSync(file, ...rest); });
+  assert.match(fx.prompt('A'), /2 are open: Q1 \("Which store do we use\?"\); Q2/);
+  let tries = 0;
+  read.mock.mockImplementation((file, ...rest) => { if (/Q\d\.json$/.test(String(file))) { tries += 1; throw busy('EBUSY'); } return readFileSync(file, ...rest); });
+  assert.match(fx.prompt('A'), /these may be open: .*Q1 \(not read\); Q2 \(not read\)\. Apply it to none/);
+  assert.ok(tries <= 26, `${tries} tries for two files`);
+  read.mock.restore();
+
+  left = 2;
+  const rename = t.mock.method(fs, 'renameSync', (from, to) => { if (String(to).endsWith('Q1.json') && left-- > 0) throw busy('EPERM'); return renameSync(from, to); });
+  assert.equal(fx.question(['close', 'Q1', '--answer', 'the old one']).text, 'Closed Q1.\n');
+  rename.mock.mockImplementation((from, to) => { if (String(to).endsWith('Q2.json')) throw busy('ENOSPC'); return renameSync(from, to); });
+  assert.match(fx.question(['close', 'Q2', '--answer', 'Alpha']).text, /^Not saved: .*\(ENOSPC\)/);
+  rename.mock.restore();
+  assert.deepEqual(fs.readdirSync(fx.folder).sort(), ['Q1.json', 'Q2.json']);
+
+  // A question whose file could not be written whole is said, gives its number back, and still counts as open.
+  const write = t.mock.method(fs, 'writeFileSync', (file, ...rest) => { if (typeof file === 'number' && /Which region/.test(String(rest[0]))) throw busy('ENOSPC'); return writeFileSync(file, ...rest); });
+  const result = fx.end(ask('Which region?', ['Near', 'Far']));
+  write.mock.restore();
+  assert.match(result.output.reason, /this question to the owner could not be kept in [^\n]+ \(ENOSPC\): "Which region\?"/);
+  assert.deepEqual(fs.readdirSync(fx.folder).sort(), ['Q1.json', 'Q2.json']);
+  assert.match(fx.prompt('A'), /2 are open: Q2 \([^)]+\); one not found on the list \("Which region\?"\)\. Apply it to none/);
+});
+
+test('red-first (PR 2160 G2 M3): a question in the box beside one in the reply is kept too', t => {
+  const fx = controller(t);
+  const both = fx.end(`Two things are open.\n\n${STORE}`, {}, box('Which fix first?', ['Parser', 'Docs']));
+  assert.match(fx.list(), /Which store do we use\?[^\n]*\nOpen question Q2: Which fix first\?/);
+  assert.equal(shown(both).length, 2, 'each with its label, since a letter needs one now');
+  assert.match(fx.prompt('A'), NONE);
+  assert.match(fx.prompt('Q2 A'), /Q2 \("Which fix first\?"\): A, Parser\./);
+  const same = controller(t);
+  same.end(STORE, {}, box('Which store do we use?', ['The old one', 'A new one']));
+  assert.equal(same.list(), `${STORE_LINE}\n`, 'control: the same question in both is one');
+});
+
+test('red-first (PR 2160 G2 M4): a question under a label that is not its own is kept, told, and never read as the other', t => {
+  const fx = controller(t);
+  fx.end(STORE);
+  const region = '1. **Question Q1: Which region?**\n   - **A. Singapore:** near.\n   - **B. Tokyo:** far.';
+  const result = fx.end(region);
+  assert.match(result.output.reason, /your question "Which region\?" carries the label Q1, which is not its own\. It is kept as Q2: ask it under that label/);
+  assert.match(fx.list(), /Open question Q2: Which region\? A\. Singapore; B\. Tokyo\./);
+  assert.match(fx.prompt('Q1 A'), /Q1 was shown for 2 open questions: Q1 \("Which store do we use\?"\); Q2 \("Which region\?"\)\. Apply it to none of them/);
+  assert.equal(fx.end(region, { stop_hook_active: true }).output?.reason?.includes('which is not its own') ?? false, false, 'told once');
+  fx.question(['close', 'Q1', '--answer', 'the old one']);
+  assert.match(fx.prompt('Q1 A'), /Q2 \("Which region\?"\): A, Singapore\./, 'the label it was shown under');
+
+  // An open question listed later under another one's label.
+  const swapped = controller(t);
+  swapped.end(STORE);
+  swapped.end(NAME);
+  swapped.end(NAME.replace('Question:', 'Question Q1:'));
+  assert.match(swapped.prompt('Q1 A'), /Q1 was shown for 2 open questions/);
+});
+
+test('red-first (PR 2160 G2): a question the list never got still counts as open', t => {
+  const fx = controller(t);
+  fx.end(STORE);
+  // The turn-end check did not run: the owner stopped the turn, or the host stopped the check.
+  fx.says(NAME);
+  assert.match(fx.prompt('A'), /2 are open: Q1 \([^)]+\); one not found on the list \("What is it called\?"\)\. Apply it to none/);
+  fx.says(NAME);
+  assert.match(fx.prompt('A', { rowFirst: true }), NONE, 'with the message\'s row written first');
+  fx.says(NAME.replace('Question:', 'Question Q1:'));
+  assert.match(fx.prompt('Q1 A'), /Q1 was shown for 2 open questions/);
+  fx.says(NAME);
+  assert.match(fx.prompt('call it what you like'), /still open: Q1 \([^)]+\); one not found on the list \("What is it called\?"\)\. If the owner sent this message/);
+  // Shapes the list cannot keep.
+  for (const [why, reply, asked] of [
+    ['one button', 'It is checked.', box('Delete the old store now?', ['Delete it'])],
+    ['no nested choices', '**Which region?** A. Near, or B. Far.'],
+    ['plain letters', 'Which region?\n\nA. Near\nB. Far'],
+    ['the listed words, other choices', '**Which store do we use?** A. A new one, or B. The old one.'],
+  ]) {
+    fx.end(reply, {}, asked);
+    assert.match(fx.prompt('A'), NONE, why);
+  }
+  // Asked in the middle of a turn that ended with something else.
+  fx.says(NAME);
+  fx.end('Working on it.');
+  assert.match(fx.prompt('A'), NONE);
+  // Controls: nothing else was asked, or the listed question was only shown again.
+  for (const reply of ['Working on it.', '**Which store do we use?** is still open.', '**Q1: Which store do we use?** A. The old one, or B. A new one.']) {
+    fx.end(reply);
+    assert.match(fx.prompt('A'), /one question is open, so this letter answers it\. Q1/, reply);
+  }
+  fs.rmSync(fx.transcript);
+  fx.writeTranscript = () => fx;
+  assert.match(fx.prompt('A'), /these may be open: Q1 .*The end of this chat could not be read, so it may have asked another\.$/);
+});
+
+test('red-first (PR 2160 G2 L1): a box question closed in its own turn stays closed', t => {
+  const fx = controller(t);
+  const asked = box('Which store do we use?', ['The old one', 'A new one']);
+  fx.end('It is built.', {}, asked);
+  fx.question(['close', 'Q1', '--answer', 'the old one']);
+  assert.equal(fx.end('.', { stop_hook_active: true }).output, null);
+  assert.equal(fx.list(), 'No open questions.\n');
+  assert.equal(fx.prompt('A'), '', 'nor does the last turn count it as asked');
+  fx.deps.nowMs = NOW + HOUR;
+  fx.end('Asking again.', {}, box('Which store do we use?', ['The old one', 'A new one'], NOW + HOUR));
+  assert.match(fx.list(), /^Open question Q2: Which store/, 'control: asked again after it was closed');
+});
+
+test('red-first (PR 2160 G2 L3): a question is shown whole only with its label, its words and each choice\'s letter', t => {
+  const fx = controller(t);
+  fx.end(ask('Delete the old store?', ['Yes', 'No']));
+  fx.end(NAME);
+  const line = /^Open question Q1: Delete the old store\?/;
+  const about = 'Q1: Delete the old store? A. Yes, B. No. Q2: What is it called? A. Alpha, B. Beta.';
+  assert.deepEqual(shown(fx.end(about)), [], 'control');
+  for (const reply of ['Q1 waits on you. Yes, the tests pass, and no job failed.', 'Q1: Delete the old store? Yes or no.', about.replace('Q1', 'Q3'), 'Q1: Delete the old store? Q2: What is it called? A. Yes, B. No.', about.replace('A. Yes, B. No', 'A. No, B. Yes')]) {
+    assert.match(shown(fx.end(reply))[0] || '', line, reply);
+  }
+  assert.equal(fx.end('**Needs you:**\n1. **Q1:** still open, no rush.\n2. **Test:** open the page, yes the new one.').outcome, 'QUESTION_DROPPED');
 });

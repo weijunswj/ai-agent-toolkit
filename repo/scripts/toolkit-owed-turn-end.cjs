@@ -76,11 +76,13 @@ const waitable = item => !OWNERS.has(item.section) && !ANSWERED.has(item.section
 
 // Another check of this chat, or a virus scan, can hold the file for a moment on Windows: `work` is tried again
 // for up to about a second: at full CPU a sixth of a second was too short for 5 of 6,400 saves (17 Dec 2026).
+// `left` is the tries left, for a caller that shares them between files.
 const BUSY = new Set(['EPERM', 'EACCES', 'EBUSY']);
-function patiently(work) {
-  for (let tries = 1; ; tries += 1) {
+function patiently(work, left = { tries: 25 }) {
+  for (;;) {
     try { return work(); } catch (error) {
-      if (tries >= 25 || !BUSY.has(error.code)) throw error;
+      left.tries -= 1;
+      if (left.tries <= 0 || !BUSY.has(error.code)) throw error;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40);
     }
   }
@@ -93,6 +95,8 @@ class ChatMemory {
   #beside = null;
   constructor(file, schema) { this.#file = file; this.#schema = schema; }
   get folder() { return path.dirname(this.#file); }
+  // Whether this chat has a memory, one that cannot be read included.
+  get kept() { return fs.existsSync(this.#file); }
   read() {
     try {
       const value = JSON.parse(patiently(() => fs.readFileSync(this.#file, 'utf8')));
@@ -385,4 +389,4 @@ class TurnEnd {
   }
 }
 
-module.exports = Object.freeze({ ChatMemory, RESTATED, RETURN_GAP_MS, STOPS_PER_TURN, TurnEnd, hashOf, refOf, waitable });
+module.exports = Object.freeze({ ChatMemory, RESTATED, RETURN_GAP_MS, STOPS_PER_TURN, TurnEnd, hashOf, patiently, refOf, waitable });

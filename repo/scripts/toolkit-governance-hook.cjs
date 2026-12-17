@@ -208,15 +208,14 @@ function waitingStarts(input, options) {
   } catch { return ''; }
 }
 
-// Which open owner question this message answers (toolkit-claude-owner-questions.cjs promptContext): advice only,
-// so the message passes without it if it cannot be read. `taken` is the Toolkit card that read the message first.
+// Which open owner question this message answers (toolkit-claude-owner-questions.cjs promptContext): advice only.
+// `governance` says the governance gate read the message first, `room` whether there is time left to read the list.
 // It reads the words after the app's reminder; the app's own notice or another session's message answers nothing.
-function openQuestions(input, sent, options, taken) {
+function openQuestions(input, sent, options, { governance, room }) {
   if (sent.author === 'other') return '';
   try {
-    return require('./toolkit-claude-owner-questions.cjs').promptContext({ ...input, prompt: sent.words ?? sent.prompt }, { taken, owedCheck: () => require('./toolkit-owed-check-hook.cjs'),
-      waitingStarts: () => require('./toolkit-claude-waiting-launches.cjs'), environment: options.environment || process.env,
-      ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}), home: options.home, governanceState: options.governanceState });
+    return require('./toolkit-claude-owner-questions.cjs').promptContext({ ...input, prompt: sent.words ?? sent.prompt }, { governance, room, owedCheck: () => require('./toolkit-owed-check-hook.cjs'),
+      ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}), home: options.home });
   } catch { return ''; }
 }
 
@@ -251,7 +250,6 @@ function respondSteady(event, input, options) {
   let gate;
   // What the merge hold recorded from this prompt, kept for the failure note if a later step fails.
   let approvalNote = '';
-  let approved = false;
   try {
     gate = options.gate || require('./toolkit-governance-gate.cjs');
     if (event === 'UserPromptSubmit') {
@@ -260,9 +258,7 @@ function respondSteady(event, input, options) {
       // The host is this entry point's own (Claude Code), never a payload field.
       const sent = ownerPromptOf(input, cloud, options.now);
       if (sent.author !== 'other') try {
-        const noted = (options.mergeHold || mergeHold()).recordPromptNote({ ...input, prompt: sent.prompt }, { environment: options.environment || process.env, registryOptions: options.registryOptions, now: options.now, host: 'claude', continuation: continuationOf(options), sender: sent.sender });
-        approved = noted.count > 0;
-        approvalNote = mergeNote(sent, noted);
+        approvalNote = mergeNote(sent, (options.mergeHold || mergeHold()).recordPromptNote({ ...input, prompt: sent.prompt }, { environment: options.environment || process.env, registryOptions: options.registryOptions, now: options.now, host: 'claude', continuation: continuationOf(options), sender: sent.sender }));
       } catch { approvalNote = 'Toolkit could not record merge approvals from this message. A later merge still needs an unused recorded approval.'; }
       // Cloud override (Projects base-overrides list): the governance question is not asked in
       // cloud sessions, which cannot keep the owner's answer; nothing is held either way.
@@ -274,7 +270,7 @@ function respondSteady(event, input, options) {
       const typed = decision.context || sent.author === 'other' ? '' : sent.author ? unprovenCommand(sent) : commandLine(sent.prompt);
       const room = () => options.deadline === undefined || options.deadline - require('node:perf_hooks').performance.now() >= OPTIONAL_READ_MS;
       const said = [cloud || !room() ? '' : waitingStarts(input, options), decision.context, approvalNote, typed,
-        cloud || !room() ? '' : openQuestions(input, sent, options, approved ? 'merge' : decision.context ? 'governance' : null)].filter(Boolean).join('\n');
+        cloud ? '' : openQuestions(input, sent, options, { governance: Boolean(decision.context), room: room() })].filter(Boolean).join('\n');
       // Toolkit moved since this chat's session start gave its governed rules: the new ones, once.
       const refresh = cloud ? null : rulesRefresh(input, gate, options, HOST_TEXT_LIMIT - (said ? Buffer.byteLength(`${said}\n\n`, 'utf8') : 0));
       const text = [said, refresh].filter(Boolean).join('\n\n');

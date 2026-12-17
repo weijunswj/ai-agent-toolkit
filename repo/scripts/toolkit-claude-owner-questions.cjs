@@ -1,48 +1,78 @@
 'use strict';
 
-// Where Claude Code meets the list of questions the owner has not answered (toolkit-owner-questions.cjs): the
-// app's end-of-turn box read from the transcript, the turn end as the owed check shows it
-// (toolkit-owed-check-hook.cjs), and the prompt hook's line (toolkit-governance-hook.cjs). The scripts that call it
-// hand over what it needs of them, so it requires neither.
+// Where Claude Code meets the list of questions the owner has not answered (toolkit-owner-questions.cjs): what a
+// turn asked, in its text and in the app's end-of-turn box, read from the transcript; the turn end as the owed check
+// shows it (toolkit-owed-check-hook.cjs); and the prompt hook's line (toolkit-governance-hook.cjs). The scripts that
+// call it hand over what it needs of them, so it requires neither.
 
-const { OwnerQuestions, lineOf, replyContext, shaped } = require('./toolkit-owner-questions.cjs');
+const { NAME_MAX, OwnerQuestions, answerShaped, lineOf, notKept, questionsIn, replyContext, shaped, unreadContext } = require('./toolkit-owner-questions.cjs');
+const { turnOpening } = require('./toolkit-message-sender.cjs');
 
 // The end-of-turn box is the turn's last call, so the transcript's end holds it.
 const TAIL_BYTES = 256 * 1024;
 const LINES_MAX = 12;
 
-// The question the app's end-of-turn box asks: the last wrap_up call since the turn's opening in `rows` (a
-// transcript's newest rows, oldest first; `turnOpening` tells an opening row), with two or more reply buttons; null
-// otherwise. A button that runs an app action (commit, open a pull request) is the app's own step.
-function boxQuestion(rows, turnOpening) {
-  for (let index = (rows || []).length - 1; index >= 0; index -= 1) {
-    const row = rows[index];
-    if (turnOpening(row)) return null;
-    if (row?.type !== 'assistant' || row.isSidechain || !Array.isArray(row.message?.content)) continue;
+// This chat's own rows at the end of its transcript, or null when it cannot be read.
+function chatEnd(input, sessionId) {
+  const tail = require('./toolkit-transcript-tail.cjs').readTail(input.transcript_path, TAIL_BYTES);
+  return tail && tail.entries.filter(row => row.sessionId === undefined || row.sessionId === sessionId);
+}
+
+// The agent's own rows of the last turn in `rows` (a transcript's newest rows, oldest first).
+// `atPrompt` steps over the opening row of a message that has no answer yet: the app writes it after the prompt
+// hook as a rule, but not always.
+function lastTurn(rows, { atPrompt = false } = {}) {
+  const found = [];
+  for (const row of [...(rows || [])].reverse()) {
+    if (turnOpening(row)) { if (atPrompt && !found.length) continue; break; }
+    if (row?.type === 'assistant' && !row.isSidechain && Array.isArray(row.message?.content)) found.unshift(row);
+  }
+  return found;
+}
+
+const timeOf = row => Date.parse(row.timestamp) || 0;
+
+// The question the app's end-of-turn box shows, as shaped with `at`: the turn's last wrap_up call, or null. Its
+// choices are the reply buttons; one that runs an app action (commit, open a pull request) is the app's own step.
+function boxOf(turn) {
+  for (const row of [...turn].reverse()) {
     const call = row.message.content.findLast(part => part?.type === 'tool_use' && /(?:^|__)wrap_up$/.test(String(part.name)));
     if (!call) continue;
     const { ask, actions } = call.input || {};
-    if (typeof ask !== 'string' || !Array.isArray(actions)) return null;
-    return shaped(ask, actions.filter(action => !action?.action).map(action => action?.label));
+    if (typeof ask !== 'string' || !ask.trim()) return null;
+    return { ...shaped(ask, (Array.isArray(actions) ? actions : []).filter(action => !action?.action).map(action => action?.label)), at: timeOf(row) };
   }
   return null;
 }
+// The box's question when it can be kept, with two or more reply buttons, or null.
+function boxQuestion(rows) {
+  const box = boxOf(lastTurn(rows));
+  return box?.whole ? box : null;
+}
+
+// Every question the turn asked, in its texts and its box, as notKept reads them.
+function asksOf(turn) {
+  const texts = turn.flatMap(row => row.message.content.filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => ({ text: part.text, at: timeOf(row) })));
+  const box = boxOf(turn);
+  return [...texts.flatMap(({ text, at }, index) => questionsIn(text).map(ask => ({ ...ask, at, last: index === texts.length - 1 }))), ...(box ? [{ ...box, last: true }] : [])];
+}
 
 // The list at a turn end, as OwnerQuestions.atTurnEnd gives it, with `notes` for the controller: the questions this
-// reply asks join it before anything is printed, and a list that cannot be read or written is a read to repair.
-function turnEnd({ input, repository, sessionId, needsYou, turnOpening, deps }) {
+// reply and the app's box ask join it before anything is printed, and a list that cannot be read or written is a
+// read to repair.
+function turnEnd({ input, repository, sessionId, needsYou, deps }) {
   try {
     const questions = OwnerQuestions.of(repository, deps);
-    const tail = require('./toolkit-transcript-tail.cjs').readTail(input.transcript_path, TAIL_BYTES);
-    const box = boxQuestion((tail?.entries || []).filter(row => row.sessionId === undefined || row.sessionId === sessionId), turnOpening);
-    const found = questions.atTurnEnd({ reply: input.last_assistant_message, box, needsYou });
+    const end = chatEnd(input, sessionId);
+    const found = questions.atTurnEnd({ reply: input.last_assistant_message, box: boxQuestion(end), needsYou });
     const notes = [
       ...(found.unread.length ? [`${found.unread.join(', ')} of the questions the owner has not answered could not be read in ${questions.folder}`] : []),
-      ...found.failed.map(question => `this question to the owner could not be kept in ${questions.folder}: "${question.slice(0, 200)}"`),
+      ...found.failed.map(({ question, why }) => `this question to the owner could not be kept in ${questions.folder} (${why}): "${question.slice(0, NAME_MAX)}"`),
+      ...(end ? [] : ['the end of this chat could not be read, so a question in the app\'s end-of-turn box may not be on the list']),
     ];
     return { ...found, notes: notes.map(text => ({ kind: 'questions', text })) };
   } catch (error) {
-    return { open: [], missing: [], dropped: [], notes: [{ kind: 'questions', text: `the list of questions the owner has not answered could not be read (${String(error?.code || error?.name || 'error').slice(0, 40)})` }] };
+    return { open: [], missing: [], notes: [{ kind: 'questions', text: `the list of questions the owner has not answered could not be read (${String(error?.code || error?.name || 'error').slice(0, 40)})` }] };
   }
 }
 
@@ -51,19 +81,27 @@ const ownerLines = entries => [...entries.slice(0, LINES_MAX).map(lineOf),
   ...(entries.length > LINES_MAX ? [`${entries.length - LINES_MAX} more open questions; the controller lists them.`] : [])].map(text => ({ step: 'answer', text }));
 
 // The prompt hook's line for a message that reaches a controller's chat, or ''. A chat is a controller's when the
-// turn-end check keeps a memory of it. A message in an answer's shape is read whoever the host says sent it, since
-// one sent into a running turn has no row yet that names its sender; any other message gets the reminder only when
-// the owner's own message opened the turn. `owedCheck()` and `waitingStarts()` give those two scripts, loaded only in
-// a governed repository. Cost per message: one folder listing while no question is open; then one small file for
-// each and one read of the transcript's end. Advice: any failure is ''.
-function promptContext(input, { taken = null, owedCheck, waitingStarts, ...deps }) {
+// turn-end check keeps a memory of it. Who sent the message is not known yet: the app writes its record after this
+// hook (toolkit-message-sender.cjs), so each line says "if the owner sent this". Beside the list it reads this chat's
+// last turn, so a question asked there counts as open even when the list never got it. `room` false is a hook with
+// too little time left to read: a message that is only letters is told so, and any other passes. `owedCheck()` gives
+// that script, loaded only in a governed repository. Cost per message in a controller's chat: one small file for each
+// question kept, and one read of the transcript's end.
+function promptContext(input, { governance = false, room = true, owedCheck, ...deps }) {
+  let questions;
   try {
     if (!require('../../skills/github-program-reconciler/scripts/programme-refresh-trigger.cjs').governedRoot(input.cwd)) return '';
-    const open = owedCheck().questionsHere(input.cwd, deps)?.read().open || [];
-    if (!open.length || !owedCheck().controllersChat(input.session_id, deps)) return '';
-    return replyContext(input.prompt, open, { taken, answersOnly: true })
-      || (waitingStarts().ownerOpened(input, deps) ? replyContext(input.prompt, open, { taken }) : '');
+    if (!room) return answerShaped(input.prompt) ? unreadContext('this computer ran out of time before the list could be read') : '';
+    if (!owedCheck().controllersChat(input.session_id, deps)) return '';
+    questions = owedCheck().questionsHere(input.cwd, deps);
   } catch { return ''; }
+  try {
+    const list = questions.read();
+    const end = chatEnd(input, input.session_id);
+    const turn = lastTurn(end, { atPrompt: true });
+    const unkept = notKept(asksOf(turn), list);
+    return replyContext(input.prompt, list.open, { unread: list.unread, unkept, governance, blind: !turn.length });
+  } catch (error) { return unreadContext(`the list could not be read (${String(error?.code || error?.name || 'error').slice(0, 40)})`); }
 }
 
 module.exports = Object.freeze({ boxQuestion, ownerLines, promptContext, turnEnd });

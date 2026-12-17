@@ -1,7 +1,7 @@
 ### Added
 
 - **Open questions stay in front of you:** a question a Toolkit controller asks is kept on a list on this computer, with a label of its own such as `Q12` and its choices, until it is answered or no longer needed. Each turn that does not show it whole ends with one line giving the question, its choices and how to reply, and a Needs you list that leaves it out is sent back. The list outlives a compaction, a restart and a new controller chat on the same computer.
-- **A bare letter is never guessed:** with one question open, `A` answers it. With more than one open it is applied to none, and the controller asks in one line which you meant; `Q12 A` always works.
+- **A bare letter is never guessed:** with one question open, `A` answers it. With more than one open it is applied to none, and the controller asks in one line which you meant. Two questions are the same only when their words, choices and order are the same, and a question that could not be read or kept counts as open. `Q12 A` works while that label names one question.
 
 ### Changed
 

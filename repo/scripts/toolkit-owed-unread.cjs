@@ -33,7 +33,7 @@ const STEPS = Object.freeze({
   transcript: ({ show }) => `Check this chat's gate launches with ${show('--issue <n>')}; if this stays, wind this chat down`,
   quietpoint: () => 'Ask the owner to type `controller takeover` in a new chat once no landing is in flight and no session this chat started is working',
   'owner-line': () => 'Tell the owner yourself, on the Needs you list if it is their step, and file the fault',
-  questions: () => 'Keep every question the owner has not answered on the Needs you list by hand, and check that folder can be read and written',
+  questions: () => 'Keep every question the owner has not answered on the Needs you list by hand, and check that folder can be read and written. A damaged one leaves the list with `question close Q<n> --because "damaged"`, once its question is asked again',
   memory: ({ folder }) => `Do the list now, then check that ${folder} can be written: until it can, the same list comes back at each turn the owner opens`,
   crash: ({ attention }) => `Run ${attention} for the findings and check this chat's sessions yourself; if it stays, file the fault`,
 });

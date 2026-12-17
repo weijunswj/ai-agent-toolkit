@@ -374,29 +374,6 @@ function refusalContext(input, { environment = process.env, nowMs = Date.now(), 
   } catch { return ''; }
 }
 
-// The chat of a prompt the owner's own message opened a turn with: { file, sessionId, own } (`own`: its transcript's
-// newest rows), or null for any other message, and when no row of it is in the transcript's end (promptOpening).
-function ownerOpened(input, { environment = process.env, governanceState } = {}) {
-  const chat = governedChat(input, { environment, governanceState });
-  if (!chat) return null;
-  const { file, sessionId } = chat;
-  const { readTail } = require('./toolkit-transcript-tail.cjs');
-  const ownOf = tail => tail.entries.filter(row => typeof row?.sessionId !== 'string' || row.sessionId === sessionId);
-  let tail = readTail(file, TAIL_BYTES);
-  if (!tail) return null;
-  let own = ownOf(tail);
-  let opening = promptOpening(own, input.prompt_id);
-  // A message longer than the tail (a pasted image: PR 2097 G2 L2) has its opening row cut at the tail's
-  // start, so that row is read whole once more, as far back as ROW_BYTES.
-  if (!opening && !tail.complete && typeof input.prompt_id === 'string' && input.prompt_id) {
-    tail = readTail(file, TAIL_BYTES, { wholeLine: ROW_BYTES });
-    if (!tail) return null;
-    own = ownOf(tail);
-    opening = promptOpening(own, input.prompt_id);
-  }
-  return ownerOpening(opening) ? { file, sessionId, own } : null;
-}
-
 // The context for the top of a turn the owner's own message opens (#1467 S1, M3 rows 4 and 5): this chat's
 // waiting launches, to start first, before any other tool call. The owner opened this turn when the opening
 // row the app wrote for this prompt (promptOpening, by the hook input's prompt_id) is the owner's
@@ -412,9 +389,24 @@ function ownerOpened(input, { environment = process.env, governanceState } = {})
 // plus, only when a refusal is found, the desktop session files written since it.
 function promptContext(input, { environment = process.env, nowMs = Date.now(), localAppData, governanceState } = {}) {
   try {
-    const chat = ownerOpened(input, { environment, governanceState });
-    if (!chat || turnUnderWay(chat.own)) return '';
+    const chat = governedChat(input, { environment, governanceState });
+    if (!chat) return '';
     const { file, sessionId } = chat;
+    const { readTail } = require('./toolkit-transcript-tail.cjs');
+    const ownOf = tail => tail.entries.filter(row => typeof row?.sessionId !== 'string' || row.sessionId === sessionId);
+    let tail = readTail(file, TAIL_BYTES);
+    if (!tail) return '';
+    let own = ownOf(tail);
+    let opening = promptOpening(own, input.prompt_id);
+    // A message longer than the tail (a pasted image: PR 2097 G2 L2) has its opening row cut at the tail's
+    // start, so that row is read whole once more, as far back as ROW_BYTES.
+    if (!opening && !tail.complete && typeof input.prompt_id === 'string' && input.prompt_id) {
+      tail = readTail(file, TAIL_BYTES, { wholeLine: ROW_BYTES });
+      if (!tail) return '';
+      own = ownOf(tail);
+      opening = promptOpening(own, input.prompt_id);
+    }
+    if (!ownerOpening(opening) || turnUnderWay(own)) return '';
     if (gateChat(file)) return '';
     const { entries, note, controller } = read(environment, { nowMs, localAppData, cwd: input.cwd, file, sessionId });
     if (note || controller !== true || !entries.length) return '';
@@ -434,6 +426,6 @@ function main(argv = process.argv.slice(2), { environment = process.env, stdout 
   return 0;
 }
 
-module.exports = Object.freeze({ WINDOW_MS, boundOf, coverOf, line, listCommand, main, ownerOpened, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, startedFromHere, turnEnd, turnUnderWay, waitingLaunches });
+module.exports = Object.freeze({ WINDOW_MS, boundOf, coverOf, line, listCommand, main, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, startedFromHere, turnEnd, turnUnderWay, waitingLaunches });
 
 if (require.main === module) process.exitCode = main();
