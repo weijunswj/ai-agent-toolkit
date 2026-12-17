@@ -982,10 +982,10 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**G1 Builder** starts in a fresh session",
-      "rule_sha": "3cdf29c725e4",
+      "rule_sha": "5b262c9ed457",
       "instruction_only": {
         "basis": "judgement",
-        "why": "Whether a fix is in scope and the builder's own diff self-check happen inside the builder's session; the one-chat-per-pull-request part is mapped on the fresh-contexts rule."
+        "why": "Whether a fix is in scope and the builder's own diff self-check happen inside the builder's session; the test runner's default set is the touched tests, but which command a session types is its own; the one-chat-per-pull-request part is mapped on the fresh-contexts rule."
       }
     },
     {
@@ -1018,7 +1018,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "One gate chat per job:",
-      "rule_sha": "631f872f2b91",
+      "rule_sha": "6d25a1085bf7",
       "instruction_only": {
         "basis": "planned",
         "why": "A hook keeps this computer's record tying each gate chat to one job and refuses a second job's verdict, branch or plan in a recorded chat, and `lost` records a chat the controller marks lost; the brief sender's check, the governed records and the train finder's chat checks are not built, so a second job begun from a brief the record never saw is not caught. Whether the controller can reuse or find a chat stays its judgement.",
@@ -1028,7 +1028,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "There are no handover packets.",
-      "rule_sha": "3e74e1e20dd0",
+      "rule_sha": "29271baa329a",
       "instruction_only": {
         "basis": "judgement",
         "why": "Keeping work recoverable (pushed branches, current pull requests, posted decisions) is a habit checked by reading; the programme handover command records it but cannot judge it."
@@ -1072,8 +1072,40 @@
     },
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
+      "rule": "**Probes** start",
+      "rule_sha": "41c68ec1e207",
+      "instruction_only": {
+        "basis": "judgement",
+        "why": "Which ad hoc command is a probe of a real program is the builder's or reviewer's reading; the runner itself is tested (repo/tests/probe-runner.test.cjs)."
+      }
+    },
+    {
+      "file": "repo/contracts/agent-rules/gate-rules.md",
+      "rule": "**Commands that pass:**",
+      "rule_sha": "d7fc5c1f60d9",
+      "covers": "Each guard refuses the other form and its refusal ends with this one: a raw push to a bound evidence store, GitHub text the issue-closure check cannot read, and an unreadable word in Toolkit's own folder.",
+      "enforced_by": [
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-attribution-guard.cjs",
+          "test": "repo/tests/toolkit-store-push-guard.test.cjs"
+        },
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-issue-closure.cjs",
+          "test": "repo/tests/toolkit-issue-closure.test.cjs"
+        },
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-merge-hold.cjs",
+          "test": "repo/tests/toolkit-merge-hold-folder-refusals.test.cjs"
+        }
+      ]
+    },
+    {
+      "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Deployment branches:**",
-      "rule_sha": "23e8f20e1bba",
+      "rule_sha": "401ae425ef03",
       "instruction_only": {
         "basis": "judgement",
         "why": "Whether a repository has its own convention is read from that repository, and a branch name grants nothing, so a wrong name costs only a rename."
@@ -1302,8 +1334,8 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "A hook change follows",
-      "rule_sha": "21aff6248095",
-      "covers": "CI runs the hook pack on Linux and Windows on the exact head, and its expectation check needs a Pack changes reason for each removed, lowered or changed row; the revert proof is the builder's and the real-host smoke the controller's.",
+      "rule_sha": "ea5cc131e74f",
+      "covers": "CI runs the hook pack on Linux and Windows on the exact head, and its expectation check needs a Pack changes reason for each removed, lowered or changed row; the merge hold refuses feeding a hook script and names its tests and the pack; the revert proof is the builder's and the real-host smoke the controller's.",
       "enforced_by": [
         {
           "kind": "script",
