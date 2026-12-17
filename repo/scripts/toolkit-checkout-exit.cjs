@@ -63,10 +63,10 @@ class CheckoutExit {
   instead(cwd) {
     const start = this.#realOf(cwd || process.cwd());
     if (this.#inCheckout(start)) {
-      return 'Run this instead, in one Bash call: `cd "<absolute path of your repository or scratch folder>" && <command>`, with nothing in the background and every later folder written out too (no `cd -`, no variable). On Codex, set the call\'s `workdir` to that folder instead.';
+      return 'Run this instead, in one Bash call: `cd "<absolute path of your repository or scratch folder>" && <command>`, with nothing in the background and every later folder written out too (no `cd -`, no variable). Where a call has a `workdir`, set that to the folder instead.';
     }
     if (within(start, this.#home)) {
-      return 'Run this instead: the command in a call that starts in your repository. On Codex, set the call\'s `workdir` to it; in Claude Code, use a chat opened there.';
+      return 'Run this instead: the command in a call that starts in your repository: set its `workdir` where it has one, or use a chat opened there.';
     }
     return 'Run this instead: the same command without the move, naming the folder by its absolute path, such as `git -C "<absolute path of the folder>" status` or `node "<absolute path of the script>"`.';
   }
