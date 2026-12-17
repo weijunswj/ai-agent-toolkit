@@ -185,7 +185,7 @@ function deadlineTransport(state, budgetMs) {
 // Unblocks seen at the next turn (INT-TK421-1529, #1467 S6): the cache's tasks that wait only on a close or
 // a merge (programme-state.cjs prerequisiteWaits), every prerequisite read live in one GraphQL request
 // within the deadline it shares with the parent re-check (recheckTransport). A task whose every prerequisite cleared (its issue closed, its pull request
-// merged) is listed, named first for the next free lane, or, when it waited only on its own pull request,
+// merged) is listed, to start at its own queue number, or, when it waited only on its own pull request,
 // to continue in its own lane. Returns { items, notes, info, failed? } (`failed` as landingRead's); where
 // governance reads are off (a test run) it reads nothing unless a transport is given, nor while `gate` is shut.
 function unblockRead({ root, cache, env, deps, cover, gate = new LiveGate() }) {
@@ -224,7 +224,7 @@ function unblockRead({ root, cache, env, deps, cover, gate = new LiveGate() }) {
   // Met: the issue is closed (completed or not planned), the pull request merged. Anything unread is unmet.
   const met = wait => (wait.kind === 'task' ? found[`t${wait.number}`]?.state === 'CLOSED' : found[`p${wait.number}`]?.merged === true);
   // A task whose every wait was its own pull request never left its lane (#1467 row 49): it continues in
-  // its own lane; only a task another task or pull request held is named for the next free lane.
+  // its own lane; only a task another task or pull request held is named to start at its own queue number.
   const items = cache.waits.filter(entry => entry.on.every(met) && !cover?.task(entry.issue)).map(entry => {
     const what = entry.on.map(wait => (wait.kind === 'task' ? `#${wait.number} closed` : `PR #${wait.number} merged`)).join(', ');
     const own = entry.on.every(wait => wait.own === true);

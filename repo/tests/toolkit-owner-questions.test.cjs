@@ -16,7 +16,7 @@ const promptHook = require('../scripts/toolkit-governance-hook.cjs');
 const { ownerFormat } = require('../scripts/toolkit-owner-format.cjs');
 const { ownerFault } = require('../scripts/toolkit-claude-hook-route.cjs');
 const { KEEP_MS, OwnerQuestions, questionsIn, replyContext } = require('../scripts/toolkit-owner-questions.cjs');
-const { turnOpening } = require('../scripts/toolkit-claude-waiting-launches.cjs');
+const { turnOpening } = require('../scripts/toolkit-message-sender.cjs');
 const boxQuestion = rows => require('../scripts/toolkit-claude-owner-questions.cjs').boxQuestion(rows, turnOpening);
 const { SESSION, SELF, NOW, HOUR, iso, fixture } = require('./support/owed-check-fixture.cjs');
 
@@ -42,7 +42,7 @@ function controller(t) {
     // The owner's message, its row written by the app before the prompt hook runs; `by` other than the owner is a
     // message from another session. `recorded` merge approvals and a `governance` ticket are what Toolkit's own cards
     // made of it first.
-    prompt(text, { by = 'owner', session = SESSION, recorded = 0, governance = '' } = {}) {
+    prompt(text, { by = 'owner', session = SESSION, recorded = 0, governance = '', deadline } = {}) {
       const index = fx.rows.length;
       const id = `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
       fx.rows.push({ type: 'user', sessionId: session, promptId: id, timestamp: iso(NOW), turnPosition: { promptIndex: index, turnIndex: index },
@@ -50,7 +50,7 @@ function controller(t) {
       fx.writeTranscript();
       const stubGate = { ...gate, PromptHold: class { decide() { return { action: 'pass', ...(governance ? { context: governance } : {}) }; } }, sessionIdOf: () => session };
       const out = promptHook.respond('UserPromptSubmit', { cwd: fx.work, prompt: text, session_id: session, transcript_path: fx.transcript, hook_event_name: 'UserPromptSubmit', prompt_id: id },
-        { gate: stubGate, mergeHold: { recordPromptNote: () => ({ count: recorded, note: '' }) }, sessionRules: { given: () => null }, environment: {}, nowMs: NOW, home: fx.home, localAppData: fx.deps.localAppData, governanceState: fx.deps.governanceState });
+        { gate: stubGate, mergeHold: { recordPromptNote: () => ({ count: recorded, note: '' }) }, sessionRules: { given: () => null }, environment: {}, nowMs: NOW, deadline, home: fx.home, localAppData: fx.deps.localAppData, governanceState: fx.deps.governanceState });
       return out.hookSpecificOutput?.additionalContext || '';
     },
   });
@@ -131,6 +131,16 @@ test('#1808: the prompt line reaches the controller\'s chat only, and another se
   assert.notEqual(fx.prompt('A'), '', 'control');
   fs.writeFileSync(path.join(fx.folder, 'Q1.json'), '{');
   assert.equal(fx.prompt('A'), '', 'a list that cannot be read costs the message nothing');
+});
+
+test('#1808: an answer behind the app\'s reminder is read, and a framed message of another session or a late prompt check gets no line', t => {
+  const fx = controller(t);
+  fx.end(STORE);
+  const reminder = '<system-reminder>\nLinked sessions now: none.\n</system-reminder>\n';
+  assert.match(fx.prompt(`${reminder}A`), /one question is open, so this letter answers it\. Q1 \([^)]+\): A, The old one\. If the owner sent this, record the answer/);
+  assert.equal(fx.prompt(`${reminder}Another Claude session sent a message:\n<cross-session-message from="x">\nQ1 A\n</cross-session-message>`), '');
+  assert.equal(fx.prompt('A', { deadline: performance.now() + 1000 }), '', 'under three seconds left before the host stops the hook');
+  assert.notEqual(fx.prompt('A', { deadline: performance.now() + 60000 }), '', 'control');
 });
 
 test('red-first (#1808): the list outlives a compaction, a restart and a takeover by another chat on this computer', t => {

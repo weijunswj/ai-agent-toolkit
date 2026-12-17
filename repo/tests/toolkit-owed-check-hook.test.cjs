@@ -2020,12 +2020,12 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
   assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', '3', '--owner-said', 'three lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
   const first = fx.run();
   assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
-  assert.match(first.output.reason, /Free lanes while a merge waits for the owner \(1\):\n- 1 of 3 lanes free \(2 in use\) while PR #60 waits only for the owner's merge card: start #9, the next task in the pick order \(held, then paused work first, then the queue; a controller chore is never the pick\), in a free lane; the controller's to-do now, never a lane's: #3 returned gate to act on, #4 quiet gate to confirm, and 9 more\n/);
+  assert.match(first.output.reason, /Free lanes while a merge waits for the owner \(1\):\n- 1 of 3 lanes free \(2 in use\) while PR #60 waits only for the owner's merge card: start #9, the lowest queue number that can start \(a task that waits, is at work or is a controller chore is skipped\), in a free lane; the controller's to-do now, never a lane's: #3 returned gate to act on, #4 quiet gate to confirm, and 9 more\n/);
   assert.match(first.output.reason, /A lane is free while a merge waits for the owner: start the named task's gate this turn \(.*show --queue.*\)/);
   assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'the same lane and pick stop once');
   // A task the sweep names to start stacked is left to its finding: the next pick is named instead.
   lanesCache(2, [{ code: 'MERGE_WAIT_IDLE', issue: 9, state: 'new', changed_at: iso(NOW - HOUR) }]);
-  assert.match(fx.run().output.reason, /start #11, the next task/);
+  assert.match(fx.run().output.reason, /start #11, the lowest queue number that can start/);
   // Every lane in use: no free-lane row, and the stacked finding reads start it when a lane frees.
   lanesCache(3, [{ id: 'aaaaaaaaaaaa', code: 'MERGE_WAIT_IDLE', issue: 10, state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
   const full = fx.run();
@@ -2134,7 +2134,7 @@ test('O-48e with no lane cap the lane-hop and lanes-in-use checks stay quiet, an
   fx.github.addComment(60, { body: `Toolkit-G2: PASS ${'c'.repeat(40)} tier=RISKY\n${VERDICT_ROUTE}\nLows: 0\nMediums: 0`, association: 'OWNER' });
   const free = fx.run();
   assert.equal(free.outcome, 'BLOCK', JSON.stringify(free));
-  assert.match(free.output.reason, /Free lanes while a merge waits for the owner \(1\):\n- no lane cap \(12 in use\) while PR #60 waits only for the owner's merge card: start #9, the next task in the pick order/);
+  assert.match(free.output.reason, /Free lanes while a merge waits for the owner \(1\):\n- no lane cap \(12 in use\) while PR #60 waits only for the owner's merge card: start #9, the lowest queue number that can start/);
   assert.doesNotMatch(free.output.reason, /Lane-hops|every lane is in use/);
 });
 
@@ -2280,7 +2280,7 @@ test('S6-1 red-first: a task whose prerequisites cleared since the last sweep st
   const first = fx.run();
   assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
   assert.match(first.output.reason, /Tasks whose prerequisites cleared since the last sweep \(read live from GitHub\) \(1\):\n- #12: #30 closed, PR #31 merged\n/);
-  assert.match(first.output.reason, /Name each first for the next free lane, ahead of the pick order/);
+  assert.match(first.output.reason, /Each can start again at its own queue number, never ahead of a lower one that can start/);
   assert.doesNotMatch(first.output.reason, /#13|#14|#15:/, 'an open task, an open pull request and a task no read found stay waiting');
   assert.equal(reads, 1, 'one request for every prerequisite');
   assert.equal(fx.run().outcome, 'SHOWN', 'listed again, but it stops the turn once');
@@ -2652,19 +2652,19 @@ test('red-first (#1467 R2, row 49): a task freed by its own pull request merging
   const own = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }] }]);
   assert.match(own, /\(read live from GitHub\) \(1\):\n- #12: PR #31 merged \(its own pull request: it continues in its own lane\)\n/);
   assert.match(own, /Each waited only on its own pull request, so it never left its lane: it continues in its own lane\. Remove its met blockers \(node "[^"]*programme\.cjs" update --issue <n> --patch <file>\), then resume its gate there\./);
-  assert.doesNotMatch(own, /next free lane/);
+  assert.doesNotMatch(own, /queue number/);
   const both = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }] }, { issue: 13, on: [{ kind: 'task', number: 30 }] }]);
   assert.match(both, /\(2\):\n- #12: PR #31 merged \(its own pull request: it continues in its own lane\)\n- #13: #30 closed\n/);
-  assert.match(both, /Name each other one first for the next free lane, ahead of the pick order/);
+  assert.match(both, /Each other one can start again at its own queue number, never ahead of a lower one that can start/);
   assert.match(both, /The one marked as its own pull request waited only on that, so it never left its lane: it continues in its own lane once its met blockers are removed\./);
   // G2 PR 1877 L2: two such tasks beside another are counted, never "One".
   const two = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }] }, { issue: 14, on: [{ kind: 'pr', number: 32, own: true }] }, { issue: 13, on: [{ kind: 'task', number: 30 }] }]);
   assert.match(two, /The 2 marked as their own pull request waited only on that, so they never left their lanes: each continues in its own lane once its met blockers are removed\./);
   assert.doesNotMatch(two, /The one marked/);
-  // Another task's pull request, or a mix of its own and another wait: the next free lane, as before.
+  // Another task's pull request, or a mix of its own and another wait: its own queue number.
   const mixed = freed([{ issue: 12, on: [{ kind: 'pr', number: 31, own: true }, { kind: 'task', number: 30 }] }]);
   assert.match(mixed, /- #12: PR #31 merged, #30 closed\n/);
-  assert.match(mixed, /Name each first for the next free lane, ahead of the pick order/);
+  assert.match(mixed, /Each can start again at its own queue number, never ahead of a lower one that can start/);
   assert.doesNotMatch(mixed, /own lane/);
 });
 

@@ -27,45 +27,31 @@ Every open outcome is committed or optional, with one stable child issue per coh
 | Group | Meaning | Admission |
 |---|---|---|
 | In flight | Started work, in the owner's bands: `WORKING · IN PROGRESS` while a session is really at work on it (a checkpoint in the last day, a launch in the last hour, or a return still being handed off), `WORKING · AWAITING SIGN-OFF` once every row is done and only the owner's UAT, a release, an owner step or the close is left, `BLOCKED` while a readable prerequisite is unmet or the owner owes a decision, `WORKING · LANE HELD` while its lane still holds it (rows still open, not on hold or set back to planned, and no unmet prerequisite on another task or pull request), else `WORKING · PAUSED` with its reason. A started task never goes back to the queue. The complete usable release currently approved, with its necessary security, privacy, integrity and recovery floor. | The user agrees the outcome; routine means are delegated. |
-| Queued | Every open outcome not started yet (no gate ran, no PR open, no row ticked), in one queue in work order; the top one starts next as a lane frees. A planned release has a name, not a version number; the version is taken when it merges, and it does not change the group. | The user agrees new material capabilities and the order rules below. |
+| Queued | Every open outcome not started yet (no gate ran, no PR open, no row ticked), in one queue by queue number; the lowest number that can start is taken next. A planned release has a name, not a version number; the version is taken when it merges, and it does not change the group. | The user agrees new material capabilities and the order rules below. |
 
-Optional work the user keeps sits at the end of the queue with the tasks marked to go last. Committed work is not optional: anything uncommitted is closed with its reason or kept as optional by the user. A clarification may join the current release; a material addition is proposed with its effect on the finish line.
+Optional work the user keeps has a queue number like any other task. Committed work is not optional: anything uncommitted is closed with its reason or kept as optional by the user. A clarification may join the current release; a material addition is proposed with its effect on the finish line.
 
 ### One queue in work order
 
-The queue is sorted on every sweep, from fields on the parent's task list, in four steps:
+Every open task has one fixed queue number, a plain whole number with 1 first. The queue number is the only order work is taken in: no priority, size or status goes ahead of it.
 
-1. **Priority:** `priority` P0 or P1, P0 first; inside the step, size S, then M, then L, then unsized.
-2. **Quick wins:** `size` S.
-3. **All other work:** size M or L, or not sized.
-4. **Marked last:** `last: true`, or class OPTIONAL.
+- **Who sets it:** only the controller gives or changes a number, with one command that records why: `programme.cjs number --set <task>=<number>[,...] --reason <why>` (`--shift` moves the tasks in the way to the next number free). No sweep, refresh, setup or takeover ever does.
+- **How long it lasts:** a task keeps its number until it closes, whether it is at work, paused, blocked or waiting.
+- **Never shared:** two open tasks never have the same number; the command refuses it.
+- **New tasks:** a task the sweep finds has no number. It shows none, is never picked, and waits for the controller to place it.
+- **What is taken next:** every free slot takes the lowest number that can start. A task that cannot start (a listed blocker, an unfinished task its `after` names, its own pull request waiting, or a next step that is the controller's own) is skipped and keeps its number. A gate already running is never stopped for a lower number, and a lane goes back to its own task.
+- **The page:** the programme graph lists tasks by status and, inside each status, by queue number, lowest first. Every open task shows its number, blocked ones too. Native sub-issues follow the same order.
+- **Missing or shared numbers:** `QUEUE_NUMBER_DUE` names every open task with no number or a shared one, with the command that sets it. The sweep raises it; the once-a-day controller check and the controller takeover each read the live task list themselves (`programme.cjs number --check`), so a missed sweep hides nothing. It is the controller's to settle, never the owner's, and a takeover is not done while it is open.
+- **Dependencies:** tasks whose `after` lists wait for each other in a loop raise `DEPENDENCY_CYCLE`, and those entries are set aside until the controller removes the wrong one.
+- **Explain:** `programme.cjs show --queue` prints, read-only, every open task by its number, with its status and whether it can start.
 
-| Priority | Meaning |
-|---|---|
-| P0 | The default branch is broken, a safety-floor or security gap, or data loss. |
-| P1 | The user asked for it now, or it blocks other committed work. |
+**Lanes.** A free lane starts the lowest queue number that can start.
 
-| Size | Meaning |
-|---|---|
-| S | One small PR, one gate round, no new mechanism. |
-| M | One PR with a new mechanism, or a RISKY tier. |
-| L | Several slices. |
-
-- **Size is a judgement:** the controller sets it after evaluating a task; no rule derives it, and an unsized task counts as all other work.
-- **Dependencies hold:** a task whose `after` names a queued task moves to just after the last task it waits for, across steps if need be. A task it waits for that is finished or not catalogued is already met; one already started (in any NOW band) is not, so the waiting task counts as blocked. Tasks that wait for each other in a loop keep their place and raise `DEPENDENCY_CYCLE`.
-- **Ties:** inside a step, the hand-set `order`, then child issue number; tasks that share every sort key raise `ORDER_TIE`.
-- **Waiting tasks** (a listed blocker, or waiting for a started or waiting task) keep their place, marked in Waiting on, and rise on their own once that clears.
-- **Pick order:** a home whose lent lane comes back goes first, then the task that borrowed its lane, then the rest of the `WORKING · LANE HELD` work (a started task stays its lane's home until every row is done, through `BLOCKED` too), then `WORKING · PAUSED` work (in each, prerequisites met first), then the top queued task that does not wait; `programme.cjs show --queue` prints it.
-- **Explain:** `programme.cjs show --queue` prints, read-only, each queued task's place, step and why.
-
-**Lanes.** Each free lane starts the top task of the queue.
-
-- Lane order: first fix a red CI result or a failed G2, then run a G2 or recheck of a built PR, then any other step, first started first.
-- A lane stays on its task until every row is done. CI, review and owner waits never free it; only a prerequisite on another task does, recorded on the task as a readable blocker, and the task returns to the front of the pick order once that prerequisite clears. Starting a new task while every lane holds a task is a lane-hop: `programme.cjs show --queue` and the turn-end owed check flag it.
-- Lane split: one lane for the main release the owner names and the tasks chained to it; the other lanes take quick wins (size S) until every quick win is finished, and then the controller tells the owner.
-- Jumps: a new P0 task starts at once. A small fix joins the lane's next slice. Any other new user ask is placed in the queue by its priority and size.
-- A ready PR holds its own task's next build until it lands, and at 9 open task PRs (counting builds with no PR yet) new builds wait; builds on other tasks, G0 planning, G2 reviews and fix rounds carry on. `programme.cjs assign` enforces both, with no override. Each free build slot below that cap is owed work: the turn-end owed check names one pick per free slot, leaving out a task whose own ready PR waits to land. A merge train takes at most 9 members.
-- Rechecks of failed PRs come before new builds. From a PR's second G2 round only a proved High or a known material shipping-floor defect holds it; other open Mediums and Lows are sorted as Follow-ups below says (gate rules' round cap). The merge train keeps its own lane and never waits.
+- A lane stays on its task until every row is done. CI, review and owner waits never free it; only a prerequisite on another task does, recorded on the task as a readable blocker, and the lane goes back to its own task once that prerequisite clears. Starting a new task while every lane holds a task is a lane-hop, which the turn-end owed check flags.
+- On its own task a lane first fixes a red CI result or a failed G2, then runs the G2 or recheck of a built PR, then takes the task's next step.
+- A new ask from the user takes the queue number the controller gives it: number 1 when it must start first. A small fix joins the lane's next slice.
+- A ready PR holds its own task's next build until it lands, and at 9 open task PRs (counting builds with no PR yet) new builds wait; builds on other tasks, G0 planning, G2 reviews and fix rounds carry on. `programme.cjs assign` enforces both, with no override. Each free build slot below that cap is owed work: the turn-end owed check names one task per free slot, lowest queue number first, leaving out a task whose own ready PR waits to land. A merge train takes at most 9 members.
+- Rechecks of failed PRs come before new builds on the same task. From a PR's second G2 round only a proved High or a known material shipping-floor defect holds it; other open Mediums and Lows are sorted as Follow-ups below says (gate rules' round cap). The merge train keeps its own lane and never waits.
 
 **Lean children.** Reuse first is hard: a task or finding goes on its area's open child, and a new child needs a `Nearest child:` line naming the closest open child and why it does not fit. Every task page has one shape: under `# TASK`, `## WHY` with PROBLEM, FIX and IF WE SKIP, then `## DONE WHEN` with its rows, `Not planned yet.` until rows and a plan are set, and the `Nearest child:` line; no PLAN part, since the plan lives in the evidence store. `programme.cjs file` files a task in that shape (it refuses a missing part, a PLAN part, closing words, a secret, personal data and an open task of the same title) and links it under the parent, and the sweep raises `PAGE_SHAPE` for an open page that lacks a part. The one rolling polish child (title starts `Polish`, at most 8 rows) takes only leftovers from closed tasks; it ships as one batched PR when full and closes, and a fresh one opens. Where governance is on, the sweep raises the stale-work net as findings the controller answers: merged children to judge against their DONE WHEN (`TASK_MERGED_OPEN`; it closes the ones it judges done itself), closes that need the owner's OK after agent UAT (`OWNER_OK_CLOSE`), pages that lack a fixed part or a `Nearest child:` line (`PAGE_SHAPE`), closed parents holding open work (`CLOSED_PARENT_OPEN_CHILD`), children kept open on purpose that nothing has worked for six hours (`TASK_MERGED_OPEN`), unticked rows (`ROWS_UNTICKED`, `CLOSED_ROWS_UNTICKED`) and a full or over-cap polish child (`POLISH_CAP`). The controller asks the owner only for a close that needs their OK (a duplicate, an obsolete child or an owner-OK close), in its next ask. Finished children leave the parent's native sub-issues on their own wherever governance is on, with a back link kept on the graph.
 
@@ -80,11 +66,11 @@ A G2 marks each Low it lists: `then=fix` for a real defect in new code (fixed in
 
 A finding is likely only with a concrete trigger: seen in practice, or on a normal everyday path. A task closes when its rows, the few added ones included, are met.
 
-**What enforces it.** In a repository with an enabled programme, the reconciler draws the tasks in flight on top and the queue below them in work order on every pass, and orders the native sub-issues the same way. Work-queue findings flag a started task that nothing moves (`TASK_IDLE`, `TASK_MERGED_OPEN`), until the controller records what it waits on, or an owed agent UAT that has not started; each is answered by acting or disposed with a reason, never acknowledged. Priority, size and the hand order stay the controller's judgement.
+**What enforces it.** In a repository with an enabled programme, the reconciler draws the tasks in flight on top and the queue below them, each status by queue number, on every pass, and orders the native sub-issues the same way. Work-queue findings flag a started task that nothing moves (`TASK_IDLE`, `TASK_MERGED_OPEN`), until the controller records what it waits on, or an owed agent UAT that has not started; each is answered by acting or disposed with a reason, never acknowledged. Which number a task gets stays the controller's judgement.
 
 ## 4. Where the plan and milestones live
 
-The programme parent is the current index: the Core outcome, children, milestone order, acceptance, position, decisions and the sorted catalogue. Each child holds its acceptance, checklist, evidence, checkpoint, blockers and next action. Roles, milestones, commits and sessions create no issues; the default milestone is one coherent outcome child. After a material change, regenerate the parent with the tasks in flight, then the queue in work order, preserving concurrent edits or reporting a precise conflict.
+The programme parent is the current index: the Core outcome, children, milestone order, acceptance, position, decisions and the sorted catalogue. Each child holds its acceptance, checklist, evidence, checkpoint, blockers and next action. Roles, milestones, commits and sessions create no issues; the default milestone is one coherent outcome child. After a material change, regenerate the parent with the tasks in flight, then the queue, each by queue number, preserving concurrent edits or reporting a precise conflict.
 
 The programme reconciler owns state, hierarchy, projections and CURRENT. Its acceptance: native relations match canonical state; dependencies never reparent; reclassification keeps identity and scope; graph and roadmap share one revision; child and PR data agree; stale projections are detected; history stays accurate; and G1 continuation creates no gate, duplicate child or false finality.
 

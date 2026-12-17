@@ -39,6 +39,10 @@ const SLOT_WAITS = [
   'pr #2090: build slots are full (7 PRs plus the #1047 and #1808 builds); a new G1 build starts in the next free slot by the pick order',
   'pr #2093: build slots are full (9 of 9 with the fix rounds); a new G1 build starts in the next free slot by the pick order',
   'task #1980: build slots go by the pick order; this task starts in a free slot after #1980',
+  // The same waits in the queue number's own words.
+  'pr #2092: a new G1 build starts in the next free slot by queue number',
+  'task #1980: build slots go by queue number; this task starts in a free slot after #1980',
+  'task #1980: waits for its queue number',
   'build slots: all in use; its next slice starts when one frees, after #1030 and #2044',
   'pr #2089: build slots are full; the next #1005 G1 (open rows 2, 3, 21, 22, 33, 35, 36, 39-42) starts in the next free slot by the pick order',
 ];
@@ -54,6 +58,7 @@ const SLOT_MENTIONS = [
   'session start: the app starts gate chats only in a turn the owner opens; delta review g2d-1005-pr2090 of PR 2090 at 0cb30ee starts at the owner next message',
   // PR 2098 G2 M1: the slot, lane or pick-order word does not end its phrase, so each is a real prerequisite.
   'task #1592: waits for the pick order redesign',
+  'task #1592: waits for the queue number command to land',
   'task #1592: no lane for OpenCode until #1592 ships its launcher',
   'task #1592: no lanes to run OpenCode gates until #1592 ships its launcher',
   'task #1592: waits for the lanes: #1592 ships them',
@@ -238,7 +243,7 @@ test('red-first (row 47): status --turn-end reads every BLOCKED task first, and 
     [[3, 'BLOCKED', false, ['unmet']], [2, 'WORKING · LANE HELD', true, ['lane']]]);
   out = ''; cli.main(['status', '--turn-end'], deps);
   assert.match(out, /^#3 BLOCKED: still blocked\n- unmet: task #1592: automation reruns/m);
-  assert.match(out, /^#2 WORKING · LANE HELD: UNBLOCKED: remove its blockers \(a blocker naming the task itself or the parent, or waiting for a build slot, a free lane or the pick order, is its lane's own wait: put that wait in next_action\) and resume it in its own lane when it waited only on its own pull request or its own lane, else in the next free lane\n- lane: task #2: PR 1960 landed/m);
+  assert.match(out, /^#2 WORKING · LANE HELD: UNBLOCKED: remove its blockers \(a blocker naming the task itself or the parent, or waiting for a build slot, a free lane or the pick order, is its lane's own wait: put that wait in next_action\) and resume it in its own lane when it waited only on its own pull request or its own lane, else at its own queue number\n- lane: task #2: PR 1960 landed/m);
   assert.ok(out.indexOf('#3 BLOCKED') < out.indexOf('#2 WORKING · LANE HELD'), 'blocked first');
 });
 

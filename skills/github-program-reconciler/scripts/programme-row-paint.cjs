@@ -10,8 +10,10 @@
 //
 // The rule every page writer follows (programme-state.cjs pageWriteDecision): only the parent's holder
 // draws; a frozen or closed task page is never drawn here; a page that shows a newer store revision
-// than the writer's snapshot is skipped; a broken block is left to the pass, which reports it. Rows
-// other than the task's own are kept exactly as drawn. A page whose text would not change gets no
+// than the writer's snapshot is skipped; a broken block is left to the pass, which reports it. Every other
+// open row keeps its text but its Queue #, which is drawn from the same parent document, and the rows are
+// put back in order, so the numbers and the places on the page always come from one read. The number
+// command draws the whole column the same way (paintNumbers). A page whose text would not change gets no
 // edit, so an ordinary write makes at most two edits. GitHub has no compare-and-swap on an issue
 // edit, so each written page is read back; a page another writer changed in between is drawn once
 // more from what it now holds, and if it still does not read back, a redraw-due mark goes into the
@@ -19,6 +21,7 @@
 // The painter never fails the command: the state write already stands.
 
 const state = require('./programme-state.cjs');
+const { byNumber } = require('./programme-queue-numbers.cjs');
 
 // A graph row: Task, Child #, Status, Waiting on, Last Updated and Queue #. A row of an older layout
 // (no Queue #) does not read, so the painter leaves that page to the pass, which draws the new layout.
@@ -27,7 +30,7 @@ const REVISION_LINE = /^<!-- programme-state parent=(\d+)@(\d+) children=((?:\d+
 const ATTENTION_LINE = /^\*\*.*\*\* · (Holds: \d+ · Full list: `programme\.cjs attention`)$/;
 const GENERATED_LINE = /^_Generated from the programme state \(revision \d+\)\./;
 // The order of the graph's bands (graphOrder): the NOW bands, the queue, then finished rows.
-const BAND_ORDER = Object.freeze([...state.NOW_BANDS, 'QUEUED', 'COMPLETED', 'RETIRED']);
+const BAND_ORDER = Object.freeze([...state.GRAPH_BANDS, 'COMPLETED', 'RETIRED']);
 // The answers GitHub gives an edit it refuses under its content and secondary rate limits.
 const REFUSED_EDIT = new Set([403, 429]);
 const sameText = (a, b) => String(a ?? '').replace(/\r\n/g, '\n') === String(b ?? '').replace(/\r\n/g, '\n');
@@ -40,49 +43,44 @@ function sgtMs(text) {
   return Number.isFinite(ms) ? ms : null;
 }
 
-// The graph block's lines with each table row parsed: { at, issue, status, time, place } by line index.
+// The graph block's lines with each table row parsed: { at, issue, status, time, text } by line index.
 function graphRows(lines) {
   return lines.map((line, at) => {
     const match = ROW.exec(line);
-    return match ? { at, issue: Number(match[2]), status: match[3], time: match[5], place: match[6] } : null;
+    return match ? { at, issue: Number(match[2]), status: match[3], time: match[5], text: line } : null;
   }).filter(Boolean);
 }
 
-// The graph block body with the task's row replaced by `row` ({ status, text }) and its revision in
-// the block's revision line set to `revision`. A row whose band is unchanged keeps its place; one that
-// changed band moves into its NOW band or the queue in work order (`outcomes`, the catalogue: the order
-// graphOrder gives inside a band before the next pass redraws every place, INT-TK421-1715), or to the end
-// of the finished rows. Returns null when the block has no row for the task.
-function spliceRow(blockBody, issue, row, revision, outcomes = []) {
+// The graph block body drawn from `parentDoc`: every open row's Queue # (programme-state.cjs queueCell), and
+// the rows in graphOrder's order, by status and then by queue number; finished rows keep theirs, after the open
+// ones. With `task` ({ issue, row: { status, text }, revision }) that task's row and revision are replaced too, a
+// task just finished going last in its band. The revision line names the parent revision drawn, so a writer
+// holding an older one leaves the page alone (pageAhead). Null when the block has no row for the task.
+function redrawRows(blockBody, parentDoc, task = null) {
   const lines = String(blockBody).split('\n');
   const rows = graphRows(lines);
-  const old = rows.find(entry => entry.issue === issue);
-  if (!old) return null;
-  let next;
-  if (old.status === row.status) {
-    next = lines.map((line, at) => (at === old.at ? row.text : line));
-  } else {
-    const rank = status => { const at = BAND_ORDER.indexOf(status); return at === -1 ? BAND_ORDER.length : at; };
-    const mine = rank(row.status);
-    const others = rows.filter(entry => entry.issue !== issue);
-    const ranked = [...state.NOW_BANDS, 'QUEUED'].includes(row.status);
-    const catalogued = new Map(outcomes.map(outcome => [outcome.issue, outcome]));
-    // A row the catalogue does not list ranks last in its band.
-    const later = entry => !catalogued.has(issue) ? false : !catalogued.has(entry.issue) || state.byWork(catalogued.get(entry.issue), catalogued.get(issue)) > 0;
-    const before = others.find(entry => rank(entry.status) > mine || (ranked && rank(entry.status) === mine && later(entry)));
-    const without = lines.filter((line, at) => at !== old.at);
-    const shift = at => (at > old.at ? at - 1 : at);
-    // Before the first row of a later band; else after the last row; a lone row keeps its line.
-    const place = before ? shift(before.at) : others.length ? shift(Math.max(...others.map(entry => entry.at))) + 1 : old.at;
-    next = [...without.slice(0, place), row.text, ...without.slice(place)];
-  }
-  return next.map(line => {
+  if (task && !rows.some(entry => entry.issue === task.issue)) return null;
+  const catalogued = new Map((parentDoc.outcomes || []).map(outcome => [outcome.issue, outcome]));
+  const rank = entry => { const at = BAND_ORDER.indexOf(entry.status); return at === -1 ? BAND_ORDER.length : at; };
+  const open = entry => state.GRAPH_BANDS.includes(entry.status);
+  const drawn = rows.map(entry => {
+    if (entry.issue === task?.issue) return { ...entry, ...task.row, last: entry.status !== task.row.status };
+    const outcome = catalogued.get(entry.issue);
+    // A row the catalogue does not list stays as drawn, after the rows it does.
+    return outcome ? { ...entry, text: `${entry.text.slice(0, entry.text.lastIndexOf('|', entry.text.length - 2) + 1)}${state.queueCell(outcome, !open(entry))}|` } : entry;
+  });
+  const order = (a, b) => rank(a) - rank(b)
+    || (open(a) ? Number(!catalogued.has(a.issue)) - Number(!catalogued.has(b.issue)) || (catalogued.has(a.issue) ? byNumber(catalogued.get(a.issue), catalogued.get(b.issue)) : 0) : Number(Boolean(a.last)) - Number(Boolean(b.last)))
+    || a.at - b.at;
+  const sorted = [...drawn].sort(order);
+  rows.forEach((entry, index) => { lines[entry.at] = sorted[index].text; });
+  return lines.map(line => {
     const match = REVISION_LINE.exec(line);
     if (!match) return line;
     const children = new Map(match[3].split(',').filter(Boolean).map(pair => pair.split(':').map(Number)));
-    children.set(issue, revision);
+    if (task) children.set(task.issue, task.revision);
     const listed = [...children].sort((a, b) => a[0] - b[0]).map(([number, at]) => `${number}:${at}`).join(',');
-    return `<!-- programme-state parent=${match[1]}@${match[2]} children=${listed} -->`;
+    return `<!-- programme-state parent=${match[1]}@${parentDoc.revision} children=${listed} -->`;
   }).join('\n');
 }
 
@@ -159,6 +157,17 @@ class RowPainter {
     return { current };
   }
 
+  // After the number command: the programme page's Queue # column and row order, from `parentDoc` (the parent
+  // document just written).
+  paintNumbers({ parentDoc }) {
+    const refused = this.refusal(parentDoc);
+    if (refused) return { graph: refused.task };
+    const parentNumber = parentDoc.parent_issue;
+    const pages = this.readPages([parentNumber]);
+    const [graph] = this.draw([{ number: parentNumber, mark: { kind: 'parent', number: parentNumber }, plan: page => this.numbersPlan(page, parentDoc) }], pages, parentDoc);
+    return { graph };
+  }
+
   // Only the parent's holder draws (pageWriteDecision), with a known Toolkit version.
   refusal(parentDoc) {
     const holder = Boolean(this.writer && this.writer.by_hash !== true && state.isHolder(parentDoc, this.writer));
@@ -189,7 +198,22 @@ class RowPainter {
     return { decision, next, digest: state.blockDigest(body) };
   }
 
-  // The programme page: the task's PROGRAMME GRAPH row and its revision, every other row as drawn.
+  // The programme page: the Queue # column and the order of the rows, every other cell as drawn.
+  numbersPlan(page, parentDoc) {
+    if (!page) return { decision: 'skip', detail: 'the page could not be read', mark: true };
+    const found = state.findStateBlock(page.body);
+    const block = found.block;
+    const ahead = state.pageAhead(state.shownRevisions(page.body), { parent: parentDoc.revision, children: new Map() });
+    const decision = state.pageWriteDecision({ writer: 'painter', holder: true, broken: Boolean(found.error) || !block || block.tampered || this.newerToolkit(page.body), ahead: Boolean(ahead) });
+    if (decision !== 'write') return { decision, detail: ahead ? `the page shows ${ahead}` : 'the block cannot be drawn here', mark: Boolean(ahead) };
+    const body = redrawRows(block.body, parentDoc);
+    const next = withBlock(page.body, block, state.BLOCK_NAME, body, this.version);
+    if (next === null) return { decision: 'skip', detail: 'the block would not read back', mark: true };
+    return { decision, next, digest: state.blockDigest(body) };
+  }
+
+  // The programme page: the task's PROGRAMME GRAPH row and its revision, every other row as drawn but for its
+  // Queue # and place (redrawRows).
   rowPlan(page, issue, child, outcome, parentDoc, taskPage, journals) {
     if (!page || !taskPage) return { decision: 'skip', detail: 'a page could not be read', mark: true };
     const found = state.findStateBlock(page.body);
@@ -216,21 +240,15 @@ class RowPainter {
     const at = times.length ? Math.max(...times) : null;
     // A row the other tasks' documents could change (their lanes, or which task tracks a PR the page lists)
     // is a pass's to draw: it reads every document. Any other row draws the same whatever they hold.
-    // The Queue # cell stays as drawn: a task's place rests on every task's band, so the pass draws it (the
-    // turn-end refresh after every controller write redraws the column). A row in a band with no place shows
-    // `-` at once (#1808 row 55).
     const [facts, ...others] = state.laneVariants(outcome, child, read);
-    const draw = variant => {
-      const { status } = state.taskBand(outcome, child, variant);
-      return state.graphRow(outcome, child, taskIssue, variant, at, state.PLACE_BANDS.includes(status) ? drawn.place : null);
-    };
+    const draw = variant => state.graphRow(outcome, child, taskIssue, variant, at);
     const row = draw(facts);
     if (others.some(variant => draw(variant).text !== row.text)) return { decision: 'skip', detail: 'the row rests on other tasks\' lanes or PRs, which only a pass reads', mark: true };
     // A cell that rests on what only a pass reads (merged-PR UAT lines, G2 verdicts) stays as drawn;
     // the mark makes the next pass read the task and draw it.
     const probe = { ...facts, owedMerged: new Map([[issue, 0]]), fixOwed: new Set([`${child.pr?.number}:${child.pr?.head}`]), verdictsUnread: 'probe' };
     if (draw(probe).text !== row.text) return { decision: 'skip', detail: 'the row rests on facts only a pass reads', mark: true };
-    const body = spliceRow(block.body, issue, row, child.revision, parentDoc.outcomes || []);
+    const body = redrawRows(block.body, parentDoc, { issue, row, revision: child.revision });
     const next = withBlock(page.body, block, state.BLOCK_NAME, body, this.version);
     if (next === null) return { decision: 'skip', detail: 'the block would not read back', mark: true };
     return { decision, next, digest: state.blockDigest(body) };
@@ -355,4 +373,4 @@ class RowPainter {
   }
 }
 
-module.exports = Object.freeze({ RowPainter, spliceRow, currentWithAttention, graphRows, sgtMs });
+module.exports = Object.freeze({ RowPainter, redrawRows, currentWithAttention, graphRows, sgtMs });

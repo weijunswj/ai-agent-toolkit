@@ -10,6 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const waiting = require('../scripts/toolkit-claude-waiting-launches.cjs');
+const { turnOpening } = require('../scripts/toolkit-message-sender.cjs');
 const { parseBrief } = require('../scripts/toolkit-gate-route.cjs');
 
 const NOW = Date.parse('2026-11-30T12:00:00Z');
@@ -291,11 +292,11 @@ test('#2069 S1: a turn opening is the owner\'s only for origin human, turnOrigin
     ['an attachment (a message queued into a running turn)', { type: 'attachment', attachment: { type: 'queued_command', prompt: 'K', origin: { kind: 'human' }, humanTurn: true } }, false, false],
   ];
   for (const [name, row, opening, owner] of rows) {
-    assert.equal(waiting.turnOpening(row), opening, `${name}: opening`);
+    assert.equal(turnOpening(row), opening, `${name}: opening`);
     assert.equal(waiting.ownerOpening(row), owner, `${name}: owner`);
   }
   for (const bad of [null, undefined, 'K', 5, [], {}]) {
-    assert.equal(waiting.turnOpening(bad), false);
+    assert.equal(turnOpening(bad), false);
     assert.equal(waiting.ownerOpening(bad), false);
   }
   // Only the exact word human counts, in either field: look-alikes and every hostile text shape are not it.
