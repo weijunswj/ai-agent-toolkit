@@ -93,8 +93,11 @@ function knownDefault(dirs, remote) {
 // defaults of the remotes it does know. None when it never fetched anything, since a new repository's
 // first push makes the default branch.
 function possibleDefaults(dirs) {
-  let remotes = [];
-  try { remotes = fs.readdirSync(path.join(dirs.common, 'refs', 'remotes')); } catch { remotes = []; }
+  const list = folder => { try { return fs.readdirSync(folder, { withFileTypes: true }); } catch { return []; } };
+  // A remote whose refs are gone can leave its empty folder behind.
+  const holdsRef = (folder, entry) => !entry.isDirectory() || list(path.join(folder, entry.name)).some(below => holdsRef(path.join(folder, entry.name), below));
+  const kept = path.join(dirs.common, 'refs', 'remotes');
+  const remotes = list(kept).filter(entry => holdsRef(kept, entry)).map(entry => entry.name);
   const packed = () => { try { return fs.readFileSync(path.join(dirs.common, 'packed-refs'), 'utf8').includes(' refs/remotes/'); } catch { return false; } };
   // A fetch from an empty repository leaves FETCH_HEAD empty.
   const fetched = folder => { try { return fs.statSync(path.join(folder, 'FETCH_HEAD')).size > 0; } catch { return false; } };
