@@ -344,7 +344,8 @@ class TurnEnd {
   // for a day or until they change. With `--check`, marks the sessions whose results are named as still at work (a
   // builder whose tests or CI run, or one parked on purpose): their later turns stay off the list until that time,
   // unless one reports something. The failure it prevents: a wait on one turn's result ended at the session's next
-  // turn, so a working builder came back at every turn end (14 Dec 2026). `memory(id)` is as in WindDown.command. Returns the exit code: 0 saved, 1 nothing saved.
+  // turn, so a working builder came back at every turn end (14 Dec 2026).
+  // `memory(id)` is as in WindDown.command. Returns the exit code: 0 saved, 1 nothing saved.
   static command(args, { memory, refusal, nowMs, stdout, stderr }) {
     const flag = name => { const at = args.indexOf(name); return at < 0 ? undefined : args[at + 1] ?? ''; };
     const reason = flag('--because');

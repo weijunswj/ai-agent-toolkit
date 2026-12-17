@@ -127,9 +127,9 @@ const toldAs = entry => `${nameOf(entry)}${!entry.title && entry.proposal ? ` (p
 
 // The waiting launches among `calls` (transcript order, { id, name, input, at } with `at` in epoch ms):
 // each refused start (an id in `errors`, kind go or desktop, under a day old) that no later real start
-// cleared, newest per title, or per proposal for one with no title. A later real start clears a refusal of the same title, the
-// same proposal, or the same
-// assignment id when its brief names one, whatever note follows it (assignmentId; #2069: a fix round restarts
+// cleared, newest per title, or per proposal for one with no title. A later real start clears a refusal of the
+// same title, the same proposal, or the same assignment id when its brief names one, whatever note follows it
+// (assignmentId; #2069: a fix round restarts
 // under a new title, "X at sha2" after "X at sha1", and the refusal must not wait on). A later try the app answers
 // with "Proposal <id> is no longer pending" clears that proposal's refusal too: the owner started it from its card
 // (PR 2139 G2 L5), or it was withdrawn.
@@ -383,7 +383,7 @@ function refusalContext(input, { environment = process.env, nowMs = Date.now(), 
   } catch { return ''; }
 }
 
-// The chat of a prompt the owner's own message opened a turn with: { file, sessionId, own } (\`own\`: its transcript's
+// The chat of a prompt the owner's own message opened a turn with: { file, sessionId, own } (`own`: its transcript's
 // newest rows), or null for any other message, and when no row of it is in the transcript's end (promptOpening).
 function ownerOpened(input, { environment = process.env, governanceState } = {}) {
   const chat = governedChat(input, { environment, governanceState });
