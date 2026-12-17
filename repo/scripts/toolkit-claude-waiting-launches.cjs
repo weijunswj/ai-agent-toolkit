@@ -42,6 +42,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { turnOpening } = require('./toolkit-message-sender.cjs');
 
 const START = /(?:^|__)start_session$/;
 const WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -83,16 +84,6 @@ const oneLine = text => String(text ?? '').replace(/\s+/g, ' ').trim();
 // and no isMeta; task notifications, side-session events (host_synthetic), idle notices (isMeta, system),
 // other sessions' messages (peer) and auto-continuations all differ. A compaction summary row repeats its
 // turn's promptId and turnOrigin with an older turn number and time, and opens nothing.
-
-const resultsOnly = content => Array.isArray(content) && content.length > 0 && content.every(part => part?.type === 'tool_result');
-
-// A row that opens a turn: a user row of this chat (not a sidechain, not copied from another chat) with a whole
-// turn number, that is neither a compaction summary nor tool results. A message the owner sends into a running
-// turn is a queued_command attachment and opens nothing.
-function turnOpening(row) {
-  return Boolean(row) && typeof row === 'object' && row.type === 'user' && !row.isSidechain && row.forkedFrom === undefined
-    && Number.isInteger(row.turnPosition?.turnIndex) && row.isCompactSummary !== true && !resultsOnly(row.message?.content);
-}
 
 // An opening the owner's own message made: the app marks it typed by a person on both fields.
 function ownerOpening(row) {
@@ -425,6 +416,6 @@ function main(argv = process.argv.slice(2), { environment = process.env, stdout 
   return 0;
 }
 
-module.exports = Object.freeze({ WINDOW_MS, boundOf, coverOf, line, listCommand, main, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, startedFromHere, turnEnd, turnOpening, turnUnderWay, waitingLaunches });
+module.exports = Object.freeze({ WINDOW_MS, boundOf, coverOf, line, listCommand, main, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, startedFromHere, turnEnd, turnUnderWay, waitingLaunches });
 
 if (require.main === module) process.exitCode = main();

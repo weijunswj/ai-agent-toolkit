@@ -41,18 +41,17 @@ const governance = require('./toolkit-governance-state.cjs');
 const bindingCache = require('./toolkit-governance-binding.cjs');
 const { normaliseHost } = governance;
 const { MAX_DELIVERIES, deliveryHash, currentReceipts, deliveryReceipt } = require('./toolkit-projects-delivery.cjs');
-const { BankTickets, REMOVE_QUESTION, REMOVE_TURN_OFF, bankTicketContext, bankTicketCommand, removeTicketCommand } = require('./toolkit-governance-bank.cjs');
-const { UNHEARD, UnheardReply, unreadReason } = require('./toolkit-governance-unheard.cjs');
+const { BEHIND_NOTE, BankTickets, REMOVE_TURN_OFF, UNHEARD_REPLY, bankTicketContext, bankTicketCommand, removeTicketCommand } = require('./toolkit-governance-bank.cjs');
+const { NEVER_OWNER, UNHEARD, refusedText, unreadReason } = require('./toolkit-governance-unheard.cjs');
+const { AskedRuns, EPOCH, NOT_NOW_BASENAME } = require('./toolkit-governance-asked-runs.cjs');
+const { notOwner, refusal, sayOnce } = require('./toolkit-message-sender.cjs');
 const { managedScript, programmeCommand } = require('./toolkit-user-state.cjs');
 
 // Earlier versions kept held messages in this file. Nothing is held now; the session-start hook
 // removes the file, which is Toolkit's own, because its text is never delivered again.
 const RETIRED_HELD_BASENAME = 'held-prompts.v1.json';
-const NOT_NOW_BASENAME = 'governance-not-now.v1.json';
-const NOT_NOW_SCHEMA = 'toolkit.governance-not-now.v1';
 // A pending confirmation older than this is dropped: its session is long gone.
 const MAX_CONFIRM_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-const MAX_ASKED_SESSIONS = 8;
 const SESSIONS_FOLDER = 'governance-sessions.v1';
 const SESSION_SCHEMA = 'toolkit.governance-session.v1';
 const MAX_SESSIONS = 256;
@@ -62,7 +61,6 @@ const MAX_SESSIONS = 256;
 // and with it the merge card.
 const SESSION_MARK_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_SESSION_MARKS = 4096;
-const EPOCH = /^[0-9a-f]{32}$/;
 const RESUMED_SOURCES = Object.freeze(['resume', 'fork']);
 const LAUNCHER_MARKERS = Object.freeze(['TOOLKIT_GATE_ROLE', 'TOOLKIT_NATIVE_HELPER_BINDING', 'TOOLKIT_CLAUDE_TASK_PROFILE_SHA256']);
 // Toolkit's Claude Code session-start hook exports the session's own id under this name for the shell
@@ -647,129 +645,7 @@ function startSession(input, { registryOptions = {}, now, environment = process.
   } catch { return null; }
 }
 
-// ---- asked runs --------------------------------------------------------------------------------
-
-// The runs that were asked the governance question, kept in private operational state: per
-// repository, the sessions that were asked (the newest few) with each one's session and repository
-// marks, and whether the reply window is still open (the user's next own message after the question
-// may be their reply). Being asked decides nothing and holds nothing; a new session, or the same one
-// resumed, is asked again. A missing, unreadable or damaged file counts as not asked, so the question
-// is put again, and the next ask replaces it. The file keeps its earlier name: an earlier version
-// wrote the runs that answered "later" there, which is the same state.
-class AskedRuns {
-  #file; #now;
-
-  constructor({ registryOptions = {}, now = () => new Date() } = {}) {
-    this.#file = path.join(governance.userStateDirectory(registryOptions), NOT_NOW_BASENAME);
-    this.#now = now;
-  }
-
-  #read() {
-    let parsed = null;
-    try { parsed = JSON.parse(fs.readFileSync(this.#file, 'utf8')); } catch { parsed = null; }
-    const usable = parsed && parsed.schema === NOT_NOW_SCHEMA && parsed.repositories && typeof parsed.repositories === 'object' && !Array.isArray(parsed.repositories);
-    return usable ? parsed : { schema: NOT_NOW_SCHEMA, repositories: {} };
-  }
-
-  // { sessionId: at } for one repository; an entry an earlier version wrote holds one session_id.
-  static #sessions(entry) {
-    if (!entry || typeof entry !== 'object') return {};
-    const sessions = entry.sessions && typeof entry.sessions === 'object' && !Array.isArray(entry.sessions) ? { ...entry.sessions } : {};
-    if (typeof entry.session_id === 'string' && entry.session_id !== '' && !(entry.session_id in sessions)) sessions[entry.session_id] = String(entry.at || '');
-    return sessions;
-  }
-
-  static #map(entry, field) {
-    return entry && entry[field] && typeof entry[field] === 'object' && !Array.isArray(entry[field]) ? entry[field] : {};
-  }
-
-  // Only the run that was asked (the same session mark); an entry without a mark never counts.
-  has(repositoryId, sessionId, epoch) {
-    if (!repositoryId || typeof sessionId !== 'string' || sessionId === '' || !EPOCH.test(String(epoch))) return false;
-    const entry = this.#read().repositories[repositoryId];
-    return Object.hasOwn(AskedRuns.#sessions(entry), sessionId) && AskedRuns.#map(entry, 'epochs')[sessionId] === epoch;
-  }
-
-  // Whether this run of the session was asked in any repository, so the full answer still decides there.
-  anyFor(sessionId, epoch) {
-    if (typeof sessionId !== 'string' || sessionId === '' || !EPOCH.test(String(epoch))) return false;
-    return Object.values(this.#read().repositories).some(entry => Object.hasOwn(AskedRuns.#sessions(entry), sessionId) && AskedRuns.#map(entry, 'epochs')[sessionId] === epoch);
-  }
-
-  // Whether this run has its reply window open in any repository.
-  windowFor(sessionId, epoch) {
-    if (typeof sessionId !== 'string' || sessionId === '' || !EPOCH.test(String(epoch))) return false;
-    return Object.values(this.#read().repositories).some(entry => AskedRuns.#map(entry, 'epochs')[sessionId] === epoch && AskedRuns.#map(entry, 'reply_windows')[sessionId] === true);
-  }
-
-  // The repository mark when the run was asked, or null.
-  repositoryMark(repositoryId, sessionId) {
-    const value = AskedRuns.#map(this.#read().repositories[repositoryId], 'repository_marks')[sessionId];
-    return EPOCH.test(String(value)) ? value : null;
-  }
-
-  // When the run was asked. A Projects reply must be newer than this to count.
-  answeredAt(repositoryId, sessionId) {
-    return Date.parse(AskedRuns.#sessions(this.#read().repositories[repositoryId])[sessionId]);
-  }
-
-  // Clears what an asked run carries for a session (in any repository, as on a resume) or a
-  // repository whose old mark could not be replaced (the full answer after it is asked again), as a
-  // new mark would (SessionEpochs.start).
-  forget({ session = null, repository = null } = {}) {
-    const data = this.#read();
-    let changed = false;
-    for (const [id, entry] of Object.entries(data.repositories)) {
-      const epochs = AskedRuns.#map(entry, 'epochs'), repositoryMarks = AskedRuns.#map(entry, 'repository_marks');
-      if (id === repository) for (const key of Object.keys(repositoryMarks)) { delete repositoryMarks[key]; changed = true; }
-      if (session !== null && Object.hasOwn(epochs, session)) { delete epochs[session]; changed = true; }
-    }
-    if (changed) this.#save(data);
-  }
-
-  #save(data) {
-    fs.mkdirSync(path.dirname(this.#file), { recursive: true });
-    const temp = `${this.#file}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
-    try {
-      fs.writeFileSync(temp, `${JSON.stringify(data)}\n`, { mode: 0o600 });
-      fs.renameSync(temp, this.#file);
-    } finally {
-      fs.rmSync(temp, { force: true });
-    }
-  }
-
-  // Whether the reply window of this asked run is open: its next own message may be the reply.
-  window(repositoryId, sessionId) {
-    return AskedRuns.#map(this.#read().repositories[repositoryId], 'reply_windows')[sessionId] === true;
-  }
-
-  // Closes the reply window; the run stays asked.
-  closeWindow(repositoryId, sessionId) {
-    const data = this.#read();
-    const windows = AskedRuns.#map(data.repositories[repositoryId], 'reply_windows');
-    if (windows[sessionId] !== true) return;
-    delete windows[sessionId];
-    this.#save(data);
-  }
-
-  // marks is { session, repository } of the run that was asked; without marks the session is removed.
-  // window opens the reply window for the run's next own message.
-  set(repositoryId, sessionId, marks = null, { window = false } = {}) {
-    const data = this.#read();
-    const entry = data.repositories[repositoryId];
-    const sessions = { ...AskedRuns.#sessions(entry) };
-    if (marks) sessions[sessionId] = this.#now().toISOString(); else delete sessions[sessionId];
-    const newest = Object.entries(sessions).sort((a, b) => String(b[1]).localeCompare(String(a[1]))).slice(0, MAX_ASKED_SESSIONS);
-    const epochs = { ...AskedRuns.#map(entry, 'epochs'), [sessionId]: marks && marks.session };
-    const repositoryMarks = { ...AskedRuns.#map(entry, 'repository_marks'), [sessionId]: marks && marks.repository };
-    const keep = values => Object.fromEntries(newest.map(([id]) => [id, values[id]]).filter(([, value]) => EPOCH.test(String(value))));
-    const windows = { ...AskedRuns.#map(entry, 'reply_windows') };
-    if (marks && window) windows[sessionId] = true; else delete windows[sessionId];
-    const open = Object.fromEntries(newest.map(([id]) => [id, windows[id]]).filter(([, value]) => value === true));
-    data.repositories[repositoryId] = { sessions: Object.fromEntries(newest), epochs: keep(epochs), repository_marks: keep(repositoryMarks), reply_windows: open };
-    this.#save(data);
-  }
-}
+// ---- reply tickets -----------------------------------------------------------------------------
 
 // Reply tickets (owner decision of 28 Oct: the agent reads what the user means, Toolkit only checks
 // it is the user's own reply). When the user's own message arrives in a run that was shown the
@@ -861,12 +737,12 @@ class ReplyTickets {
 
   // A new ticket after acceptDelivery checked this message, replacing any earlier ticket or pending
   // confirmation of the session. With command, the ticket is bound to
-  // that answer: it records only it (the reply to a confirmation). Throws when the file cannot be
-  // read or written.
-  issue(sessionId, epoch, repositories, command = null) {
+  // that answer: it records only it (the reply to a confirmation). `sender` points at the message, where the
+  // host records who sent it (toolkit-message-sender.cjs). Throws when the file cannot be read or written.
+  issue(sessionId, epoch, repositories, command = null, sender = null) {
     const data = this.#read();
     const ticket = crypto.randomBytes(16).toString('hex');
-    data.sessions[sessionId] = { hash: ticketHash(ticket), epoch, at: this.#now().toISOString(), repositories, ...(command ? { command } : {}) };
+    data.sessions[sessionId] = { hash: ticketHash(ticket), epoch, at: this.#now().toISOString(), repositories, ...(command ? { command } : {}), ...(sender ? { sender } : {}) };
     this.#save(data);
     return ticket;
   }
@@ -878,6 +754,24 @@ class ReplyTickets {
     const data = this.#read();
     data.sessions[sessionId] = { pending: command, epoch, at: this.#now().toISOString(), repositories };
     this.#save(data);
+  }
+
+  // The ticket this run still holds, or null: { session_id, ...entry }.
+  held(sessionId, epoch) {
+    const data = this.#read();
+    const entry = typeof sessionId === 'string' && Object.hasOwn(data.sessions, sessionId) ? data.sessions[sessionId] : null;
+    return this.#current(entry) && entry.hash && entry.epoch === epoch && Array.isArray(entry.repositories) ? { session_id: sessionId, ...entry } : null;
+  }
+
+  // The same for a reply to the pending confirmation.
+  tell(sessionId, why, sender = null) {
+    const data = this.#read();
+    const entry = data.sessions[sessionId];
+    if (!entry) return false;
+    const { first, told } = sayOnce(entry.told, why, sender, this.#now().getTime());
+    entry.told = told;
+    this.#save(data);
+    return first;
   }
 
   // Claims a wrapped reply before any effect or ticket. Bare replies keep their existing route.
@@ -960,8 +854,8 @@ class ReplyTickets {
 
 // What the agent is told when the user's own reply may be their answer to the question. `card` is
 // their tap on a question card the app chose to show, in place of a typed message.
-function ticketContext(repositories, ticket, card = null) {
-  const what = card ? `the user answered a question card (${card}); it` : 'the user\'s message above';
+function ticketContext(repositories, ticket, card = null, behind = false) {
+  const what = card ? `the user answered a question card (${card}); it` : behind ? `${BEHIND_NOTE} It` : 'the user\'s message above';
   return [
     `Toolkit governance: ${what} is the first reply since Toolkit asked them whether to turn on GitHub governance for the repository ${repositoryNames(repositories)}. It may be their answer, or ordinary work. Read what they mean before anything else.`,
     `- If it clearly answers yes, no or later (in any words or letters: A is yes, B later, C no, or "ur rec" after your recommendation of no), record it by running exactly this once, with yes, no or later in place of ANSWER:\n  node "${ANSWER_SCRIPT}" ANSWER ${ticket}\n  Then tell the user in plain words what Toolkit recorded.`,
@@ -979,9 +873,9 @@ function confirmQuestion(repositories, command) {
 
 // What the agent is told when the user's reply to a confirmation question arrives: nothing is
 // recorded until the agent has read it. `card` as for ticketContext.
-function confirmTicketContext(repositories, command, ticket, card = null) {
+function confirmTicketContext(repositories, command, ticket, card = null, behind = false) {
   return [
-    `Toolkit governance: ${card ? `the user answered a question card (${card}); it` : 'the user\'s message above'} is their reply to the question "${confirmQuestion(repositories, command)}". Nothing is recorded yet.`,
+    `Toolkit governance: ${card ? `the user answered a question card (${card}); it` : behind ? `${BEHIND_NOTE} It` : 'the user\'s message above'} is their reply to the question "${confirmQuestion(repositories, command)}". Nothing is recorded yet.`,
     `- If it says yes to that question, run exactly this once:\n  node "${ANSWER_SCRIPT}" ${COMMAND_WORDS[command]} ${ticket}\n  Then tell the user in plain words what Toolkit recorded. This ticket records "${COMMAND_WORDS[command]}" and nothing else.`,
     '- If it says no, is unclear, or is about something else, record nothing and carry on with what they asked.',
     `The ticket works once, only in this session, and only for this reply. ${NEVER_OWNER}`,
@@ -1050,9 +944,7 @@ function whereText(state) {
   return state.reason === 'origin-ambiguous' ? 'has more than one origin remote' : 'has no github.com origin remote';
 }
 
-// Said to the agent wherever it meets the question: only the user answers.
-const NEVER_OWNER = 'Never act as the user: do not answer the governance question yourself, start a session or script to answer it, or click a confirmation through a UI or computer use.';
-// The same rule in the short form the refusal notices end with.
+// Only the user answers (NEVER_OWNER), in the short form the refusal notices end with.
 const NEVER_OWNER_SHORT = 'only the user answers; never answer, script or click it for them.';
 
 // What the agent is told once the user's own answer is on record, or once they said "later".
@@ -1074,7 +966,6 @@ const REASK_LINE = 'Toolkit: your reply could not be matched to the confirmation
 const REPLY_LOST = 'Toolkit: the local reply state could not be read, so nothing can be recorded from this message. Restore its read/write access or an intact local copy and keep spent delivery receipts; `toolkit governance enable` or `toolkit governance disable` as a message still works.';
 // The note that this run was asked could not be saved, so no answer in chat can be matched to it.
 const UNSAVED_LINE = `Toolkit could not note that it asked (its user-state folder could not be written), so an answer in chat cannot be recorded and this question comes with each message until that works. To decide now, run ${terminalCommand('enable')} or ${terminalCommand('disable')} in your own terminal.`;
-const UNHEARD_REPLY = new UnheardReply({ managedScript, removeQuestion: REMOVE_QUESTION, rule: NEVER_OWNER });
 const MOVED_LINE = 'Toolkit: another session started in this repository since Toolkit asked, so nothing was recorded and Toolkit asks again.';
 // A session the session-start hook never marked cannot be asked once or answer in chat.
 const BARE_LINE = `Toolkit governance: this repository has no governance decision yet, so it counts as off. This session started before Toolkit could note it, so the user decides in a new session or by running ${terminalCommand('enable')} or ${terminalCommand('disable')} in their own terminal. ${NEVER_OWNER}`;
@@ -1167,7 +1058,10 @@ class PickerNotes {
 function waitingQuestionLine(input, { registryOptions = {}, now } = {}) {
   try {
     const sessionId = sessionIdOf(input);
-    const { state, entry } = new BankTickets({ registryOptions, now }).standing(sessionId, new SessionEpochs({ registryOptions, now }).get(sessionId));
+    const tickets = new BankTickets({ registryOptions, now });
+    const epoch = new SessionEpochs({ registryOptions, now }).get(sessionId);
+    tickets.settle(sessionId, epoch);
+    const { state, entry } = tickets.standing(sessionId, epoch);
     return state === 'waits' ? UNHEARD_REPLY.waits(entry) : '';
   } catch { return ''; }
 }
@@ -1224,12 +1118,13 @@ class PromptHold {
 
   // `card` is the owner's tap on a question card (carded): the reply in place of a typed message. It
   // is only ever read as a reply to a question that waits in this run; it never starts one.
-  // `author` is the host entry's own reading of who sent the message: 'other' (the app or another session, by
-  // the app's records), 'owner', 'unsure' (it may be the owner's, and nothing shows it) or null (not known:
-  // the text alone decides).
-  #decide({ cwd, prompt, sessionId = null, card = null, author = null }) {
+  // `author` is the host entry's own reading of the message (toolkit-claude-owner-prompt.cjs): 'other' (the
+  // app's or another session's, by its frame), 'claimed' (words behind the app's note: the ticket it gets is
+  // checked when used), 'unsure' (the same with nothing to check) or null (the text alone decides). `sender`
+  // points at the message for that check; a ticket carries it.
+  #decide({ cwd, prompt, sessionId = null, card = null, author = null, sender = null }) {
     // The owner's reply to Toolkit's governance questions shown in this run comes first, in any repository state.
-    const banked = this.#bankReply(prompt, sessionId, card, author);
+    const banked = this.#bankReply(prompt, sessionId, card, author, sender);
     if (banked) return banked;
     const verdict = this.#gate.evaluate(cwd, { sessionId, refreshPending: !card });
     if (!verdict.open) {
@@ -1239,7 +1134,9 @@ class PromptHold {
     }
     // Answers are read from the user's own reply; every other message is ordinary work.
     const message = card ? { text: card, id: null, wrapped: false, markup: false, approvalEligible: false } : PromptHold.#sent(prompt, author);
-    const answer = !card && ownTyped(message) ? ANSWER.exec(message.text) : null;
+    // Behind the app's note nothing shows yet who sent it, so the full answer goes through a ticket too.
+    const full = !card && ownTyped(message) ? ANSWER.exec(message.text) : null;
+    const answer = author === 'claimed' ? null : full;
     // A session another session or a launcher started is never asked and never answers.
     if (this.#launched(sessionId)) return answer ? { action: 'block', reason: LAUNCHED_TEXT } : { action: 'pass' };
     const marks = this.#marks(verdict, sessionId);
@@ -1281,12 +1178,21 @@ class PromptHold {
     // the reply to that question. Otherwise the next own reply after the question may be the
     // answer in any words, a bare yes included (without a hold, "yes" may also answer something the
     // agent asked): it goes to the agent with a one-use reply ticket. Later messages are ordinary work.
+    // A ticket an earlier message got and that was not the owner's own is put back first.
     let pending = null, lost = false, open = false;
-    try { pending = this.#tickets.pending(sessionId, marks.session); } catch { lost = true; }
+    try {
+      const held = this.#tickets.held(sessionId, marks.session);
+      if (held && notOwner(held.sender, this.#now().getTime())) this.#putBack(held);
+      pending = this.#tickets.pending(sessionId, marks.session);
+    } catch { lost = true; }
     try { open = this.#asked.window(id, sessionId); } catch { open = false; }
+    if (full) { open = true; pending = null; }
     if (!pending && !open) return { action: 'pass' };
-    // It may be the owner's reply and cannot be read as one: said so, with the question again; both stay open.
+    // It may be the owner's reply and cannot be read as one: said so once, with the question again; both stay open.
     if (unread) {
+      let first = true;
+      try { first = pending ? this.#tickets.tell(sessionId, unread, sender) : this.#asked.tell(id, sessionId, unread, sender); } catch { /* said again on the next message */ }
+      if (!first) return { action: 'pass' };
       if (pending) return PromptHold.#unclaimed({ reason: `Toolkit: ${UNHEARD[unread]}, so nothing was recorded. ${PromptHold.reask({ pending })}` });
       return this.#ask(verdict, `Toolkit: if your last message was your answer to this, it was not recorded: ${UNHEARD[unread]}.`);
     }
@@ -1302,10 +1208,18 @@ class PromptHold {
     const spent = this.#claim(message, id, sessionId);
     if (spent) return PromptHold.#unclaimed(spent);
     if (pending) {
-      const confirmed = this.#confirmReply(sessionId, marks.session, card);
+      const confirmed = this.#confirmReply(sessionId, marks.session, card, sender);
       if (confirmed) return confirmed.unmatched ? PromptHold.#unclaimed({ reason: PromptHold.reask(confirmed) }) : confirmed;
     }
-    return this.#ticket(sessionId, marks.session, [{ id, root: verdict.state.root, mark: marks.repository || null }], card) || { action: 'pass' };
+    return this.#ticket(sessionId, marks.session, [{ id, root: verdict.state.root, mark: marks.repository || null }], card, sender) || { action: 'pass' };
+  }
+
+  // Puts back what a ticket was given for, its message not being the owner's own: the confirmation it was the
+  // reply to, or the reply window of the question.
+  #putBack(entry) {
+    if (entry.command) { this.#tickets.confirm(entry.session_id, entry.epoch, entry.command, entry.repositories); return; }
+    for (const item of entry.repositories) this.#asked.openWindow(item.id, entry.session_id);
+    this.#tickets.drop(entry.session_id);
   }
 
   // The first own reply after this run was shown Toolkit's governance questions or summary
@@ -1313,17 +1227,26 @@ class PromptHold {
   // session, a message that is not the user's own, a repeated Projects delivery or a reply after the
   // repository's session mark changed gets none, and they must be shown again. `card` is the owner's
   // tap on a question card in place of a typed message. A reply that cannot count never ends in silence: the
-  // agent is told why and shows the question again (toolkit-governance-unheard.cjs). A message the app or another session sent is
-  // no reply, so it changes nothing and the question waits on.
-  #bankReply(prompt, sessionId, card = null, author = null) {
+  // agent is told why, once per question and reason, and shows the question again (toolkit-governance-unheard.cjs).
+  // A message the app or another session sent is no reply: it changes nothing, or the ticket it got is put back
+  // (BankTickets.settle), and the question waits on.
+  #bankReply(prompt, sessionId, card = null, author = null, sender = null) {
     if (typeof sessionId !== 'string' || sessionId === '') return null;
     if (!card && author === 'other') return null;
     const epoch = this.#epochs.get(sessionId);
     const told = (why, entry) => ({ action: 'pass', context: UNHEARD_REPLY.told(why, entry) });
+    const once = (why, entry, as = why) => {
+      let first = true;
+      try { first = this.#bank.tell(sessionId, as, sender); } catch { /* said again on the next message */ }
+      return first ? told(why, entry) : null;
+    };
     let standing = null;
-    try { standing = this.#bank.standing(sessionId, epoch); } catch {
+    try {
+      this.#bank.settle(sessionId, epoch);
+      standing = this.#bank.standing(sessionId, epoch);
+    } catch {
       try { this.#bank.clearDamaged(); } catch { /* left as it is; the next message says so again */ }
-      return told('unreadable');
+      return !card && require('./toolkit-commands.cjs').commandIntent(prompt) ? null : told('unreadable');
     }
     const shown = standing.entry;
     // A second tap is most often on a card of the agent's own, so nothing is said about it.
@@ -1331,31 +1254,35 @@ class PromptHold {
     const message = card ? { text: card, wrapped: false, markup: false } : PromptHold.#sent(prompt, author);
     const drop = () => { try { this.#bank.drop(sessionId); } catch { /* the note lapses by itself */ } };
     if (this.#launched(sessionId)) { drop(); return told('launched'); }
-    if (!card && !ownTyped(message)) {
-      const unread = unreadReason(message, author);
-      return unread === 'ignore' ? null : told(unread, shown);
+    const unread = !card && !ownTyped(message) ? unreadReason(message, author) : null;
+    if (unread === 'ignore') return null;
+    const moved = this.#epochs.repository(shown.repository_id) !== shown.repository_mark;
+    if (!card && !unread) {
+      const commands = require('./toolkit-commands.cjs');
+      // Typing toolkit governance (or another phrase for it) again asks for it afresh, so it never
+      // answers what was shown: the note is dropped and the toolkit-setup skill shows it. As a reply it
+      // got a ticket and was told never to show the questions. Behind the app's note nothing shows yet that
+      // the owner typed it, so the note stays.
+      if (commands.typedCommand(message.text)?.action === 'guide') { if (author !== 'claimed') drop(); return null; }
+      // Where no ticket can be given, a typed Toolkit command is that command, never a late answer.
+      if ((standing.state !== 'waits' || moved) && commands.commandIntent(message.text)) return null;
     }
-    // Typing toolkit governance (or another phrase for it) again asks for it afresh, so it never
-    // answers what was shown: the note is dropped and the toolkit-setup skill shows it. As a reply it
-    // got a ticket and was told never to show the questions.
-    if (!card && require('./toolkit-commands.cjs').typedCommand(message.text)?.action === 'guide') { drop(); return null; }
     if (standing.state !== 'waits') {
-      // Said once for a question that can no longer be answered; a ticket still out stays for the message it was given with.
-      if (standing.state !== 'answered') drop();
-      return told(standing.state, shown);
+      // Said once for a question that can no longer be answered, with that reason before any in the words. Nothing
+      // is said where its answer was already used; a ticket still out stays for the message it was given with.
+      if (shown.used === true) { if (standing.state !== 'answered') drop(); return null; }
+      return standing.state === 'answered' ? once('answered', shown) : once(standing.state, shown, 'gone');
     }
-    if (this.#epochs.repository(shown.repository_id) !== shown.repository_mark) {
-      drop();
-      return told('moved', shown);
-    }
+    if (unread) return once(unread, shown);
+    if (moved) return once('moved', shown, 'gone');
     if (message.wrapped) {
       let accepted = false;
       try { accepted = this.#tickets.acceptDelivery(message, Date.parse(shown.at)); } catch { accepted = false; }
       if (!accepted) { drop(); return told('repeated', shown); }
     }
     let ticket = null;
-    try { ticket = this.#bank.issue(sessionId, epoch); } catch { ticket = null; }
-    return ticket ? { action: 'pass', context: bankTicketContext(shown, ticket, card) } : told('lost', shown);
+    try { ticket = this.#bank.issue(sessionId, epoch, sender); } catch { ticket = null; }
+    return ticket ? { action: 'pass', context: bankTicketContext(shown, ticket, card, author === 'claimed') } : told('lost', shown);
   }
 
   // The message with the host entry's proof that the owner did not send it, when it has one.
@@ -1392,15 +1319,15 @@ class PromptHold {
   // that question named, which ends the confirmation. null when none is pending; { unmatched: true } when
   // one may be pending but no ticket can be given (the store cannot be read or written, or this
   // thread message already had a ticket), so the reply is never read another way.
-  #confirmReply(sessionId, epoch, card = null) {
+  #confirmReply(sessionId, epoch, card = null, sender = null) {
     let pending = null;
     try {
       pending = this.#tickets.pending(sessionId, epoch);
     } catch { return { unmatched: true, lost: true }; }
     if (!pending) return null;
     let ticket = null;
-    try { ticket = this.#tickets.issue(sessionId, epoch, pending.repositories, pending.command); } catch { ticket = null; }
-    return ticket ? { action: 'pass', context: confirmTicketContext(pending.repositories, pending.command, ticket, card) } : { unmatched: true, pending };
+    try { ticket = this.#tickets.issue(sessionId, epoch, pending.repositories, pending.command, sender); } catch { ticket = null; }
+    return ticket ? { action: 'pass', context: confirmTicketContext(pending.repositories, pending.command, ticket, card, sender?.behind === true) } : { unmatched: true, pending };
   }
 
   // What is said when a reply cannot be matched to the confirmation: the same confirmation question
@@ -1419,11 +1346,11 @@ class PromptHold {
 
   // A reply ticket for this message and these repositories, with what the agent is told; null when
   // this thread message already had one or no ticket can be kept.
-  #ticket(sessionId, epoch, repositories, card = null) {
+  #ticket(sessionId, epoch, repositories, card = null, sender = null) {
     if (typeof sessionId !== 'string' || sessionId === '' || !EPOCH.test(String(epoch))) return null;
     let ticket;
-    try { ticket = this.#tickets.issue(sessionId, epoch, repositories); } catch { ticket = null; }
-    return ticket ? { action: 'pass', context: ticketContext(repositories, ticket, card) } : null;
+    try { ticket = this.#tickets.issue(sessionId, epoch, repositories, null, sender); } catch { ticket = null; }
+    return ticket ? { action: 'pass', context: ticketContext(repositories, ticket, card, sender?.behind === true) } : null;
   }
 
   // The answer the agent read from the user's reply, recorded with its ticket (toolkit-governance-
@@ -1448,6 +1375,12 @@ class PromptHold {
     // up the user's ticket.
     if (this.#launched(found.session_id) || this.#epochs.get(found.session_id) !== found.epoch) {
       return { ok: false, text: `Toolkit: that reply ticket belongs to another run of the session, so nothing was recorded. ${NEVER_OWNER}` };
+    }
+    // The message it came from must be the owner's own, by the host's record of who sent it.
+    const why = refusal(found.sender, { nowMs: this.#now().getTime() });
+    if (why) {
+      try { this.#putBack(found); } catch { /* the ticket lapses; the next session asks again */ }
+      return { ok: false, text: refusedText(why, `and ask them once more: "${found.command ? confirmQuestion(found.repositories, found.command) : 'Turn on Toolkit\'s GitHub governance for this repository: yes, no or later?'}"; their next reply answers it`) };
     }
     let entry = null;
     try { entry = this.#tickets.take(ticket); } catch { entry = null; }
@@ -2047,7 +1980,6 @@ module.exports = Object.freeze({
   MAX_SESSION_MARKS,
   answerCommand,
   RETIRED_HELD_BASENAME,
-  AskedRuns,
   NEVER_OWNER,
   NEVER_OWNER_SHORT,
   GovernanceGate,

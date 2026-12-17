@@ -206,20 +206,26 @@ function waitingStarts(input, options) {
   } catch { return ''; }
 }
 
-// The hook's text and the owner's own words in it, with who sent it by the app's records
+// The hook's text, the owner's own words in it and the pointer by which who sent it is checked later
 // (toolkit-claude-owner-prompt.cjs). Local chats only: a cloud thread's messages carry their own envelope.
-function ownerPromptOf(input, cloud) {
-  const given = { prompt: input.prompt, author: null };
+function ownerPromptOf(input, cloud, now) {
+  const given = { prompt: input.prompt, author: null, sender: null };
   if (cloud) return given;
-  try { return require('./toolkit-claude-owner-prompt.cjs').ownerPrompt(input); } catch { return given; }
+  try { return require('./toolkit-claude-owner-prompt.cjs').ownerPrompt(input, now ? { nowMs: now().getTime() } : {}); } catch { return given; }
 }
 
-// A typed command behind the app's reminder that nothing shows the owner sent: said, never started.
-function unsureCommand(words) {
-  try {
-    const intent = require('./toolkit-commands.cjs').typedCommand(words);
-    return intent ? `Toolkit: this message holds the Toolkit command \`${intent.phrase}\`, but Toolkit could not tell that the user typed it, so nothing was started for it. Ask the user once whether to run it, unless another session sent this message.` : '';
-  } catch { return ''; }
+// A Toolkit command behind the app's reminder, which nothing shows the owner sent yet: how to check it, or why
+// it was not started. Advice only, like commandLine.
+function unprovenCommand(sent) {
+  try { return require('./toolkit-claude-owner-prompt.cjs').unprovenCommand(sent.words ?? sent.prompt, sent.sender); } catch { return ''; }
+}
+
+// What is said of the merge lines a message held: the ones noted, with who sent them still to be checked behind
+// the app's reminder, or the note the hold gave instead.
+function mergeNote(sent, { count, note }) {
+  if (sent.author === 'unsure') return require('./toolkit-claude-owner-prompt.cjs').unprovenMerge(sent.words);
+  if (!count) return note;
+  return sent.author === 'claimed' ? `Toolkit noted a merge line in this message (${count}), after the note the app put in front of it. It counts only if the app's record shows the user sent the message, which Toolkit checks when the merge runs.` : `Toolkit recorded ${count} explicit merge approval(s).`;
 }
 
 // Room the prompt check keeps before its slower, optional reads: the host stops the hook at 10 seconds, and
@@ -237,19 +243,18 @@ function respondSteady(event, input, options) {
       // Recording explicit merge authority is independent of answering governance. Only this live
       // prompt is ingested, never context Toolkit attaches to it.
       // The host is this entry point's own (Claude Code), never a payload field.
-      const sent = ownerPromptOf(input, cloud);
+      const sent = ownerPromptOf(input, cloud, options.now);
       if (sent.author !== 'other') try {
-        const { count, note } = (options.mergeHold || mergeHold()).recordPromptNote({ ...input, prompt: sent.prompt }, { environment: options.environment || process.env, registryOptions: options.registryOptions, now: options.now, host: 'claude', continuation: continuationOf(options) });
-        approvalNote = count ? `Toolkit recorded ${count} explicit merge approval(s).` : note;
+        approvalNote = mergeNote(sent, (options.mergeHold || mergeHold()).recordPromptNote({ ...input, prompt: sent.prompt }, { environment: options.environment || process.env, registryOptions: options.registryOptions, now: options.now, host: 'claude', continuation: continuationOf(options), sender: sent.sender }));
       } catch { approvalNote = 'Toolkit could not record merge approvals from this message. A later merge still needs an unused recorded approval.'; }
       // Cloud override (Projects base-overrides list): the governance question is not asked in
       // cloud sessions, which cannot keep the owner's answer; nothing is held either way.
-      const decision = cloud ? { action: 'pass' } : new gate.PromptHold(options).decide({ cwd: input.cwd, prompt: sent.prompt, sessionId: gate.sessionIdOf(input), author: sent.author });
+      const decision = cloud ? { action: 'pass' } : new gate.PromptHold(options).decide({ cwd: input.cwd, prompt: sent.prompt, sessionId: gate.sessionIdOf(input), author: sent.author, sender: sent.sender });
       if (decision.action === 'block') return { decision: 'block', reason: [decision.reason, approvalNote].filter(Boolean).join('\n') };
       // A typed Toolkit command, read by intent, gets its one line (toolkit-commands.cjs), unless the
       // gate read this message itself (the governance question, a reply to it): the gate comes first.
       // Session starts the app refused lead, since they go before any other tool call (#1467 S1).
-      const typed = decision.context || sent.author === 'other' ? '' : sent.author === 'unsure' ? unsureCommand(sent.words) : commandLine(sent.prompt);
+      const typed = decision.context || sent.author === 'other' ? '' : sent.author ? unprovenCommand(sent) : commandLine(sent.prompt);
       const room = options.deadline === undefined || options.deadline - require('node:perf_hooks').performance.now() >= OPTIONAL_READ_MS;
       const said = [cloud || !room ? '' : waitingStarts(input, options), decision.context, approvalNote, typed].filter(Boolean).join('\n');
       // Toolkit moved since this chat's session start gave its governed rules: the new ones, once.

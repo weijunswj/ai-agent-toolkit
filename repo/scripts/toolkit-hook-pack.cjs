@@ -161,8 +161,9 @@ function rowErrors(row) {
     if (!Array.isArray(row.steps) || row.steps.length < 1 || row.steps.length > 24) errors.push('steps must list 1 to 24 preceding hook events');
     else row.steps.forEach((step, index) => {
       if (!step || typeof step !== 'object' || Array.isArray(step)) { errors.push(`step ${index + 1} must be an object`); return; }
-      for (const key of Object.keys(step)) if (!['event', 'payload', 'expect', 'expect_by_host', 'note', 'host_session', 'desktop_self'].includes(key)) errors.push(`step ${index + 1} has unknown key ${key}`);
+      for (const key of Object.keys(step)) if (!['event', 'payload', 'expect', 'expect_by_host', 'note', 'host_session', 'desktop_self', 'transcript_after'].includes(key)) errors.push(`step ${index + 1} has unknown key ${key}`);
       if (step.desktop_self !== undefined && (!step.desktop_self || typeof step.desktop_self !== 'object' || Array.isArray(step.desktop_self) || row.fixture?.desktop_self === undefined)) errors.push(`step ${index + 1}: desktop_self must be an object of fields, in a row whose fixture has desktop_self`);
+      if (step.transcript_after !== undefined && (!Array.isArray(step.transcript_after) || !step.transcript_after.length || step.transcript_after.some(entry => !entry || typeof entry !== 'object' || Array.isArray(entry)))) errors.push(`step ${index + 1}: transcript_after lists transcript entries`);
       const candidate = { id: row.id, source: row.source, hosts: row.hosts, kind: row.kind, status: 'pass',
         event: step.event, payload: step.payload, expect: step.expect, expect_by_host: step.expect_by_host, note: step.note, host_session: step.host_session };
       errors.push(...rowErrors(candidate).map(error => `step ${index + 1}: ${error}`));
@@ -528,6 +529,7 @@ function git(cwd, args, options = {}) {
   return result.stdout;
 }
 
+const transcripts = () => require(path.join(ROOT, 'repo', 'tests', 'hook-pack', 'long-transcript.cjs'));
 class Fixture {
   #pluginRoot; // the plugin copy the row's hooks run from, for a fixture value read from it
   constructor(dir, spec = {}, { pluginRoot = null } = {}) {
@@ -688,23 +690,20 @@ class Fixture {
       fs.mkdirSync(toolkit, { recursive: true });
       fs.symlinkSync(toolkit, path.join(this.dir, spec.toolkit_link), process.platform === 'win32' ? 'junction' : 'dir');
     }
-    // In this session's transcript and in side sessions' own, a top-level field written "{minutes_ago:N}"
-    // is that time as an ISO timestamp.
-    const dated = row => Object.fromEntries(Object.entries(row).map(([key, value]) => {
-      const ago = typeof value === 'string' && /^\{minutes_ago:(\d{1,5})\}$/.exec(value);
-      return [key, ago ? this.#now(Number(ago[1]) * 60000).toISOString() : value];
-    }));
-    if (spec.transcript || spec.transcript_older_mb !== undefined) require(path.join(ROOT, 'repo', 'tests', 'hook-pack', 'long-transcript.cjs')).writeTranscript(this.transcript, spec.transcript?.map(entry => JSON.stringify(this.expand(dated(entry)))), { olderMb: spec.transcript_older_mb, olderAt: this.#now(48 * 3600000) });
+    if (spec.transcript || spec.transcript_older_mb !== undefined) transcripts().writeTranscript(this.transcript, spec.transcript?.map(entry => this.#transcriptLine(entry)), { olderMb: spec.transcript_older_mb, olderAt: this.#now(48 * 3600000) });
     // Side sessions' own transcripts, in another project folder beside this session's (a worktree has its
     // own).
     if (spec.side_transcripts) {
       const folder = path.join(path.dirname(path.dirname(this.transcript)), 'hook-pack-side');
-      fs.mkdirSync(folder, { recursive: true });
-      for (const [id, rows] of Object.entries(spec.side_transcripts)) {
-        fs.writeFileSync(path.join(folder, `${id}.jsonl`), rows.map(row => JSON.stringify(this.expand(dated(row)))).join('\n') + '\n');
-      }
+      for (const [id, rows] of Object.entries(spec.side_transcripts)) transcripts().appendLines(path.join(folder, `${id}.jsonl`), rows.map(row => this.#transcriptLine(row)));
     }
   }
+
+  // One entry of this session's transcript or a side session's own, as its line.
+  #transcriptLine(entry) { return JSON.stringify(this.expand(transcripts().dated(entry, ms => this.#now(ms)))); }
+
+  // Entries the app adds to this session's transcript after a step's hooks ran (a step's transcript_after).
+  appendTranscript(entries) { transcripts().appendLines(this.transcript, entries.map(entry => this.#transcriptLine(entry))); }
 
   // This session's own desktop app session file, with these fields added, such as spawnedFrom for a
   // side session or the Rewind fields the app adds mid-chat (a step's desktop_self writes it again).
@@ -1345,6 +1344,7 @@ async function runOnHost(row, host, fixture, roots, start = startProcess) {
     // after the move.
     const observed = await runOnHost({ ...row, steps: undefined, expect_by_host: undefined, host_session: undefined, ...(row.fault?.type === 'next-release' ? { fault: undefined } : {}), ...step }, host, fixture, roots, start);
     if (!meets(step, host, observed)) return { ...observed, problems: [...observed.problems, `sequence step ${index + 1} did not meet its expectation`] };
+    if (step.transcript_after) fixture.appendTranscript(step.transcript_after);
     if (row.fixture?.owed_check_aged_hours) fixture.ageOwedCheck(row.fixture.owed_check_aged_hours);
   }
   const pluginRoot = roots.forFault(row.fault);

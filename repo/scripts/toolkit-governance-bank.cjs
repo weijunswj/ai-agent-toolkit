@@ -18,6 +18,10 @@
 //   3. The agent sends the reply it read with that ticket: `toolkit-governance.cjs setup --answers
 //      "<reference>: 1A" --ticket <ticket>`. The command spends the ticket (BankTickets.take)
 //      and writes or prepares nothing without it. The tool gate lets only that exact command through.
+//      In Claude Code the ticket also points at the message it came from: the app's own record of who sent
+//      a message is written only after the hook, so it is read when the ticket is spent or the next message
+//      comes (toolkit-message-sender.cjs). A message the owner did not send spends nothing: the
+//      question goes back to waiting for them.
 //   4. The questions are shown once. A reply that cannot be used gets a short line, and an answer that
 //      was used gets what it did; either way the command notes the same questions again for the run
 //      (BankTickets.rearm), so the owner's next own reply gets a new one-use ticket the same way.
@@ -30,6 +34,8 @@ const path = require('node:path');
 const governance = require('./toolkit-governance-state.cjs');
 const bank = require('./toolkit-question-bank.cjs');
 const { managedScript } = require('./toolkit-user-state.cjs');
+const { notOwner, refusal, sayOnce } = require('./toolkit-message-sender.cjs');
+const { UnheardReply } = require('./toolkit-governance-unheard.cjs');
 
 const BANK_HOST = 'governance';
 // What a yes to Turn on also covers: the settings Toolkit adds on its own after the merge
@@ -42,6 +48,7 @@ const MAX_AGE_MS = 30 * 60 * 1000;
 const LATE_MS = 24 * 60 * 60 * 1000;
 const MAX_SESSIONS = 32;
 const TICKET = /^[0-9a-f]{32}$/;
+const SENDER_REFUSED = 'BANK_TICKET_SENDER_REFUSED';
 const EPOCH = /^[0-9a-f]{32}$/;
 const OWN_SCRIPT = path.join(__dirname, 'toolkit-governance.cjs');
 // The script the agent is told to run: the managed checkout's when there is one, else this copy's.
@@ -405,17 +412,49 @@ class BankTickets {
     return this.pendingFor(sessionId, epoch) !== null || (this.#fresh(ticket) && ticket.epoch === epoch);
   }
 
+  // Whether the agent is still to be told `why` the reply `sender` points at did not count: each reason is
+  // said once per question.
+  tell(sessionId, why, sender = null) {
+    const data = this.#read();
+    const entry = [data.shown, data.tickets].filter(record => Object.hasOwn(record, sessionId)).map(record => record[sessionId])[0];
+    if (!entry) return false;
+    const { first, told } = sayOnce(entry.told, why, sender, this.#now().getTime());
+    entry.told = told;
+    this.#save(data);
+    return first;
+  }
+
   // Turns the shown note into a ticket for the reply that just arrived: the note is spent, so only
-  // the first own reply after it gets one. Returns the ticket, or null.
-  issue(sessionId, epoch) {
+  // the first own reply after it gets one. `sender` points at the message (toolkit-message-sender.cjs),
+  // where the host records who sent it. Returns the ticket, or null.
+  issue(sessionId, epoch, sender = null) {
     const data = this.#read();
     const entry = Object.hasOwn(data.shown, sessionId) ? data.shown[sessionId] : null;
     if (!this.#fresh(entry) || entry.epoch !== epoch) return null;
     const ticket = crypto.randomBytes(16).toString('hex');
     delete data.shown[sessionId];
-    data.tickets[sessionId] = { hash: hash(ticket), epoch, repository_mark: entry.repository_mark ?? null, repository_id: entry.repository_id, root: entry.root, bank_reference: entry.bank_reference, ...(validParts(entry.shown_parts) ? { shown_parts: entry.shown_parts } : {}), ...(entry.used === true ? { used: true } : {}), at: this.#now().toISOString() };
+    data.tickets[sessionId] = { hash: hash(ticket), epoch, repository_mark: entry.repository_mark ?? null, repository_id: entry.repository_id, root: entry.root, bank_reference: entry.bank_reference, ...(validParts(entry.shown_parts) ? { shown_parts: entry.shown_parts } : {}), ...(entry.used === true ? { used: true } : {}), ...(sender ? { sender } : {}), shown_at: entry.at, at: this.#now().toISOString() };
     this.#save(data);
     return ticket;
+  }
+
+  // Puts the question a live ticket of this session was given for back to waiting, with the time it was
+  // shown: the ticket's message was not the owner's own.
+  #putBack(sessionId) {
+    const data = this.#read();
+    const { hash: _hash, sender: _sender, shown_at: shownAt, at, told: _told, ...question } = data.tickets[sessionId];
+    data.shown[sessionId] = { ...question, at: shownAt || at };
+    delete data.tickets[sessionId];
+    this.#save(data);
+  }
+
+  // Before the next message is read: a ticket an earlier message got and that is not the owner's own goes, so
+  // the owner's reply gets its own. Never waits for a record that may still be on its way.
+  settle(sessionId, epoch) {
+    const data = this.#read();
+    const entry = typeof sessionId === 'string' && Object.hasOwn(data.tickets, sessionId) ? data.tickets[sessionId] : null;
+    if (!this.#fresh(entry) || entry.epoch !== epoch) return;
+    if (notOwner(entry.sender, this.#now().getTime())) this.#putBack(sessionId);
   }
 
   // After the owner's reply was sent with its ticket (`entry`, from take), notes the same questions
@@ -445,10 +484,16 @@ class BankTickets {
   }
 
   // Spends the ticket of this session and run; returns its entry, or null. A ticket that cannot be
-  // removed is not used.
+  // removed is not used. One whose message is not the owner's own is refused with what to tell the agent
+  // (SENDER_REFUSED), and its question waits on.
   take(ticket, sessionId, epoch) {
     const entry = this.peek(ticket, sessionId);
     if (!entry || entry.epoch !== epoch) return null;
+    const why = refusal(entry.sender, { nowMs: this.#now().getTime() });
+    if (why) {
+      this.#putBack(sessionId);
+      throw Object.assign(new Error(UNHEARD_REPLY.refused(why, entry)), { code: SENDER_REFUSED });
+    }
     const data = this.#read();
     delete data.tickets[sessionId];
     this.#save(data);
@@ -456,12 +501,15 @@ class BankTickets {
   }
 }
 
+// Said of a message the app put its own note in front of: who sent it is read when the command runs.
+const BEHIND_NOTE = 'the message above, after the note the app put in front of it, reads as the user\'s own reply; Toolkit checks the app\'s record that they sent it when the command below runs.';
+
 // What the agent is told with the owner's reply to the governance questions or summary. Toolkit, not
 // the agent, checks the reply: anything that may answer is sent as it is, and the command prints what
 // was wrong. `card` is the owner's tap on a question card the app chose to show (question and the
 // labels they picked), or null for their typed message above.
-function bankTicketContext(entry, ticket, card = null) {
-  const what = card ? `the user answered a question card: ${card}.` : 'the user\'s message above is their own reply.';
+function bankTicketContext(entry, ticket, card = null, behind = false) {
+  const what = card ? `the user answered a question card: ${card}.` : behind ? BEHIND_NOTE : 'the user\'s message above is their own reply.';
   if (entry.repository_id === REMOVE_QUESTION) return removeTicketContext(entry, ticket, what);
   return [
     entry.used === true
@@ -502,6 +550,7 @@ function bankTicketCommand(text, sessionId, tickets) {
 // repository's id, so the owner's next own reply gets the one-use ticket its turn-off needs: an agent's
 // turn-off without one removes no ruleset and opens no pull request.
 const REMOVE_QUESTION = 'toolkit-remove';
+const UNHEARD_REPLY = new UnheardReply({ managedScript, removeQuestion: REMOVE_QUESTION });
 const OWN_REMOVE_SCRIPT = path.join(__dirname, 'toolkit-remove.cjs');
 const removeScript = () => managedScript('toolkit-remove.cjs');
 
@@ -535,6 +584,6 @@ function removeTicketCommand(text, sessionId, tickets) {
 }
 
 module.exports = Object.freeze({
-  APP_NAMES, BANK_HOST, REMOVE_QUESTION, REMOVE_TURN_OFF, TICKETS_BASENAME, BankTickets, governanceBankSpecs, bankReference, shownParts, changedParts,
+  APP_NAMES, BANK_HOST, BEHIND_NOTE, REMOVE_QUESTION, REMOVE_TURN_OFF, SENDER_REFUSED, TICKETS_BASENAME, UNHEARD_REPLY, BankTickets, governanceBankSpecs, bankReference, shownParts, changedParts,
   agentsAfterAnswer, agentsAfterTurnOff, agentsAfterTurnOn, agentsJourney, agentsMerge, MERGE_TICKET, agentsSummary, agentsWait, bankTicketContext, bankTicketCommand, removeReference, removeTicketCommand,
 });

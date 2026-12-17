@@ -249,6 +249,7 @@ const path = require('node:path');
 const governance = require('./toolkit-governance-state.cjs');
 const gate = require('./toolkit-governance-gate.cjs');
 const mergeScope = require('./toolkit-auto-merge-eligible.cjs');
+const { firstOwn } = require('./toolkit-message-sender.cjs');
 const projectsCloud = require('./toolkit-projects-cloud.cjs');
 const bindingCache = require('./toolkit-governance-binding.cjs');
 const { UNREAD_LANDING, alwaysRefusedApi, landingWords, mayHoldUnreadLanding, prMergeAt } = require('./toolkit-landing-reader.cjs');
@@ -914,7 +915,7 @@ class MergeHoldError extends Error {
 
 // The user-typed approvals, kept in this computer's private operational state.
 class MergeApprovals {
-  #file; #now;
+  #file; #now; #uncounted = new Map();
 
   constructor({ registryOptions = {}, now = () => new Date() } = {}) {
     this.#file = path.join(governance.userStateDirectory(registryOptions), APPROVALS_BASENAME);
@@ -964,12 +965,18 @@ class MergeApprovals {
     return entries.length;
   }
 
-  // The newest unused approval for exactly this repository ("owner/name", case-insensitive) and number.
+  // The newest unused approval for exactly this repository ("owner/name", case-insensitive) and number. A typed
+  // line counts only if its message was the owner's own, which is on record only now (toolkit-message-sender.cjs).
   find(repository, pr) {
     if (typeof repository !== 'string') return null;
     const wanted = repository.toLowerCase();
-    return this.#read().approvals.reverse().find(entry => entry.pr === pr && entry.repository.toLowerCase() === wanted) || null;
+    const { entry, why } = firstOwn(this.#read().approvals.reverse().filter(item => item.pr === pr && item.repository.toLowerCase() === wanted), this.#now().getTime());
+    if (why) this.#uncounted.set(`${wanted}#${pr}`, why);
+    return entry;
   }
+
+  // After find gave none: why the newest noted line for it does not count, as a sentence, or ''.
+  uncounted(repository, pr) { return this.#uncounted.get(`${String(repository).toLowerCase()}#${pr}`) || ''; }
 
   use(approval) {
     const state = this.#read();
@@ -1173,8 +1180,9 @@ const SHAPE_NOTE = `Toolkit recorded no merge approval from this message: ${SHAP
 // is '' or one line naming approvals read in a plain message that this session could not record,
 // or, when no line is in the approval shape but one holds merge and a number, the shape note.
 // It never adds, changes or drops an approval. `host` is the hook entry's own host ('claude',
-// 'codex'), never the payload's; without it a resumed session records nothing.
-function recordPromptNote(input, { environment = process.env, registryOptions = {}, now, host = null, continuation = null } = {}) {
+// 'codex'), never the payload's; without it a resumed session records nothing. `sender` points at the message,
+// where the host records who sent it: MergeApprovals.find checks it.
+function recordPromptNote(input, { environment = process.env, registryOptions = {}, now, host = null, continuation = null, sender = null } = {}) {
   // A Projects merge card tap (toolkit-projects-cloud.cjs) counts like a typed `merge N at <sha>`
   // from the same thread, once, under the same session-mark rule as a wrapped typed message.
   const tap = projectsCloud.mergeCardTap(input && input.prompt);
@@ -1201,7 +1209,7 @@ function recordPromptNote(input, { environment = process.env, registryOptions = 
     const block = sessionBlock(sessionChecks(sessionId, environment || {}, registryOptions, now, cloud ? null : host, cloud ? null : continuation));
     if (block) return { count: 0, note: cloud ? '' : unrecordedNote(found.map(entry => ({ ...entry, repository: entry.repository || here })), block) };
   }
-  const entries = found.map(entry => ({ repository: entry.repository || here, pr: entry.pr, sha: entry.sha, session: sessionId }))
+  const entries = found.map(entry => ({ repository: entry.repository || here, pr: entry.pr, sha: entry.sha, session: sessionId, ...(sender ? { sender } : {}) }))
     .filter(entry => typeof entry.repository === 'string');
   return { count: new MergeApprovals({ registryOptions, now }).add(entries, message.wrapped ? message : null), note: '' };
 }
@@ -1871,7 +1879,7 @@ function judge(merge, approvals, standing = null, evidence = null) {
     const verified = evidence?.check(merge);
     if (verified?.eligible) return { evidence: true };
     if (verified?.recovery) return { refusal: refuse(`Evidence-store verification failed: ${verified.reason}. ${verified.recovery}`) };
-    const evidenceReason = verified?.reason ? ` Evidence-store verification failed: ${verified.reason}.` : '';
+    const evidenceReason = `${approvals.uncounted(merge.repository, merge.pr)}${verified?.reason ? ` Evidence-store verification failed: ${verified.reason}.` : ''}`;
     // A chat that cannot record the user's approval says so first and asks for no retype in it;
     // the binding's state matters only where this chat could approve.
     if (!standing?.eligible && standing?.typedBlock) {
