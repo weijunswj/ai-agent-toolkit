@@ -120,7 +120,7 @@ const { mergeTrainMembers, mainCheckMayStart } = require('../../skills/github-pr
 const { dependencyUpdate } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const requiredChecks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
 const protection = require('./toolkit-governance-protection.cjs');
-const { ejectedAt, failedBoardings, landingRoute, stackTip, theirLandings } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
+const { ejectedAt, ejectedWhy, failedBoardings, landingRoute, stackTip, theirLandings } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const g2 = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
 const { prClaims } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
 const { nextBranch } = require('./toolkit-merge-train-steps.cjs');
@@ -874,7 +874,7 @@ class LandingSurvey {
   ejection(pull) {
     for (const entry of this.trains) {
       const left = ejectedAt(entry.failed, pull.number, pull.head.sha);
-      if (left) return `train #${entry.pr} ejected it at its head ${pull.head.sha.slice(0, 12)} (${left.reason}): it boards no train until it has a new commit, or that train lands or closes`;
+      if (left) return ejectedWhy(entry.pr, pull.head.sha, left.reason);
     }
     return null;
   }

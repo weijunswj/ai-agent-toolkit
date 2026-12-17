@@ -171,8 +171,8 @@ cp.spawnSync = (file, args, options) => {
 }
 
 // What is wrong with a pack row's landing keys: `landing` (one of `landings`, what the live landing read
-// finds), `ready_pulls` (the open, ready pull requests packGh answers with) and `misplaced_class` (those of
-// them whose PASS has its merge-resolution class line below the header).
+// finds), `ready_pulls` (the open, ready pull requests packGh answers with), `misplaced_class` (those of them
+// whose PASS has its merge-resolution class line below the header), `landing_read_ms` and `main_org_workflow` (packGh).
 function packErrors(fixture, landings) {
   const enabled = fixture.repo?.governance === 'enabled';
   const errors = [];
@@ -183,20 +183,23 @@ function packErrors(fixture, landings) {
   if (misplaced !== undefined && (!Array.isArray(ready) || !Array.isArray(misplaced) || !misplaced.length || !misplaced.every(number => ready.includes(number)))) errors.push('fixture.misplaced_class is a list of pull request numbers from fixture.ready_pulls');
   const slow = fixture.landing_read_ms;
   if (slow !== undefined && (!ready || !Number.isInteger(slow) || slow <= 0)) errors.push('fixture.landing_read_ms is a whole number of milliseconds, beside ready_pulls');
+  const workflow = fixture.main_org_workflow;
+  if (workflow !== undefined && (!ready || workflow !== true)) errors.push('fixture.main_org_workflow is true, beside ready_pulls');
   return errors;
 }
 
 // The hook pack's landing reads (toolkit-hook-pack.cjs #githubFixture), as the data packAnswer reads: with `ready_pulls` those pull requests are open and ready, the first at the working folder's
 // `head`, and the merged binding is read at the folder's first commit, which holds the required check's
-// workflow file, and with `landing_read_ms` each of these reads takes that long (slowRead); without
-// `ready_pulls` no pull request is open and only that list is answered.
-function packGh(root, { repo, ready_pulls: ready, misplaced_class: misplaced = [], landing_read_ms: slowMs = 0 }, { work, home, head }) {
+// workflow file, and with `landing_read_ms` each of these reads takes that long (slowRead); with
+// `main_org_workflow` main's own `validate` still runs while an organisation's required workflow at the same
+// path has passed there; without `ready_pulls` no pull request is open and only that list is answered.
+function packGh(root, { repo, ready_pulls: ready, misplaced_class: misplaced = [], landing_read_ms: slowMs = 0, main_org_workflow: orgWorkflow = false }, { work, home, head }) {
   const repository = `toolkit-test-fixture/hook-pack-${repo?.name || 'fixture'}`;
   if (ready) {
     const first = require('node:child_process').execFileSync('git', ['-C', work, 'rev-list', '--max-parents=0', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
     require('../toolkit-governed-fixture-support.cjs').recordMerged(work, { home, commit: first });
   }
-  const live = facts({ root }, { repository, ready, heads: ready ? { [ready[0]]: head } : {},
+  const live = facts({ root }, { repository, ready, main: orgWorkflow ? [...running, { id: 10, rules: 'example/rules' }] : green, heads: ready ? { [ready[0]]: head } : {},
     below: Object.fromEntries(misplaced.map(number => [number, `Review class: merge-resolution from=${sha(1)}`])) });
   return { support: __filename, live, repository, ready: Boolean(ready), slowMs };
 }

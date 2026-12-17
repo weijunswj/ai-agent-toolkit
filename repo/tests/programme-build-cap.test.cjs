@@ -274,9 +274,20 @@ test('a ready PR an open train ejected still holds its own task\'s next build', 
   fx.ready(300, `Refs #${TASK}`);
   fx.github.addPr(50, { head: sha(50), contexts: GREEN, branch: 'toolkit-train/one', body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n| #22 | \`${HEAD}\` | NORMAL | patch | x |\n` });
   fx.github.addComment(50, { body: `Ejected: #300 at ${sha(300).slice(0, 12)} (red CI); this train takes no more joiners.`, association: 'OWNER' });
+  fx.ready(400, `Refs #${OTHER}`);
   const before = snapshotOf(fx);
-  fx.refuses(fx.assign('G1', 'g1-a1'), 'LAND_FIRST', 'its own ejected PR');
+  const run = fx.assign('G1', 'g1-a1');
+  fx.refuses(run, 'LAND_FIRST', 'its own ejected PR');
   assert.equal(snapshotOf(fx), before, 'nothing written');
+  // Each line says why it waits and the way out, never the find step that would skip it.
+  const why = `train #50 ejected it at its head ${sha(300).slice(0, 12)} (red CI): it boards no train until it has a new commit, or that train lands or closes`;
+  assert.ok(run.error.message.includes(`waits to land: #300 at ${sha(300).slice(0, 7)} (${why}). `), run.error.message);
+  assert.doesNotMatch(run.error.message, /--pr 300/);
+  const load = fx.load();
+  assert.ok(load.line.includes(`; 1 ready PR #400 (task #${OTHER}) waits to land first, holding only its own task's next build; 1 ejected PR #300 (task #${TASK}; ${why}) waits for that, holding only its own task's next build`), load.line);
+  assert.equal(load.steps[1], `#300 at ${sha(300).slice(0, 7)} waits: ${why}`);
+  assert.match(load.steps[0], /^#400 at [0-9a-f]{7} is ready to land: .* find --pr 400 /);
+  assert.deepEqual(load.held, [TASK, OTHER].sort((a, b) => a - b));
   assert.equal(fx.assign('G1', 'g1-fix', { extra: ['--for-pr', '300'] }).error, null, 'its fix round starts');
 });
 

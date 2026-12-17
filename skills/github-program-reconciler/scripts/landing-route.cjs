@@ -109,6 +109,12 @@ function ejectedAt(failed, pr, head) {
   return failed.find(entry => entry.pr === pr && entry.head && String(head || '').startsWith(entry.head)) || null;
 }
 
+// Why a pull request open train `train` ejected at its `head` waits, and the way out. A conflict's own next step
+// ("land it on its own") is left off: beside that train a lone landing is refused.
+function ejectedWhy(train, head, reason) {
+  return `train #${train} ejected it at its head ${String(head).slice(0, 12)} (${String(reason).replace(/; land it on its own\b.*$/, '')}): it boards no train until it has a new commit, or that train lands or closes`;
+}
+
 // Another account's landing in flight (#1934, one controller per GitHub account, owner decision D2 A),
 // the one rule `find` (loneLandings), the sweep (boardingOf) and `build` (trainsBeside) read, so a train
 // find writes is one build accepts: of the open trains, `trains` as [{ pr, draft, ours }], each one
@@ -235,7 +241,8 @@ function accountsNote(load) {
 // only its own task's next build (INT-TK1467-1): a build on another task starts beside it, and the cap still
 // counts all task work. The failure this prevents: on 11 Dec 2026 two ready PRs held every new build on
 // unrelated tasks. `load` is openPrLoad's; `ready` the ready pull requests left waiting: { number, head,
-// tasks } with `tasks` the tasks each belongs to (programme-state.cjs readyTasks); `skipped` the
+// tasks, ejected? } with `tasks` the tasks each belongs to (programme-state.cjs readyTasks) and `ejected` { train,
+// reason } on one an open train ejected at that head, whose step is ejectedWhy's, since find skips it; `skipped` the
 // tasks whose G1 gate is still live though the task is finished, which count as nothing; `interruptStep`
 // the runnable interrupt command the caller builds (programmeCommand), which clears a counted build that
 // is no longer running; `findStep` the caller's merge train find, args => command (findCommand). The message
@@ -254,7 +261,7 @@ function buildRefusal({ issue, load, ready = [], skipped = [], interruptStep = n
   const clear = load.builds.length && interruptStep ? ` A counted build that is no longer running is cleared with \`${interruptStep}\`.` : '';
   const rest = 'A fix round, main merge or CI fix on an open PR starts with --for-pr <n>; a G2 reviews work its PR already counts, and G0 is outside this cap, though every start still needs a free lane. Nothing was written.';
   if (own.length) {
-    const land = own.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} (\`${findStep(`--pr ${entry.number}`)}\`)`).join(', ');
+    const land = own.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} (${entry.ejected ? ejectedWhy(entry.ejected.train, entry.head, entry.ejected.reason) : `\`${findStep(`--pr ${entry.number}`)}\``})`).join(', ');
     return { code: 'LAND_FIRST', message: `G1 build not assigned: a ready PR holds its own task's next build, and #${issue}'s ${list(own.map(entry => entry.number))} ${own.length === 1 ? 'waits' : 'wait'} to land: ${land}. Builds on other tasks may start beside it. ${work}${over ? ', at the cap, so new builds also wait for that to drop' : ''}. ${rest}` };
   }
   return { code: 'OPEN_PR_CAP', message: `G1 build not assigned: ${work.charAt(0).toLowerCase()}${work.slice(1)}, at the cap, so new builds wait until it drops below ${cap}. Land or close open PRs first (\`${findStep('')}\` names the ready ones).${clear} ${rest}` };
@@ -281,7 +288,8 @@ function atCap(load, cap = OPEN_PR_CAP) { return load.count >= cap; }
 // { count, cap, prs, builds, skipped, ready, held, wait, line, steps }. `wait` is true exactly when
 // buildRefusal would refuse a build on a task with no ready PR (the cap); `held` the tasks whose own ready PR
 // holds their next build, which buildRefusal refuses as well. The line names every ready PR with its tasks,
-// and each gets its `find --pr` step from `findStep` (as buildRefusal's), as the refusal names it.
+// and each gets its `find --pr` step from `findStep` (as buildRefusal's), as the refusal names it; one an open
+// train ejected is named apart, with ejectedWhy for its step.
 function loadReport({ load, ready = [], skipped = [], findStep = null, cap = OPEN_PR_CAP }) {
   if (ready.length) needsFind(findStep);
   const list = numbers => numbers.map(number => `#${number}`).join(', ');
@@ -291,13 +299,15 @@ function loadReport({ load, ready = [], skipped = [], findStep = null, cap = OPE
   // The ready PRs are named in the line itself, so a reader that shows only the line (the controller
   // check's compact output keeps three detail lines) still names every one.
   const owners = entry => (entry.tasks.length ? `task${entry.tasks.length === 1 ? '' : 's'} ${list(entry.tasks)}` : 'no task');
-  const landing = ready.length ? `; ${plural(ready.length, 'ready PR')} ${ready.map(entry => `#${entry.number} (${owners(entry)})`).join(', ')} ${ready.length === 1 ? 'waits' : 'wait'} to land first, holding only ${ready.length === 1 ? 'its' : 'their'} own task's next build` : '';
+  const waiting = (entries, word, name, wait) => (entries.length ? `; ${plural(entries.length, word)} ${entries.map(name).join(', ')} ${entries.length === 1 ? 'waits' : 'wait'} ${wait}, holding only ${entries.length === 1 ? 'its' : 'their'} own task's next build` : '');
+  const landing = waiting(ready.filter(entry => !entry.ejected), 'ready PR', entry => `#${entry.number} (${owners(entry)})`, 'to land first')
+    + waiting(ready.filter(entry => entry.ejected), 'ejected PR', entry => `#${entry.number} (${owners(entry)}; ${ejectedWhy(entry.ejected.train, entry.head, entry.ejected.reason)})`, 'for that');
   const counted = [`${plural(load.prs.length, 'PR')}${load.prs.length ? ` ${list(load.prs)}` : ''}`,
     `${plural(load.builds.length, 'build')} with no PR yet${load.builds.length ? ` on ${list(load.builds)}` : ''}`].join(', ');
   const left = skipped.length ? `; not counted: G1 gates left live on finished tasks ${list(skipped)}` : '';
   const line = `Open task work: ${load.count} of ${cap} (${counted}${left}); ${over ? `new builds wait (at the cap, until it drops below ${cap})` : 'new builds may start'}${landing}${accountsNote(load)}`;
-  const steps = ready.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} is ready to land: ${findStep(`--pr ${entry.number}`)}`);
+  const steps = ready.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} ${entry.ejected ? `waits: ${ejectedWhy(entry.ejected.train, entry.head, entry.ejected.reason)}` : `is ready to land: ${findStep(`--pr ${entry.number}`)}`}`);
   return { count: load.count, cap, prs: [...load.prs], builds: [...load.builds], others: [...(load.others || [])], skipped: [...skipped], ready: ready.map(entry => ({ number: entry.number, head: entry.head || null, tasks: [...entry.tasks] })), held, wait: over, line, steps };
 }
 
-module.exports = { ROUTES, TRAIN_CAP, OPEN_PR_CAP, AUTOMATION_BRANCHES, atCap, buildOf, buildRefusal, ejectedAt, failedBoardings, fixRound, fixRoundValid, landingRoute, loadReport, openPrLoad, ownPrs, stackTip, theirLandings, waitsForOwner };
+module.exports = { ROUTES, TRAIN_CAP, OPEN_PR_CAP, AUTOMATION_BRANCHES, atCap, buildOf, buildRefusal, ejectedAt, ejectedWhy, failedBoardings, fixRound, fixRoundValid, landingRoute, loadReport, openPrLoad, ownPrs, stackTip, theirLandings, waitsForOwner };

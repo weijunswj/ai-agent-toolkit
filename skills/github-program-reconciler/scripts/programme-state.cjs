@@ -7654,7 +7654,7 @@ function boardingOf(read, open, required, now, options = {}) {
   const ownTrain = pr => (!here || (Boolean(pr.head_repo) && String(pr.head_repo).toLowerCase() === here)) && ours(pr.number);
   const trainPrs = trainsOff ? [] : open.filter(pr => (pr.train || []).length && ownTrain(pr)).sort((a, b) => a.number - b.number);
   const held = new Set(trainPrs.flatMap(pr => pr.train.map(row => row.pr)));
-  const failed = new Map(trainPrs.map(pr => [pr.number, failedBoardings(pr.body, read.pulls.get(pr.number)?.comments || [], account)]));
+  const failed = new Map(trainPrs.map(pr => [pr.number, failedBoardings(pr.body, read.pulls.get(pr.number)?.comments || [], account).map(entry => ({ ...entry, train: pr.number }))]));
   const isTrain = number => trainPrs.some(train => train.number === number);
   // Another account's landing in flight (landing-route.cjs theirLandings, the rule find and build read):
   // its train that is not a draft, on any base.
@@ -7719,7 +7719,8 @@ function boardingOf(read, open, required, now, options = {}) {
     // An owner-test pull request lands only with its own Agent UAT: PASSED line, as `find` reads it.
     if (agentUatMissing(pr.body || '')) continue;
     if (evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: required }).state !== 'GREEN') continue;
-    (ejectedAt([...failed.values()].flat(), number, pr.head) ? ejected : ready).push({ number, head: pr.head, tier: verdict.tier });
+    const left = ejectedAt([...failed.values()].flat(), number, pr.head);
+    (left ? ejected : ready).push({ number, head: pr.head, ...(left ? { ejected: { train: left.train, reason: left.reason } } : { tier: verdict.tier }) });
   }
   ready.sort((a, b) => a.number - b.number);
   const basis = '(a G2 PASS for its head, required checks green)';
@@ -7742,7 +7743,7 @@ function boardingOf(read, open, required, now, options = {}) {
     }
     return { ...entry, code: 'TRAIN_BOARD_DUE', detail: `${at} while ${inflight} ${inflight.startsWith('train') ? 'is open' : 'run'}, and no train holds it` };
   });
-  return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), ejected: ejected.map(({ number, head }) => ({ number, head })), owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts, reviewed,
+  return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), ejected, owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts, reviewed,
     moved, main_red: mainRedOf(read.main, required), ...accounts };
 }
 
@@ -8023,7 +8024,7 @@ class BuildCapReader {
     const due = landingDue({ reader: this.reader, binding: this.binding, now: this.now, open });
     const held = new Set(heldLandings(parent).map(entry => `${entry.pr}:${entry.head}`));
     const tracked = [...children].map(([issue, doc]) => ({ issue, pr: doc?.pr?.number ?? null }));
-    const ready = readyTasks([...(due.ready || []), ...(due.ejected || [])].filter(entry => !held.has(`${entry.number}:${entry.head}`)).map(entry => ({ number: entry.number, head: entry.head })),
+    const ready = readyTasks([...(due.ready || []), ...(due.ejected || [])].filter(entry => !held.has(`${entry.number}:${entry.head}`)).map(({ number, head, ejected }) => ({ number, head, ...(ejected ? { ejected } : {}) })),
       { open, repository: this.binding.repository, tracked });
     const { builds, skipped } = buildTasks(children);
     return { load: buildLoad({ open, builds, repository: this.binding.repository, account: this.reader.ownAccount() }), ready, skipped };
