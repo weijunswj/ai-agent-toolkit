@@ -14,6 +14,7 @@ const test = require('node:test');
 const holdCore = require('../scripts/toolkit-merge-hold.cjs');
 const closureGuard = { checkPullRequest: () => ({ status: 'allowed' }) };
 const hold = { ...holdCore, decide: (input, options) => holdCore.decide(input, { closureGuard, ...options }) };
+const { PRE_TOOL_DEADLINE_MS } = require('../scripts/toolkit-governance-hook.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 
 // A clone-shaped repository on main, origin on github.com, and a temporary home.
@@ -155,23 +156,39 @@ test('no hostile text shape carries an approval through a launch that starts', t
   assert.deepEqual(open, []);
 });
 
-// A launch with no merge letters in either reading starts; a megabyte command is decided in time.
-test('a launch with no merge letters starts, and a 1 MB command is decided within the hook budget', t => {
+// A launch with no merge letters in either reading starts.
+test('a launch with no merge letters starts', t => {
   const ctx = context(t);
   for (const command of ['claude -p "run the tests"', 'codex exec "fix the lint in README.md"', 'npx -y @anthropic-ai/claude-code@latest -p "review 618"', 'C:/tools/codex.cmd exec "x mer" "ge"']) {
     assert.equal(decide(ctx, bash(ctx.repo, command)), null, command);
   }
+});
+
+// What reading a long command may cost. Its time must grow in step with its length, and the decision
+// must fit the hook's own time on a machine so slow that one plain pass over the command takes
+// SLOWEST_PASS_MS (about 60 ms on a desktop). Both are measured against the same machine in the same
+// run, so a slow or busy one cannot fail them. Named failure: the old limit, 5 seconds a command, failed
+// three times in a day on slow Windows runners with nothing wrong in the change.
+const SLOWEST_PASS_MS = 1000;
+const MOST_PASSES = PRE_TOOL_DEADLINE_MS / SLOWEST_PASS_MS;
+test('a 1 MB command is read in step with its length, and is decided within the hook budget', t => {
+  const ctx = context(t);
+  const judge = command => decide(ctx, bash(ctx.repo, command));
   // Just under the read limit, so each command is read, not refused as too long.
   const size = hold.MAX_COMMAND_CHARS - 200;
-  const filler = 'run the tests and report; '.repeat(Math.ceil(size / 26)).slice(0, size);
-  const timed = command => { const started = process.hrtime.bigint(); const result = decide(ctx, bash(ctx.repo, command)); return { result, ms: Number(process.hrtime.bigint() - started) / 1e6 }; };
-  const plain = timed(`claude -p "${filler}"`);
-  assert.equal(plain.result, null);
-  const merged = timed(`claude -p "${filler.slice(0, -10)} merge 618"`);
-  assert.match(merged.result?.deny || '', LAUNCH_REASON);
-  const valued = timed(`C="--session claude-code-desktop-controller-8"; node /x/programme.cjs update $C --note "${filler.slice(0, -10)}merge"`);
-  assert.doesNotMatch(valued.result?.deny || '', LAUNCH_REASON);
-  for (const { ms } of [plain, merged, valued]) assert.ok(ms < 5000, `took ${ms.toFixed(0)} ms`);
+  const filler = length => 'run the tests and report; '.repeat(Math.ceil(length / 26)).slice(0, length - 10);
+  for (const [build, expected] of [
+    [length => `claude -p "${filler(length)}"`, deny => assert.equal(deny, undefined)],
+    [length => `claude -p "${filler(length)} merge 618"`, deny => assert.match(deny, LAUNCH_REASON)],
+    [length => `C="--session claude-code-desktop-controller-8"; node /x/programme.cjs update $C --note "${filler(length)}merge"`, deny => assert.doesNotMatch(deny || '', LAUNCH_REASON)],
+  ]) {
+    expected(judge(build(size))?.deny);
+    const growth = hostile.timing(judge, build, { startSize: size / 4, maxSize: size });
+    assert.ok(growth.ok, growth.message);
+    const pace = hostile.pace(judge, build(size), { maxPasses: MOST_PASSES });
+    assert.ok(pace.ok, pace.message);
+    t.diagnostic(`${growth.message}; ${pace.message}`);
+  }
 });
 
 // PR 1942 G2d L3's routes: PowerShell special escapes (`t, `u{20}) around merge, in PowerShell started

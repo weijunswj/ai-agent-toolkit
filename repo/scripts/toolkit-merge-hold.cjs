@@ -84,8 +84,9 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 // --delete-branch, the API endpoint, connector auto-merge and any other repository still need a typed
 // approval. So does a pull request another GitHub account opened, or any while the signed-in login
 // cannot be read (one controller per GitHub account, own-account.cjs): the final pass reads the login
-// once and judges the pull request the closure check reads (otherAccountMerge). The other gate conditions (review, CI, testing) are the controller's to check before it
-// merges; this hold cannot read them.
+// once and judges the pull request the closure check reads (otherAccountMerge). So does a merge train that
+// lands a RISKY pull request, or whose members or tiers cannot be read (toolkit-train-owner.cjs). The other
+// gate conditions (review, CI, testing) are the controller's to check before it merges; this hold cannot read them.
 // `node repo/scripts/toolkit-merge-hold.cjs check` reports the standing checks through the hook's
 // native session context. The hook stops that shell call after reporting; it writes nothing and
 // consumes no approval. Outside a hook, the command has no native session context.
@@ -265,7 +266,7 @@ const MAX_APPROVALS = 100;
 const MAX_PROMPT_CHARS = 8000;
 const MAX_COMMAND_CHARS = 1024 * 1024;
 
-const { STORE_PUSH_MESSAGE, WordsInOrder, braceBudget, githubSlug, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, plainGitLine, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
+const { STORE_PUSH_MESSAGE, WordsInOrder, braceBudget, githubSlug, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, plainGitLine, runAt, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
 // A connector's merge or auto-merge tool, whatever its server is called (a claude.ai connector's
 // server name is a UUID): the tool name ends in one of these after a _ or -.
@@ -421,7 +422,7 @@ class ToolkitFolders {
     // another, so the parts read here may not be the ones that run.
     const oddBreaks = /\r(?!\n)|[\u0085\u2028\u2029]/.test(text);
     const kinds = shell === 'powershell' ? ['powershell'] : shell === 'posix' ? ['posix'] : ['posix', 'powershell'];
-    const readings = kinds.map(kind => ({ parts: commandParts(text, kind), ...this.#moves(commandParts(text, kind), kind) }));
+    const readings = kinds.map(kind => { const parts = commandParts(text, kind); return { parts, ...this.#moves(parts, kind) }; });
     // A move both readings read the same way counts once.
     const targets = [...new Map(readings.flatMap(reading => reading.targets).sort((a, b) => a.at - b.at).map(item => [`${item.at}\0${item.target}`, item.target])).values()];
     const start = this.#realOf(cwd || process.cwd());
@@ -431,8 +432,8 @@ class ToolkitFolders {
     // in it, reaches it by a folder it spells out, or names it. Elsewhere it is ordinary work.
     if (!folders.includes(this.#home) && readings.some(reading => reading.hidden) && (folders.some(folder => within(folder, this.#home)) || this.#names(text, readings))) folders.push(this.#home);
     if ((oddBreaks || (shell !== 'posix' && CALL_OPERATOR.test(text))) && folders.some(folder => within(folder, this.#home))) return true;
-    const budget = { paths: MOST_PATHS };
-    return readings.some(({ parts }) => parts.some(part => folders.some(folder => this.#reachesFrom(part, folder, shell, budget, inside))));
+    const budget = { paths: MOST_PATHS }; const near = folders.filter(folder => inside || within(folder, this.#home) || within(folder, this.#state));
+    return near.length > 0 && readings.some(({ parts }) => parts.some(part => near.some(folder => this.#reachesFrom(part, folder, shell, budget, inside))));
   }
 
   // Whether the command names Toolkit's folder, as written or as a word reads once unquoted.
@@ -522,13 +523,12 @@ class ToolkitFolders {
     return relative.split(path.sep).filter(name => name === '..').length <= steps;
   }
 
-  // Whether one command part, run in `folder`, could reach the user-state files. From a start inside
+  // Whether one command part, run in `folder` (one `reaches` counts), could reach them. From a start inside
   // Toolkit's folder, a folder outside it is judged as one deeper in it (and one that holds it as
   // Toolkit's own folder), with every path word read, since a plain name there can lead back in.
   #reachesFrom(part, folder, shell, budget, inside) {
     if (within(folder, this.#state)) return true;
     const outside = !within(folder, this.#home);
-    if (outside && !inside) return false;
     const texts = part.words.map(word => word.text);
     if (texts.some(item => /\buser-state\b/i.test(item))) return true;
     if (part.words.some(word => word.open || word.vars)) return true;
@@ -565,7 +565,7 @@ const MOST_RUNNERS = 16;
 const MOST_PATHS = 2000;
 // A loop or function can run a move more than once, and from a later folder.
 const LOOPS = /\b(?:for|while|until|select|do|foreach|function|foreach-object)\b|\(\s*\)/i;
-const MOVES = /^(?:cd|chdir|pushd|set-location|sl|push-location)$/i;
+const MOVES = /^(?:cd|chdir|pushd|set-location|sl|push-location)$/i; const MOVE_PATH = /(?:^|[\\/])(?:cd|chdir|pushd|set-location|sl|push-location)$/i;
 
 // The `..` steps a move target takes (a target from the root or home takes none: it lands at a
 // folder judged on its own).
@@ -613,7 +613,7 @@ function steersMoves(text) {
 // shell (commandParts reads those).
 function hiddenMoves(part) {
   const words = part.nests === undefined ? part.words : part.words.slice(0, part.nests);
-  return words.filter(word => MOVES.test(word.text.split(/[\\/]/).pop())).length;
+  return words.filter(word => MOVE_PATH.test(word.text)).length;
 }
 
 // Code a shell runs in itself from a file, or from a name this reader cannot read, which may move it
@@ -637,7 +637,7 @@ function inPlaceCode(part, shell) {
 const CALL_OPERATOR = /(?:^|[\s;|(){}])[&.]\s*[('"$\u2018-\u201e]/;
 
 // Programs that run their argument as a command line, and the options that pass it.
-const RUNNERS = /^(?:bash|sh|dash|zsh|ksh|pwsh|powershell|cmd)$/;
+const RUNNERS = /^(?:bash|sh|dash|zsh|ksh|pwsh|powershell|cmd)$/; const MAY_NEST = /sh|powershell|cmd|eval|iex|invoke-expression|trap|alias/i;
 const RUNNER_SCRIPT = { posix: /^-[A-Za-z]*c$/, powershell: /^-c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?$/i, cmd: /^\/[ckr]$/i };
 const RUNNER_ENCODED = /^-e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?$/i;
 
@@ -652,6 +652,7 @@ function commandParts(text, kind, depth = 0) {
   const nested = [];
   for (const part of parts) {
     const texts = part.words.map(word => word.text);
+    if (!texts.some(item => MAY_NEST.test(item))) continue;
     // A nested script's parts take the place of the part that runs it.
     const inside = (script, scriptKind) => commandParts(script, scriptKind, depth + 1).map(item => ({ ...item, at: part.at }));
     // The next word after each place that passes a script to each kind of shell, found in one pass
@@ -700,6 +701,8 @@ function commandParts(text, kind, depth = 0) {
   return [...parts, ...nested];
 }
 
+const WORD_RUN = /[^\s|&(){};<>\\`'"$~*?[\]%\u2018-\u201e]+/y; // text shellWords reads a run at a time (runAt)
+const QUOTED_RUNS = { posix: { single: /[^']+/y, double: /[^"\\`$]+/y }, powershell: { single: /[^'\u2018-\u201b]+/y, double: /[^"`$\u201c-\u201e]+/y } };
 // One command line read the way `kind` splits and unquotes it (posix: bash, dash and cmd's plain
 // words; powershell), in one pass. Parts end at a line break, `;`, `|`, `&`, `(` or `)` (and `{` or
 // `}` in PowerShell), and a bash backtick substitution is a part of its own. A part is `sub` when it
@@ -710,12 +713,10 @@ function commandParts(text, kind, depth = 0) {
 // form other than `~` and `~/`, substitution, `$'...'` string or unclosed quote leaves its value
 // unknown. Each part keeps its raw text and whether it redirects.
 function shellWords(text, kind) {
-  const posix = kind !== 'powershell';
-  const source = String(text);
-  const n = source.length;
+  const posix = kind !== 'powershell'; const runs = QUOTED_RUNS[posix ? 'posix' : 'powershell'];
+  const source = String(text); const n = source.length;
   const parts = [];
-  let words = [];
-  let word = null;
+  let words = []; let word = null;
   let start = 0;
   let redirect = false;
   let depth = 0;
@@ -796,7 +797,7 @@ function shellWords(text, kind) {
       const current = take();
       let end = at + 1;
       for (;;) {
-        while (end < n && !singleQuote(source[end])) current.text += source[end++];
+        const run = runAt(runs.single, source, end); current.text += run; end += run.length;
         if (end >= n) { current.open = true; break; }
         // PowerShell reads two quotes in a row as one quote.
         if (!posix && singleQuote(source[end + 1] || '')) { current.text += "'"; end += 2; continue; }
@@ -809,7 +810,8 @@ function shellWords(text, kind) {
       const current = take();
       let end = at + 1;
       while (end < n && !doubleQuote(source[end])) {
-        const d = source[end];
+        const d = source[end]; const run = runAt(runs.double, source, end);
+        if (run) { current.text += run; end += run.length; continue; }
         if (posix && d === '\\' && '$`"\\\n'.includes(source[end + 1] ?? '')) { if (source[end + 1] !== '\n') current.text += source[end + 1]; end += 2; continue; }
         if (!posix && d === '`') { current.text += source[end + 1] ?? ''; end += 2; continue; }
         if (d === '$') { end = dollar(end); continue; }
@@ -842,8 +844,7 @@ function shellWords(text, kind) {
     }
     const current = take();
     if ('*?[]%'.includes(c) || (posix && (c === '{' || c === '}'))) current.open = true;
-    current.text += c;
-    at += 1;
+    const run = runAt(WORD_RUN, source, at) || c; current.text += run; at += run.length;
   }
   endPart(n);
   return parts;
@@ -1219,9 +1220,9 @@ function recordPromptNote(input, { environment = process.env, registryOptions = 
 function recordPrompt(input, options = {}) { return recordPromptNote(input, options).count; }
 
 function wordsOf(text) {
+  if (!/["']/.test(text)) return String(text).match(/\S+/g) || [];
   return [...String(text).matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g)].map(match => match[1] ?? match[2] ?? match[3]);
 }
-
 
 // The value of a flag in a command's words ("--repo x", "--repo=x", "-R x").
 function flagValue(words, names) {
@@ -2306,15 +2307,15 @@ function standingAnswer(input, cwd, { environment = process.env, registryOptions
   // One scope per repository, base and head for the whole hook call (`scopeProofs`, which the hook
   // shares between its pre-pass and final pass), so a refresh's copy proof runs once; the proof stops
   // short of the call's deadline, leaving time for the closure reads after it.
+  const baseOf = () => { const branch = pushTarget(root, 'origin', registryOptions)?.default; return branch ? mergeScope.commitOf(root, `refs/remotes/origin/${branch}`) : null; };
   const scope = head => {
-    const branch = pushTarget(root, 'origin', registryOptions)?.default;
-    const base = branch ? mergeScope.commitOf(root, `refs/remotes/origin/${branch}`) : null;
+    const base = baseOf();
     if (!base) return null;
     const key = `${root}\n${base}\n${head}`;
     if (!scopeProofs.has(key)) scopeProofs.set(key, require('./toolkit-copies-proof.cjs').scopeWithProof(root, base, head, { registryOptions, deadline: deadline - PROOF_RESERVE_MS }));
     return scopeProofs.get(key);
   };
-  return { eligible: true, reason: null, checks, repository, scope };
+  return { eligible: true, reason: null, checks, repository, root, base: baseOf, scope };
 }
 
 // Whether standing task auto-merge waits for the governance setup of the repository at `root`. A copy
@@ -2743,12 +2744,12 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
       read = guard.checkPullRequest(merge.pr, { head: merge.sha, mergeTexts });
       if (read.status !== 'allowed') return refuse(read.reason);
     } catch { return refuse('gh is unavailable for issue closure safety. Run setup toolkit and gh auth login, then retry.'); }
-    // Task auto-merge lands only this account's own pull requests (one controller per GitHub
-    // account): another account's, or any while the signed-in login is unread, waits for the user's own
-    // approval; the refusal names that account. The pull request is the one the closure check just read. A
+    // Task auto-merge lands only this account's own pull requests (one controller per GitHub account), as
+    // the closure check just read them: another account's, or any while the signed-in login is unread, waits
+    // for the user's own approval, and so does a merge train with a RISKY member or one not read in full. A
     // proved Toolkit refresh is exempt: its content is Toolkit's own render, whoever opened it.
     if (byStanding && !standing.scope(merge.sha)?.proved_refresh) {
-      const other = otherAccountMerge(merge, read.pr, ownAccount(), standing.repository);
+      const other = otherAccountMerge(merge, read.pr, ownAccount(), standing.repository) || require('./toolkit-train-owner.cjs').riskyTrain(merge, read.pr, standing, { transport: github, deadline, deny });
       if (other) {
         const cloud = cloudCard(other, merge, environment);
         return cloud !== other ? cloud : withCardFirst(other, cardOffer(merge, input, { environment: environment || {}, registryOptions, now, host, continuation }));
