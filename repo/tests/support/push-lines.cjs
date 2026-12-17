@@ -216,4 +216,4 @@ function parsePowerShellLines({ seed, count }) {
   } finally { fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }); }
 }
 
-module.exports = Object.freeze({ bashBuiltins, bashRecords, hasPowerShell, parsePowerShellLines, powershellAliases, runBashLines });
+module.exports = Object.freeze({ bashBuiltins, bashProgram, bashRecords, hasPowerShell, parsePowerShellLines, powershellAliases, runBashLines });

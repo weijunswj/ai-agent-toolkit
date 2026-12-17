@@ -14,19 +14,18 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { spawnSync } = require('node:child_process');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const resolutionCheck = require('../scripts/toolkit-merge-resolution.cjs');
 const { mergeLines } = require('../scripts/toolkit-review-carry.cjs');
 const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
 const { resolutionFrom, verdictFor } = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
 const { fixture } = require('./support/merge-train-fixture.cjs');
+const { REPOSITORY, repo, restTransport } = require('./support/carry-github.cjs');
 const checkFacts = require('./support/check-facts.cjs');
 const landing = require('./support/landing-facts.cjs');
 const { LoneLanding } = require('../scripts/toolkit-lone-landing.cjs');
 const { LiveFacts } = require('../scripts/toolkit-merge-train-finder.cjs');
 
-const REPOSITORY = 'example/repo';
 // The route stamps' model, read from the stack registry's owner-claude stack rather than copied here.
 const REGISTRY = require('../contracts/controller-kernel/stack-registry-v3.json');
 const MODEL = (function find(node) {
@@ -37,62 +36,7 @@ const G2_STAMP = `Route: host-verified ${MODEL}/xhigh pin=owner-claude/opus`;
 const G1_STAMP = `Route: host-verified ${MODEL}/high pin=owner-claude/BUILDER`;
 const green = [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }];
 const GUARD = '  if (!allowed) return deny();';
-
-// Git in a scratch folder, with a fixed identity and no host settings that change line endings.
-function repo(dir) {
-  const run = (args, ok = [0]) => {
-    const result = spawnSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.test', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8' });
-    if (!ok.includes(result.status)) throw new Error(`git ${args.join(' ')}: ${result.stdout}${result.stderr}`);
-    return result;
-  };
-  const git = (args, ok) => ({ out: run(args, ok).stdout.trim() });
-  const status = (args, ok) => run(args, ok).status;
-  const write = (file, lines) => { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.writeFileSync(path.join(dir, file), `${lines.join('\n')}\n`); };
-  const commit = message => { run(['add', '-A']); run(['commit', '-q', '-m', message]); return git(['rev-parse', 'HEAD']).out; };
-  return { run, git, status, write, commit };
-}
-
-// GitHub's REST answers, read from a scratch repository (default branch: main), each read once.
-function restTransport(dir, git) {
-  const resolve = ref => (/^[0-9a-f]{40}$/.test(ref) ? ref : git(['rev-parse', ref]).out);
-  // One diff for all files, cut at each file's header (file names here hold no spaces).
-  const files = (a, b) => {
-    const codes = new Map(git(['diff', '--name-status', a, b]).out.split('\n').filter(Boolean).map(line => line.split('\t')).map(([code, name]) => [name, code[0]]));
-    return git(['diff', '--no-color', '-U3', a, b]).out.split(/^diff --git /m).slice(1).map(part => {
-      const filename = / b\/(\S+)\n/.exec(part)[1];
-      return { filename, status: { M: 'modified', A: 'added', D: 'removed' }[codes.get(filename)] || 'renamed', patch: part.slice(part.indexOf('@@')) };
-    });
-  };
-  const answer = endpoint => {
-    let match;
-    if (endpoint === `repos/${REPOSITORY}`) return { default_branch: 'main' };
-    if ((match = new RegExp(`^repos/${REPOSITORY}/compare/([^.]+)\\.\\.\\.([^?]+)`).exec(endpoint))) {
-      const [a, b] = [resolve(decodeURIComponent(match[1])), resolve(decodeURIComponent(match[2]))];
-      const mergeBase = git(['merge-base', a, b]).out;
-      const state = a === b ? 'identical' : mergeBase === a ? 'ahead' : mergeBase === b ? 'behind' : 'diverged';
-      const commits = git(['rev-list', '--reverse', '--parents', `${a}..${b}`]).out.split('\n').filter(Boolean)
-        .map(line => line.split(' ')).map(([sha, ...parents]) => ({ sha, parents: parents.map(parent => ({ sha: parent })) }));
-      return { status: state, total_commits: commits.length, commits, merge_base_commit: { sha: mergeBase }, files: files(mergeBase, b) };
-    }
-    if ((match = new RegExp(`^repos/${REPOSITORY}/commits/([0-9a-f]{40})$`).exec(endpoint))) return { sha: match[1], files: files(`${match[1]}^`, match[1]) };
-    if ((match = new RegExp(`^repos/${REPOSITORY}/contents/(.+)\\?ref=([0-9a-f]{40})$`).exec(endpoint))) {
-      const file = match[1].split('/').map(decodeURIComponent).join('/');
-      const shown = spawnSync('git', ['show', `${match[2]}:${file}`], { cwd: dir });
-      return shown.status === 0 ? { encoding: 'base64', content: shown.stdout.toString('base64') } : null;
-    }
-    return null;
-  };
-  // Every answer a reader asks for, recorded for the finder's --live file.
-  const api = {};
-  const answers = new Map();
-  const transport = { request: (method, endpoint) => {
-    if (method === 'GET' && !answers.has(endpoint)) answers.set(endpoint, answer(endpoint));
-    const json = method === 'GET' ? answers.get(endpoint) : null;
-    if (json) api[endpoint] = json;
-    return json ? { status: 200, json } : { status: 404, json: null };
-  } };
-  return { api, transport };
-}
+const OK = '  if (!ok) return;';
 
 // A scratch repository: the reviewed change on `pr`, main's four changes each on its own branch and all
 // merged into main, a side branch that never reached main, and one PR head per case.
@@ -167,51 +111,64 @@ function scratch() {
 }
 
 test('in-place merge: changes that only touch apply each at its own place; the same lines or one insertion point stay a conflict', () => {
-  const base = ['a', 'b', 'c'];
-  // Branch changes b, main changes c (touching): git calls it a conflict; in place both apply.
-  assert.equal(mergeLines(base, ['a', 'B', 'c'], ['a', 'b', 'C']), null, 'git merge: touching is a conflict');
-  assert.deepEqual(mergeLines(base, ['a', 'B', 'c'], ['a', 'b', 'C'], { inPlace: true }), ['a', 'B', 'C']);
+  const base = ['open(a);', 'send(b);', 'close(c);'];
+  const [open, send, close] = base;
+  // Branch changes send, main changes close (touching): git calls it a conflict; in place both apply.
+  assert.equal(mergeLines(base, [open, 'send(b, 2);', close], [open, send, 'close(c, 3);']), null, 'git merge: touching is a conflict');
+  assert.deepEqual(mergeLines(base, [open, 'send(b, 2);', close], [open, send, 'close(c, 3);'], { inPlace: true }), [open, 'send(b, 2);', 'close(c, 3);']);
   // An insertion right before a line the other side changes goes before the changed line.
-  assert.deepEqual(mergeLines(base, ['a', 'guard', 'b', 'c'], ['a', 'b2', 'c'], { inPlace: true }), ['a', 'guard', 'b2', 'c']);
+  assert.deepEqual(mergeLines(base, [open, 'guard();', send, close], [open, 'send(b, 2);', close], { inPlace: true }), [open, 'guard();', 'send(b, 2);', close]);
   // Two insertions at one place: whose order nobody wrote.
-  assert.equal(mergeLines(base, ['a', 'x', 'b', 'c'], ['a', 'y', 'b', 'c'], { inPlace: true }), null);
+  assert.equal(mergeLines(base, [open, 'x();', send, close], [open, 'y();', send, close], { inPlace: true }), null);
   // Both sides changing the same line.
-  assert.equal(mergeLines(base, ['a', 'B1', 'c'], ['a', 'B2', 'c'], { inPlace: true }), null);
+  assert.equal(mergeLines(base, [open, 'send(b, 1);', close], [open, 'send(b, 2);', close], { inPlace: true }), null);
   // The same change on both sides is one change.
-  assert.deepEqual(mergeLines(base, ['a', 'B', 'c'], ['a', 'B', 'c'], { inPlace: true }), ['a', 'B', 'c']);
+  assert.deepEqual(mergeLines(base, [open, 'other();', close], [open, 'other();', close], { inPlace: true }), [open, 'other();', close]);
   // Two insertions at one place stay a conflict when one is fused with a changed line (G2 M1 on PR 2101):
   // a guard added with a changed call, against an effect inserted before that call.
-  assert.equal(mergeLines(base, ['a', 'x', 'b', 'c'], ['a', 'guard', 'b2', 'c'], { inPlace: true }), null, 'insert at the start of a growing change');
-  assert.equal(mergeLines(base, ['a2', 'x', 'b', 'c'], ['a', 'guard', 'b', 'c'], { inPlace: true }), null, 'insert at the end of a growing change');
-  assert.equal(mergeLines(base, ['a2', 'x', 'b', 'c'], ['a', 'y', 'b2', 'c'], { inPlace: true }), null, 'two growing changes that touch');
-  // A one-for-one change touching an insertion or another one-for-one change has one place for each line.
-  assert.deepEqual(mergeLines(base, ['a2', 'b', 'c'], ['a', 'guard', 'b', 'c'], { inPlace: true }), ['a2', 'guard', 'b', 'c']);
-  assert.deepEqual(mergeLines(base, ['a', 'c'], ['a', 'guard', 'b', 'c'], { inPlace: true }), ['a', 'guard', 'c'], 'a removal adds no line beside the insertion');
+  assert.equal(mergeLines(base, [open, 'x();', send, close], [open, 'guard();', 'send(b, 2);', close], { inPlace: true }), null, 'insert at the start of a growing change');
+  assert.equal(mergeLines(base, ['open(a, 2);', 'x();', send, close], [open, 'guard();', send, close], { inPlace: true }), null, 'insert at the end of a growing change');
+  assert.equal(mergeLines(base, ['open(a, 2);', 'x();', send, close], [open, 'y();', 'send(b, 2);', close], { inPlace: true }), null, 'two growing changes that touch');
+  // A line changed for mostly the same line has one place, whatever it touches.
+  assert.deepEqual(mergeLines(base, ['open(a, 2);', send, close], [open, 'guard();', send, close], { inPlace: true }), ['open(a, 2);', 'guard();', send, close]);
+  // PR 2142 G2 L1: a line swapped for another one is a new line, and a removal may drop what the other side relied on.
+  assert.equal(mergeLines(base, ['guard();', send, close], [open, 'x();', send, close], { inPlace: true }), null, 'a swap beside an insertion');
+  assert.equal(mergeLines(base, [send, close], [open, 'x();', send, close], { inPlace: true }), null, 'a removal beside an insertion');
+});
+
+// What counts as the same line changed: at least half of the longer line's words stay.
+test('in-place merge: a line changed one for one is the same line while at least half of the longer one\'s words stay', () => {
+  const carries = (was, now) => mergeLines(['start();', was, 'end();'], ['start();', now, 'end();'], ['start();', 'x();', was, 'end();'], { inPlace: true }) !== null;
+  for (const [was, now] of [['  doThing();', '  doThing(ctx);'], ['const limit = 1;', 'const limit = 2;'], ['| beta | two |', '| beta | two, reviewed |'], ['  send(user);', '  await send(user);']]) assert.equal(carries(was, now), true, `${was} -> ${now}`);
+  for (const [was, now] of [['  log();', '  if (!ok) return;'], ['  doThing();', '  if (ok) doThing();'], ['  return a(b);', '  return c(d);'], ['}', '});'], ['', '  guard();'], ['  guard();', '']]) assert.equal(carries(was, now), false, `${was} -> ${now}`);
 });
 
 // PR 2101 G2 M2: the touching rule counted lines, so a change that adds a guard and drops or folds a
-// neighbour (as many lines as before) read as plain changed lines. Every pair of touching changes, by shape,
-// each side first: only a removal or one line changed for one line has a known place for each line it holds.
-test('in-place merge: touching changes meet by shape, unless one is a removal or one line changed for one line', () => {
+// neighbour (as many lines as before) read as plain changed lines. PR 2142 G2 L1: so did a guard swapped in for
+// another line, and a removal beside an added line. Every pair of touching changes, by shape, each side first.
+test('in-place merge: touching changes meet by shape, unless one changes a line for mostly the same line or both only remove lines', () => {
   const base = ['a', 'b', 'c', 'd', 'e', 'f'];
   // What a side puts in place of the lines just before (`c`, or `b c`) or just after (`d`, or `d e`) the point
-  // between `c` and `d`; `settled` shapes never meet a change that only touches them.
+  // between `c` and `d`.
+  const added = name => count => Array.from({ length: count }, (_, index) => `${name}${index}`);
   const shapes = [
     { shape: 'an insertion', takes: 0, gives: 1 },
-    { shape: 'a removal', takes: 1, gives: 0, settled: true },
-    { shape: 'two lines removed', takes: 2, gives: 0, settled: true },
-    { shape: 'one line for one', takes: 1, gives: 1, settled: true },
+    { shape: 'a removal', takes: 1, gives: 0, removes: true },
+    { shape: 'two lines removed', takes: 2, gives: 0, removes: true },
+    { shape: 'one line for mostly the same line', takes: 1, same: true },
+    { shape: 'one line for another', takes: 1, gives: 1 },
     { shape: 'two lines for one', takes: 1, gives: 2 },
     { shape: 'two lines for two', takes: 2, gives: 2 },
     { shape: 'one line for two', takes: 2, gives: 1 },
   ];
-  const lines = (name, count) => Array.from({ length: count }, (_, index) => `${name}${index}`);
+  const put = ({ same, gives }, name, line) => (same ? [`${line} ${name}`] : added(name)(gives));
   for (const before of shapes) {
     for (const after of shapes) {
-      const first = [...base.slice(0, 3 - before.takes), ...lines('x', before.gives), ...base.slice(3)];
-      const second = [...base.slice(0, 3), ...lines('y', after.gives), ...base.slice(3 + after.takes)];
-      const both = before.settled || after.settled
-        ? [...base.slice(0, 3 - before.takes), ...lines('x', before.gives), ...lines('y', after.gives), ...base.slice(3 + after.takes)] : null;
+      const [upper, lower] = [put(before, 'x', 'c'), put(after, 'y', 'd')];
+      const first = [...base.slice(0, 3 - before.takes), ...upper, ...base.slice(3)];
+      const second = [...base.slice(0, 3), ...lower, ...base.slice(3 + after.takes)];
+      const both = before.same || after.same || (before.removes && after.removes)
+        ? [...base.slice(0, 3 - before.takes), ...upper, ...lower, ...base.slice(3 + after.takes)] : null;
       assert.deepEqual(mergeLines(base, first, second, { inPlace: true }), both, `${before.shape}, then ${after.shape}`);
       assert.deepEqual(mergeLines(base, second, first, { inPlace: true }), both, `${before.shape}, then ${after.shape}, the other side first`);
     }
@@ -228,7 +185,6 @@ function fusedScratch() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-resolution-fused-'));
   const { run, git, status, write, commit } = repo(dir);
   const act = body => ['function act(ok) {', ...body, '}'];
-  const OK = '  if (!ok) return;';
   const LOGGED = ['  prepare();', '  doThing();', '  log();', '  done();'];
   const cases = {
     // The PR inserts an effect before doThing(); main adds a guard there and changes the call.
@@ -249,7 +205,17 @@ function fusedScratch() {
     prEffectAndDrop: { base: LOGGED, pr: ['  prepare();', '  sendEmail();', '  doThing(true);', '  done();'], main: ['  prepare();', OK, '  doThing();', '  log();', '  done();'], fix: ['  prepare();', OK, '  sendEmail();', '  doThing(true);', '  done();'] },
     // Main's change is shorter than what it replaces: its guard still sits at the PR's insertion.
     mainsGuardForThree: { base: LOGGED, pr: ['  prepare();', '  sendEmail();', '  doThing();', '  log();', '  done();'], main: ['  prepare();', OK, '  finish(ctx);'], fix: ['  prepare();', '  sendEmail();', OK, '  finish(ctx);'] },
-    // Controls: a guard before a line main changes one for one, and an effect after a line main removes.
+    // PR 2142 G2 L1: main swaps log() for a guard and the PR adds its effect just before it, then the other way round.
+    swapForGuard: { base: LOGGED, pr: ['  prepare();', '  doThing();', '  sendEmail();', '  log();', '  done();'], main: ['  prepare();', '  doThing();', OK, '  done();'], fix: ['  prepare();', '  doThing();', '  sendEmail();', OK, '  done();'] },
+    prSwapsForGuard: { base: LOGGED, pr: ['  prepare();', '  doThing();', OK, '  done();'], main: ['  prepare();', '  doThing();', '  sendEmail();', '  log();', '  done();'], fix: ['  prepare();', '  doThing();', '  sendEmail();', OK, '  done();'] },
+    // Main folds its guard into the call, so it no longer covers the effect the PR adds after it.
+    guardFolded: { pr: ['  prepare();', '  doThing();', '  sendEmail();'], main: ['  prepare();', '  if (ok) doThing();'], fix: ['  prepare();', '  if (ok) doThing();', '  sendEmail();'] },
+    // Two lines swapped side by side: main's guard, then the PR's effect.
+    swapBesideSwap: { base: LOGGED, pr: ['  prepare();', '  doThing();', '  log();', '  sendEmail();'], main: ['  prepare();', '  doThing();', OK, '  done();'], fix: ['  prepare();', '  doThing();', OK, '  sendEmail();'] },
+    // Main removes the guard (or a log line) just above the effect the PR adds.
+    guardRemoved: { base: ['  prepare();', OK, '  doThing();'], pr: ['  prepare();', OK, '  sendEmail();', '  doThing();'], main: ['  prepare();', '  doThing();'], fix: ['  prepare();', '  sendEmail();', '  doThing();'] },
+    // Controls: a guard before a line main changes one for one, for mostly the same line.
+    guardBeforeLongerLine: { base: ['  prepare();', '  send(user, { retries: 1 });'], pr: ['  prepare();', OK, '  send(user, { retries: 1 });'], main: ['  prepare();', '  send(user, { retries: 3 });'], fix: ['  prepare();', OK, '  send(user, { retries: 3 });'] },
     guardBeforeOneForOne: { pr: ['  prepare();', OK, '  doThing();'], main: ['  prepare();', '  doThing(ctx);'], fix: ['  prepare();', OK, '  doThing(ctx);'] },
     besideRemoval: { base: ['  prepare();', '  log();', '  doThing();'], pr: ['  prepare();', '  log();', '  sendEmail();', '  doThing();'], main: ['  prepare();', '  doThing();'], fix: ['  prepare();', '  sendEmail();', '  doThing();'] },
   };
@@ -274,16 +240,19 @@ function fusedScratch() {
   return fusedBuilt;
 }
 
-test('a fix where both sides add lines at one place is never carried, though one side added them with a changed or dropped line', () => {
+test('a fix where one side adds lines beside the other side\'s new, swapped or removed line is never carried; beside the same line changed it is', () => {
   const { reviewed, heads, transport } = fusedScratch();
   const reader = carryReader({ repository: REPOSITORY, transport });
   const verdicts = Object.fromEntries(Object.keys(heads).map(name => [name, reader.resolution(reviewed[name], heads[name]).verdict]));
   assert.deepEqual(verdicts, { effectBeforeMainsGuard: 'SHORT', prTailFused: 'SHORT', mainTailFused: 'SHORT', twoInsertions: 'SHORT', neighbours: 'CARRY',
-    mainsGuardAndDrop: 'SHORT', mainsGuardAndFold: 'SHORT', prEffectAndDrop: 'SHORT', mainsGuardForThree: 'SHORT', guardBeforeOneForOne: 'CARRY', besideRemoval: 'CARRY' });
-  // The short review is shown where the effect landed against main's guard.
-  const [entry] = reader.resolution(reviewed.effectBeforeMainsGuard, heads.effectBeforeMainsGuard).files;
-  assert.equal(entry.file, 'src/effectBeforeMainsGuard.js');
-  assert.ok(entry.lines.includes('+   sendEmail();'), entry.lines.join('\n'));
+    mainsGuardAndDrop: 'SHORT', mainsGuardAndFold: 'SHORT', prEffectAndDrop: 'SHORT', mainsGuardForThree: 'SHORT',
+    swapForGuard: 'SHORT', prSwapsForGuard: 'SHORT', guardFolded: 'SHORT', swapBesideSwap: 'SHORT', guardRemoved: 'SHORT', besideRemoval: 'SHORT',
+    guardBeforeLongerLine: 'CARRY', guardBeforeOneForOne: 'CARRY' });
+  // The short review is shown where the effect landed against main's guard: the line number, and the line on each side.
+  const listed = name => reader.resolution(reviewed[name], heads[name]).files.map(entry => [entry.file, entry.lines]);
+  assert.deepEqual(listed('effectBeforeMainsGuard'), [['src/effectBeforeMainsGuard.js', ['@@ line 3 of the merge @@', '    prepare();', '+   sendEmail();', `  ${OK}`]]]);
+  assert.deepEqual(listed('swapForGuard'), [['src/swapForGuard.js', ['@@ line 4 of the merge @@', '    doThing();', '+   sendEmail();', `  ${OK}`]]]);
+  assert.deepEqual(listed('guardRemoved'), [['src/guardRemoved.js', ['@@ line 3 of the merge @@', '    prepare();', '+   sendEmail();', '    doThing();']]]);
 });
 
 test('the carry reader: an in-place fix carries, other fixes are short reviews listing their lines, anything more is a full delta', () => {
@@ -300,20 +269,16 @@ test('the carry reader: an in-place fix carries, other fixes are short reviews l
   assert.equal(reader(reviewed, heads.guardMoved), false);
   assert.equal(reader(reviewed, heads.outside), false);
   const lines = name => reader.resolution(reviewed, heads[name]).files.map(entry => [entry.file, entry.lines]);
-  // The reviewed guard moved after its action: listed against the in-place merge.
-  // The listing shows one line moving past the other (which one the line diff picks is its own choice).
-  const [[movedFile, moved]] = lines('guardMoved');
-  assert.equal(movedFile, 'src/guard.js');
-  assert.equal(moved.length, 2);
-  assert.deepEqual(moved.map(line => line[0]).sort(), ['+', '-']);
-  assert.equal(moved[0].slice(2), moved[1].slice(2));
-  assert.ok([GUARD, '  doThing(context);'].includes(moved[0].slice(2)));
+  // The reviewed guard moved after its action (PR 2101 G2 L4: the bare lines did not show which way): listed against
+  // the in-place merge, each run with its line number in the merge and the lines around it.
+  assert.deepEqual(lines('guardMoved'), [['src/guard.js', ['@@ line 3 of the merge @@', '    prepare();', '+   doThing(context);', `  ${GUARD}`,
+    '@@ line 5 of the merge @@', `  ${GUARD}`, '-   doThing(context);', '  }']]]);
   // Two insertions at one place: the branch's line as placed on main.
-  assert.deepEqual(lines('keepBoth'), [['src/rules.js', ["+   'branch-rule',"]]]);
+  assert.deepEqual(lines('keepBoth'), [['src/rules.js', ['@@ line 3 of the merge @@', "    'one',", "+   'branch-rule',", "    'main-rule',"]]]);
   // Both changed one line: main's line dropped and the combined line, against main.
-  assert.deepEqual(lines('combined'), [['src/config.js', ['-   retries: 3,', '+   retries: 2 // main asked for 3,']]]);
+  assert.deepEqual(lines('combined'), [['src/config.js', ['@@ line 2 of the merge @@', '  module.exports = {', '-   retries: 3,', '+   retries: 2 // main asked for 3,', "    name: 'x',"]]]);
   // Main's row change dropped: listed as gone from the in-place merge.
-  assert.deepEqual(lines('dropMain'), [['docs/table.md', ['- | gamma | three, from main |', '+ | gamma | three |']]]);
+  assert.deepEqual(lines('dropMain'), [['docs/table.md', ['@@ line 5 of the merge @@', '  | beta | two, reviewed |', '- | gamma | three, from main |', '+ | gamma | three |', '  | delta | four |']]]);
   // Several files at once: only those no in-place merge exists for are listed (one place, one line).
   assert.deepEqual(lines('allButRules').map(([file]) => file), ['src/config.js', 'src/rules.js']);
 });
