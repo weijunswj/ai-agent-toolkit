@@ -34,7 +34,7 @@
 // script, a GraphQL query, a git or gh alias kept by an earlier command), gh extensions, and a command
 // whose hidden words leave no landing word in the text (`gh repo $V`, `gh api -X POST "$URL"`).
 
-const { commandWord, runsProgram, spellingReadings } = require('./toolkit-shell-call.cjs');
+const { commandWord, runAt, runsProgram, spellingReadings } = require('./toolkit-shell-call.cjs');
 
 const HOLE = '\u0001';
 // Stands where a landing the hold judges was: it ends a command, and is no word.
@@ -61,8 +61,10 @@ const FEEDS_WORDS = /\b(?:xargs|parallel)\b/;
 const FED_NAME = /(?:^|\s)-(?:[0-9A-Za-z]{0,16}[IJ]\s{0,8}|[0-9A-Za-z]{0,16}i|-re[a-z]{0,5}=)([^\s\u0001]{1,64})/g;
 const MOST_FED_NAMES = 8;
 // A gh command whose subcommand words are both written out: its words are accounted for.
-const PLAIN_GH = /(^|[^\w-])gh(?:\.exe)?(?:[ \t]+-\S+)*[ \t]+(?:api|[a-z][a-z-]*[ \t]+[a-z][a-z-]*)(?![\w=-])/g;
-const PLAIN_GIT_MERGE = /\bgit(?:[ \t]+-\S+)*[ \t]+merge\b/g;
+// Both take so many options, since the words of one may start the next (`gh -x;gh -x;`): past them a
+// command is not plain, and its words count as loose.
+const PLAIN_GH = /(^|[^\w-])gh(?:\.exe)?(?:[ \t]+-\S+){0,16}[ \t]+(?:api|[a-z][a-z-]*[ \t]+[a-z][a-z-]*)(?![\w=-])/g;
+const PLAIN_GIT_MERGE = /\bgit(?:[ \t]+-\S+){0,16}[ \t]+merge\b/g;
 const WORD_BREAK = /[\s=,;|&(){}[\]<>:\u0001\u0002]+/;
 // Programs whose words are only printed, and a command that only prints: nothing it prints goes on to
 // a file or a program, and nothing in it is filled in.
@@ -74,6 +76,8 @@ const HIDDEN_FIELD = /\u0001\w{0,80}\s{0,20}\(|\bmutation(?![\w-])[^{]{0,300}\{\
 // What a repository's API paths go on with, so `repos/$R/contents/$P` is not read as owner $R.
 const API_PART = /^(?:actions|autolinks|branches|check-runs|check-suites|collaborators|comments|commits|contents|deployments|dispatches|environments|forks|git|hooks|issues|keys|labels|merges|milestones|pages|properties|pulls|releases|rulesets|statuses|tags|topics|vulnerability-alerts)$/;
 
+// Characters withHoles() gives no meaning.
+const HOLE_RUN = /[^$<>`()]+/y;
 // The text with every hole in place of what the shell fills in, and what stood inside each one as a
 // command of its own after it. `spans` reads a backtick pair as bash's substitution; without it a
 // backtick is PowerShell's escape and stays for the spelling readings to drop.
@@ -85,6 +89,8 @@ function withHoles(text, spans) {
   const leave = () => { const last = open.pop(); inner.push(out.join('')); out = last.out; out.push(last.file ? '/dev/fd/9' : HOLE); };
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index];
+    const run = runAt(HOLE_RUN, text, index);
+    if (run) { out.push(run); index += run.length - 1; continue; }
     // A process substitution (`< <(...)`) is a file's name, so no word of a landing.
     if ((char === '$' || char === '<' || char === '>') && text[index + 1] === '(') { enter('(', char !== '$'); index += 1; continue; }
     if (char === '$') {
@@ -101,10 +107,10 @@ function withHoles(text, spans) {
       if (open.length && open[open.length - 1].kind === '`') leave(); else enter('`');
       continue;
     } else if (char === '(') {
-      let before = out.length - 1;
-      while (before >= 0 && (out[before] === ' ' || out[before] === '\t')) before -= 1;
+      let at = index - 1;
+      while (text[at] === ' ' || text[at] === '\t') at -= 1;
       // PowerShell runs what `& (...)` or `. (...)` gives; any other parenthesis groups commands.
-      if (before >= 0 && (out[before] === '&' || out[before] === '.')) { out.push(' '); enter('('); continue; }
+      if (text[at] === '&' || text[at] === '.') { out.push(' '); enter('('); continue; }
       open.push({ kind: ')', out: null });
     } else if (char === ')' && open.length) {
       if (open[open.length - 1].kind === '(') { leave(); continue; }
@@ -157,6 +163,7 @@ function fedNames(reading) {
 
 // A word without the marks around it.
 function bareWord(word) {
+  if (/[\w\u0001@/<>-]/.test(word[word.length - 1]) && /^[\w\u0001@/.\\<>=-]/.test(word)) return word;
   let end = word.length;
   while (end > 0 && /[^\w\u0001@/<>-]/.test(word[end - 1])) end -= 1;
   return word.slice(0, end).replace(/^[^\w\u0001@/.\\<>=-]+/, '');
@@ -218,6 +225,7 @@ function fits(word, name, most = 64) {
 }
 // The same for the gh program: a path to it, its Windows spellings, or a mark before it (!gh, x=gh).
 function fitsGh(word) {
+  if (!/gh|[\u0001@]/i.test(word)) return 0;
   if (word.startsWith('@') || (word.startsWith('-') && !word.includes('=')) || JOINED_OPTION.test(word) || JOINED_REDIRECT.test(word)) return 0;
   if (/(?:^|[^\w-])gh(?:\.(?:exe|cmd|bat|ps1))?$/i.test(word)) return 2;
   return fits(word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1).replace(/\.(?:exe|cmd|bat|ps1)$/i, '').toLowerCase(), 'gh');
@@ -299,6 +307,8 @@ function pathMayLand(word, method, names, heads) {
   });
 }
 
+// A text without one of these names no gh, as written, filled in or by a name the command defines.
+const MAY_NAME_GH = /gh|[\u0001@]|\balias|\b(?:sal|nal|function)\b|\(\s{0,8}\)/i;
 // One reading of the command: its commands, and the words no plain gh command accounts for. Each
 // answer about the whole text or a whole command is worked out once (`known`), so a command that
 // repeats a gh word costs no more than its length.
@@ -442,7 +452,7 @@ function mayHoldUnreadLanding(text, { judged = [], commands = [], alwaysRefused 
   if (renamedGh(commands)) return true;
   return readingsOf(rest).some(reading => {
     const fed = fedNames(reading);
-    return fed === false ? landingWords(text) : [reading, ...(fed ? [fed] : [])].some(one => new Reading(one, alwaysRefused, headNames).lands());
+    return fed === false ? landingWords(text) : [reading, ...(fed ? [fed] : [])].some(one => MAY_NAME_GH.test(one) && new Reading(one, alwaysRefused, headNames).lands());
   });
 }
 

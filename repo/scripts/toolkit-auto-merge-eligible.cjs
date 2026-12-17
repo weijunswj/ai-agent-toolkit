@@ -112,6 +112,7 @@ const TOOLKIT = Object.freeze([
   [/^repo\/scripts\/toolkit-auto-merge-eligible\.cjs$/, 'this merge-scope check'],
   [/^repo\/scripts\/toolkit-merge-train\.cjs$/, 'the merge train, which names the auto-merge route'],
   [/^repo\/scripts\/toolkit-lone-landing\.cjs$/, 'the lone landing check the merge hold and the version bump read'],
+  [/^repo\/scripts\/toolkit-train-owner\.cjs$/, 'the check that tells the merge hold which merge trains wait for the owner'],
   [/^repo\/scripts\/toolkit-merge-train-finder\.cjs$/, 'the merge train finder, which sets the member tiers the auto-merge route reads'],
   [/^skills\/github-program-reconciler\/scripts\/own-account\.cjs$/, 'the own-account check, which decides whose pull requests the merge train boards and lands'],
   [/^repo\/scripts\/toolkit-merge-train-regen\.cjs$/, 'the merge train\'s list of generated files it rebuilds instead of ejecting a member'],
