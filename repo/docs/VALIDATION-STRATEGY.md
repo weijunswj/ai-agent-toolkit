@@ -4,7 +4,7 @@ Use validation in two phases: fast targeted local checks before pushing, then th
 
 Last CI check-up: 6 November 2026, offline. No coverage gaps were found. Test timings need a CI refresh on both systems; live job times were not read.
 
-Targeted validation is an iteration strategy, not a quality downgrade. Local `npm run validate:all` is not required before every push when CI already runs the full gate.
+Targeted validation is an iteration strategy, not a quality downgrade. CI runs the full gate on every push, so a local run repeats none of it.
 
 Release maintenance uses `repo/tests/toolkit-version.test.cjs` and `repo/tests/toolkit-rebump-prs.test.cjs`, `repo/tests/toolkit-rebump-prs-conflicts.test.cjs` and `repo/tests/toolkit-rebump-prs-push.test.cjs`: patch, minor and major intent, repeated main moves, fragment folding, frozen notes, conflict refusals, merge parentage, ordinary pushes and concurrent changes. Re-bump tests use disposable local repositories and a bare remote. They do not qualify computer authentication or the coordinator trigger; real agent UAT covers that route. Every re-bumped head needs fresh CI and full delta G2 review. The re-bump workflow adds `repo/tests/toolkit-rebump-prs-unattended.test.cjs` (listed authors only, no token in the branch scripts' environment), `repo/tests/toolkit-rebump-report.test.cjs` (one held comment, edited in place) and `repo/tests/toolkit-rebump-workflow.test.cjs` (trigger, permissions, pinned actions, nothing without the push key). They do not qualify the workflow on GitHub; the first merge after the push key is set does.
 
@@ -95,7 +95,7 @@ npm run test:changed
 git diff --check
 ```
 
-Pick the smallest command that checks the thing you changed. `npm run test:changed` runs the test files a change affects: changed test files, and test files that name a changed file.
+Pick the smallest command that checks the thing you changed. `npm run test:changed` runs the tests for what the change touched: changed test files, and each changed file's own test (the same name, split parts included). It says how many test files it leaves to CI. `npm run test:affected` also runs every test file that names a changed file; a usual change pulls in 150 to 290 of about 500 that way, because most name a README, a manifest or a version file, so use it only when you need that wider look.
 
 Before pushing, run the smallest relevant targeted checks that cover the edited files and any generated outputs.
 
@@ -122,23 +122,10 @@ Canonical skill, contract, provenance, and audit-baseline changes are reviewed d
 
 CI should catch missed direct-canonical updates with read-only validation, not by silently mutating source or provenance.
 
-## Local Full Validation
+## Full Validation
 
-Run local `npm run validate:all` when the change is broad or risky, touches workflow, sync, generator, packaging, or security-sensitive behavior, or when CI fails and local reproduction is needed:
-
-```bash
-npm run validate:all
-git diff --check
-```
-
-For narrow docs, template, or retained n8n-safety-derivative follow-ups, targeted local checks plus the read-only CI full gate are the expected workflow.
-
-## Failure Loop Rule
-
-Do not run `npm run validate:all` repeatedly while still iterating.
-
-If full validation fails, inspect the failing section and run the narrow relevant command before retrying full validation. Fix the specific issue, then retry the full suite once.
+CI runs it, for every change. Do not run `npm run validate:all` locally, for a risky change either. When CI fails, read the failing section, run that one test or check locally, fix it and push once.
 
 ## Reporting
 
-Report targeted checks, any local full validation that was run, and the CI gate expectation. If a local full check is skipped, say why and identify the remaining risk.
+Report the targeted checks that ran, how many test files were left to CI, and what CI said.

@@ -358,8 +358,10 @@ function readTranscript(file, parts = { brief: true, served: true }) {
 }
 
 // Whether any prompt came after the brief: a later main-thread user entry with text (a message, another
-// session's go-ahead, a continued-conversation summary). Read only on a refusal. Anything it cannot tell
-// (a brief entry with no id, a transcript longer than the head read) counts as a later prompt.
+// session's go-ahead, a continued-conversation summary), or a message that came while the gate was still
+// in its turn, which the app writes as a `queued_command` attachment (a background task's own notice, kept
+// the same way, is no message). Read only on a refusal. Anything it cannot tell (a brief entry with no id,
+// a transcript longer than the head read) counts as a later prompt.
 function promptAfterBrief(file) {
   // A failed read (a file the host holds open) must never escape: the caller is about to refuse, and an
   // error thrown here would turn that refusal into an allow.
@@ -368,6 +370,8 @@ function promptAfterBrief(file) {
     const brief = transcriptHead.firstUserEntry(file, prompt);
     if (!brief || typeof brief.uuid !== 'string' || !brief.uuid) return true;
     if (transcriptHead.firstUserEntry(file, entry => prompt(entry) && entry.uuid !== brief.uuid)) return true;
+    const queued = entry => entry.type === 'attachment' && !entry.isSidechain && entry.attachment?.type === 'queued_command' && entry.attachment.commandMode !== 'task-notification';
+    if (transcriptHead.firstEntry(file, queued)) return true;
     return fs.statSync(file).size > transcriptHead.HEAD_BYTES;
   } catch { return true; }
 }
@@ -795,7 +799,7 @@ function gateChatProblem(input, decision, { environment = process.env, notes = [
   if (!['G0', 'G1', 'G2'].includes(decision.gate)) return null;
   try {
     const verdicts = decision.gate === 'G2' ? verdictHeads(input) : null;
-    if (verdicts && verdicts.unread) return 'Toolkit gate chat check: this review chat posts a comment whose body Toolkit cannot read before it runs (a variable, a pipe, generated input or a file an earlier command of the same call may write), so it cannot tell whether this is a second verdict, and the call is refused. Write the file in a call of its own first, or post it with a literal --body, a $(cat <<\'EOF\' ...) heredoc, a literal heredoc on standard input or a body file.';
+    if (verdicts && verdicts.unread) return 'Toolkit gate chat check: this review chat posts a comment whose body Toolkit cannot read before it runs (a variable, a pipe, generated input or a file an earlier command of the same call may write), so it cannot tell whether this is a second verdict, and the call is refused. A literal --body, a $(cat <<\'EOF\' ...) heredoc or a literal heredoc on standard input can be read too. Write the text to a file in a call of its own, then run: gh pr comment <number> --body-file "<absolute path of the file you wrote>"';
     const effects = chatEffects(input, verdicts);
     if (!effects.length) return null;
     const policy = require('./toolkit-gate-chats.cjs');

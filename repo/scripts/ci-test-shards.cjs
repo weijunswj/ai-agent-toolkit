@@ -553,6 +553,7 @@ module.exports = Object.freeze({
   VERIFY_JOB_SETS,
   WORKFLOWS,
   affectedTestFiles: engine.affectedTestFiles,
+  touchedTestFiles: engine.touchedTestFiles,
   assertManifest: engine.assertManifest,
   ciWorkflowErrors,
   discoverTestFiles,
