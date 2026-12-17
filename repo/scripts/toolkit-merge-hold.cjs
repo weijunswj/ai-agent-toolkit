@@ -268,6 +268,7 @@ const MAX_COMMAND_CHARS = 1024 * 1024;
 
 const { STORE_PUSH_MESSAGE, braceBudget, githubSlug, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, plainGitLine, runAt, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
+const { CLIMBS, CheckoutExit, realFolder, runInstead, within } = require('./toolkit-checkout-exit.cjs');
 // A connector's merge or auto-merge tool, whatever its server is called (a claude.ai connector's
 // server name is a UUID): the tool name ends in one of these after a _ or -.
 const AUTO_MERGE_NAME = 'enable[_-]?(?:pr[_-]?|pull[_-]?request[_-]?)?auto[_-]?merge';
@@ -341,10 +342,6 @@ function namesState(text) { return STATE_WORDS.test(text) || (/\.ai-agent-toolki
 const withoutCarets = text => String(text).replace(/\^/g, '');
 
 const STATE_FOLDER_MESSAGE = 'this command runs in Toolkit\'s own folder or its user-state folder (or may end up there) and could reach Toolkit\'s user-state files (merge approvals, GitHub observations and pending proposals), which only Toolkit itself reads and changes. Every folder the command may be in is judged, its starting folder included, and a folder it does not spell out (`cd -`, `~-`, a variable or a wildcard) counts as Toolkit\'s own, and so does a move it does not follow (a move word behind a prefix such as `X=1`, `!` or `if`, a CDPATH, HOME or OLDPWD setting, an alias set in the command, a shell such as `bash -ce` or `| bash` whose script it cannot find) where the command starts in or names Toolkit\'s folder. In Toolkit\'s own folder only listing, reading, changing folder, read-only git (no `git diff` with paths) and running a script file with node are allowed, with no wildcards, variables, substitutions, quotes, escapes, redirections or `..`; deeper in it, no wildcards, variables or substitutions, no path back up to it and no code the shell runs in itself from a file (`source`, `.`, a PowerShell script); from a start in it, a folder the command reaches outside it is judged the same way, every path word read, and one that holds Toolkit\'s folder as Toolkit\'s own; nothing runs in the user-state folder. Never act as the user.';
-// The refusal ends with what to run instead, by where the command started.
-const stateFolderRefusal = inside => `${STATE_FOLDER_MESSAGE} Run this instead: ${inside
-  ? 'first, as a call of its own, `cd <absolute path of your repository or scratch folder>`, and then the command from there'
-  : 'the same command without the move, naming the folder by its absolute path, such as `git -C "<absolute path of the folder>" status` or `node "<absolute path of the script>"`'}.`;
 // What may run with Toolkit's own folder (the one that holds user-state) as its working folder.
 const HOME_PROGRAMS = /^(?:ls|dir|gci|get-childitem|pwd|get-location|gl|echo|write-output|write-host|cat|type|get-content|gc|head|tail|test-path|stat|wc|cd|chdir|pushd|popd|set-location|sl|push-location|pop-location)$/i;
 const HOME_GIT = /^(?:status|log|diff|show|rev-parse|remote|branch|describe|ls-files)$/;
@@ -356,35 +353,6 @@ const recursive = word => /^-[A-Za-z]*R[A-Za-z]*$/.test(word) || /^--recursive$|
 const NODE_CODE = /^(?:-e|--eval|-p|--print|-r|--require|--import|--loader|--experimental-loader|--input-type)(?:=|$)/;
 // Shell text the reader cannot follow safely: wildcards, braces, variables, substitutions, `..`.
 const UNREADABLE_PATH = /[*?[\]{}$`%]|(?:^|[\\/=])\.\.(?:[\\/]|$)/;
-const CLIMBS = /(?:^|[\\/=])\.\.(?:[\\/]|$)/;
-
-// `folder` through its links (symlinks, junctions, 8.3 short names) as far as it exists, with the
-// rest appended; the plain resolved path when no part of it can be read.
-function realFolder(folder) {
-  const full = path.resolve(folder);
-  const { root } = path.parse(full);
-  const names = full.slice(root.length).split(path.sep).filter(Boolean);
-  const real = count => { try { return fs.realpathSync.native(path.join(root, ...names.slice(0, count))); } catch { return null; } };
-  // The deepest part that exists, found by halving (a folder exists only when its parent does), so a
-  // long path costs a few lookups, not one per name.
-  let base = real(0);
-  if (base === null) return full;
-  let low = 0;
-  let high = names.length;
-  while (low < high) {
-    const middle = (low + high + 1) >> 1;
-    const value = real(middle);
-    if (value === null) high = middle - 1;
-    else { low = middle; base = value; }
-  }
-  return path.join(base, ...names.slice(low));
-}
-
-// Whether `folder` is `base` or inside it (case-insensitively on Windows, as path.relative compares).
-function within(folder, base) {
-  const relative = path.relative(base, folder);
-  return relative === '' || !(relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative));
-}
 
 // Toolkit's own folder and its user-state folder, resolved once from the same place the user-state
 // module reads (so a test home works), each by its real path. It judges whether a shell command
@@ -397,15 +365,14 @@ function within(folder, base) {
 // inside it, a word naming user-state, a word the reader cannot read plainly (a wildcard, a brace, a
 // variable, a substitution), or a path to Toolkit's folder or above is refused. One start is let go: a
 // bash command that starts in Toolkit's managed checkout and first moves, plainly, to a folder outside
-// Toolkit's folder (#leaving) is judged from there, where an unreadable word is ordinary work unless what
+// Toolkit's folder (CheckoutExit) is judged from there, where an unreadable word is ordinary work unless what
 // it spells out leads back. A cloud app had moved an audit into the checkout, and a command that began by
 // moving to its scratch folder was refused (2 Dec 2026). This is a tripwire for agent mistakes, not a
 // lock: code inside other programs is not read.
 class ToolkitFolders {
   #home;
   #state;
-  // Where setup keeps the managed checkout (source/ai-agent-toolkit).
-  #checkouts;
+  #exit;
   // Real paths already read for this command, by path.
   #real = new Map();
 
@@ -413,7 +380,7 @@ class ToolkitFolders {
     const state = governance.userStateDirectory(registryOptions);
     this.#state = realFolder(state);
     this.#home = realFolder(path.dirname(state));
-    this.#checkouts = path.join(this.#home, 'source');
+    this.#exit = new CheckoutExit({ home: this.#home, realOf: folder => this.#realOf(folder) });
   }
 
   // Whether `folder` is Toolkit's own folder or inside it.
@@ -429,34 +396,12 @@ class ToolkitFolders {
   // from the moves of both readings together, so a move one shell reads and a move the other reads
   // can follow each other; every part of each reading is judged in all of them.
   reaches(text, cwd, shell = null) {
-    const left = shell === 'posix' ? this.#leaving(text, cwd) : null;
+    const left = shell === 'posix' ? this.#exit.leaving(text, cwd) : null;
     return !(left && !this.#reached(left.rest, left.folder, shell, true)) && this.#reached(text, cwd, shell);
   }
 
-  // A bash command that starts in the managed checkout and whose first words move it out: { folder, rest },
-  // the folder it is in from then on and the rest of the command, or null. Closed: `cd`, one absolute folder
-  // written out (plain or quoted, no `..`), then `&&`, `;` or a line break. The folder must be there, outside
-  // Toolkit's folder and not holding it, so the move cannot fail and leave the rest in the checkout. With
-  // `&&`, a later lone `&` would move in the background and run what follows in the checkout.
-  #leaving(text, cwd) {
-    const move = /^\s*cd[ \t]+(?:"((?:[^"$`\\\r\n]|\\(?![$`"\\\r\n]))+)"|'([^'\r\n]+)'|([A-Za-z0-9_./:+@-]+))[ \t]*(&&|;|\r?\n)([\s\S]*)$/.exec(text);
-    if (!move) return null;
-    const target = move[1] ?? move[2] ?? move[3];
-    const rest = move[5];
-    // A quoted `~` is a folder of that name, not the home folder.
-    if (!absoluteShellPath(target) || target.startsWith('~') || CLIMBS.test(target) || (move[4] === '&&' && /(?<![&>])&(?![&>])/.test(rest))) return null;
-    // The folder it left stays in reach by these names.
-    if (/OLDPWD|DIRSTACK|~[-+\d]/.test(rest)) return null;
-    const start = this.#realOf(cwd || process.cwd());
-    if (!within(start, this.#checkouts)) return null;
-    const folder = this.#realOf(shellPath(start, target));
-    if (within(folder, this.#home) || within(this.#home, folder)) return null;
-    try { if (!fs.statSync(folder).isDirectory()) return null; fs.accessSync(folder, fs.constants.X_OK); } catch { return null; }
-    return { folder, rest };
-  }
-
-  // `left`: the command moved out of Toolkit's checkout first (#leaving). It is judged as strictly as from a
-  // start inside, but for an unreadable word that cannot lead back (#staysAway); a move it does not spell
+  // `left`: the command moved out of Toolkit's checkout first (CheckoutExit). It is judged as strictly as from a
+  // start inside, but for an unreadable word that cannot lead back; a move it does not spell
   // out, or Toolkit's folder named, counts as reaching.
   #reached(text, cwd, shell, left = false) {
     // A line break other than LF (a lone CR, NEL, LS or PS) may end a command in one shell and not in
@@ -574,7 +519,7 @@ class ToolkitFolders {
     const texts = part.words.map(word => word.text);
     if (texts.some(item => /\buser-state\b/i.test(item))) return true;
     const away = left && outside && !within(this.#home, folder);
-    if (part.words.some(word => (word.open || word.vars) && !(away && this.#staysAway(word.text, folder, budget)))) return true;
+    if (part.words.some(word => (word.open || word.vars) && !(away && this.#exit.staysAway(word.text, folder, budget)))) return true;
     if (inPlaceCode(part, shell)) return true;
     // In Toolkit's own folder quotes, escapes and redirections are unreadable too: they can spell a
     // name the words do not show, or write a file. A backslash is an escape only where the shell makes
@@ -583,24 +528,6 @@ class ToolkitFolders {
     // A move's own folder is judged as a folder (#folders), not as a path here.
     if (moveTarget(part, null, new Map()) !== null) return false;
     return texts.some(item => this.#climbs(item, folder, budget, outside));
-  }
-
-  // Whether a word with a wildcard, a variable or a substitution cannot lead to Toolkit's folder by what it
-  // spells out: no `..`, and the folder before the first unreadable part, of the word and of each piece
-  // after a `=`, a comma or a brace, is neither in Toolkit's folder nor holds it. $HOME is read as `~`;
-  // what another variable holds is read where the command sets it.
-  #staysAway(word, folder, budget) {
-    if (CLIMBS.test(word)) return false;
-    const spelt = word.replace(/\$(?:HOME\b|\{HOME\})/g, '~');
-    return [spelt, ...spelt.split(/[=,{}]/)].every(value => {
-      const spelled = value.split(/[*?[\]{}$`%]/)[0];
-      const cut = Math.max(spelled.lastIndexOf('/'), spelled.lastIndexOf('\\')) + 1;
-      if (!cut) return !spelled.startsWith('~');
-      budget.paths -= 1;
-      if (budget.paths < 0) return false;
-      const base = this.#realOf(shellPath(folder, spelled.slice(0, cut)));
-      return !within(this.#home, base) && !within(base, this.#home);
-    });
   }
 
   // A plain path word that leads to Toolkit's own folder or above it, or into user-state. Inside
@@ -2025,7 +1952,7 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
   if (mayHoldUnreadLanding(text, { judged: [{ pattern: GH_PR_MERGE, keep: 2 }, ...(api ? [{ pattern: PULL_MERGE_PATH }] : [])], commands: shared || [], alwaysRefused, branchOf: () => defaultBranchOf(cwd) })) return refuse(UNREAD_LANDING);
   // The folders are read with carets dropped too, as cmd.exe reads them (stateWords).
   const folders = new ToolkitFolders(registryOptions);
-  return folders.reaches(text, cwd, shell) || (text.includes('^') && folders.reaches(withoutCarets(text), cwd, shell)) ? refuse(stateFolderRefusal(folders.holds(cwd || process.cwd()))) : '';
+  return folders.reaches(text, cwd, shell) || (text.includes('^') && folders.reaches(withoutCarets(text), cwd, shell)) ? refuse(`${STATE_FOLDER_MESSAGE} ${runInstead(folders.holds(cwd || process.cwd()))}`) : '';
 }
 
 // The text with no quotes, backticks or backslash escapes, which could hide the user-state words (stateWords).
