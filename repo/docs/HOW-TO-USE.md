@@ -88,6 +88,18 @@ When Toolkit asks whether to turn on governance, reply yes, no or later in your 
 
 A setup step that is still running, such as the first sweep drawing the parent issue, waits by itself for up to 15 minutes and then shows its result, so you never type the command again to see it. Every step shows its own line, even one with nothing to do. Setup ends with the one table of its parts; while no controller holds the parent issue, one line under it says what is next: type controller takeover in a new chat.
 
+### Finding What Was Already Decided
+
+In Claude Code, in a repository where Toolkit's GitHub governance is on, Toolkit searches the repository's tasks, rows, decisions, pull requests and documents with the words of each message you type and shows the agent the closest ones, with links, before it answers. You do nothing for it, and your message never leaves this computer for it. It takes a few seconds at most, never holds your message, and stays quiet for short answers such as "ok go" and for messages another chat sent.
+
+Any agent on any app can look by itself, with governance on or off:
+
+- `node repo/scripts/toolkit-lookup.cjs --find "<topic>"`: the closest records on a topic.
+- `--name <decision tag, #number or GitHub link>`: one record, what it names and what names it.
+- `--affected <draft file, decision tag or link>`: the open rows a new or changed decision may have made wrong. It is a first list, never all of them.
+
+What it finds is checked on GitHub before it is shown. When GitHub cannot be read, or time runs out, the answer says since when its records were last checked; it never says "nothing found" for a search it could not make. A decision that a newer one replaced says so wherever it is shown. A pull request by somebody who cannot write to the repository is left out until it is merged, and so is such a person's task where decision tags are in use; asking for one by its number says so. To be quick it keeps a copy of the repository's records on this computer, in `~/.ai-agent-toolkit/user-state/tmp/lookup`. The copy holds nothing that is not on GitHub and is made again when it is deleted; the first one can take a few minutes in a large repository. `toolkit cleanup` clears an unused copy and `remove toolkit` removes the folder.
+
 ### Evidence Store
 
 Do you need an evidence store? Only while GitHub governance is on. With governance off (a plain folder, a repository not on github.com, or a GitHub repository whose governance is off) everything else works with no store: the global rules, the coding gates, pull requests and reviews keep their records in the pull request.

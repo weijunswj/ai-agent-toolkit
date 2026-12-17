@@ -1,0 +1,43 @@
+{
+ "about": "A made-up small HTTP client library with no decision tags: its tasks and pull requests as people write them, and questions with the numbers that answer them.",
+ "now": "2026-12-01T00:00:00Z",
+ "issues": [
+  { "number": 3, "title": "Request body is sent twice when a hook returns a new Request", "state": "closed", "created_at": "2026-02-03T00:00:00Z", "body": "A beforeRequest hook that returns a new Request makes the upload go out two times. Seen with streams." },
+  { "number": 8, "title": "Timeout covers all retries instead of each try", "state": "closed", "created_at": "2026-02-20T00:00:00Z", "body": "With timeout: 1000 and 3 retries the whole call gives up after one second. Should the limit be per attempt or in total?" },
+  { "number": 9, "pull": true, "merged": true, "title": "Count the timeout per attempt, add totalTimeout", "state": "closed", "created_at": "2026-02-22T00:00:00Z", "body": "Each try gets the full timeout now. The new totalTimeout option ends all of them. Closes #8." },
+  { "number": 12, "title": "Support Node 18", "state": "closed", "created_at": "2026-03-01T00:00:00Z", "body": "We will not support Node 18: it lacks what streams need. The oldest supported version is Node 20." },
+  { "number": 15, "title": "Retry on 413 when Retry-After is set", "state": "closed", "created_at": "2026-03-09T00:00:00Z", "body": "Servers that answer 413 with a Retry-After header want us to wait and send again." },
+  { "number": 16, "pull": true, "merged": true, "title": "Honour the Retry-After header for 413, 429 and 503", "state": "closed", "created_at": "2026-03-10T00:00:00Z", "body": "Waits as long as the server asks, up to maxRetryAfter. Closes #15." },
+  { "number": 21, "title": "JSON error bodies are swallowed", "state": "closed", "created_at": "2026-04-02T00:00:00Z", "body": "HTTPError has no parsed body, so people read error.response.json() themselves and it fails when already read." },
+  { "number": 22, "pull": true, "merged": true, "title": "Put the parsed body on HTTPError as error.data", "state": "closed", "created_at": "2026-04-04T00:00:00Z", "body": "The body is read once, at most 10 MB of it, and parsed when the content type says JSON. Closes #21." },
+  { "number": 27, "title": "Upload progress", "state": "open", "created_at": "2026-05-05T00:00:00Z", "body": "onDownloadProgress exists. Please add onUploadProgress with the share of bytes sent." },
+  { "number": 31, "title": "Cookies are not sent from the browser", "state": "closed", "created_at": "2026-05-19T00:00:00Z", "body": "Not a bug: set credentials: 'include'. We keep the default of fetch here and will not change it." },
+  { "number": 34, "title": "Headers given as undefined end up as the text undefined", "state": "closed", "created_at": "2026-06-01T00:00:00Z", "body": "headers: { authorization: undefined } sends the word. It should remove the header instead." },
+  { "number": 35, "pull": true, "merged": true, "title": "Drop headers whose value is undefined when merging options", "state": "closed", "created_at": "2026-06-02T00:00:00Z", "body": "Passing undefined removes a header an instance set. Closes #34." },
+  { "number": 40, "title": "Replace the prefix option with a base address", "state": "closed", "created_at": "2026-06-21T00:00:00Z", "body": "prefixUrl joins text and refuses a leading slash. Proposal: baseUrl resolves like a link in a page. Both stay for one major version." },
+  { "number": 44, "title": "Search parameters from the instance are lost", "state": "closed", "created_at": "2026-07-02T00:00:00Z", "body": "extend() with searchParams and a call with its own searchParams: the call's replace the instance's. Expected them merged." },
+  { "number": 47, "title": "Bundle grew by 4 kB", "state": "open", "created_at": "2026-07-15T00:00:00Z", "body": "The minified size went up after 2.3. Find out which import did it and add a size check to CI." },
+  { "number": 52, "title": "Default exports and CommonJS", "state": "closed", "created_at": "2026-08-08T00:00:00Z", "body": "We ship ES modules only. No require() build will be added; use import() from CommonJS." },
+  { "number": 55, "title": "Jitter for the backoff between tries", "state": "closed", "created_at": "2026-09-01T00:00:00Z", "body": "Many clients come back at the same moment. Add an option that spreads the delay at random." },
+  { "number": 58, "title": "Schema validation of answers", "state": "open", "created_at": "2026-10-03T00:00:00Z", "body": "json(schema) could check the answer with any Standard Schema library and throw when it does not fit." },
+  { "number": 61, "title": "Docs: how to mock requests in tests", "state": "open", "created_at": "2026-10-20T00:00:00Z", "body": "People ask how to test code that uses the client. Show a fetch stand-in and a local server." },
+  { "number": 66, "title": "POST is not retried", "state": "closed", "created_at": "2026-11-05T00:00:00Z", "body": "By design: sending a POST again may create a thing twice. List the method in retry.methods to opt in." }
+ ],
+ "questions": [
+  ["is the time limit for one attempt or for the whole call?", [8, 9]],
+  ["can people still use this on node 18?", [12]],
+  ["why don't we send a failed POST again?", [66]],
+  ["do we wait as long as the server tells us to before trying again?", [15, 16]],
+  ["how do I get at the error body when a request fails?", [21, 22]],
+  ["can someone remove a header that the instance sets?", [34, 35]],
+  ["will there be a build for require()?", [52]],
+  ["did we decide to send cookies by default?", [31]],
+  ["what replaces prefixUrl?", [40]],
+  ["are query parameters merged with the ones from extend?", [44]],
+  ["can we show how much of a file has been uploaded?", [27]],
+  ["how should people test code that calls the client?", [61]],
+  ["all clients retry at the same second, can we spread that?", [55]],
+  ["why did the package get bigger?", [47]],
+  ["can the answer be checked against a zod schema?", [58]]
+ ]
+}
