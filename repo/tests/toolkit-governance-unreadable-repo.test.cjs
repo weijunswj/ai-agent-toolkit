@@ -517,7 +517,8 @@ test('the default-branch push refusal follows the remote git picks: its push def
     ['pushRemote before pushDefault', both + '[remote]\n\tpushDefault = origin\n[branch "main"]\n\tpushRemote = real\n', []],
     ['the last of two push defaults', both + '[remote]\n\tpushDefault = origin\n\tpushDefault = real\n', []],
     ['a group written with a subsection', both + `[remote "team.all"]\n\turl = ${STORE}\n[remotes "team"]\n\tall = real\n[remote]\n\tpushDefault = team.all\n`, []],
-    ['a group in another letter case', both + '[remotes]\n\tORIGIN = real\n', ['origin', 'main']],
+    // Stricter than git, which reads a group's name in small letters and the remote's as written.
+    ['a group in another letter case', both + `[remote "Team"]\n\turl = ${STORE}\n[remotes]\n\tteam = real\n[remote]\n\tpushDefault = Team\n`, []],
     ['a typed remote before --repo', `${origin(`url = ${REAL}`)}[remote "store"]\n\turl = ${STORE}\n`, ['--repo=store', 'origin', 'main']],
     ['a store under the remote\'s name in another letter case', `${origin(`url = ${REAL}`)}[remote "Origin"]\n\tpushurl = ${STORE}\n`, ['origin', 'main']],
     // Stricter than git, which would push only to the store: Toolkit reads the default branch from origin.

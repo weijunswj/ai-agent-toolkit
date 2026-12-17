@@ -738,14 +738,14 @@ test('validate fails a pull request that adds what older copies cannot read with
 
   // A stored value list the base does not have at all reads as empty there: its values are added.
   restore();
-  edit(STATE, /\nconst QUEUE_SIZES = [^\n]*/.exec(read(STATE))[0], '');
+  edit(STATE, /\nconst CHECK_STATES = [^\n]*/.exec(read(STATE))[0], '');
   run('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-am', 'a base without the list');
   const older = run('rev-parse', 'HEAD');
   run('checkout', '-q', '-f', base);
   write(FRAGMENT, notes);
   const listProblems = readers.readersFirstProblems({ workspace: root, base: older });
   assert.equal(listProblems.length, 1, listProblems.join(' | '));
-  assert.match(listProblems[0], /adds the stored value S \(QUEUE_SIZES in programme-state\.cjs\), the stored value M .*the stored value L /);
+  assert.match(listProblems[0], /adds the stored value GREEN \(CHECK_STATES in programme-state\.cjs\), the stored value PENDING .*the stored value RED /);
 
   // A base named by a branch is read on each call, never kept for the process: the same name moved to
   // another commit gives that commit's result, even when the name looks like a full commit id.

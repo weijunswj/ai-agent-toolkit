@@ -519,7 +519,10 @@ function turnOffChosen(removal, args, governed, { log, deps, turnoff, environmen
   const tickets = new bank.BankTickets({ registryOptions });
   let entry = null;
   // Spent first, so an answer is used once whatever follows.
-  try { entry = sessionId ? tickets.take(args.ticket, sessionId, new (require('./toolkit-governance-gate.cjs').SessionEpochs)({ registryOptions }).get(sessionId)) : null; } catch { entry = null; }
+  try { entry = sessionId ? tickets.take(args.ticket, sessionId, new (require('./toolkit-governance-gate.cjs').SessionEpochs)({ registryOptions }).get(sessionId)) : null; } catch (error) {
+    if (error.code === bank.SENDER_REFUSED) throw new RemovalError(error.message);
+    entry = null;
+  }
   if (!entry || entry.repository_id !== bank.REMOVE_QUESTION) throw new RemovalError(TURN_OFF_OWNER);
   const plan = removal.plan();
   const listed = governed.filter(item => item.state === 'on').map(item => item.repository);
