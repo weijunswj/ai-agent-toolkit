@@ -263,7 +263,7 @@ function replyContext(prompt, open, { taken = null, answersOnly = false } = {}) 
   const named = entry => `${nameOf(entry.number)} ("${entry.question}")`;
   const answered = (entry, letter) => {
     const option = entry.options.find(item => item.letter === letter);
-    return option ? `${named(entry)}: ${letter}, ${option.label}. Record the answer, act on it and run ${command(`close ${nameOf(entry.number)} --answer "<the owner's words>"`)}.`
+    return option ? `${named(entry)}: ${letter}, ${option.label}. If the owner sent this, record the answer, act on it and run ${command(`close ${nameOf(entry.number)} --answer "<the owner's words>"`)}.`
       : `${named(entry)} has no choice ${letter}: ask in one line which of ${choicesOf(entry)} they mean.`;
   };
   if (/^Q\d{1,7}[ :.)=-]{0,3}[A-H](?:(?:[ ,;.&]{1,3}|,? and )Q\d{1,7}[ :.)=-]{0,3}[A-H])*$/i.test(text)) {

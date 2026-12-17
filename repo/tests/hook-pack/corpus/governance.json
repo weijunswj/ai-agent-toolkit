@@ -12830,7 +12830,7 @@
           "Apply it to none of them: ask the owner, in one line, which question it answers"
         ],
         "context_excludes": [
-          "Record the answer"
+          "record the answer"
         ]
       },
       "status": "pass"

@@ -93,13 +93,13 @@ test('red-first (#1808): a Needs you list that leaves an open question out goes 
 test('red-first (#1808): with two open a bare letter is applied to none; a label or a single open question decides', t => {
   const fx = controller(t);
   fx.end(STORE);
-  assert.match(fx.prompt('A'), /^Toolkit owner questions: one question is open, so this letter answers it\. Q1 \("Which store do we use\?"\): A, The old one\. Record the answer, act on it and run node "[^"]+toolkit-owed-check-hook\.cjs" question close Q1 --answer "<the owner's words>"\.$/);
+  assert.match(fx.prompt('A'), /^Toolkit owner questions: one question is open, so this letter answers it\. Q1 \("Which store do we use\?"\): A, The old one\. If the owner sent this, record the answer, act on it and run node "[^"]+toolkit-owed-check-hook\.cjs" question close Q1 --answer "<the owner's words>"\.$/);
   assert.match(fx.prompt('C'), /Q1 \("Which store do we use\?"\) has no choice C: ask in one line which of A\. The old one; B\. A new one they mean\.$/);
   assert.deepEqual(shown(fx.end(NAME)), [STORE_LINE, NAME_LINE], 'each with its label, once there are two');
   for (const letter of ['A', 'b.', '(B)']) {
     const said = fx.prompt(letter);
     assert.match(said, /names no question and 2 are open: Q1 \("Which store do we use\?"\); Q2 \("What is it called\?"\)\. Apply it to none of them: ask the owner, in one line, which question it answers/, letter);
-    assert.doesNotMatch(said, /answers it\.|Record the answer/, letter);
+    assert.doesNotMatch(said, /answers it\.|record the answer/, letter);
   }
   for (const text of ['Q2 A', 'q2a', 'Q2: A.']) {
     const said = fx.prompt(text);
