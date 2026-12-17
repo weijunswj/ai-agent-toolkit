@@ -868,9 +868,9 @@ test('9 M1: governance off, undecided or unreadable: the dry run says so and pri
 test('10 once it has claimed, the takeover reads the governance table: its own rows are owed, the owner\'s question comes last, and an in-order table is one line', () => {
   const ON = { state: 'on', in_order: false, controller: ['1.9 Required checks: your controller, in a pull request'], text: '| # | What |\n\n1. **Question: Fix the drifted GitHub settings?**\n\n**Next: answer question 1 above with 1A or 1B.**', agents: 'Agents: wait for the reply.' };
   for (const [label, table, owed, shown] of [
-    ['outdated', ON, ['Governance table, 1.9 Required checks: your controller, in a pull request'], new RegExp(`---\\n${ON.text.replace(/[|*?()]/g, '\\$&')}\\n---\\nAgents: wait for the reply\\.\\n$`)],
-    ['in order', { state: 'on', in_order: true, controller: [], text: 'Governance table: every row was read live just now, and nothing is outdated.' }, [], /\nGovernance table: every row was read live just now, and nothing is outdated\.\n$/],
-    ['not read', { state: 'not-read', in_order: false, controller: [], text: 'Governance table: not read, because offline.' }, [], /\nGovernance table: not read, because offline\.\n$/],
+    ['outdated', ON, ['Governance table, 1.9 Required checks: your controller, in a pull request'], `---\n${ON.text}\n---\nAgents: wait for the reply.\n`],
+    ['in order', { state: 'on', in_order: true, controller: [], text: 'Governance table: every row was read live just now, and nothing is outdated.' }, [], '\nGovernance table: every row was read live just now, and nothing is outdated.\n'],
+    ['not read', { state: 'not-read', in_order: false, controller: [], text: 'Governance table: not read, because offline.' }, [], '\nGovernance table: not read, because offline.\n'],
   ]) {
     const fx = fixture();
     const epochs = [];
@@ -879,7 +879,7 @@ test('10 once it has claimed, the takeover reads the governance table: its own r
     assert.deepEqual(epochs, [2], `${label}: read once, after the claim`);
     assert.deepEqual(took.result.table, table, label);
     assert.deepEqual(took.result.owed.filter(line => line.startsWith('Governance table')), owed, label);
-    assert.match(formatTakeover(took.result), shown, label);
+    assert.ok(formatTakeover(took.result).endsWith(shown), label);
   }
   // A dry run reads no row: it has claimed nothing.
   fixture().dry([], { deps: { governanceCheck: () => assert.fail('read before the claim') } });
