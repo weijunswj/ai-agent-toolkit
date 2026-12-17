@@ -1187,7 +1187,12 @@ test('a part with many findings keeps a short cell, and lists each finding under
     if (/\| (?:Branch protection|Security settings)/.test(line)) assert.match(state, /^OUT OF DATE - (?:(?:On|Drift|Waiting for you|For your controller|Not available on GitHub Free|Not checked here yet): \d+ items?(?:; |, listed below$))+$/, `a short cell: ${line}`);
     else assert.ok(state.length <= 60, `a short cell: ${line}`);
   }
-  const listed = text.slice(text.indexOf('**Branch protection and rulesets:**'), text.indexOf('**Still outdated'));
+  // What is the owner's to change comes last, with where; the rest stays right under the table.
+  const notes = text.slice(text.indexOf('**Branch protection and rulesets:**'), text.indexOf('**Still outdated'));
+  const theirs = text.slice(text.lastIndexOf('**Branch protection and rulesets:**'), text.indexOf('**Next:'));
+  assert.doesNotMatch(notes, /Waiting for you|Where on GitHub/);
+  assert.doesNotMatch(theirs, /Your controller fixes/);
+  const listed = `${notes}${theirs}`;
   assert.equal(listed.split('\n').filter(line => line.startsWith('- ')).length, (1 + 3 + 2 + 1) + (1 + 1), 'every finding and each where line, one per line');
   assert.doesNotMatch(listed, /change by hand: "Quote Basis click budget"/, 'an unproduced check is never a by-hand step');
   assert.equal(listed.split('it is outside the YAML subset').length - 1, 1, 'the unread workflow file is named once');
