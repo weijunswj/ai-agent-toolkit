@@ -1,5 +1,28 @@
 # Toolkit Changelog
 
+## 3.325.1
+
+### Fixed
+
+- **A merge train with a RISKY member waits for the owner:** with task auto-merge on, the merge hold let such a train merge with no card. It now asks for the owner's approval of the train at its head when a member is RISKY, and when the members or their tiers cannot be read. It finds the members from the train's own commits and their tiers from their changed files and review verdicts, so editing the train's body hides nothing. A train with no RISKY member still merges with no ask.
+- **`land` names the exact next step for a missing owner OK:** the merge card (or the typed line), the manifest entry to fill in and the command to run again.
+- **Notes that say a train waits for the owner are right:** the turn-end and session notes judge a train by its members' tiers, so an all-NORMAL train no longer reads as waiting because of its version bump, and a train's own tier line hides no RISKY member.
+- **Long commands are checked three to four times faster:** the merge check reads ordinary text in whole runs, not a character at a time, reads each command once where it read it twice, and skips text that cannot name `gh`. Two repeated shapes (`git -x;` after a write to a filled-in path, `gh -x;` after a command of variables) no longer take four times as long for twice the text.
+- **The speed test no longer fails on a slow computer:** it compares the reader with a plain pass over the same 1 MB command in the same run, and a quarter of the command with all of it, in place of a 5-second limit. It still fails for a read that grows faster than the command or that would pass the hook's own time.
+- **The refresh merge test no longer fails on a slow computer:** it checks that the stored proof is used and which GitHub reads are made, inside the hook's own time, in place of a 7.5-second limit.
+
+## 3.325.0
+
+### Added
+
+- **Agents see what was already decided before they answer:** in Claude Code, where GitHub governance is on, your message is searched against the repository's tasks, rows, decisions, pull requests and documents, and the agent gets links to the closest ones. It takes a few seconds at most, never holds your message or a merge you approve in it, and stays quiet for short answers and for messages from other chats.
+- **A lookup command for every app, with governance on or off:** `toolkit-lookup.cjs --find "<topic>"` gives the closest records, `--name <tag, #number or link>` one record with what it names and what names it, and `--affected <draft file, tag or link>` a first list of the open rows a decision may have made wrong. What it shows is checked on GitHub first; when that fails, the answer says so instead of "nothing found". A replaced decision says what replaced it, and what people without write access opened is left out or marked.
+- **Decision tags are read from each repository's own programme file,** so the lookup works with any prefix, and in a repository with none it links records by GitHub's own numbers.
+
+### Removed
+
+- **The saved-crawl option of two decision scripts:** `decision-history.cjs --ledger` and `decision-trace-audit.cjs --ledger` read a file nothing writes any more. Both scripts read GitHub as before.
+
 ## 3.324.0 (one fixed queue number per open task; An answer to a Toolkit question is never lost in silence)
 
 ### Added

@@ -166,7 +166,7 @@
 // every required check the merged binding lists GREEN there (required-checks.cjs, the reader every
 // merge path shares, each check passing only from its own workflow file at the commit the merged
 // binding was read from; --live's "checks", "workflow_runs" and "statuses" for that SHA), and an owner OK
-// for every RISKY member. It re-reads each member's live body: a UAT line the auto-merge check calls
+// for every RISKY member (where one is missing, `next` gives the exact next step). It re-reads each member's live body: a UAT line the auto-merge check calls
 // missing or invalid refuses, and so does a manifest line weaker than the live one (the manifest says
 // NOT_REQUIRED or PASSED while the body says OWNER_TEST_NEEDED), so a stale or hand-built manifest
 // never drops an owner test; a stricter manifest line only keeps a test owed. An owner-test member also
@@ -183,9 +183,9 @@
 // ({"<number>": {"state": "OPEN", "head": "<sha>", "body": "<live body>", "base": "<branch>"}}, with "default_branch" and "pulls" in find's format) instead of `gh api`
 // (REST); a member entry with no body is refused, never read as NOT_REQUIRED. A ready land says the
 // merge step plainly (merge_step). Route owner, where the merge guard asks: the agent runs the named
-// merge after giving its external effects, and the guard refuses it and shows its card; with no guard
-// known to run, or where task auto-merge would let the merge through with no card, the agent asks first
-// and runs it on the yes. The owner is never sent to click Merge on GitHub unless the guard cannot
+// merge after giving its external effects, and the guard refuses it and shows its card (with task
+// auto-merge on too for a RISKY member, toolkit-train-owner.cjs); with no guard known to run, the agent asks
+// first and runs it on the yes. The owner is never sent to click Merge on GitHub unless the guard cannot
 // record the answer. It also
 // lists the steps after the merge (merge_step itself starts the landed check, toolkit-landed-check.cjs: one
 // background wait on main's push checks at the landed commit, a red main reported that turn): the closing stories for the train and each member, the sessions to
@@ -222,7 +222,7 @@ const EJECT_PR_TRAILER = 'Train-Eject-PR';
 const { LandingCommands } = require('./toolkit-landing-commands.cjs'); // its steps' commands, by installed path
 const commands = new LandingCommands();
 // The steps the train prints, and why build or join leaves a pull request off.
-const { CONFLICT, CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, STACK_NO_ONTO, UNLISTED_BELOW, ejectedNext, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackAbsent, stackGone, stackNotBelow, stackSelf, stackSteps, offBase } = require('./toolkit-merge-train-steps.cjs');
+const { CONFLICT, CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, STACK_NO_ONTO, UNLISTED_BELOW, ejectedNext, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackAbsent, stackGone, stackNotBelow, stackSelf, stackSteps, offBase, ownerOkStep } = require('./toolkit-merge-train-steps.cjs');
 const MAX_MEMBERS = require('../../skills/github-program-reconciler/scripts/landing-route.cjs').TRAIN_CAP;
 const COMMANDS = Object.freeze(['find', 'build', 'join', 'catchup', 'verify', 'body', 'split', 'land', 'eject', 'load']);
 // The commands that start, grow or land a train; the others only check or unwind one.
@@ -1509,8 +1509,10 @@ function land(cwd, manifest, options) {
     problems.push(...stowaways(cwd, open, checked.main, [...landing(manifest), ...boardedThenEjected(manifest).map(entry => ({ pr: entry.pr, head: entry.head, ejected: true }))],
       { listed: new Set([...aboard, ...boardedThenEjected(manifest).map(entry => entry.pr)]), aboard, ejected: before, rebuild: { manifest: options.manifest, ...rebuildOf({ pr: options.pr, branch }) } }));
   }
-  const { guardAsks, ...route } = problems.length ? {} : landRoute(cwd, manifest, checked.main, options);
+  const route = problems.length ? {} : landRoute(cwd, manifest, checked.main, options);
   const merge = problems.length ? null : { repository: manifest.repository || '', pr: options.pr, head: options.head, method: 'merge commit', ...route };
+  const noOk = landing(manifest).filter(member => member.tier === 'RISKY' && !member.owner_ok).map(member => member.pr);
+  const card = noOk.length && manifest.repository ? require('./toolkit-merge-hold.cjs').mergeCard(manifest.repository, options.pr, options.head) : null;
   return {
     ok: problems.length === 0,
     pr: options.pr,
@@ -1519,25 +1521,23 @@ function land(cwd, manifest, options) {
     carried: checked.carried,
     problems,
     merge,
-    ...(merge ? { merge_step: mergeStep(merge, guardAsks) } : {}),
+    ...(merge ? { merge_step: mergeStep(merge) } : {}),
+    ...(noOk.length ? { next: [ownerOkStep({ card, pr: options.pr, head: options.head, manifest: options.manifest, members: noOk, blocked: problems.length > noOk.length })] } : {}),
     steps: problems.length ? [] : afterLanding(cwd, manifest, options),
   };
 }
 
 // The merge itself, said plainly. Route owner: the merge guard's own ask is the one ask, so the agent
-// runs the exact merge and follows the refusal. Where the guard may not ask (none known to run, or task
-// auto-merge on with nothing on the merge-authority list, which it lets through with no card), the agent
-// asks first and runs the merge on the owner's yes. The owner is never sent to click Merge on GitHub,
+// runs the exact merge and follows the refusal (it asks for a RISKY member's train with task auto-merge on
+// too, toolkit-train-owner.cjs). Where no guard is known to run, the agent asks first and runs the merge on
+// the owner's yes. The owner is never sent to click Merge on GitHub,
 // except where the guard cannot record the answer, and then the agent says why.
-function mergeStep(merge, guardAsks) {
+function mergeStep(merge) {
   // The exact shape the merge hold and the owner's auto mode rule allow: no --repo, alone, in this folder.
   const command = `${LandingCommands.merge(merge.pr, merge.head)} (alone, in this repository's folder)`;
   const check = landedCheck(merge.pr);
   if (merge.route === 'auto') return `run ${command} with no ask, then ${check}, and post one short notice once it reports: what landed, main's push checks result, its effect and how to undo it`;
-  const ask = `ask the owner "Merge PR ${merge.pr}?" with its external effects and run it yourself on their yes`;
-  const step = guardAsks
-    ? `Where a merge guard is known to run, give its external effects, then run it yourself with no question of your own: the guard refuses it and asks the owner with its card (else the typed line it names). With no guard known to run, ${ask}`
-    : `Task auto-merge is on here, so the merge guard may let it through without asking: ${ask}`;
+  const step = `Where a merge guard is known to run, give its external effects, then run it yourself with no question of your own: the guard refuses it and asks the owner with its card (else the typed line it names). With no guard known to run, ask the owner "Merge PR ${merge.pr}?" with its external effects and run it yourself on their yes`;
   return `the merge is ${command}. ${step}. Never tell the owner to click Merge on GitHub: only where the guard cannot record their answer, say why and ask them to merge it there at ${merge.head.slice(0, 12)}. Once it has merged, ${check}`;
 }
 
@@ -1596,9 +1596,6 @@ function worktreeSteps(cwd, heads) {
 
 // How the named head may merge: `auto` on the repository's task auto-merge switch, or `owner` (a
 // merge card), with every reason. RISKY members keep the owner gate even with an OK recorded.
-// `guardAsks` is whether the merge guard refuses this merge for the owner's approval: it lets one
-// through when task auto-merge is on and the scope holds nothing on the merge-authority list, whatever
-// the members' tiers or UAT.
 function landRoute(cwd, manifest, main, options) {
   const { waitsForOwner } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
   const answer = governance.taskAutoMerge(cwd, options.registryOptions || {});
@@ -1611,8 +1608,7 @@ function landRoute(cwd, manifest, main, options) {
     ...(scope ? [] : ['the train scope could not be read']),
     ...(uat.mergeable ? [] : [`the train UAT line is ${uat.state}${uat.problem ? ` (${uat.problem})` : ''}`]),
     ...waitsForOwner({ autoMerge: 'after-gates', risky })];
-  const guardAsks = answer.auto_merge !== 'after-gates' || !scope || scope.reasons.length > 0;
-  return { route: reasons.length ? 'owner' : 'auto', route_reasons: reasons, guardAsks };
+  return { route: reasons.length ? 'owner' : 'auto', route_reasons: reasons };
 }
 
 // Refuses a command that starts, grows or lands a train unless merge trains are on here.

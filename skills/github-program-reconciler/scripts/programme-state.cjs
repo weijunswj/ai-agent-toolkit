@@ -7909,8 +7909,10 @@ function fixDueOf(doc, verdicts = []) {
 // a ready pull request on no train, and an open train pull request whose required checks are green, each
 // { number, head, branch, members, reasons }. The scope is read from each one's first hundred changed
 // files; a pull request's tier is the higher of its G2 verdict's and the tier the repository's risk-tier
-// list gives those files (as find reads it), a train's from its `Tier:` line; a train names its members,
-// so a task waiting on a member's task is found too. Task auto-merge is the merged binding's switch; the
+// list gives those files (as find reads it). A train waits for its RISKY members, each read as the merge
+// check reads it (toolkit-train-owner.cjs memberTier), never from the train's own tier line or files (its
+// version bump touches RISKY paths); a member whose tier cannot be read waits too. A train names its
+// members, so a task waiting on a member's task is found too. Task auto-merge is the merged binding's switch; the
 // merge train's land route reads the same switch through governance, which may also hold it off for a
 // missing setup part on that computer (then this names fewer owner waits, never more). Null only when
 // Toolkit's scripts are not beside this skill (a portable copy); any other load failure throws.
@@ -7921,25 +7923,35 @@ function ownerMergeWaits(read, trainPrs, ready, required, { autoMerge = null } =
   };
   const eligible = scripts('toolkit-auto-merge-eligible.cjs', () => require('../../../repo/scripts/toolkit-auto-merge-eligible.cjs'));
   const riskTier = scripts('toolkit-risk-tier.cjs', () => require('../../../repo/scripts/toolkit-risk-tier.cjs'));
-  if (!eligible || !riskTier) return null;
+  const trainOwner = scripts('toolkit-train-owner.cjs', () => require('../../../repo/scripts/toolkit-train-owner.cjs'));
+  if (!eligible || !riskTier || !trainOwner) return null;
   const { waitsForOwner } = require('./landing-route.cjs');
   let tiers = riskTier.DEFAULT_CONFIG;
   try { if (read.risk_tiers) tiers = riskTier.parseConfig(read.risk_tiers, '.github/toolkit-risk-tiers.json'); } catch { tiers = null; }
   const ORDER = ['LIGHT', 'NORMAL', 'RISKY'];
   // An unreadable risk-tier list reads every file as RISKY, so the owner's card is never skipped.
   const fileTier = files => (tiers ? riskTier.classify(files.map(path => ({ path })), tiers).tier : 'RISKY');
-  const waits = (number, head, tier, members = []) => {
+  const higher = (...tiers) => tiers.sort((a, b) => ORDER.indexOf(b) - ORDER.indexOf(a))[0];
+  const aloneRisky = entry => (higher(entry.tier, fileTier(read.pulls.get(entry.number)?.files || [])) === 'RISKY' ? [entry.number] : []);
+  const trainRisky = train => {
+    const stated = trainOwner.riskyRows(train.body);
+    return train.train.filter(({ pr, head }) => {
+      const member = read.pulls.get(pr);
+      const tier = tiers && member ? trainOwner.memberTier({ files: member.files, comments: member.comments, head, lists: [tiers], stated: stated.has(pr) ? 'RISKY' : null }) : null;
+      return tier === null || tier === 'RISKY';
+    }).map(row => row.pr);
+  };
+  const waits = (number, head, risky, members = []) => {
     const pr = read.pulls.get(number);
     const files = pr?.files || [];
-    const higher = [tier, fileTier(files)].sort((a, b) => ORDER.indexOf(b) - ORDER.indexOf(a))[0];
-    const reasons = waitsForOwner({ autoMerge, scopeReasons: eligible.eligibility({ files, toolkit: read.toolkit === true }).reasons, risky: higher === 'RISKY' ? [`#${number}`] : [] });
+    const reasons = waitsForOwner({ autoMerge, scopeReasons: eligible.eligibility({ files, toolkit: read.toolkit === true }).reasons, risky: risky.map(member => `#${member}`) });
     return reasons.length ? { number, head, branch: pr?.branch || null, members, reasons } : null;
   };
   const trains = trainPrs.filter(train => {
     const pr = read.pulls.get(train.number);
     return pr && !pr.draft && evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: required }).state === 'GREEN';
-  }).map(train => waits(train.number, train.head, (/^Tier: (LIGHT|NORMAL|RISKY)[ \t]*$/m.exec(String(train.body || '')) || [])[1] || 'NORMAL', train.train.map(row => row.pr)));
-  return [...ready.map(entry => waits(entry.number, entry.head, entry.tier)), ...trains].filter(Boolean).sort((a, b) => a.number - b.number);
+  }).map(train => waits(train.number, train.head, trainRisky(train), train.train.map(row => row.pr)));
+  return [...ready.map(entry => waits(entry.number, entry.head, aloneRisky(entry))), ...trains].filter(Boolean).sort((a, b) => a.number - b.number);
 }
 
 // The landing findings due now, read live from GitHub: the open pull requests, then the boarding read

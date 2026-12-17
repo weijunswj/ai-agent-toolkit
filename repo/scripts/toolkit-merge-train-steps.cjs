@@ -109,4 +109,17 @@ function ejectedNext(ejected = [], under = null) {
         : 'land it on its own, or rejoin the next train once its review passes the head it boards at'} (${row.reason})`);
 }
 
-module.exports = Object.freeze({ CONFLICT, CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, STACK_NO_ONTO, UNLISTED_BELOW, ejectedNext, nextBranch, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackAbsent, stackGone, stackNotBelow, stackSelf, stackSteps, offBase });
+// What land names when RISKY members have no owner OK: the owner approves this train at this head, the
+// manifest records it, and land runs again. `card` is Toolkit's merge card for that head (null when the
+// manifest names no repository), which counts whether or not a refusal came first. So the approval comes
+// before the merge is ever run, and no train lands unasked where an older merge guard is installed.
+function ownerOkStep({ card, pr, head, manifest, members, blocked }) {
+  const names = members.map(number => `#${number}`).join(', ');
+  const typed = `ask them to type "merge ${pr} at ${head}" as a message of its own`;
+  const ask = card ? `show them Toolkit's merge card once, with exactly this input (where this chat has no such card, ${typed}): ${JSON.stringify(card)}` : typed;
+  let again;
+  try { again = commands.land(`--manifest "${String(manifest).replace(/\\/g, '/')}" --pr ${pr} --head ${head}`); } catch { again = commands.land(`--manifest <that manifest> --pr ${pr} --head ${head}`); }
+  return `${blocked ? 'clear the other problems first, since an OK is for one head only; then ' : ''}give the owner this train's external effects, naming RISKY ${names}, and ${ask}. Once they approve, set "owner_ok" on ${names} in ${manifest} to a link to that answer, then run ${again}`;
+}
+
+module.exports = Object.freeze({ CONFLICT, CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, STACK_NO_ONTO, UNLISTED_BELOW, ejectedNext, nextBranch, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackAbsent, stackGone, stackNotBelow, stackSelf, stackSteps, offBase, ownerOkStep });
