@@ -1236,9 +1236,9 @@ const startsOwed = items => items.some(item => STARTS.includes(item.section) || 
 // prevents: on 12-13 Dec 2026 the same starts were asked for at every turn end and refused again.
 const ONCE = 'This turn was not opened by the owner\'s own message, so the app may refuse session starts in it (it allows one case: a side-sessions-event turn right after the owner\'s own turn, or after another such turn, for a step the owner asked for): call start_session once for each start named above; a refused one waits for the owner\'s next message (the prompt hook lists it at the top of that turn, and this check stops asking for it), so never call it again before then.';
 
-// `said`: the notes of the reads, what the recorded waits hold back, the passed-over entries (`passed`, how many;
+// `said`: the notes of the reads, the questions the owner has not answered, what the recorded waits hold back, the passed-over entries (`passed`, how many;
 // `refs`, those this pass did not read again) and whether the last check was cut off.
-function reasonText(items, command, { cacheAge = null, waiting = [], landing = new (require('./toolkit-landing-commands.cjs').LandingCommands)(), automated = false, notes = [], waits = [], passed = 0, refs = [], cutOff = false } = {}) {
+function reasonText(items, command, { cacheAge = null, waiting = [], landing = new (require('./toolkit-landing-commands.cjs').LandingCommands)(), automated = false, notes = [], waits = [], passed = 0, refs = [], cutOff = false, questions = [] } = {}) {
   const turn = { automated };
   // The owner reads none of this (INT-TK421-1365). The reply after a stop is only a Needs-you list or a
   // single "." (INT-TK421-1525): the app refuses an empty reply, so a stop that asked for none got a status
@@ -1246,7 +1246,7 @@ function reasonText(items, command, { cacheAge = null, waiting = [], landing = n
   // the safety floor relies on, an exact line a step gives) stays in its item, and a task auto-merge landing
   // keeps its one-line notice (INT-TK421-1528). Only this stop's text says so; every other turn end is as the
   // host does it.
-  const lines = ['Toolkit owed check: this turn leaves work owed. Do each owed item now, or record the reason it waits. Then reply with only a **Needs you:** numbered list of the owner\'s own steps, each item "**Title:** what they do", when a step is theirs (steps below that go to the owner included), or a single "." when none is. With no owner step the reply is that bare ".": no **Needs you:** heading, and nothing else but the landing notice below. List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task (a readable one where it fits: `pr #<n>: ...`, `task #<n>: ...` or `toolkit <x.y.z>: ...`), until that is done; a wait for a build slot, a free lane or the pick order goes in its next_action, never a blocker. An owner step\'s needed text stays in its item as given: the merge summary before Toolkit\'s merge card, and any exact line a step below gives. A pull request landed this turn under task auto-merge adds its one-line notice (what landed, its effect, how to undo it) after the list or the ".". No other status, summary or list of what you did, and never repeat your last message or ask its question again.'];
+  const lines = ['Toolkit owed check: this turn leaves work owed. Do each owed item now, or record the reason it waits. Then reply with only a **Needs you:** numbered list of the owner\'s own steps, each item "**Title:** what they do", when a step is theirs (steps below that go to the owner included), or a single "." when none is. With no owner step the reply is that bare ".": no **Needs you:** heading, and nothing else but the landing notice below. List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task (a readable one where it fits: `pr #<n>: ...`, `task #<n>: ...` or `toolkit <x.y.z>: ...`), until that is done; a wait for a build slot, a free lane or the pick order goes in its next_action, never a blocker. An owner step\'s needed text stays in its item as given: the merge summary before Toolkit\'s merge card, and any exact line a step below gives. A pull request landed this turn under task auto-merge adds its one-line notice (what landed, its effect, how to undo it) after the list or the ".". No other status, summary or list of what you did, and never repeat your last message: only a question the owner has not answered stays on the list.'];
   if (cutOff) lines.push('', 'The last check was cut off by the host\'s time limit, so this list covers both turns.');
   if (passed) lines.push('', `${passed} ${passed === 1 ? 'entry' : 'entries'} of the last stop ${passed === 1 ? 'was' : 'were'} passed over: still owed, with nothing done since and no wait recorded. Do each now, or record why it waits.${refs.length ? ` Not read again here, so still as that stop listed ${refs.length === 1 ? 'it' : 'them'}: ref ${refs.join(', ')}.` : ''}`);
   for (const [section, spec] of Object.entries(SECTIONS)) {
@@ -1268,6 +1268,7 @@ function reasonText(items, command, { cacheAge = null, waiting = [], landing = n
   if (waiting.length && !items.some(item => item.section === 'waitmiss')) {
     lines.push('', `Session starts waiting for the owner's next message (${waiting.length}): ${waiting.slice(0, LIST_LIMIT).map(entry => entry.title || '(no title)').join('; ')}${waiting.length > LIST_LIMIT ? ` and ${waiting.length - LIST_LIMIT} more` : ''}. They start at the top of the owner's next turn (the prompt hook lists them); never retry them in this turn, and never put them on the Needs you list. While they wait keep chained background work short: an owner message sent into a running turn opens no turn.`);
   }
+  if (questions.length) lines.push('', require('./toolkit-owner-questions.cjs').stopText(questions));
   if (waits.length) lines.push('', `Held back by a wait you recorded (${waits.length}):`, ...waits.slice(0, LIST_LIMIT).map(text => `- ${text}`));
   if (notes.length) lines.push('', ...notes.map(note => `${note}.`));
   if (items.some(waitable)) lines.push('', `A wait is recorded with this command, never written in the reply: ${hookCommand('wait <ref>|all --because "<reason>"')} (for 24 hours, or until the entry changes; findings and closes take ack or dispose instead, and an owner step goes on the Needs you list).`);
@@ -1451,6 +1452,32 @@ function controllerChat(input, env, deps) {
   return { root, repository, sessionId, transcript, notes };
 }
 
+// The questions the owner has not answered (toolkit-owner-questions.cjs): the ones this reply asks join the list
+// before anything is printed. A list that cannot be read or written is a read for the controller to repair.
+function questionsAsked({ input, repository, sessionId, ownerFormat, deps }) {
+  const { OwnerQuestions, boxQuestion } = require('./toolkit-owner-questions.cjs');
+  const reply = input.last_assistant_message;
+  try {
+    const questions = OwnerQuestions.of(repository, deps);
+    const tail = require('./toolkit-transcript-tail.cjs').readTail(input.transcript_path, QUESTION_TAIL_BYTES);
+    const box = boxQuestion((tail?.entries || []).filter(row => row.sessionId === undefined || row.sessionId === sessionId));
+    const found = questions.atTurnEnd({ reply, box, needsYou: ownerFormat.asksOwner(reply) });
+    return { ...found, notes: [
+      ...(found.unread.length ? [{ kind: 'questions', text: `${found.unread.join(', ')} of the questions the owner has not answered could not be read in ${questions.folder}` }] : []),
+      ...found.failed.map(question => ({ kind: 'questions', text: `this question to the owner could not be kept in ${questions.folder}: "${oneLine(question, 200)}"` })),
+    ] };
+  } catch (error) {
+    return { open: [], missing: [], dropped: [], notes: [{ kind: 'questions', text: `the list of questions the owner has not answered could not be read (${oneLine(error?.code || error?.name || 'error', 40)})` }] };
+  }
+}
+// The end-of-turn box is the turn's last call, so the transcript's end holds it.
+const QUESTION_TAIL_BYTES = 256 * 1024;
+function questionLines(open) {
+  const { lineOf } = require('./toolkit-owner-questions.cjs');
+  return [...open.slice(0, LIST_LIMIT).map(entry => ({ step: 'answer', text: lineOf(entry) })),
+    ...(open.length > LIST_LIMIT ? [{ step: 'answer', text: `${open.length - LIST_LIMIT} more open questions; the controller lists them.` }] : [])];
+}
+
 // Returns { output } (the JSON the host reads, or null to stay silent), an outcome for tests, and `commit`, which
 // saves this chat's memory once the output is printed.
 function owedCheck(input, deps = {}) {
@@ -1471,7 +1498,8 @@ function owedCheck(input, deps = {}) {
   // The reply format, read in code (#1467 row 108, #1808 row 59; toolkit-owner-format.cjs replyNote), only in a
   // chat its transcript shows acting as the controller.
   const { ownerFormat } = require('./toolkit-owner-format.cjs');
-  const reply = transcript ? ownerFormat.replyNote(input.last_assistant_message) : null;
+  const asked = transcript ? questionsAsked({ input, repository, sessionId, ownerFormat, deps }) : { open: [], missing: [], dropped: [], notes: [] };
+  const reply = transcript ? ownerFormat.replyNote(input.last_assistant_message) || require('./toolkit-owner-questions.cjs').droppedNote(asked.dropped) : null;
   const hostSession = String(env.CLAUDE_CODE_HOST_SESSION_ID || '');
   const self = CLAUDE_SESSION.test(hostSession) ? hostSession : null;
   const cacheModule = require(path.join(SCRIPTS, 'programme-attention-cache.cjs'));
@@ -1479,6 +1507,7 @@ function owedCheck(input, deps = {}) {
   const refreshing = startRefresh({ root, repository, cache, cacheModule, env, deps });
   const unread = new UnreadReads();
   unread.addAll(notes);
+  unread.addAll(asked.notes);
   const cacheAgeMs = cache ? nowMs - Date.parse(cache.as_of) : 0;
   if (transcript && cacheAgeMs > CACHE_OLD_MS) unread.add('cache-old', `the attention cache is ${cacheModule.ageText(cacheAgeMs)} old, though a background refresh should run every hour`);
   const command = args => require('./toolkit-user-state.cjs').programmeCommand(args, { userHome: deps.home });
@@ -1498,10 +1527,11 @@ function owedCheck(input, deps = {}) {
     unread.addAll(winding.notes);
   }
   // The owner's own lines, at every turn end that does not stop, in a chat the owner started only: the steps waiting
-  // on them, then one line naming the session starts their next message starts (#1467 S1). After a stop only that
-  // last line shows: the stop told the controller to name each step in its reply. A line that cannot be built goes on
-  // the controller's list instead.
+  // on them, each question they have not answered that this reply does not show whole (#1808), then one line naming
+  // the session starts their next message starts (#1467 S1). After a stop the steps are left out: the stop told the
+  // controller to name each in its reply. A line that cannot be built goes on the controller's list instead.
   const lines = afterStop ? [] : [...owner.lines];
+  lines.push(...questionLines(asked.missing));
   if (owed.waiting.length) lines.push({ step: 'next-message-starts', text: require('./toolkit-claude-waiting-launches.cjs').line(owed.waiting) });
   const owners = addOwnerLines(lines);
   if (owners.unbuilt.length && ownerStartedChat(env, deps)) unread.add('owner-line', owners.unbuilt.map(({ text }) => `a line for the owner could not be shown to them: "${oneLine(text, 200)}"`).join('; '));
@@ -1556,8 +1586,8 @@ function owedCheck(input, deps = {}) {
     // Findings read live just now carry no cache age.
     const cacheAge = !rechecked && cacheAgeMs > cacheModule.STALE_MS ? cacheModule.ageText(cacheAgeMs) : null;
     const reason = decision.list
-      ? [reasonText(items, command, { cacheAge, waiting: owed.waiting, landing: owed.landing, automated: owed.automated === true, notes: unread.notes, waits: waiting, passed: decision.passed.length, refs: decision.refs, cutOff }), reply?.note]
-      : [reply.note, ...(reads.length ? [`${SECTIONS.reads.title}:\n${reads.map(item => `- ${item.text}`).join('\n')}`] : [])];
+      ? [reasonText(items, command, { cacheAge, waiting: owed.waiting, landing: owed.landing, automated: owed.automated === true, notes: unread.notes, waits: waiting, passed: decision.passed.length, refs: decision.refs, cutOff, questions: asked.open }), reply?.note]
+      : [reply.note, require('./toolkit-owner-questions.cjs').stopText(asked.open), ...(reads.length ? [`${SECTIONS.reads.title}:\n${reads.map(item => `- ${item.text}`).join('\n')}`] : [])];
     return { outcome: !decision.list ? reply.outcome : afterStop ? 'SENT_BACK' : 'BLOCK', output: { decision: 'block', reason: reason.filter(Boolean).join('\n\n') }, commit };
   }
   const output = owners.output && ownerStartedChat(env, deps) ? owners.output : null;
@@ -1622,8 +1652,22 @@ function commandMain(owner, name, args, deps) {
 }
 const windDownMain = (args, deps = {}) => commandMain(WindDown, 'wind-down', args, deps);
 const waitMain = (args, deps = {}) => commandMain(TurnEnd, 'wait', args, deps);
-const COMMANDS = Object.freeze({ 'wind-down': windDownMain, wait: waitMain });
+// The question list of the governed repository at `cwd`, or null.
+function questionsHere(cwd, deps = {}) {
+  const root = require(path.join(SCRIPTS, 'programme-refresh-trigger.cjs')).governedRoot(cwd);
+  return root ? require('./toolkit-owner-questions.cjs').OwnerQuestions.of(boundRepository(root), deps) : null;
+}
+// Whether this check keeps a memory of the chat, which it does for a controller's chat only.
+const controllersChat = (sessionId, deps = {}) => Boolean(sessionId) && chatMemory(String(sessionId), deps).read() !== null;
+// `question add|close|list` (OwnerQuestions.command), in a checkout of the repository.
+function questionMain(args, deps = {}) {
+  const stderr = deps.stderr || process.stderr;
+  const questions = questionsHere(deps.cwd || process.cwd(), deps);
+  if (!questions) { stderr.write('Not saved: run this in a checkout of the repository whose controller this chat is.\n'); return 1; }
+  return require('./toolkit-owner-questions.cjs').OwnerQuestions.command(args, { questions, stdout: deps.stdout || process.stdout, stderr });
+}
+const COMMANDS = Object.freeze({ 'wind-down': windDownMain, wait: waitMain, question: questionMain });
 
-module.exports = Object.freeze({ check, main, waitMain, windDownMain, ownerStartedChat, scanTranscript, finishedSideSessions, owedList, reasonText, STATE_SCHEMA });
+module.exports = Object.freeze({ check, main, controllersChat, questionMain, questionsHere, waitMain, windDownMain, ownerStartedChat, scanTranscript, finishedSideSessions, owedList, reasonText, STATE_SCHEMA });
 
 if (require.main === module) process.exitCode = Object.hasOwn(COMMANDS, process.argv[2]) ? COMMANDS[process.argv[2]](process.argv.slice(3)) : main();

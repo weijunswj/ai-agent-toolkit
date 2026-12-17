@@ -11,7 +11,9 @@
 //                     opens a turn in a governed repository (read from the transcript row the app
 //                     wrote for it, #2069 S1), it first lists the session starts the app refused
 //                     earlier, to start before any other tool call
-//                     (toolkit-claude-waiting-launches.cjs promptContext, #1467 S1).
+//                     (toolkit-claude-waiting-launches.cjs promptContext, #1467 S1). While a controller
+//                     has questions open with the owner, it says which one a reply answers, or that a
+//                     bare letter names none (toolkit-owner-questions.cjs promptContext, #1808).
 //   PreToolUse        refuses an agent's own answer to that question, everywhere; and in every
 //                     folder refuses a merge the user has not typed "merge N" for (toolkit-merge-hold.cjs),
 //                     and a gate session off its pinned route or a wrong route stamp (toolkit-gate-route.cjs),
@@ -206,11 +208,21 @@ function waitingStarts(input, options) {
   } catch { return ''; }
 }
 
+// Which open owner question this message answers (toolkit-owner-questions.cjs promptContext): advice only, so the
+// message passes without it if it cannot be read. `taken` is the Toolkit card that read the message first.
+function openQuestions(input, options, taken) {
+  try {
+    return require('./toolkit-owner-questions.cjs').promptContext(input, { taken, environment: options.environment || process.env,
+      ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}), home: options.home, governanceState: options.governanceState });
+  } catch { return ''; }
+}
+
 function respondSteady(event, input, options) {
   const cloud = options.cloud === true;
   let gate;
   // What the merge hold recorded from this prompt, kept for the failure note if a later step fails.
   let approvalNote = '';
+  let approved = false;
   try {
     gate = options.gate || require('./toolkit-governance-gate.cjs');
     if (event === 'UserPromptSubmit') {
@@ -219,6 +231,7 @@ function respondSteady(event, input, options) {
       // The host is this entry point's own (Claude Code), never a payload field.
       try {
         const { count, note } = (options.mergeHold || mergeHold()).recordPromptNote(input, { environment: options.environment || process.env, registryOptions: options.registryOptions, now: options.now, host: 'claude', continuation: continuationOf(options) });
+        approved = count > 0;
         approvalNote = count ? `Toolkit recorded ${count} explicit merge approval(s).` : note;
       } catch { approvalNote = 'Toolkit could not record merge approvals from this message. A later merge still needs an unused recorded approval.'; }
       // Cloud override (Projects base-overrides list): the governance question is not asked in
@@ -228,7 +241,8 @@ function respondSteady(event, input, options) {
       // A typed Toolkit command, read by intent, gets its one line (toolkit-commands.cjs), unless the
       // gate read this message itself (the governance question, a reply to it): the gate comes first.
       // Session starts the app refused lead, since they go before any other tool call (#1467 S1).
-      const said = [cloud ? '' : waitingStarts(input, options), decision.context, approvalNote, decision.context ? '' : commandLine(input.prompt)].filter(Boolean).join('\n');
+      const said = [cloud ? '' : waitingStarts(input, options), decision.context, approvalNote, decision.context ? '' : commandLine(input.prompt),
+        cloud ? '' : openQuestions(input, options, approved ? 'merge' : decision.context ? 'governance' : null)].filter(Boolean).join('\n');
       // Toolkit moved since this chat's session start gave its governed rules: the new ones, once.
       const refresh = cloud ? null : rulesRefresh(input, gate, options, HOST_TEXT_LIMIT - (said ? Buffer.byteLength(`${said}\n\n`, 'utf8') : 0));
       const text = [said, refresh].filter(Boolean).join('\n\n');
