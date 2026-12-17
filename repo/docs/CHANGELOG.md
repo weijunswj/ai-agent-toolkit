@@ -1,5 +1,83 @@
 # Toolkit Changelog
 
+## 3.324.0 (one fixed queue number per open task; An answer to a Toolkit question is never lost in silence)
+
+### Added
+
+- **Every open task keeps one fixed queue number:** work is taken by it alone, 1 first. Only the controller gives or changes one, with `programme.cjs number --set <task>=<number>[,...] --reason <why>`, which records why; `--shift` moves the tasks in the way to the next number free. No sweep, refresh, setup or takeover ever sets one, and two open tasks never share one. A holder order takes `number` too.
+- **A missing or shared number is always caught:** the new finding `QUEUE_NUMBER_DUE` names every open task with no queue number or a shared one, with the command that sets it. The sweep raises it, and the once-a-day controller check (`queue-numbers`) and the controller takeover each read the live task list themselves with `programme.cjs number --check`, so a missed sweep hides nothing. A takeover reads `claimed, not done yet` while it is open.
+
+### Changed
+
+- **The programme page shows numbers in order:** tasks are listed by status and, inside each status, by queue number; every open task shows its number, blocked ones too. A single row drawn on a write now draws the whole Queue # column from the same read, so a status no longer shows 1, 4, 2.
+- **Free slots take the lowest number that can start:** `show --queue`, the next pick, the free-lane line and the build slot line agree, with no priority, size or status ahead of the number. A task that cannot start is skipped and keeps its number, a running gate is never stopped, and a lane still goes back to its own task.
+
+### Removed
+
+- **Priority, size, last and the hand order are gone:** the `priority`, `size` and `last` fields, the `move` patch and the `ORDER_TIE` finding no longer exist. The first sweep after the update takes the old fields away, and with them every automatic order: a governed repository's controller then gets `QUEUE_NUMBER_DUE` and places each open task once.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release:** it adds the finding code `QUEUE_NUMBER_DUE` with its `diagnostics`: `missing`, `shared`, `number` and `issues`, and a task with no queue number is stored with `order` 0; older copies refuse the code or sort by fields that are gone.
+
+### Fixed
+
+- **Replies sent with the app's own note in front count:** the Claude desktop app puts its reminder notes in front of many messages, over Remote Control too. An answer to Toolkit's questions, a typed Toolkit command or a merge approval behind one was dropped without a word. Toolkit now reads the typed words, whether the message starts a turn or is sent while Claude works.
+- **Only the owner's own message counts:** an idle notice, a side session's brief or a message from another session could use up the one ticket meant for the owner's answer, or approve a merge. Toolkit now checks the app's own record of who sent the message when the answer is recorded or the merge runs; one the owner did not send records nothing, and the question waits on for them.
+- **A reply that cannot count says why, and the question comes back by itself:** when the chat was reopened, the question is over 30 minutes old, its saved note is damaged, the reply holds text that looks like a tag, an earlier message used the one ticket, or the prompt check failed, the agent tells the owner in one line, once, and shows the question again. The owner retypes no command, and a typed Toolkit command still works whatever became of an earlier question.
+
+## 3.323.1
+
+### Fixed
+
+- **Merges on a busy computer:** the check that a pull request may land alone now reads GitHub in two to four calls instead of about 28 with nine pull requests open, so it finishes inside the merge hook's time. The merge train finder uses the same read.
+- **Retry goes on from where it stopped:** a retry keeps the answers about exact commits a late check already read, and asks again for everything that can change (pull requests, comments, checks and main).
+- **Late reads say so:** a merge refused because the reads ran out of time now says that and to retry, and no longer blames GitHub or sends you to check your sign-in. An unread answer still refuses the merge.
+
+## 3.323.0
+
+### Added
+
+- **`programme.cjs row-write`:** the one way a controller adds, ticks, unticks, rewords or moves a DONE WHEN row of an open task page. GitHub's issue edit replaces the whole page and takes no version to compare, so two edits a second apart could drop each other's rows and leave a task reading as all done. The command reads the page just before it writes, checks GitHub's own edit list after, puts back any edit it replaced with both changes on the page, and reads the page once more. An edit it cannot show it kept, such as one that may have been made from an older page, is named in an error, never called kept. The same command again finishes a run that was cut off. A holder order carries it too, and the controller rules say to use it instead of `gh issue edit`.
+
+### Fixed
+
+- **One reader of what GitHub shows:** task page rows, accepted known limits, review finding tags and the `Agent UAT:` and `UAT:` lines of a pull request body are now read by one reader of GitHub's own page rules (`github-page.cjs`), checked against GitHub's rendering. Before, each had its own rules, so a row after a code fence, comment or heading in an unusual place could be skipped or counted while hidden.
+- **A page that cannot be read for certain is never all done:** a comment that never ends, an unclosed tag or the like counts as one open row, in `status` too, and the command, the sweep and the review checks name the line.
+- **Agent UAT lines in quotes:** a line GitHub shows inside a quote, a footnote, code or other HTML no longer passes (the owner's `UAT:` line the same), and a visible `Agent UAT: FAILED` line in a bullet, heading, table or bold text now counts.
+- **Whole-page writes put back an edit made at that moment:** `shape`, `mark-archive` and `done-when-rows --apply` no longer drop an edit that lands between their last read and their write.
+- **A review verdict written and posted in one command is read:** the check that keeps a review chat to one verdict read the body file before the same command wrote it, so a second verdict for another head went through. It now reads what the command writes, and refuses when an earlier part may write the file in a way it cannot read.
+
+## 3.322.0 (Simplest tool first, then Bash)
+
+### Added
+
+- **Setup needs Bash and offers to install it:** `setup toolkit` looks for Bash, which comes with Git for Windows, before anything else. When it is missing, setup asks one question and, on the owner's yes, installs Git for Windows with Windows' own installer (`--install-git-bash`); then the owner restarts the app and says `setup toolkit` again. It does not finish without Bash, and never says it installed something it cannot find. It looks beside every Git on PATH, in the usual folders, where the app's own setting points, and in Git's own records, so a portable, per-user, Scoop or MSYS2 copy counts; the files that only start WSL do not.
+- **A session start says when Bash is missing:** one line asks the owner to say `setup toolkit`. With Git still there the usual update runs; without it only the update is left out, and edited global rules are still put right. The safety checks do not need Bash and stay on.
+
+### Changed
+
+- **Simplest tool first:** the global rules now tell agents to use the app's own file tools or one plain command, then a small script in a language the repository already uses, then Bash, run directly. They never add a language or runtime for a script. PowerShell is only for a Windows job Bash cannot do and for commands the owner types, never a fallback.
+- **Commands in the docs and skills are written for Bash.** PowerShell stays where a person types the command, and for the few Windows jobs Bash cannot do. The Windows command playbook gives Bash file reads, a port check with `netstat`, and `taskkill` options written with a dash, because Git Bash turns `/PID` into a file path. A test keeps new PowerShell blocks out.
+
+## 3.321.0 (Hook notes reach whoever can act on them)
+
+### Added
+
+- **Waits can be recorded:** `toolkit-owed-check-hook.cjs wait <ref> --because "<reason>"` holds a listed entry back for 24 hours, or until it changes.
+
+### Changed
+
+- **Only your own steps reach you (Claude Code):** every other note a Toolkit hook makes (a check that could not run, a failed read, slow CI) now goes to the agent or the controller chat with the step to take. A note never loosens a refusal.
+- **A list passed over goes back:** when the controller's turn-end list shows something for the first time and the reply does nothing about it and records no wait, the reply is sent back once. One turn is stopped at most three times, and passed-over entries go back at most once an hour.
+
+### Fixed
+
+- **Turn-end checks on a busy computer:** a GitHub read that runs out of time is named as that, not as a GitHub fault, a used-up GitHub request limit is not told as a sign-in problem, and the list still comes out from the last good answer. After one such read no other starts for 15 minutes, and the check has 60 seconds instead of 30.
+- **A turn-end check the app cut off is made up:** the next turn end lists what the missed one would have, and says so.
+- **Builders waiting on CI are not finished work:** a side session that is waiting on its own background job, or already working on a newer message, is no longer listed as a result to act on. One paused for 2 hours is.
+- **The right builder for each open pull request:** each is listed once, with its newest builder, also when more than one task names the pull request.
+
 ## 3.320.4
 
 ### Changed

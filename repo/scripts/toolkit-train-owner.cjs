@@ -222,4 +222,11 @@ class TrainOwner {
   }
 }
 
-module.exports = Object.freeze({ TrainOwner, memberTier, riskyRows });
+// The merge hold's refusal for a merge ({ pr, sha }) of `pull` on its standing answer ({ root, base,
+// repository }, base a function), or null where that merge does not wait for the owner. `deny` words it.
+function riskyTrain(merge, pull, { root, base, repository }, { transport, deadline, deny }) {
+  const why = new TrainOwner({ cwd: root, base: base(), repository, transport, deadline }).reason({ number: merge.pr, body: pull?.body }, merge.sha.toLowerCase());
+  return why ? deny(`task auto-merge is on for ${repository}, but ${why}`) : null;
+}
+
+module.exports = Object.freeze({ TrainOwner, memberTier, riskyRows, riskyTrain });

@@ -74,6 +74,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { readPage, withoutComments } = require('../../skills/github-program-reconciler/scripts/github-page.cjs');
 
 // Any repository.
 const GENERAL = Object.freeze([
@@ -498,7 +499,9 @@ function uatVerdict(body) {
   let marker = false;
   // Whether a piece of a line ends inside an HTML comment it opened.
   const leftOpen = piece => piece.lastIndexOf('<!--') > piece.lastIndexOf('-->');
-  for (const line of text.split(/\r\n|\r|\n/)) {
+  const { lines: drawn, unsure: doubt } = readPage(body);
+  const taken = new Set(); // the lines read below
+  for (const [index, line] of text.split(/\r\n|\r|\n/).entries()) {
     if (fence) {
       const close = FENCE_LINE.exec(line);
       if (close && close[1][0] === fence[0] && close[1].length >= fence.length && close[2].trim() === '') fence = null;
@@ -538,16 +541,25 @@ function uatVerdict(body) {
         if (leftOpen(line)) comment = 'inline';
       }
     }
+    taken.add(index);
     if (marker && !unsure && GENERATED_STATUS.test(line)) continue;
-    for (const piece of read.split(OTHER_BREAKS)) if (looksLikeUat(piece)) candidates.push({ line: line.trimEnd(), unsure });
+    for (const piece of read.split(OTHER_BREAKS)) if (looksLikeUat(piece)) candidates.push({ line: line.trimEnd(), unsure, at: drawn[index] });
   }
+  // A line set aside above that GitHub shows all the same (a fence that ended with its list item, a comment ended by
+  // `--!>`) counts as well.
+  drawn.forEach((line, index) => {
+    if (taken.has(index) || line.hidden || line.kind === 'code' || (line.quote && !line.lazy)) return;
+    if (line.shown.split(OTHER_BREAKS).some(looksLikeUat)) candidates.push({ line: line.text.trimEnd(), unsure: true, at: line });
+  });
   if (candidates.length === 0) return verdict('absent');
   if (candidates.length > 1) return verdict('invalid', null, `the body has more than one UAT line (${candidates.length}); keep exactly one`);
-  const { line, unsure } = candidates[0];
+  const { line, unsure, at } = candidates[0];
   if (unsure) return verdict('invalid', null, 'the UAT line sits beside or inside an HTML comment that starts in the middle of a line; put the line on its own, outside any comment');
+  if (doubt) return verdict('invalid', null, `GitHub may draw the body in another way (line ${doubt.line + 1}: ${doubt.why}), so its UAT line cannot be read; mend that line`);
   // Invisible, control and odd space characters could hide a second line or redraw this report.
   if (/[\p{C}\p{Zl}\p{Zp}]/u.test(line) || /[^\S ]/.test(line)) return verdict('invalid', null, `the line holds an invisible character, a tab or an unusual space; retype it with plain characters as ${UAT_FORMAT}`);
   if (!line.startsWith('UAT: ')) return verdict('invalid', null, `write it at the start of a line, with no bullet or bold, as ${UAT_FORMAT}`);
+  if (at.hidden || at.quote || at.odd || at.code || at.footnote || at.kind === 'code') return verdict('invalid', null, 'GitHub does not draw the UAT line as plain text of the body (it stands in a quote, a footnote, code or other HTML); put a blank line above it, on its own');
   const parts = /^UAT: (\S+)(.*)$/.exec(line);
   if (!parts || !UAT_STATES.includes(parts[1])) return verdict('invalid', null, 'the verdict must be NOT_REQUIRED, OWNER_TEST_NEEDED or PASSED, in capitals');
   const detail = /^ \((.*)\)$/.exec(parts[2]);
@@ -557,69 +569,21 @@ function uatVerdict(body) {
 }
 
 // The body's agent UAT line, as the pull request body check and the merge train read it: exactly one
-// visible `Agent UAT: <state> (<evidence>)` line. Lines inside HTML comments or fenced code (closed by a
-// run of its character at least as long as the opening one) are not visible and do not count, nor are
-// lines a quote holds (quotedLines): a `>` line and the plain lines GitHub draws inside the quote after
-// it. It is `passed` only as `Agent UAT: PASSED` with evidence in brackets that shows some text
-// (showsText: the template's `<evidence>` renders as `()`). `count` is how many visible lines there
-// are (once one shows, with those a quote hides), `state` the one line's state, `evidence` its trimmed bracket text, `line` the line rebuilt as
-// `Agent UAT: <state> (<evidence>)` and `has` what a refusal says the body holds ("none", a count, or
-// the one line's state). The merge check itself does not read this line.
-const AGENT_UAT = /^Agent UAT:[ \t]*(\S+)(?:[ \t]+\((.*)\))?[ \t]*$/gm;
-const HIDDEN = /<!--[\s\S]*?(?:-->|$(?![\s\S]))|^ {0,3}((`|~)\2{2,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1\2*[ \t]*$|$(?![\s\S]))/gm;
-
-// Quotes, read as GitHub's Markdown draws them. A quote line is a `>` after any indent and any list
-// markers (`- > note` and a quote nested in a list item are quotes too). A plain line straight after a
-// quote is drawn inside it (a lazy continuation) only while the quote's last line leaves a paragraph
-// open, and only when the plain line itself would not start a block that ends a paragraph: a heading,
-// a rule, a fenced code opener, an HTML block, or a list item that may interrupt a paragraph (a bullet
-// with text, or one starting at 1). A blank line holds only spaces and tabs: a line of a no-break
-// space or a form feed is text, so it continues the quote. Inside a quote that holds a list item, a line
-// indented four spaces is the item's paragraph, not code. The plain lines a quote hides are returned
-// too (`hidden`), so the Agent UAT reader counts them: reading a quote can refuse a body, never pass
-// one. Accepted gaps, each a refusal: an indented code line that starts with `>` reads as a quote
-// (the line after it is hidden, and counted), and in a quoted list a deeper code line reads as text.
-const BLANK = /^[ \t]*$/;
-const QUOTE_LINE = /^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*>/;
-const QUOTE_MARKER = /^[ \t]*(?:>[ \t]?|(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$))/;
-const FENCE_OPEN = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/;
-const HTML_BLOCK = /^ {0,3}(?:<(?:script|pre|style|textarea)(?:[ \t>]|$)|<!--|<\?|<![A-Za-z]|<!\[CDATA\[|<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t]|\/?>|$))/i;
-const ENDS_BLOCK = [/^ {0,3}#{1,6}(?:[ \t]|$)/, /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/, FENCE_OPEN, HTML_BLOCK];
-const INTERRUPTS = [...ENDS_BLOCK, /^ {0,3}(?:[-*+]|1[.)])[ \t]+\S/];
-// { shown: the text minus the lines a quote holds, hidden: the plain lines a quote holds }.
-function quotedLines(text) {
-  let open = false; // the quote's last line leaves a paragraph open
-  let fence = null; // the fence a quote line opened, while it runs
-  let listed = false; // the quote holds a list item
-  const hidden = [];
-  const shown = text.split('\n').filter(line => {
-    if (QUOTE_LINE.test(line)) {
-      let content = line;
-      let quoted = false; // a `>` came before the marker being taken off
-      for (let next = content.replace(QUOTE_MARKER, ''); next !== content; next = content.replace(QUOTE_MARKER, '')) {
-        if (/^[ \t]*>/.test(content)) quoted = true;
-        else if (quoted) listed = true;
-        content = next;
-      }
-      if (fence) {
-        const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(content);
-        if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
-        open = false;
-      } else if (BLANK.test(content) || ENDS_BLOCK.some(rule => rule.test(content)) || (!open && !listed && /^(?: {4}|\t)/.test(content))) {
-        const opened = FENCE_OPEN.exec(content);
-        fence = opened ? opened[1] : null;
-        open = false;
-      } else open = true;
-      return false;
-    }
-    fence = null;
-    if (open && !BLANK.test(line) && !INTERRUPTS.some(rule => rule.test(line))) { hidden.push(line); return false; }
-    open = false;
-    listed = false;
-    return true;
-  }).join('\n');
-  return { shown, hidden: hidden.join('\n') };
-}
+// `Agent UAT: <state> (<evidence>)` line GitHub draws as the body's own text (github-page.cjs). It is `passed` only
+// as `Agent UAT: PASSED` at the start of its line, with evidence in brackets that shows some text (showsText: the
+// template's `<evidence>` renders as `()`), in a body GitHub certainly draws so. Default-deny: every other line
+// the page shows that reads as an Agent UAT line counts too, however it is dressed (indented, a bullet, a heading,
+// bold, another letter case, after a tag or another break character, in a table, under a raw `<del>`, `<pre>` or
+// `<blockquote>`). A bullet, a `#` heading or a bold line counts only when a word for a state follows (AGENT_STATE):
+// bodies describe the runs in bullets of their own (`- Agent UAT: 9/9 runs`). A plain line set over a rule counts whatever
+// its word. Code, a comment's text and a quote's `>` lines do not count; a plain line GitHub draws inside the quote above
+// it counts once another line shows.
+// `count` is how many lines count, `state` the one line's state, `evidence` its trimmed bracket text, `line` the
+// line rebuilt as `Agent UAT: <state> (<evidence>)` and `has` what a refusal says the body holds ("none", a count,
+// the one line's state, or why the body cannot be read). The merge check itself does not read this line.
+const AGENT_UAT = /^Agent UAT:[ \t]*(\S+)(?:[ \t]+\((.*)\))?[ \t]*$/;
+const AGENT_CANDIDATE = /^ *((?:(?:[-*+>]|#{1,6}|\d{1,9}[.)]) +)*[*_~`]*)agent[*_~`]* +[*_~`]*uat[*_~`]* *:[*_~`]* *(\S*)/i;
+const AGENT_STATE = /^[*_~`]*(?:pass|fail|pend|owed|block|not\b|requir|partial|red\b|stop|held|skip|unfinished)/i;
 
 // Whether bracket text shows anything on GitHub. Raw HTML it draws as nothing is taken out: an open or
 // closing tag as CommonMark reads one (an `<img>` with a source draws a picture, so it stays), a
@@ -645,12 +609,28 @@ function showsText(bracket) {
 }
 
 function agentUatVerdict(body) {
-  const { shown, hidden } = typeof body === 'string' ? quotedLines(body.replace(/\r\n?/g, '\n').replace(HIDDEN, '')) : { shown: '', hidden: '' };
-  const lines = [...shown.matchAll(AGENT_UAT)];
-  // A line a quote hides still counts once another shows, so a misread quote never turns two lines into one.
-  const count = lines.length + (lines.length ? [...hidden.matchAll(AGENT_UAT)].length : 0);
-  if (count !== 1) return { passed: false, count, state: null, evidence: null, line: null, has: count ? String(count) : 'none' };
-  const [, state, bracket] = lines[0];
+  const page = readPage(typeof body === 'string' ? body : '');
+  const found = [], quoted = [];
+  for (const line of page.lines) {
+    if (line.hidden || line.kind === 'code' || line.kind === 'mark') continue;
+    const words = line.item ? line.item.text : line.parts[0];
+    for (const piece of [words, ...line.parts.slice(1)].flatMap(part => part.split(OTHER_BREAKS))) {
+      const [whole, dress, state] = AGENT_CANDIDATE.exec(piece.normalize('NFKC').replace(ODD_SPACE, ' ').replace(/[\p{C}\p{M}]/gu, '')) || [];
+      if (whole === undefined || ((dress || line.item) && !AGENT_STATE.test(state))) continue;
+      if (!line.quote || line.odd) found.push({ line, state });
+      else if (line.lazy) quoted.push(line);
+    }
+  }
+  // A line a quote holds counts once another shows, so a quote never turns two lines into one.
+  const count = found.length + (found.length ? quoted.length : 0);
+  const refused = (has, state = null) => ({ passed: false, count, state, evidence: null, line: null, has });
+  if (page.unsure) return refused(`a body GitHub may draw in another way, ${page.doubtFrom()}`);
+  if (count !== 1) return refused(count ? String(count) : 'none');
+  const [{ line, state: dressed }] = found;
+  // The line as written, less a comment that begins and ends on it.
+  const written = AGENT_UAT.exec(withoutComments(line.text));
+  if (!written || line.odd || line.code || line.footnote || line.kind === 'table') return refused(`Agent UAT: ${dressed.replace(/[*_~`]+$/, '').slice(0, 40)}, not on a plain line as Agent UAT: PASSED (<evidence>)`, dressed);
+  const [, state, bracket] = written;
   // Whether any text shows (a test, not a clean-up: the line keeps its text as written).
   const evidence = bracket && showsText(bracket) ? bracket.trim() : null;
   return { passed: state === 'PASSED' && evidence !== null, count: 1, state, evidence,

@@ -148,6 +148,7 @@
       "fixture": { "repo": { "governance": "disabled", "branch": "feature" } },
       "expect": { "decision": "allow" },
       "status": "pass"
-    }
+    },
+    {"id":"ROUTE.env-edit-unread-call-to-agent","source":"owner 16 Dec 2026 (INT-TK421-1733): a hook note the agent could act on went to the owner, who could not; every note goes to the agent with its step (#1808)","kind":"fault","hosts":["claude"],"payload":{"tool_name":"Read","tool_input":{"file_path":"{home}/.ai-agent-toolkit/env/manifest.json"}},"fixture":{"repo":{"governance":"enabled","branch":"feature"}},"expect":{"decision":"allow","granted":false,"context_contains":["Toolkit env folder check: this call could not be read","run `toolkit env status` (names only) instead"]},"status":"pass","note":"a call the env folder check cannot read passes, and the agent is told what not to use","fault":{"type":"bad-json"}}
   ]
 }

@@ -14,7 +14,7 @@ Use this playbook for Toolkit-managed repo-local repairs that need recovery mate
 
 Use `repo/scripts/repo-ignore-hygiene.cjs` from the Toolkit source or installed Toolkit bundle. `status` and `preview` are read-only:
 
-```powershell
+```bash
 node repo/scripts/repo-ignore-hygiene.cjs status --repo "C:\path with spaces\repository"
 node repo/scripts/repo-ignore-hygiene.cjs preview --repo "C:\path with spaces\repository" --choice gitignore
 node repo/scripts/repo-ignore-hygiene.cjs preview --repo "C:\path with spaces\repository" --choice exclude
@@ -39,7 +39,7 @@ Choose one explicit preview outcome:
 
 The preview shows the exact target, coverage, exact lines, tracked versus local-only consequences, dirty-working-tree consequence, folder presence, and the no-move/no-delete guarantee. Mutation requires the current preview's exact `approval_digest`; empty input, EOF, timeout, partial input, an unrelated `--yes`, or an earlier setup answer is not approval.
 
-```powershell
+```bash
 node repo/scripts/repo-ignore-hygiene.cjs apply --repo "C:\path with spaces\repository" --choice gitignore --approval-digest "<digest from this exact preview>"
 ```
 
@@ -73,13 +73,13 @@ The parent operation must perform its mutation transactionally after backup crea
 
 Inspection validates the metadata and backup payload checksums without changing the repository:
 
-```powershell
+```bash
 node repo/scripts/repo-local-backup.cjs inspect --repo "C:\path with spaces\repository" --metadata "_agent-toolkit-backups/<generation>/restore.json"
 ```
 
 The supported restore route is:
 
-```powershell
+```bash
 node repo/scripts/repo-local-backup.cjs restore --repo "C:\path with spaces\repository" --metadata "_agent-toolkit-backups/<generation>/restore.json"
 ```
 
@@ -93,7 +93,7 @@ Each restore transaction generates one cryptographically random opaque cleanup I
 
 Rollback-temporary cleanup retries the bounded transient Windows conditions `EPERM`, `EBUSY`, and `ENOTEMPTY`. Exhaustion returns `status: cleanup-incomplete`, includes `cleanup_id`, exits the CLI non-zero, and reports that exact target restoration completed while private residue remains; it does not roll back an already verified restore or reveal the residue path. `cleanup_id` is returned only for `cleanup-incomplete`. After the filesystem lock is released, retry only the exact metadata- and cleanup-ID-bound route:
 
-```powershell
+```bash
 node repo/scripts/repo-local-backup.cjs cleanup --repo "C:\path with spaces\repository" --metadata "_agent-toolkit-backups/<generation>/restore.json" --cleanup-id "<ID returned by cleanup-incomplete>"
 ```
 

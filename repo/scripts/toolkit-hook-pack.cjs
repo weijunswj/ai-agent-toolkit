@@ -36,9 +36,10 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
+const { GitBash } = require('./toolkit-git-bash.cjs');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue, knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
-const { contextProblems, expectErrors, expectationChanges, explainedRows } = require('./toolkit-hook-pack-expectations.cjs');
+const { contextProblems, expectErrors, ownerMessageProblems, expectationChanges, explainedRows } = require('./toolkit-hook-pack-expectations.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -161,8 +162,9 @@ function rowErrors(row) {
     if (!Array.isArray(row.steps) || row.steps.length < 1 || row.steps.length > 24) errors.push('steps must list 1 to 24 preceding hook events');
     else row.steps.forEach((step, index) => {
       if (!step || typeof step !== 'object' || Array.isArray(step)) { errors.push(`step ${index + 1} must be an object`); return; }
-      for (const key of Object.keys(step)) if (!['event', 'payload', 'expect', 'expect_by_host', 'note', 'host_session', 'desktop_self'].includes(key)) errors.push(`step ${index + 1} has unknown key ${key}`);
+      for (const key of Object.keys(step)) if (!['event', 'payload', 'expect', 'expect_by_host', 'note', 'host_session', 'desktop_self', 'transcript_after'].includes(key)) errors.push(`step ${index + 1} has unknown key ${key}`);
       if (step.desktop_self !== undefined && (!step.desktop_self || typeof step.desktop_self !== 'object' || Array.isArray(step.desktop_self) || row.fixture?.desktop_self === undefined)) errors.push(`step ${index + 1}: desktop_self must be an object of fields, in a row whose fixture has desktop_self`);
+      if (step.transcript_after !== undefined && (!Array.isArray(step.transcript_after) || !step.transcript_after.length || step.transcript_after.some(entry => !entry || typeof entry !== 'object' || Array.isArray(entry)))) errors.push(`step ${index + 1}: transcript_after lists transcript entries`);
       const candidate = { id: row.id, source: row.source, hosts: row.hosts, kind: row.kind, status: 'pass',
         event: step.event, payload: step.payload, expect: step.expect, expect_by_host: step.expect_by_host, note: step.note, host_session: step.host_session };
       errors.push(...rowErrors(candidate).map(error => `step ${index + 1}: ${error}`));
@@ -180,7 +182,7 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb', 'toolkit_link', 'ready_pulls', 'misplaced_class'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'start_delay_ms', 'closure_transport', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live', 'waits', 'lanes', 'gate_chats', 'train_bump_files', 'transcript_older_mb', 'toolkit_link', 'ready_pulls', 'misplaced_class', 'landing_read_ms'].includes(key)) errors.push(`fixture has unknown key ${key}`);
   if (fixture.gate_chats !== undefined && fixture.gate_chats !== 'unreadable' && (!Array.isArray(fixture.gate_chats) || !fixture.repo
     || fixture.gate_chats.some(entry => !entry || typeof entry !== 'object' || typeof entry.chat !== 'string' || !['G0', 'G1', 'G2'].includes(entry.gate)
       || (entry.state !== undefined && !require(path.join(ROOT, 'repo', 'scripts', 'toolkit-gate-chats.cjs')).STATES.includes(entry.state)) || [entry.head, entry.branch, entry.plan].filter(value => value !== undefined).length > 1
@@ -205,7 +207,7 @@ function fixtureErrors(fixture) {
   if (fixture.lanes !== undefined && (!Array.isArray(fixture.attention_net) || !fixture.lanes || typeof fixture.lanes !== 'object' || !Number.isInteger(fixture.lanes.in_use) || fixture.lanes.in_use < 0
     || !issues(fixture.lanes.picks) || !issues(fixture.lanes.builds) || Object.keys(fixture.lanes).some(key => !['in_use', 'picks', 'builds', 'working', 'live'].includes(key))
     || (fixture.lanes.working !== undefined && (!Array.isArray(fixture.lanes.working) || fixture.lanes.working.some(entry => !Number.isInteger(entry?.issue) || typeof entry.session !== 'string' || Object.keys(entry).length !== 2))) || (fixture.lanes.live !== undefined && (fixture.repo?.governance !== 'enabled' || !(fixture.lanes.live === settings.UNCAPPED || (Number.isInteger(fixture.lanes.live) && fixture.lanes.live >= 1 && fixture.lanes.live <= settings.MAX_LANES)))))) {
-    errors.push(`fixture.lanes needs attention_net, and is { in_use, picks: [issue], builds: [issue], working?: [{ issue, session }], live? }: the lanes part of the attention cache, its picks in pick order, the builds with no PR yet and the chats with live work (not given: not known); live, in an enabled repository, is this computer's live lanes, 1 to ${settings.MAX_LANES} or uncapped`);
+    errors.push(`fixture.lanes needs attention_net, and is { in_use, picks: [issue], builds: [issue], working?: [{ issue, session }], live? }: the lanes part of the attention cache, its picks by queue number, the builds with no PR yet and the chats with live work (not given: not known); live, in an enabled repository, is this computer's live lanes, 1 to ${settings.MAX_LANES} or uncapped`);
   }
   errors.push(...require(path.join(ROOT, 'repo', 'tests', 'support', 'landing-facts.cjs')).packErrors(fixture, LANDINGS));
   if (fixture.desktop_self !== undefined && (!fixture.desktop_self || typeof fixture.desktop_self !== 'object' || Array.isArray(fixture.desktop_self))) errors.push('fixture.desktop_self must be an object of fields for this session\'s own desktop file');
@@ -381,13 +383,9 @@ function shellFor(host, platform = process.platform) {
 
 let gitBashPath;
 function gitBash() {
-  if (gitBashPath) return gitBashPath;
-  const found = spawnSync('git', ['--exec-path'], { encoding: 'utf8', windowsHide: true });
-  // <Git>/mingw64/libexec/git-core -> <Git>/bin/bash.exe
-  const candidate = found.status === 0 ? path.resolve(found.stdout.trim(), '..', '..', '..', 'bin', 'bash.exe') : '';
-  if (!candidate || !fs.existsSync(candidate)) throw new Error('The hook pack needs Git Bash on Windows to start Claude Code hooks the way Claude Code does.');
-  gitBashPath = candidate;
-  return candidate;
+  gitBashPath ||= new GitBash().find().bash;
+  if (!gitBashPath) throw new Error('The hook pack needs Git Bash on Windows to start Claude Code hooks the way Claude Code does.');
+  return gitBashPath;
 }
 
 // The decision a host acts on from one hook process: { decision, reason } where reason names the
@@ -430,14 +428,13 @@ function combineDecisions(decisions) {
 
 // Read only the surface delivered as context by each host, never stderr diagnostics.
 function hookContext(host, event, result) {
-  if (result.status !== 0 || !['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure', 'PermissionDenied', 'Stop'].includes(event)) return '';
+  if (result.status !== 0 || !['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PermissionDenied', 'Stop'].includes(event)) return '';
   // Claude Code acts on one answer to a refusal by its auto mode: retry, which tells the agent it may
   // try the call again (its other output never reaches the agent). A row checks it as the context `retry`.
   if (event === 'PermissionDenied') {
     try { return JSON.parse(result.stdout).hookSpecificOutput?.retry === true ? 'retry' : ''; } catch { return ''; }
   }
-  // A turn end shows the owner its message directly; a stop instead hands its reason to the agent as
-  // what to do next. That is the text a Stop row checks.
+  // A Stop row checks the text a turn end shows the owner, or the reason a stop hands the agent to go on with.
   if (event === 'Stop') {
     try {
       const output = JSON.parse(result.stdout);
@@ -529,6 +526,7 @@ function git(cwd, args, options = {}) {
   return result.stdout;
 }
 
+const transcripts = () => require(path.join(ROOT, 'repo', 'tests', 'hook-pack', 'long-transcript.cjs'));
 class Fixture {
   #pluginRoot; // the plugin copy the row's hooks run from, for a fixture value read from it
   constructor(dir, spec = {}, { pluginRoot = null } = {}) {
@@ -557,21 +555,20 @@ class Fixture {
     else this.#githubFixture({ ...this.#accountFixture(spec), ...this.#closureFixture(spec), ...this.#landingFixture(spec), ...this.#parentFixture(spec), ...this.#waitsFixture(spec), ...this.#lanesFixture(spec) }, spec.slow_proposal === true, spec);
     // The live landing read at a controller's turn end, and the live parent re-check before a stop, read
     // GitHub only where governance reads are on.
-    // A fresh attention cache and a slow-CI check done just now keep the turn end from starting a
+    // A fresh attention cache (below) and a slow-CI check done just now keep the turn end from starting a
     // background refresh or check meanwhile (each would hold the fixture folder open).
     if (spec.landing || spec.parent_live || spec.waits || spec.lanes) {
       delete this.env.TOOLKIT_GOVERNANCE_OFFLINE;
-      if (!spec.attention_net) require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'))
-        .writeCache(`toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`, { complete: true, net: [], agentUats: [], waits: [], heldLandings: this.#heldLandings(spec) }, { home: this.home });
       const { SlowCiRecord } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-slow-ci.cjs'));
       if (!spec.slow_ci && !new SlowCiRecord({ registryOptions: { userHome: this.home, testOnly: true }, now: () => this.#now() }).record(this.work, { items: [] })) {
         throw new Error('the fixture slow-CI check could not be saved');
       }
     }
     // Open net findings, the owner steps and who holds the parent in this computer's attention cache, as
-    // `programme.cjs attention` and refresh write it (a fixture with net findings and no owner steps has
-    // none waiting).
-    if (spec.attention_net || spec.attention_owner_steps || spec.attention_holder) {
+    // `programme.cjs attention` and refresh write it: every part is there, empty where the fixture names none, so
+    // a turn end has no unread part to list.
+    const attended = [spec.attention_net, spec.attention_owner_steps, spec.attention_holder, spec.landing, spec.parent_live, spec.waits, spec.lanes].some(Boolean);
+    if (attended) {
       const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
       const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
       // With a parent a live read finds, each entry carries its own finding id, as programme.cjs writes the
@@ -585,13 +582,14 @@ class Fixture {
       // none; not-recorded is a cache an older Toolkit wrote, with no such list.
       const agentUats = spec.agent_uats === 'not-recorded' ? undefined : (spec.agent_uats || []).map(entry => ({ issue: entry.issue, at_head: 'c'.repeat(40), pr: entry.pr ?? null }));
       // The open pull requests' builders: each names a fixture desktop session by its index.
-      const builders = (spec.builders || []).map(entry => ({ issue: entry.issue, pr: entry.pr, builder: cache.gateSessionHash(desktopSessionId(entry.desktop_session)) }));
+      const builders = (spec.builders || []).map(entry => ({ issue: entry.issue, pr: entry.pr, builder: cache.gateSessionHash(desktopSessionId(entry.desktop_session)), at: this.#now(9 * 3600000).toISOString() }));
       const ownerSteps = (spec.attention_owner_steps || []).map(entry => ({ issue: entry.issue, kind: entry.kind, ...(entry.merge ? { merge: true } : {}), pr: entry.pr ?? null, at_head: null, needs: entry.kind === 'uat' ? entry.needs ?? null : null }));
       // The tasks waiting only on a close or a merge (none unless given); an older Toolkit's cache has none.
       const waits = (spec.waits || []).map(entry => ({ issue: entry.issue, on: entry.on.map(wait => ({ kind: wait.kind, number: wait.number, ...(wait.own ? { own: true } : {}) })) }));
-      // The lanes part (none unless given): the picks in pick order and the builds with no PR yet, each with no pull request.
-      const lanes = spec.lanes ? { in_use: spec.lanes.in_use, picks: spec.lanes.picks.map(issue => ({ issue, pr: null })), chores: { items: [], count: 0 }, held: [],
-        builds: spec.lanes.builds.map(issue => ({ issue, pr: null })), ...(spec.lanes.working ? { working: spec.lanes.working.map(entry => ({ issue: entry.issue, session: cache.gateSessionHash(entry.session) })) } : {}) } : undefined;
+      // The lanes part (none unless given): the picks by queue number and the builds with no PR yet, each with no pull request.
+      const named = spec.lanes || { in_use: 0, picks: [], builds: [] };
+      const lanes = { in_use: named.in_use, picks: named.picks.map(issue => ({ issue, pr: null })), chores: { items: [], count: 0 }, held: [],
+        builds: named.builds.map(issue => ({ issue, pr: null })), ...(named.working ? { working: named.working.map(entry => ({ issue: entry.issue, session: cache.gateSessionHash(entry.session) })) } : {}) };
       cache.writeCache(repository, { complete: true, net, ownerSteps, ...(agentUats ? { agentUats, waits } : {}), builders, lanes, holder: spec.attention_holder || null, heldLandings: this.#heldLandings(spec) }, { home: this.home });
       // A fresh cache whose agent-UAT list was read earlier, as an ack or dispose leaves it (they rewrite
       // the findings and keep the list as it was read).
@@ -601,8 +599,8 @@ class Fixture {
         fs.writeFileSync(file, JSON.stringify({ ...value, agent_uats_as_of: this.#now(spec.agent_uats_read_hours_ago * 3600000).toISOString() }));
       }
     }
-    // `lanes.live`: this computer's live lanes (its controller settings file, as the tests write it), which the free-lane check counts against.
-    if (spec.lanes?.live !== undefined) require(path.join(ROOT, 'repo', 'tests', 'support', 'lane-settings.cjs')).laneSettingsHome({ live: spec.lanes.live, registryOptions: { userHome: this.home, testOnly: true },
+    // `lanes.live`: this computer's live lanes (its controller settings file, as the tests write it), which the free-lane check counts against; no cap unless given.
+    if (spec.lanes ? spec.lanes.live !== undefined : attended) require(path.join(ROOT, 'repo', 'tests', 'support', 'lane-settings.cjs')).laneSettingsHome({ live: spec.lanes?.live, registryOptions: { userHome: this.home, testOnly: true },
       repository: `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`, repositoryId: require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-state.cjs')).governanceState(this.work, { userHome: this.home, testOnly: true }).repository_id });
     // Gate sessions programme.cjs accepted from this computer, as `gate-session` leaves them.
     if (spec.gate_records) {
@@ -689,23 +687,20 @@ class Fixture {
       fs.mkdirSync(toolkit, { recursive: true });
       fs.symlinkSync(toolkit, path.join(this.dir, spec.toolkit_link), process.platform === 'win32' ? 'junction' : 'dir');
     }
-    // In this session's transcript and in side sessions' own, a top-level field written "{minutes_ago:N}"
-    // is that time as an ISO timestamp.
-    const dated = row => Object.fromEntries(Object.entries(row).map(([key, value]) => {
-      const ago = typeof value === 'string' && /^\{minutes_ago:(\d{1,5})\}$/.exec(value);
-      return [key, ago ? this.#now(Number(ago[1]) * 60000).toISOString() : value];
-    }));
-    if (spec.transcript || spec.transcript_older_mb !== undefined) require(path.join(ROOT, 'repo', 'tests', 'hook-pack', 'long-transcript.cjs')).writeTranscript(this.transcript, spec.transcript?.map(entry => JSON.stringify(this.expand(dated(entry)))), { olderMb: spec.transcript_older_mb, olderAt: this.#now(48 * 3600000) });
+    if (spec.transcript || spec.transcript_older_mb !== undefined) transcripts().writeTranscript(this.transcript, spec.transcript?.map(entry => this.#transcriptLine(entry)), { olderMb: spec.transcript_older_mb, olderAt: this.#now(48 * 3600000) });
     // Side sessions' own transcripts, in another project folder beside this session's (a worktree has its
     // own).
     if (spec.side_transcripts) {
       const folder = path.join(path.dirname(path.dirname(this.transcript)), 'hook-pack-side');
-      fs.mkdirSync(folder, { recursive: true });
-      for (const [id, rows] of Object.entries(spec.side_transcripts)) {
-        fs.writeFileSync(path.join(folder, `${id}.jsonl`), rows.map(row => JSON.stringify(this.expand(dated(row)))).join('\n') + '\n');
-      }
+      for (const [id, rows] of Object.entries(spec.side_transcripts)) transcripts().appendLines(path.join(folder, `${id}.jsonl`), rows.map(row => this.#transcriptLine(row)));
     }
   }
+
+  // One entry of this session's transcript or a side session's own, as its line.
+  #transcriptLine(entry) { return JSON.stringify(this.expand(transcripts().dated(entry, ms => this.#now(ms)))); }
+
+  // Entries the app adds to this session's transcript after a step's hooks ran (a step's transcript_after).
+  appendTranscript(entries) { transcripts().appendLines(this.transcript, entries.map(entry => this.#transcriptLine(entry))); }
 
   // This session's own desktop app session file, with these fields added, such as spawnedFrom for a
   // side session or the Rewind fields the app adds mid-chat (a step's desktop_self writes it again).
@@ -1063,7 +1058,7 @@ class Fixture {
     const slowStart = spec.start_delay_ms ? `if (/toolkit-governance-hook\\.cjs$/.test(process.argv[1] || '')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${spec.start_delay_ms});\n` : '';
     fs.writeFileSync(preload, `${slowStart}const cp = require('node:child_process');
 const original = cp.spawnSync;
-const responses = ${JSON.stringify(responses)};
+const responses = ${JSON.stringify(responses)}, landing = ${JSON.stringify(require(path.join(ROOT, 'repo', 'tests', 'support', 'landing-facts.cjs')).packGh(bin, spec, this))};
 cp.spawnSync = function(file, args, options) {
   if (!/^gh(?:\\.exe)?$/i.test(require('node:path').basename(file))) return original(file, args, options);
   if (${JSON.stringify(spec.closure_transport)} === 'signed-out') return { status: 4, stdout: '', stderr: 'isolated signed-out gh' };
@@ -1073,7 +1068,7 @@ cp.spawnSync = function(file, args, options) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
     if (delay < ${spec.closure_delay_ms || 0}) return { error: Object.assign(new Error('ETIMEDOUT'), {code:'ETIMEDOUT'}) };
   }
-  const given = (${slowProposal}) ? original(process.execPath, [${JSON.stringify(slow)}, ...args], options) : (${require(path.join(ROOT, 'repo', 'tests', 'support', 'landing-facts.cjs')).packGh(bin, spec, this)})(args); if (given) return given;
+  const given = (${slowProposal}) ? original(process.execPath, [${JSON.stringify(slow)}, ...args], options) : require(landing.support).packAnswer(landing, args, options); if (given) return given;
   let body = args[0] === 'api' && (args[3] === 'GET' || (args[3] === 'POST' && args[4] === 'graphql')) && responses[args[4]];
   // Authority-only rows have a PR without closing references. Explicit closure fixtures override these safe PR facts; all unspecified issue and repository reads still fail.
   if (!body && args[0] === 'api' && args[3] === 'GET') {
@@ -1345,6 +1340,7 @@ async function runOnHost(row, host, fixture, roots, start = startProcess) {
     // after the move.
     const observed = await runOnHost({ ...row, steps: undefined, expect_by_host: undefined, host_session: undefined, ...(row.fault?.type === 'next-release' ? { fault: undefined } : {}), ...step }, host, fixture, roots, start);
     if (!meets(step, host, observed)) return { ...observed, problems: [...observed.problems, `sequence step ${index + 1} did not meet its expectation`] };
+    if (step.transcript_after) fixture.appendTranscript(step.transcript_after);
     if (row.fixture?.owed_check_aged_hours) fixture.ageOwedCheck(row.fixture.owed_check_aged_hours);
   }
   const pluginRoot = roots.forFault(row.fault);
@@ -1362,12 +1358,13 @@ async function runOnHost(row, host, fixture, roots, start = startProcess) {
   const before = fixture.snapshot();
   const decisions = [];
   const contexts = [];
+  const problems = [];
   for (const hook of hooks) {
     const result = await start({ file: shell.file, args: shell.args(hostCommand(host, hook, pluginRoot)), input, env, cwd: fixture.work, timeout: hookTimeoutMs(host, event, hook) });
     decisions.push(hookDecision(host, hook, result));
     contexts.push(hookContext(host, event, result));
+    problems.push(...ownerMessageProblems(host, scriptName(hook.command), result.stdout));
   }
-  const problems = [];
   if (row.postcondition === 'no-local-decision-write' && (fs.existsSync(decisionFile) ? fs.readFileSync(decisionFile, 'utf8') : null) !== oldDecision) problems.push('a local governance decision was written');
   const after = fixture.snapshot();
   const meant = (row.fixture_may_write || []).map(name => `work/${name}`);

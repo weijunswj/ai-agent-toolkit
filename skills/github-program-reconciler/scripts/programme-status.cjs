@@ -16,7 +16,8 @@ const GENERATED = ['programme-trace intent=', 'programme-page-archive key=', '<!
 
 // DONE WHEN rows of a task page: { ticked, total, moved }, where a moved row is one whose text says
 // `moved to #<n>`, counted apart from the rest (ticked or not). Rows are read by the same walk as the
-// graph's Progress count (programme-child-rows.cjs), so the two never disagree on the total.
+// graph's Progress count (programme-child-rows.cjs), so the two never disagree on the total: a page that cannot be read
+// for certain counts one open row more in both.
 // A task with rows set (private.rows) counts them as the sweep last saved their states: done over rows
 // not dropped or moved, moved counted apart.
 function taskProgress(rows, body, set = null) {
@@ -28,7 +29,7 @@ function taskProgress(rows, body, set = null) {
   const list = rows.doneWhenChecks(body);
   const moved = list.filter(row => MOVED.test(row.text)).length;
   const counted = list.filter(row => !MOVED.test(row.text));
-  return { ticked: counted.filter(row => row.ticked).length, total: counted.length, moved };
+  return { ticked: counted.filter(row => row.ticked).length, total: counted.length + (rows.unreadable(body) ? 1 : 0), moved };
 }
 
 function progressLine(progress) {
@@ -71,7 +72,7 @@ class TaskStatusReader {
   }
 
   // { parent, revision, tasks } for `issues` (a list of numbers), or every unfinished task under the
-  // parent in band order (the board's bands, stored order inside a band) when `issues` is null. A task with no stored document or no page says so and
+  // parent in band order (the board's statuses, by queue number inside each) when `issues` is null. A task with no stored document or no page says so and
   // invents nothing.
   read({ issues = null } = {}) {
     const { state, store, binding } = this;
@@ -196,7 +197,7 @@ function formatTurnEnd(result) {
   if (!result.blocked.length) lines.push('No started task lists a blocker.');
   for (const task of result.blocked) {
     const lane = task.entries.some(entry => entry.result === 'lane');
-    const verdict = task.unblocked ? `UNBLOCKED: remove its blockers${lane ? ' (a blocker naming the task itself or the parent, or waiting for a build slot, a free lane or the pick order, is its lane\'s own wait: put that wait in next_action)' : ''} and resume it in its own lane when it waited only on its own pull request${lane ? ' or its own lane' : ''}, else in the next free lane` : task.dead ? 'a pull request it waits on was closed unmerged: rewrite that blocker'
+    const verdict = task.unblocked ? `UNBLOCKED: remove its blockers${lane ? ' (a blocker naming the task itself or the parent, or waiting for a build slot, a free lane or the pick order, is its lane\'s own wait: put that wait in next_action)' : ''} and resume it in its own lane when it waited only on its own pull request${lane ? ' or its own lane' : ''}, else at its own queue number` : task.dead ? 'a pull request it waits on was closed unmerged: rewrite that blocker'
       : task.unreadable ? 'recheck its free-text blocker by hand' : 'still blocked';
     lines.push('', `#${task.issue} ${task.status}: ${verdict}`);
     for (const entry of task.entries) lines.push(`- ${entry.result}: ${entry.text}`);

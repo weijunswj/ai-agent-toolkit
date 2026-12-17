@@ -69,7 +69,7 @@ const GUARDS = Object.freeze({
 
 // Every subcommand of the two multi-command scripts is classified here. A test compares these
 // lists with the scripts' own command lists, so a new subcommand fails until someone decides.
-const PROGRAMME_ALLOW = Object.freeze(['reconcile', 'refresh', 'show', 'status', 'inventory', 'attention', 'update', 'update-parent', 'bind', 'checkpoint',
+const PROGRAMME_ALLOW = Object.freeze(['reconcile', 'refresh', 'show', 'status', 'inventory', 'attention', 'update', 'update-parent', 'number', 'bind', 'checkpoint',
   'assign', 'return', 'reopen', 'interrupt', 'gate-session', 'ack', 'dispose', 'closing-comment', 'run-order', 'file', 'rows']);
 const PROGRAMME_ASK = Object.freeze({
   takeover: 'Taking over the controller role is an authority change.',
@@ -78,6 +78,7 @@ const PROGRAMME_ASK = Object.freeze({
   'migrate-state': 'Moving the state documents asks for the owner in that run.',
   'mark-archive': 'It edits a page\'s hand-written text; agents run it through a holder order, which the cloud sweep applies.',
   'done-when-rows': 'With --apply it edits the DONE WHEN rows of many task pages at once; the controller runs it after reading its dry run.',
+  'row-write': 'It edits the DONE WHEN rows of a task page; the controller runs it.',
   shape: 'It rewrites the hand-written text of a task page in the fixed shape; agents run it through a holder order, which the cloud sweep applies.',
 });
 // The programme file that turns governance on for the repository at `root`, read as governance reads

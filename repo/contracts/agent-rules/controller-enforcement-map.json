@@ -73,8 +73,8 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "Preserve every commitment, in flight or queued",
-      "rule_sha": "6d9513fcb390",
-      "covers": "The reconciler works out each child's group (in flight or queued) and sorts the queue in work order; it does not keep owners or commitments.",
+      "rule_sha": "580fb2084549",
+      "covers": "The reconciler works out each child's group (in flight or queued) and sorts each status by queue number; it does not keep owners or commitments.",
       "enforced_by": [
         {
           "kind": "reconciler",
@@ -86,8 +86,8 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "**Work queue:**",
-      "rule_sha": "7336a9b19b74",
-      "covers": "The reconciler keeps QUEUED for tasks never started, in work order with blocked rows after ready ones (priority, size S, all other work, marked last, dependencies held); works each started task's band out at render time from session facts (WORKING · IN PROGRESS only while a session is at work; AWAITING SIGN-OFF, PAUSED or BLOCKED with its reason otherwise); raises TASK_IDLE and TASK_MERGED_OPEN for started tasks nothing is moving, UNBLOCKED once a blocked task's readable blockers are met, and, following each task blocker through the graph, BLOCKER_LOOP, BLOCKER_CLOSED and BLOCKER_CHAIN_STUCK for waits that can never clear; refuses to acknowledge them and lists them first. A wait on the whole of a task that keeps gaining rows raises BLOCKER_WHOLE_TASK, a net finding acknowledged with its reason. Each task's priority and size, and its next step, are the controller's judgement.",
+      "rule_sha": "330d1916ca92",
+      "covers": "The reconciler lists every status by the tasks' queue numbers, which only the controller's number command sets, and raises QUEUE_NUMBER_DUE for an open task with none or a shared one; keeps QUEUED for tasks never started; works each started task's band out at render time from session facts (WORKING · IN PROGRESS only while a session is at work; AWAITING SIGN-OFF, PAUSED or BLOCKED with its reason otherwise); raises TASK_IDLE and TASK_MERGED_OPEN for started tasks nothing is moving, UNBLOCKED once a blocked task's readable blockers are met, and, following each task blocker through the graph, BLOCKER_LOOP, BLOCKER_CLOSED and BLOCKER_CHAIN_STUCK for waits that can never clear; refuses to acknowledge them and lists them first. A wait on the whole of a task that keeps gaining rows raises BLOCKER_WHOLE_TASK, a net finding acknowledged with its reason. Each task's queue number, and its next step, are the controller's judgement.",
       "enforced_by": [
         {
           "kind": "reconciler",
@@ -302,7 +302,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Evidence, progress and finish](controller/evidence-and-finish.md)",
-      "rule_sha": "12c297a297ee",
+      "rule_sha": "e21eb21e8987",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -931,9 +931,22 @@
     },
     {
       "file": "repo/controller/evidence-and-finish.md",
+      "rule": "**Rows:**",
+      "rule_sha": "28c6f9f51064",
+      "covers": "row-write keeps every other edit made while it writes or names the one it cannot show it kept, proves its own from GitHub's edit list and refuses a page it cannot read for certain. Nothing stops an edit made another way; choosing the command is the controller's.",
+      "enforced_by": [
+        {
+          "kind": "script",
+          "path": "skills/github-program-reconciler/scripts/programme-row-write.cjs",
+          "test": "repo/tests/programme-row-write.test.cjs"
+        }
+      ]
+    },
+    {
+      "file": "repo/controller/evidence-and-finish.md",
       "rule": "**Findings:**",
       "rule_sha": "e243125af2b6",
-      "covers": "The turn-end owed check stops the controller's turn on findings due (new for 4 hours or more, 24 for the catch-all codes, or acknowledged past their due time) and again daily while one stays unanswered, and lists each acknowledgement whose next step is the owner's once. Which action fits a finding, and when a repeat or missed deadline goes to the owner, stays the controller's judgement.",
+      "covers": "The turn-end owed check stops the controller's turn on findings due (new for 4 hours or more, 24 for the catch-all codes, or acknowledged past their due time) and again daily while one stays unanswered, sends the reply back when an entry listed for the first time was left with nothing done and no wait recorded, and lists each acknowledgement whose next step is the owner's once. Which action fits a finding, and when a repeat or missed deadline goes to the owner, stays the controller's judgement.",
       "enforced_by": [
         {
           "kind": "hook",

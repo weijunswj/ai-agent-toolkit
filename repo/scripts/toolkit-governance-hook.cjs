@@ -173,7 +173,7 @@ function respond(event, input, options = {}) {
     const notes = [];
     const route = gateRouteDecision(input, { ...options, gateNotes: notes });
     if (route) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: route } };
-    if (notes.length) return withNotes(respondSteady(event, input, options), notes);
+    if (notes.length) return withNotes(event, respondSteady(event, input, options), notes);
   }
   // The bridge hook may be fast-forwarding the Toolkit checkout this hook runs from at this same
   // session start: the whole session-start read runs as a reader, so no move runs during it.
@@ -206,6 +206,32 @@ function waitingStarts(input, options) {
   } catch { return ''; }
 }
 
+// The hook's text, the owner's own words in it and the pointer by which who sent it is checked later
+// (toolkit-claude-owner-prompt.cjs). Local chats only: a cloud thread's messages carry their own envelope.
+function ownerPromptOf(input, cloud, now) {
+  const given = { prompt: input.prompt, author: null, sender: null };
+  if (cloud) return given;
+  try { return require('./toolkit-claude-owner-prompt.cjs').ownerPrompt(input, now ? { nowMs: now().getTime() } : {}); } catch { return given; }
+}
+
+// A Toolkit command behind the app's reminder, which nothing shows the owner sent yet: how to check it, or why
+// it was not started. Advice only, like commandLine.
+function unprovenCommand(sent) {
+  try { return require('./toolkit-claude-owner-prompt.cjs').unprovenCommand(sent.words ?? sent.prompt, sent.sender); } catch { return ''; }
+}
+
+// What is said of the merge lines a message held: the ones noted, with who sent them still to be checked behind
+// the app's reminder, or the note the hold gave instead.
+function mergeNote(sent, { count, note }) {
+  if (sent.author === 'unsure') return require('./toolkit-claude-owner-prompt.cjs').unprovenMerge(sent.words);
+  if (!count) return note;
+  return sent.author === 'claimed' ? `Toolkit noted a merge line in this message (${count}), after the note the app put in front of it. It counts only if the app's record shows the user sent the message, which Toolkit checks when the merge runs.` : `Toolkit recorded ${count} explicit merge approval(s).`;
+}
+
+// Room the prompt check keeps before its slower, optional reads: the host stops the hook at 10 seconds, and
+// an answer it already took would be lost with it.
+const OPTIONAL_READ_MS = 3000;
+
 function respondSteady(event, input, options) {
   const cloud = options.cloud === true;
   let gate;
@@ -217,18 +243,20 @@ function respondSteady(event, input, options) {
       // Recording explicit merge authority is independent of answering governance. Only this live
       // prompt is ingested, never context Toolkit attaches to it.
       // The host is this entry point's own (Claude Code), never a payload field.
-      try {
-        const { count, note } = (options.mergeHold || mergeHold()).recordPromptNote(input, { environment: options.environment || process.env, registryOptions: options.registryOptions, now: options.now, host: 'claude', continuation: continuationOf(options) });
-        approvalNote = count ? `Toolkit recorded ${count} explicit merge approval(s).` : note;
+      const sent = ownerPromptOf(input, cloud, options.now);
+      if (sent.author !== 'other') try {
+        approvalNote = mergeNote(sent, (options.mergeHold || mergeHold()).recordPromptNote({ ...input, prompt: sent.prompt }, { environment: options.environment || process.env, registryOptions: options.registryOptions, now: options.now, host: 'claude', continuation: continuationOf(options), sender: sent.sender }));
       } catch { approvalNote = 'Toolkit could not record merge approvals from this message. A later merge still needs an unused recorded approval.'; }
       // Cloud override (Projects base-overrides list): the governance question is not asked in
       // cloud sessions, which cannot keep the owner's answer; nothing is held either way.
-      const decision = cloud ? { action: 'pass' } : new gate.PromptHold(options).decide({ cwd: input.cwd, prompt: input.prompt, sessionId: gate.sessionIdOf(input) });
+      const decision = cloud ? { action: 'pass' } : new gate.PromptHold(options).decide({ cwd: input.cwd, prompt: sent.prompt, sessionId: gate.sessionIdOf(input), author: sent.author, sender: sent.sender });
       if (decision.action === 'block') return { decision: 'block', reason: [decision.reason, approvalNote].filter(Boolean).join('\n') };
       // A typed Toolkit command, read by intent, gets its one line (toolkit-commands.cjs), unless the
       // gate read this message itself (the governance question, a reply to it): the gate comes first.
       // Session starts the app refused lead, since they go before any other tool call (#1467 S1).
-      const said = [cloud ? '' : waitingStarts(input, options), decision.context, approvalNote, decision.context ? '' : commandLine(input.prompt)].filter(Boolean).join('\n');
+      const typed = decision.context || sent.author === 'other' ? '' : sent.author ? unprovenCommand(sent) : commandLine(sent.prompt);
+      const room = options.deadline === undefined || options.deadline - require('node:perf_hooks').performance.now() >= OPTIONAL_READ_MS;
+      const said = [cloud || !room ? '' : waitingStarts(input, options), decision.context, approvalNote, typed].filter(Boolean).join('\n');
       // Toolkit moved since this chat's session start gave its governed rules: the new ones, once.
       const refresh = cloud ? null : rulesRefresh(input, gate, options, HOST_TEXT_LIMIT - (said ? Buffer.byteLength(`${said}\n\n`, 'utf8') : 0));
       const text = [said, refresh].filter(Boolean).join('\n\n');
@@ -247,19 +275,19 @@ function respondSteady(event, input, options) {
         try { (options.mergeHold || mergeHold()).cardAsked(input, cardOptions); } catch { /* an unnoted card records nothing */ }
       }
       const closure = closureDecision(input, options);
-      if (closure.hookSpecificOutput) return closure;
+      if (closure.hookSpecificOutput?.permissionDecision) return closure;
       // The final pass: one exact merge the hold has checked in full gets Claude Code's allow.
       const merge = mergeDecision(input, { ...options, checked: true });
       if (merge?.deny) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: merge.deny } };
       const allow = cloud ? null : hostAllow(input, merge);
-      if (allow && !closure.systemMessage) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: allow } };
+      if (allow) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: allow } };
       // A landing step auto mode refused just before, tried again: its answer (the merge card, or the
       // exact allowed land command), never auto mode's same refusal (toolkit-refused-landing.cjs).
       if (!allow) {
         const refused = refusedLanding(input, options);
         if (refused) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: refused.deny } };
       }
-      // A cloud closure advisory (closure.systemMessage) shows only when nothing refuses the call.
+      // A cloud closure advisory (a note for the agent) is given only when nothing refuses the call.
       return closure;
     }
     if (event === 'PostToolUse') {
@@ -301,6 +329,9 @@ function respondSteady(event, input, options) {
       noteRulesGiven(input, governance, gate, options);
       text = [governance, slow && slow.markShown() ? slow.text : null].filter(Boolean).join('\n\n');
     }
+    // After a compaction, the owner's reply to a question Toolkit showed is still waited for.
+    const waits = !cloud && input.source === 'compact' && typeof gate.waitingQuestionLine === 'function' ? gate.waitingQuestionLine(input, options) : '';
+    if (waits && Buffer.byteLength([text, waits].filter(Boolean).join('\n\n'), 'utf8') <= gate.SESSION_TEXT_LIMIT - reserved) text = [text, waits].filter(Boolean).join('\n\n');
     // After a compaction, in every chat, the facts this computer's records keep for it, in the room left.
     const kept = keptThroughCompaction(input, options, gate.SESSION_TEXT_LIMIT - reserved - (text ? Buffer.byteLength(`${text}\n\n`, 'utf8') : 0));
     if (kept) text = [text, kept].filter(Boolean).join('\n\n');
@@ -479,12 +510,13 @@ function gateRouteDecision(input, options) {
   }
 }
 
-// A PreToolUse answer with fail-open notes added as a message to the person, unless it refuses.
-function withNotes(output, notes) {
-  if (output && output.hookSpecificOutput && output.hookSpecificOutput.permissionDecision === 'deny') return output;
-  return { ...(output || {}), systemMessage: [output && output.systemMessage, ...notes].filter(Boolean).join('\n') };
+// An answer already decided, with notes for the agent that made the call (toolkit-claude-hook-route.cjs). A
+// note that cannot be added, its module missing included, leaves the answer as it is.
+function withNotes(event, output, notes) {
+  try { return require('./toolkit-claude-hook-route.cjs').addNotes(event, output, notes); } catch { return output || {}; }
 }
 
+const CLOUD_CLOSURE_STEP = 'Required CI must verify closure safety: check yourself that each issue this closes has no open sub-issue and no owed test, and reopen one that does.';
 function closureDecision(input, options) {
   let closure;
   try { closure = require('./toolkit-issue-closure.cjs').issueClosureDecision(input, options); }
@@ -492,7 +524,7 @@ function closureDecision(input, options) {
     try { if (require('./toolkit-shell-call.cjs').closureWriteCandidate(input)) closure = { status: 'unknown', deny: 'Toolkit: the issue closure check is unavailable, so this GitHub write is refused. Run setup toolkit to repair the plugin, then retry.' }; }
     catch { closure = { status: 'unknown', deny: 'Toolkit: executable command reader is unavailable. Run setup toolkit to repair the plugin.' }; }
   }
-  if (options.cloud && closure?.status !== 'refused') return closure ? { systemMessage: 'Toolkit advisory: ' + closure.deny.replace(/^Toolkit: /, '') + ' Required CI must verify closure safety.' } : {};
+  if (options.cloud && closure?.status !== 'refused') return closure ? withNotes('PreToolUse', {}, [{ text: `Toolkit advisory: ${closure.deny.replace(/^Toolkit: /, '')}`, step: CLOUD_CLOSURE_STEP }]) : {};
   return closure ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: closure.deny } } : {};
 }
 
@@ -623,10 +655,11 @@ function failed(event, input, gate, error, options = {}) {
   if (event === 'PreToolUse' && plainRead(input)) return {};
   // A failed prompt check lets the owner's message through with a note (INT-TK421-1625); what the merge
   // hold recorded from it before the failure, under its own full checks, stands (INT-TK421-1634).
-  if (event === 'UserPromptSubmit') return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: [options.approvalNote, PROMPT_CHECK_FAILED].filter(Boolean).join('\n') } };
+  if (event === 'UserPromptSubmit') return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: [options.approvalNote, promptCheckFailed()].filter(Boolean).join('\n') } };
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `Toolkit: the governance check failed, so nothing runs in this repository until it works again. ${NEVER_OWNER}` } };
 }
-const PROMPT_CHECK_FAILED = `Toolkit: the prompt check failed, so this message was sent without it. A merge approval or governance answer in it counts only if Toolkit recorded it before failing: a later merge is refused until Toolkit holds an approval, and an unanswered governance question is asked again. If this keeps happening, open Claude Code in a folder outside any git repository and say \`setup toolkit\` to repair the installed hooks. ${NEVER_OWNER}`;
+const governanceSetup = () => { try { return require('./toolkit-user-state.cjs').managedScript('toolkit-governance.cjs'); } catch { return require('node:path').join(__dirname, 'toolkit-governance.cjs'); } };
+const promptCheckFailed = () => `Toolkit: the prompt check failed, so this message was sent without it. If a question of Toolkit's was waiting and the user wrote this message as their answer, tell them in one line that it was not recorded and why, then in this same turn run node "${governanceSetup()}" setup in this repository and put its output in your closing message as printed. A merge approval or governance answer in it counts only if Toolkit recorded it before failing: a later merge is refused until Toolkit holds an approval, and an unanswered governance question is asked again. If this keeps happening, open Claude Code in a folder outside any git repository and say \`setup toolkit\` to repair the installed hooks. ${NEVER_OWNER}`;
 
 // An unknown --event is a broken install. A prompt (the host names UserPromptSubmit and no tool) passes
 // as a failed prompt check does; anything else may be a tool call, so it is held inside a repository.

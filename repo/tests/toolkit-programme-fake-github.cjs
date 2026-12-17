@@ -276,7 +276,7 @@ class FakeGitHub {
       }
       if (!issue) return ok(404, { message: 'Not Found' });
       if (method === 'PATCH') {
-        if (body.body !== undefined) issue.body = body.body;
+        if (body.body !== undefined) { this.pageEdits(issue); issue.body = body.body; this.pageEdits(issue); }
         if (body.state !== undefined) { issue.state = body.state; issue.state_reason = body.state_reason || null; }
         issue.updated_at = this.tick();
       }
@@ -455,7 +455,19 @@ class FakeGitHub {
     return ok(200, { data: { repository: { issues: { pageInfo: { hasNextPage, endCursor: hasNextPage ? String(start + 100) : null }, nodes } } } });
   }
 
+  // A page's edits as GitHub keeps them: each edit's whole text, newest first, and none before the first edit. A test
+  // that sets a page's text straight makes an edit of its own, seen at the next read or write.
+  pageEdits(issue) {
+    if (!issue.edits) issue.edits = [{ id: `edit-${this.nextId += 1}`, editedAt: this.tick(), diff: issue.body }];
+    else if (issue.edits[0].diff !== issue.body) issue.edits.unshift({ id: `edit-${this.nextId += 1}`, editedAt: this.tick(), diff: issue.body });
+    return issue.edits.length > 1 ? issue.edits : [];
+  }
+
   graphqlRoute(body) {
+    if (body.query.includes('pageHistory')) {
+      const issue = this.issues.get(body.variables.number);
+      return ok(200, { data: { repository: { issue: issue ? { state: issue.state.toUpperCase(), body: issue.body, userContentEdits: { nodes: this.pageEdits(issue).slice(0, 20).map(edit => ({ ...edit })) } } : null } } });
+    }
     // The default branch's workflows folder, answered like GitHub only where a read asks for it:
     // `defaultWorkflows` (a Tree the test sets, as check-facts.cjs workflowTree builds it), else null,
     // GitHub's answer for a default branch with no .github/workflows folder.

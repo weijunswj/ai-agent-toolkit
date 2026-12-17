@@ -13,8 +13,10 @@
 // It acts only where governance is on here with merge trains on, and only on pull requests that could
 // board: a merge train, one that already carries its own bump, a dependency update, another account's and
 // a LIGHT change with no review land by their own routes as before.
-// It reads GitHub and changes nothing. A read that fails or comes late refuses, with the reason and a retry,
-// and never reads as "not ready" (LandingSurvey.unread).
+// It changes nothing on GitHub. A read that fails or comes late refuses, with the reason and a retry,
+// and never reads as "not ready" (LandingSurvey.unread). One call reads what judging every open pull request
+// takes (toolkit-landing-reads.cjs), and the answers about exact commits are kept for a retry, so the
+// check fits its hook's time on a busy computer; a read stopped at its time limit is said to be that.
 
 const { spawnSync } = require('node:child_process');
 const governance = require('./toolkit-governance-state.cjs');
@@ -29,7 +31,7 @@ const OUT_OF_TIME = 'Toolkit ran out of its own time for reading GitHub';
 function boundedGh({ ghPath, timeLeft, run = spawnSync }) {
   return (file, args, options = {}) => {
     const left = Math.floor(timeLeft());
-    if (left <= 0) return { status: null, stdout: '', stderr: '', error: new Error(OUT_OF_TIME) };
+    if (left <= 0) return { status: null, stdout: '', stderr: '', error: Object.assign(new Error(OUT_OF_TIME), { code: 'ETIMEDOUT' }) };
     return run(ghPath, args, { ...options, timeout: Math.min(options.timeout || left, left) });
   };
 }
@@ -46,7 +48,7 @@ class LoneLanding {
   constructor({ cwd, registryOptions = {}, facts = null }) {
     this.#cwd = cwd;
     this.#registryOptions = registryOptions;
-    this.#readFacts = facts || (repository => new (this.#finder().GitHubFacts)(repository));
+    this.#readFacts = facts || (repository => new (this.#finder().GitHubFacts)(repository, { batch: true, keepIn: this.#registryOptions }));
   }
 
   // Loaded when a landing is checked, not for every call a hook sees.
@@ -63,6 +65,15 @@ class LoneLanding {
   #landing() { return (this.#survey ??= new (this.#finder().LandingSurvey)(this.#cwd, { facts: this.#facts, maxMembers: TRAIN_CAP, registryOptions: this.#registryOptions })); }
 
   #find(args = '') { return new (require('./toolkit-landing-commands.cjs').LandingCommands)().train('find', args); }
+
+  // Why the check could not be made and what to do about it, from `error`: a read stopped at its time limit is
+  // this computer's, so it names no GitHub fault and no sign-in check.
+  #unread(subject, error, end) {
+    const late = this.#facts?.outOfTime;
+    return `whether ${subject} may land alone could not be read (${late ? OUT_OF_TIME : error.message})${end} ${late
+      ? 'Retry it; a retry keeps what was already read about the same commits. The reads were too slow for this check\'s time, as on a busy computer.'
+      : 'Retry it; if this repeats, run gh auth status.'}`;
+  }
 
   // Why pull request `number` does not land alone while an open train carries it, with the way out, or null.
   // Merged by itself, it would leave that train to be rebuilt.
@@ -108,7 +119,7 @@ class LoneLanding {
       const trains = this.#trains(number);
       return trains && `${trains} An approval does not change this, and none is used up. If the owner wants #${number} alone anyway, they merge it with GitHub's own Merge button.`;
     } catch (error) {
-      return `whether #${number} may land alone could not be read (${error.message}), so this merge is refused. Retry it; if this repeats, run gh auth status.`;
+      return this.#unread(`#${number}`, error, ', so this merge is refused.');
     }
   }
 
@@ -133,7 +144,7 @@ class LoneLanding {
       const trains = this.#trains(number);
       return trains && { refuse: `${trains} The train makes the one version bump.` };
     } catch (error) {
-      return { refuse: `whether ${number ? `#${number}` : 'this pull request'} may land alone could not be read (${error.message}). Retry it; if this repeats, run gh auth status.` };
+      return { refuse: this.#unread(number ? `#${number}` : 'this pull request', error, '.') };
     }
   }
 
@@ -159,7 +170,7 @@ class LoneLanding {
 // null. Its GitHub reads use gh's full path (never a program in the folder) and stop at `deadline`, which
 // leaves the call time for the closure check after it.
 function hookCheck(merge, { cwd, registryOptions = {}, environment = process.env, deadline }) {
-  const facts = repository => new (require('./toolkit-merge-train-finder.cjs').GitHubFacts)(repository, {
+  const facts = repository => new (require('./toolkit-merge-train-finder.cjs').GitHubFacts)(repository, { batch: true, keepIn: registryOptions,
     spawn: boundedGh({ ghPath: resolveExecutable('gh', { cwd, environment }), timeLeft: () => deadline - globalThis.performance.now() }) });
   return new LoneLanding({ cwd, registryOptions, facts }).merge(merge.repository, merge.pr);
 }

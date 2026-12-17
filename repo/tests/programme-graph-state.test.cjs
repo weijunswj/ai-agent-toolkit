@@ -10,6 +10,7 @@ const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
 const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
 const cli = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme.cjs'));
 const { FakeGitHub, gatedChild } = require('./toolkit-programme-fake-github.cjs');
+const { placed } = require('./support/queue-numbers.cjs');
 const holder = { session: 'fixture-controller', prefix: 'TEST-' };
 const SHA = 'a'.repeat(40);
 const epoch = Date.parse('2026-11-08T00:00:00Z');
@@ -17,16 +18,16 @@ const temps = [];
 const temporary = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'graph-state-')); temps.push(dir); return dir; };
 test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
 
-function fixture(numbers = [2], pinned = []) {
+function fixture(numbers = [2]) {
   const github = new FakeGitHub({ repository: 'example.test/app', store: 'example.test/store' });
   const binding = { schema: state.SCHEMA.binding, repository: github.repository, parent_issue: 1, record_prefix: 'TEST-', writer_prefix: 'TEST-',
     store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'] };
-  const outcomes = numbers.map((issue, i) => ({ issue, label: `Task ${issue}`, class: 'COMMITTED', parent: 1, order: i + 1, ...(pinned.includes(issue) ? { last: true } : {}) }));
+  const outcomes = numbers.map((issue, i) => ({ issue, label: `Task ${issue}`, class: 'COMMITTED', parent: 1, order: i + 1 }));
   github.addIssue(1);
   numbers.forEach(number => github.addIssue(number, {parent: 1}));
   let now = epoch;
   const store = new state.StateStore({transport: github, store: binding.store, now: () => new Date(now).toISOString()});
-  store.write('parent', 1, state.claimDocument(state.newParent({repository: binding.repository, parentIssue: 1, outcomes}), holder, {}), {sha:null, previous:null});
+  store.write('parent', 1, placed(state.claimDocument(state.newParent({repository: binding.repository, parentIssue: 1, outcomes}), holder, {})), {sha:null, previous:null});
   for (const outcome of outcomes) {
     const doc = state.newChild({repository: binding.repository, outcome}); doc.lifecycle = 'ACTIVE';
     store.write('child', outcome.issue, doc, {sha:null, previous:null});
@@ -174,19 +175,15 @@ test('fix1 L2: skip children of a catalogued registered parent and still adopt u
   assert.deepEqual(f.parent().attention.filter(e=>e.code==='CHILD_ADDED').map(e=>e.issue),[12]);
 });
 
-test('a task the sweep adds later lands before the queued task marked last, in the catalogue order and natively',()=>{
-  const f=fixture([2,3],[3]);
+test('a task the sweep adds later has no queue number: it sorts after every placed task, on the page and natively, and no later pass gives it one',()=>{
+  const f=fixture([2,3]);
   const lifecycle=value=>f.store.mutate('child',3,{writer:holder,parentDoc:f.parent(),change:doc=>({...doc,lifecycle:value})});
   lifecycle('PLANNED'); f.run();
   assert.deepEqual(f.github.issues.get(1).subs,[2,3]);
   f.github.addIssue(4,{parent:1}); f.github.addIssue(5,{parent:1});
   f.run(); f.run();
-  const added=f.parent().outcomes.filter(o=>[4,5].includes(o.issue));
-  assert.deepEqual(added.map(o=>[o.issue,o.order,o.last]),[[4,3,undefined],[5,4,undefined]],'additions take the next order and are never pinned');
-  assert.equal(f.parent().outcomes.find(o=>o.issue===3).last,true,'the pin survives the sweep');
-  assert.deepEqual(f.github.issues.get(1).subs,[2,4,5,3],'native sub-issues follow, with the pinned task last');
-  lifecycle('ACTIVE'); f.run();
-  assert.deepEqual(f.github.issues.get(1).subs,[2,3,4,5],'a task marked last that is in flight sorts in its band by order: last places only queued tasks');
+  assert.deepEqual(f.parent().outcomes.map(o=>[o.issue,o.order]),[[2,1],[3,2],[4,0],[5,0]],'only the controller places a task; the placed ones keep their numbers');
+  assert.deepEqual(f.github.issues.get(1).subs,[2,3,4,5]);
 });
 
 test('fix1 L2: failed adoption never records CHILD_ADDED',()=>{
@@ -255,7 +252,7 @@ test('A2-1: one refresh copies closes, adopts native children and lists merged P
   assert.equal(f.child(3).lifecycle,'RETIRED'); assert.equal(f.child(6).lifecycle,'RETIRED');
   assert.equal(f.child(5).added_by_sweep,true);
   assert.deepEqual(f.parent().outcomes.slice(-2).map(o => [o.issue,o.class,o.parent]), [[5,'COMMITTED',1],[6,'COMMITTED',4]]);
-  assert.ok(f.parent().outcomes.at(-2).order > 3);
+  assert.deepEqual(f.parent().outcomes.slice(-2).map(o => o.order), [0,0], 'an adopted task has no queue number until the controller gives it one');
   assert.deepEqual(f.child(3).prs,[{number:20,state:'MERGED',merge_sha:SHA}]);
   assert.deepEqual(openCodes(f),['CHILD_ADDED','CHILD_ADDED','CLOSED_WITHOUT_ACCEPTANCE']);
   assert.match(f.github.issues.get(1).body,/\n\[Retired \(2\)\]\(https:[^)]+\)\n/,'the retired rows (#3 and the nested #6) sit behind one link');
@@ -822,7 +819,7 @@ test('agent UAT first: a task owing the agent\'s UAT sorts after work in progres
   f.run();
   const rows=f.github.issues.get(1).body.split('\n').filter(line=>/^\|[^|]*\|#\d+\|/.test(line)).map(line=>line.split('|').slice(2,4).join(' '));
   assert.deepEqual(rows,['#3 WORKING · IN PROGRESS','#4 WORKING · AWAITING SIGN-OFF','#2 WORKING · PAUSED'],'#3 was just assigned, so its G1 is starting');
-  assert.match(f.github.issues.get(1).body,/Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED \(each in queue order: by Queue #, else in work order\), then QUEUED \(tasks not started\) in work order/);
+  assert.match(f.github.issues.get(1).body,/Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED, QUEUED, each by Queue #, lowest first/);
 });
 
 const OWNER_PASS = {uat:{state:'PASSED',at_head:UAT_HEAD}};

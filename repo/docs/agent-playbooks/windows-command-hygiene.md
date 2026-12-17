@@ -4,42 +4,43 @@ Use this for Windows command reliability, bounded file/log inspection, localhost
 
 ## File Inspection
 
-- Prefer `rg`, `rg --files`, and targeted searches before reading whole files.
-- Use bounded reads for normal file inspection:
+- Use the app's own read and search tools first, or `rg` and `rg --files` where they are installed, and search before reading whole files.
+- In Bash, use bounded reads for normal file inspection:
 
-```powershell
-Get-Content -LiteralPath "file.md" -TotalCount 200
+```bash
+head -n 200 "file.md"
 ```
 
 - Use bounded tails for logs and recent output:
 
-```powershell
-Get-Content -LiteralPath "log.txt" -Tail 120
+```bash
+tail -n 120 "log.txt"
 ```
 
-- Avoid unbounded `Get-Content` on huge files, logs, generated files, binary-like files, locked files, or live outputs.
-- Avoid `Get-Content -Wait` unless the human explicitly asked for a live tail.
-- For agent command execution, use short timeouts for file reads, usually 5-10 seconds.
-- If PowerShell reads are unreliable, use an explicit timeout wrapper or switch to another bounded inspection command.
+- Avoid an unbounded `cat` on huge files, logs, generated files, binary-like files, locked files, or live outputs.
+- Avoid `tail -f` unless the human explicitly asked for a live tail.
+- For agent command execution, use short timeouts for file reads, usually 5-10 seconds: `timeout 10 <command>`.
+- Write Windows paths with forward slashes inside double quotes, such as `"C:/Users/Jo Smith/log.txt"`.
 
 ## Log Reading
 
-- Read logs with `-Tail`, not `-Wait`, unless a human explicitly wants a live tail.
+- Read logs with `tail -n`, not `tail -f`, unless a human explicitly wants a live tail.
 - Do not stream logs indefinitely in an agent command expected to complete.
 - Prefer bounded excerpts and targeted searches over full log dumps.
 
 ## Localhost Dev Servers
 
-- Before restarting a localhost server, inspect the port:
+- Before restarting a localhost server, inspect the port; the last column is the owning PID:
 
-```powershell
-Get-NetTCPConnection -LocalPort 3000 -ErrorAction SilentlyContinue | Select-Object LocalAddress,LocalPort,State,OwningProcess
+```bash
+netstat -ano | awk '$2 ~ /:3000$/ && $3 ~ /:0$/'
+tasklist -FI "PID eq <PID>"
 ```
 
-- Stop only the known owning PID and its children when needed:
+- Stop only the known owning PID and its children when needed. Write the options with a dash: Git Bash turns `/PID` into a file path.
 
-```powershell
-taskkill /PID <PID> /T /F
+```bash
+taskkill -PID <PID> -T -F
 ```
 
 - Do not kill broad process names blindly.

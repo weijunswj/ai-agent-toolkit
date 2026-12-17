@@ -15,7 +15,7 @@ This audit verifies the direct canonical Toolkit surfaces. It does not rebuild, 
 
 The direct-surface audit is backed by `repo/scripts/audit-published-surfaces.cjs`:
 
-```powershell
+```bash
 node repo/scripts/audit-published-surfaces.cjs
 node repo/scripts/audit-published-surfaces.cjs --check
 ```

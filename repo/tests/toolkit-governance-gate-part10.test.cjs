@@ -319,7 +319,11 @@ test('cloud closure unknowns advise, proven open descendants refuse, and local u
   for (const status of ['unknown','refused']) {
     const options = { environment: {CLAUDE_CODE_REMOTE:'true'}, guard: { assertClosable: () => ({status,reason:'gh is not signed in; run gh auth login'}) } };
     const result = claudeHook.respond('PreToolUse', input, options);
-    if (status === 'unknown') { assert.equal(result.hookSpecificOutput, undefined); assert.match(result.systemMessage, /advisory.*gh.*Required CI/); assert.doesNotMatch(result.systemMessage, /advisory: Toolkit:/); }
+    if (status === 'unknown') {
+      assert.equal(result.hookSpecificOutput.permissionDecision, undefined, 'a note never answers the permission question');
+      assert.equal(result.systemMessage, undefined, 'the owner can do nothing about it');
+      assert.match(result.hookSpecificOutput.additionalContext, /^Toolkit advisory: (?!Toolkit:).*gh.* Required CI must verify closure safety: check yourself/);
+    }
     else assert.equal(result.hookSpecificOutput.permissionDecision, 'deny');
   }
 });

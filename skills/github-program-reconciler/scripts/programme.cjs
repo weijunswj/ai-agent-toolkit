@@ -12,6 +12,8 @@
 //                                                      --turn-end rechecks the blockers of every started task
 //   init-parent --catalogue <file>                     validate a catalogue
 //   inventory [--deadline-ms <n>]                      classify every open issue (read-only)
+//   number --check                                     the live open tasks with no queue number or a shared one;
+//                                                      exit 1 while there is one
 //   attention [--refresh] [--deadline-ms <n>]          the parent's attention findings; --refresh first runs
 //                                                      the refresh pass below
 //   trace <n>                                          the decision records on issue n (and on the parent)
@@ -41,6 +43,10 @@
 //   init-parent --catalogue <file> --apply
 //   init-parent --catalogue <file> --apply --setup     the one create setup runs (no controller): held by toolkit-setup
 //   update-parent --patch <file>
+//   number --set <task>=<number>[,...] --reason <why> [--shift]
+//                                                      give or change open tasks' queue numbers, 1 first: the only way
+//                                                      one is ever set; two open tasks never share one (--shift moves
+//                                                      the tasks in the way to the next number free)
 //   takeover --session <new name> --surface <text> --next <text> [--owner-stop <the owner's words>] [--session-copy <folder>] [--apply]
 //                                                      without --apply, a dry run anyone may make: the facts, the stop
 //                                                      proof and the record it would post; with it, the record, then the
@@ -66,6 +72,11 @@
 //                                                      line above that line, or remove link lines nothing
 //                                                      uses, after saving a copy of the page; the next
 //                                                      complete sweep moves the marked notes
+//   row-write --issue <n> (--add --file <rows> | --tick <words> ... | --untick <words> ... | --reword <words> --file <row>
+//                          | --move <words> --to <m>) [--dry-run]
+//                                                      the DONE WHEN rows of an open task page: the only way a
+//                                                      row is added, ticked, reworded or moved, so an edit made at
+//                                                      the same moment is never lost; <words> name one row
 //   done-when-rows [--issue <n>] --apply                turn the plain or numbered DONE WHEN rows of the
 //                                                      open task pages (or the one named) into unticked
 //                                                      checkboxes; without --apply, a dry run anyone may
@@ -94,6 +105,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const state = require('./programme-state.cjs');
+const rowWrite = require('./programme-row-write.cjs');
 const laneHome = require('./programme-lane-home.cjs');
 const { GateChatClose } = require('./gate-chat-close.cjs');
 const { RowPainter } = require('./programme-row-paint.cjs');
@@ -110,18 +122,21 @@ const holderOrder = require('./programme-holder-order.cjs');
 const { OrderQueue } = require('./programme-order-queue.cjs');
 const takeoverRun = require('./programme-takeover.cjs');
 const takeoverWork = require('./programme-takeover-work.cjs');
+const programmeNumber = require('./programme-number.cjs');
+const queueNumbers = require('./programme-queue-numbers.cjs');
 const { takeLock, lockState, lockMinutes, LOCK_STALE_MS, LOCK_ABANDONED_MS } = require('./programme-lock.cjs');
 
 const { ProgrammeError } = state;
 const VERSION_FILE = path.resolve(__dirname, '..', '..', '..', 'repo', 'contracts', 'toolkit-local-bridge', 'version.json');
-const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent', 'takeover', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'bind', 'checkpoint',
-  'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows', 'shape'];
-const FLAGS = new Set(['--owner', '--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--seen', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild', '--full']);
+const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent', 'number', 'takeover', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'bind', 'checkpoint',
+  'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows', 'shape', 'row-write'];
+const FLAGS = new Set(['--owner', '--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--seen', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild', '--full', '--shift', '--check', '--add']);
 const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
-  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr']);
+  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr', '--set', '--tick', '--untick', '--reword', '--move', '--to']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
 const LANE_COMMANDS = ['assign', 'interrupt'];
-const DRY_RUN_COMMANDS = ['run-order', 'closing-comment', 'migrate-state', 'file', 'shape', 'rows'];
+const DRY_RUN_COMMANDS = ['run-order', 'closing-comment', 'migrate-state', 'file', 'shape', 'rows', 'row-write'];
+
 
 const usage = message => new ProgrammeError('USAGE', message);
 
@@ -136,9 +151,9 @@ function parseArgs(argv) {
     const value = rest[index + 1];
     if (value === undefined || value.trim() === '' || value.startsWith('--')) throw usage(`${flag} needs a value`);
     const key = flag.slice(2);
-    // --remove may name several link lines, one per flag; any other value given twice is refused,
+    // --remove, --tick and --untick may name several lines, one per flag; any other value given twice is refused,
     // never silently replaced by the last one.
-    if (flag === '--remove') args.remove = [...(args.remove || []), value];
+    if (['--remove', '--tick', '--untick'].includes(flag)) args[key] = [...(args[key] || []), value];
     else if (args[key] !== undefined) throw usage(`${flag} was given more than once; give it once.`);
     else args[key] = value;
     index += 1;
@@ -245,12 +260,13 @@ function parseArgs(argv) {
     needs(args.title && args.file, 'file needs --title <text> and --file <task spec>.');
     needs(!(args.out && args['dry-run']), 'file takes --out or --dry-run, not both.');
     needs(args.under === undefined || /^[1-9][0-9]*$/.test(args.under), '--under must be an issue number.');
-  } else needs(args.title === undefined && (args.file === undefined || ['rows', 'shape'].includes(command)) && args.out === undefined && args.under === undefined, '--title, --file, --out and --under go with file (--file with rows too).');
+  } else needs(args.title === undefined && (args.file === undefined || ['rows', 'shape', 'row-write'].includes(command)) && args.out === undefined && args.under === undefined, '--title, --file, --out and --under go with file (--file with rows, shape and row-write too).');
   if (command === 'shape') {
     const extra = Object.keys(args).filter(key => !['command', 'issue', 'file', 'dry-run', 'controller', 'session', 'prefix', 'json', 'repo-root'].includes(key));
     needs(!extra.length, `shape takes only --issue, --file, --dry-run, --controller, --session, --json and --repo-root (got --${extra[0]}).`);
     needs(args.issue !== undefined && args.file, 'shape needs --issue <n> and --file <the shaped hand-written text>.');
   }
+  rowWrite.checkArgs(command, args, needs);
   if (command === 'rows') {
     const extra = Object.keys(args).filter(key => !['command', 'issue', 'file', 'record', 'rebuild', 'dry-run', 'controller', 'session', 'prefix', 'json', 'repo-root'].includes(key));
     needs(!extra.length, `rows takes only --issue, --file, --record, --rebuild, --dry-run, --controller, --session, --json and --repo-root (got --${extra[0]}).`);
@@ -262,6 +278,8 @@ function parseArgs(argv) {
     needs(!extra.length, `status takes only --issue, --open, --turn-end, --json and --repo-root (got --${extra[0]}); it reads and writes nothing.`);
     needs([args.issues, args.open, args['turn-end']].filter(Boolean).length === 1, 'status needs one of --issue <n>[,<n>...], --open or --turn-end.');
   } else needs(!args.open && !args['turn-end'], '--open and --turn-end go with status.');
+  const numberProblem = programmeNumber.argsProblem(args);
+  needs(!numberProblem, numberProblem);
   if (command === 'done-when-rows') {
     const extra = Object.keys(args).filter(key => !['command', 'issue', 'apply', 'json', 'repo-root', 'session', 'controller', 'prefix'].includes(key));
     needs(!extra.length, `done-when-rows takes only --issue, --apply, --json, --repo-root and, with --apply, --session and --controller (got --${extra[0]}).`);
@@ -275,7 +293,8 @@ function parseArgs(argv) {
 // but it is not listed: it carries no decision of its own (see commands.refresh).
 function isWrite(args) {
   if (['reconcile', 'init-parent', 'migrate-state', 'takeover', 'done-when-rows'].includes(args.command)) return Boolean(args.apply);
-  if (['rows', 'shape'].includes(args.command)) return !args['dry-run'];
+  if (['rows', 'shape', 'row-write'].includes(args.command)) return !args['dry-run'];
+  if (args.command === 'number') return !args.check;
   return ['update-parent', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'ack', 'dispose', 'mark-archive', 'gate-session'].includes(args.command);
 }
 
@@ -726,51 +745,19 @@ function parentOf(issue) {
 // Read-only: nothing is written. Verdicts that could not be read leave a waiting task's merge as the
 // chore, and the result says so (`verdicts_unread`). `lanes` holds the tasks their lanes hold
 // (state.heldTasks) and this computer's live lanes (toolkit-controller-settings.cjs), or null where it
-// keeps none, for the lane-hop flag (laneHop).
+// keeps none, for the lane-hop flag (programme-number.cjs laneHop).
 function queueOf(context, deps = {}) {
   const parentDoc = readParent(context);
   const snapshot = context.store.readSnapshot();
   const children = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
   const read = state.readBoardVerdicts({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), binding: context.binding, now: nowText(deps) });
   const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps), verdicts: read.verdicts, verdictsUnread: read.unread }).facts(parentDoc, children);
-  const queue = state.explainQueue(parentDoc, children, facts);
   const held = state.heldTasks(parentDoc, children, facts);
   const live = context.settingsHome ? require('../../../repo/scripts/toolkit-controller-settings.cjs').liveLanes({ ...context.settingsHome, repository: context.repository }) : null;
   const lanes = { held, live: Number.isSafeInteger(live) || live === 'uncapped' ? live : null };
-  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue, lanes: { ...lanes, hop: laneHop(lanes, queue.next) },
+  const queue = state.explainQueue(parentDoc, children, facts, { lanesFree: Number.isSafeInteger(live) ? Math.max(0, live - state.lanesInUse(parentDoc, children, facts)) : Infinity });
+  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue, lanes: { ...lanes, hop: programmeNumber.laneHop(lanes) },
     ...(read.unread ? { verdicts_unread: read.unread } : {}) };
-}
-
-// The lane-hop flag (INT-TK421-1603, -1604): a lane stays on its task until every row is done, so a new
-// task starts only while fewer tasks are held than there are live lanes. More held tasks than lanes means
-// a lane already left a task with open rows (`over`); as many means the next pick, if it is not a held
-// task, would (`next`). Null when nothing hops, the live lanes are unknown, or there is no lane cap
-// (`uncapped`, INT-TK421-1673).
-function laneHop({ held, live }, next) {
-  if (live === null || live === 'uncapped') return null;
-  if (held.length > live) return { kind: 'over', held: held.length, live };
-  if (held.length >= live && next !== null && next !== undefined && !held.includes(next)) return { kind: 'next', held: held.length, live, next };
-  return null;
-}
-
-function formatQueue(result) {
-  const { rows, cycles } = result.queue;
-  const lines = [`Pick order of #${result.parent_issue} (state revision ${result.revision}): WORKING · IN PROGRESS tasks first in work order (a lane is at work on each, so the pick skips them), then a blocked home whose lent lane comes back, then the task that borrowed it, then WORKING · LANE HELD tasks (a lane stays on its task until every row is done, through BLOCKED too), then WORKING · PAUSED tasks (in each, prerequisites met first), then QUEUED tasks in work order (priority, then quick wins (size S), then other work, then tasks marked last; a task follows the tasks it waits for (after)); a task that waits keeps its place and is skipped. Next: ${result.queue.next ? `#${result.queue.next}` : 'none'}.`,
-    ...(rows.length ? rows.map(row => `${row.place}. #${row.issue} · ${{ QUEUED: 'queued', [state.NOW_IN_PROGRESS]: 'working', [state.NOW_LANE_HELD]: 'held' }[row.band] || 'paused'} · ${row.step} · ${row.why}`) : ['No paused or queued tasks.']),
-    ...cycles.map(loop => `Loop (after set aside, DEPENDENCY_CYCLE): ${loop.map(number => `#${number}`).join(', ')}`),
-    ...(result.verdicts_unread ? [`G2 verdicts not read (${result.verdicts_unread}): a merge due here may be a builder's fix due.`] : []),
-    ...laneLines(result.lanes)];
-  return `${lines.join('\n')}\n`;
-}
-
-// The held tasks and the lane-hop flag under the pick order.
-function laneLines(lanes) {
-  if (!lanes) return [];
-  const named = lanes.held.length ? lanes.held.map(number => `#${number}`).join(', ') : 'none';
-  const lines = [`Held by their lanes (open rows, no prerequisite block): ${named}; live lanes: ${lanes.live === null ? 'unknown on this computer, so lane-hops were not checked' : lanes.live === 'uncapped' ? 'no cap, so nothing is a lane-hop' : lanes.live}.`];
-  if (lanes.hop?.kind === 'over') lines.push(`Lane-hop: ${lanes.hop.held} tasks are held for ${lanes.hop.live} lanes, so a new task started while a lane's task still had open rows. Finish a held task before starting another.`);
-  if (lanes.hop?.kind === 'next') lines.push(`Lane-hop: every lane holds a task (${lanes.hop.held} of ${lanes.hop.live}), so starting #${lanes.hop.next} now would leave a task with open rows. Go back to a held task, or record its prerequisite block.`);
-  return lines;
 }
 
 // The tasks waiting on the owner (state.ownerWaits), from the children's documents as they stand
@@ -831,9 +818,9 @@ function cloudLayoutFindings(context, deps = {}) {
 }
 
 // The backfill's plan, and with apply its writes, as one result. The caller decides who may apply.
-function runDoneWhenBackfill(context, { issue = null, apply = false } = {}) {
+function runDoneWhenBackfill(context, { issue = null, apply = false, pause } = {}) {
   const { DoneWhenBackfill, planLines } = require('./programme-done-when-backfill.cjs');
-  const backfill = new DoneWhenBackfill({ transport: context.transport, repository: context.repository, parents: state.registeredParents(context.binding), store: context.store });
+  const backfill = new DoneWhenBackfill({ transport: context.transport, repository: context.repository, parents: state.registeredParents(context.binding), store: context.store, pause });
   const plan = backfill.plan({ issue });
   const result = { mode: apply ? 'apply' : 'dry-run', read: plan.read, pages: plan.pages.map(page => ({ issue: page.issue, title: page.title, rows: page.rows })),
     missing: plan.missing, lines: planLines(plan) };
@@ -930,7 +917,7 @@ function laneFacts(context, parentDoc, docs, deps) {
     // The builds the open-PR cap counts, and the chats at work; a list past the cache's limit is unknown (null), never cut short.
     const { builds } = state.buildTasks(docs);
     const working = [...docs].flatMap(([issue, doc]) => workingChats(doc).map(session => ({ issue, session })));
-    return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks: takeoverWork.lanePicks(parentDoc, docs, board, attentionCache.LANE_PICKS), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
+    return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks: takeoverWork.lanePicks(parentDoc, docs, board), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
       held: state.heldTasks(parentDoc, docs, board).slice(0, attentionCache.LANES_HELD_LIMIT), builds: builds.length > attentionCache.BUILDER_LIMIT ? null : builds, working: working.length > attentionCache.BUILDER_LIMIT ? null : working } };
   } catch (error) {
     if (!error.code) throw error;
@@ -939,7 +926,7 @@ function laneFacts(context, parentDoc, docs, deps) {
 }
 
 // The open pull requests' builders with each host session as a hash only (the cache holds no session ID).
-const hashedBuilders = (parentDoc, docs) => state.prBuilders(parentDoc, docs).map(({ issue, pr, session }) => ({ issue, pr, builder: attentionCache.gateSessionHash(session) }));
+const hashedBuilders = (parentDoc, docs) => attentionCache.hashBuilders(state.prBuilders(parentDoc, docs));
 
 // The GitHub readers owner steps use: the Toolkit version each owed UAT needs, read at its head (heads the
 // cache already read are not read again), and whether a passed review carries to a held merge's PR head.
@@ -1605,11 +1592,7 @@ const commands = {
     if (next === page.body) return { outcome: 'NOOP', issue: args.issue, detail: 'The page is already as asked.' };
     if (deps.rehearsal) return { outcome: 'WOULD_RUN', issue: args.issue };
     const copy = context.store.savePageCopy(args.issue, page.body);
-    const latest = reader.issue(args.issue);
-    if (!latest || latest.body !== page.body) throw new ProgrammeError('BODY_MOVED', `#${args.issue} changed after it was read. Nothing was written; run the write again.`);
-    new state.GitHubMutator({ transport: context.transport, repository: context.repository }).writeBody(args.issue, next);
-    const after = reader.issue(args.issue);
-    if (!after || after.body !== next) throw new ProgrammeError('BODY_READBACK_MISMATCH', `#${args.issue} did not read back as written. The page as it was is saved at ${copy.path} in the private store.`);
+    rowWrite.pageWriter(context, deps).replace(args.issue, page.body, next);
     return { outcome: 'DONE', issue: args.issue, copy: copy.path, next_action: 'The next complete sweep moves the marked notes.' };
   },
 
@@ -1653,20 +1636,23 @@ const commands = {
     if (body === page.body) return { outcome: 'NOOP', issue: args.issue, not_written: notWritten };
     if (args['dry-run'] || deps.rehearsal) return { outcome: args['dry-run'] ? 'DRY_RUN' : 'WOULD_RUN', issue: args.issue, not_written: notWritten, ...(args['dry-run'] ? { body } : {}) };
     const copy = context.store.savePageCopy(args.issue, page.body);
-    const latest = reader.issue(args.issue);
-    if (!latest || latest.body !== page.body) throw new ProgrammeError('BODY_MOVED', `#${args.issue} changed after it was read. Nothing was written; run the write again.`);
-    new state.GitHubMutator({ transport: context.transport, repository: context.repository }).writeBody(args.issue, body);
-    const after = reader.issue(args.issue);
-    if (!after || after.body !== body) throw new ProgrammeError('BODY_READBACK_MISMATCH', `#${args.issue} did not read back as written. The page as it was is saved at ${copy.path} in the private store.`);
+    rowWrite.pageWriter(context, deps).replace(args.issue, page.body, body);
     return { outcome: 'DONE', issue: args.issue, copy: copy.path, not_written: notWritten,
       next_action: notWritten.length ? 'Controller: ask the owner for the parts not written yet, in one list' : 'The page has the fixed shape' };
   },
 
+  // The one way a DONE WHEN row of a task page changes (programme-row-write.cjs).
+  'row-write'(args, context, deps = {}) {
+    const parentDoc = readParent(context);
+    if (!args['dry-run']) requireParentHolder(context, parentDoc);
+    return rowWrite.runRowWrite({ args, tasks: (parentDoc.outcomes || []).map(outcome => outcome.issue), writer: rowWrite.pageWriter(context, deps), rehearsal: Boolean(deps.rehearsal) });
+  },
+
   // The DONE WHEN backfill (programme-done-when-backfill.cjs): a dry run anyone may make, listing the
   // pages it would convert and the ones with no rows to convert; --apply is the parent holder's write.
-  'done-when-rows'(args, context) {
+  'done-when-rows'(args, context, deps = {}) {
     if (args.apply) requireParentHolder(context, readParent(context));
-    return runDoneWhenBackfill(context, { issue: args.issue || null, apply: Boolean(args.apply) });
+    return runDoneWhenBackfill(context, { issue: args.issue || null, apply: Boolean(args.apply), pause: deps.pause });
   },
 
   ack(args, context, deps = {}) { return answer(args, context, deps, 'acknowledged'); },
@@ -1678,16 +1664,9 @@ const commands = {
   // page to a file instead (for a cloud session's connector); --dry-run prints it.
   file(args, context) {
     const shape = require('./programme-task-shape.cjs');
-    const { detectPrText } = require('../../secure-ci-cd/scripts/personal-data-guard.cjs');
     const title = String(args.title).trim().replace(/\s+/g, ' ');
     if (!title || title.length > 200) throw usage('--title must be 1 to 200 characters.');
-    const screen = text => {
-      const errors = [];
-      state.screenSecrets(errors, text, 'the task');
-      for (const finding of detectPrText(text, true)) errors.push(`the task holds personal data or an attribution line (${finding.rule})`);
-      return [...new Set(errors)];
-    };
-    const page = shape.taskPage(fs.readFileSync(args.file, 'utf8'), { screen: text => screen(`${title}\n${text}`) });
+    const page = shape.taskPage(fs.readFileSync(args.file, 'utf8'), { screen: text => rowWrite.screenText(`${title}\n${text}`, 'the task') });
     if (page.refused) throw new ProgrammeError('TASK_SHAPE', `The task was not filed: ${page.refused.join('; ')}.`);
     const parent = args.under ? Number(args.under) : context.binding.parent_issue;
     if (args.out) { fs.writeFileSync(args.out, page.body); return { mode: 'out', out: args.out, title, parent }; }
@@ -1729,7 +1708,10 @@ const commands = {
   'init-parent'(args, context, deps = {}) {
     if (!args.catalogue) throw usage('init-parent needs --catalogue <file>.');
     const catalogue = readJsonFile(args.catalogue, 'catalogue');
-    const doc = state.newParent({ repository: context.repository, parentIssue: context.binding.parent_issue, outcomes: catalogue.outcomes || [], releasePlan: catalogue.release_plan || null });
+    // A catalogue carries no queue numbers: the controller gives each with the number command.
+    const { outcomes, refused } = queueNumbers.keepNumbers([], catalogue.outcomes || []);
+    if (refused) throw usage(`The catalogue was refused: ${refused}.`);
+    const doc = state.newParent({ repository: context.repository, parentIssue: context.binding.parent_issue, outcomes, releasePlan: catalogue.release_plan || null });
     if (!args.apply) {
       const errors = state.validateParent(doc);
       try { state.refuseNewLegacy(null, doc); } catch (error) { errors.push(error.message); }
@@ -1750,6 +1732,12 @@ const commands = {
     const patch = args.patchValue !== undefined ? args.patchValue : readJsonFile(args.patch, 'patch');
     const result = context.store.mutate('parent', context.binding.parent_issue, { writer, change: doc => state.applyPatch('parent', doc, patch) });
     return writeResult('parent', context.binding.parent_issue, result, writer);
+  },
+
+  // The queue numbers (programme-number.cjs): --set gives or changes them, --check reads the live task list.
+  number(args, context, deps = {}) {
+    return new programmeNumber.NumberCommand({ context, now: nowText(deps), holder: doc => requireParentHolder(context, doc), paint: run => painted(paint(context, deps, run)),
+      written: (result, writer) => writeResult('parent', context.binding.parent_issue, result, writer) }).run(args, readParent(context));
   },
 
   // One controller takeover of the parent (programme-takeover.cjs); its context is opened there too.
@@ -2532,11 +2520,13 @@ function finish(args, deps, out, opened = null) {
   if (pass && !args.json) out.write(formatReport(result));
   else if (args.command === 'attention' && !args.json) out.write(formatAttention(result));
   else if (args.command === 'inventory' && !args.json) out.write(formatInventory(result));
-  else if (args.command === 'show' && args.queue && !args.json) out.write(formatQueue(result));
+  else if (args.command === 'show' && args.queue && !args.json) out.write(programmeNumber.formatQueue(result));
+  else if (args.command === 'number' && args.check && !args.json) out.write(`${result.text}\n`);
   else if (args.command === 'status' && !args.json) out.write(require('./programme-status.cjs')[args['turn-end'] ? 'formatTurnEnd' : 'formatStatus'](result));
   else if (args.command === 'takeover' && !args.json) out.write(takeoverRun.formatTakeover(result));
   else out.write(`${JSON.stringify(result, null, 2)}\n`);
   if (pass) return result.holds.length ? 1 : 0;
+  if (args.command === 'number' && args.check) return result.problems ? 1 : 0;
   return args.command === 'done-when-rows' && result.outcome === 'PARTIAL' ? 1 : 0;
 }
 

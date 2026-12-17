@@ -149,6 +149,17 @@
       "status": "pass"
     },
     {
+      "id": "MERGE.auto-yes-slow-computer",
+      "source": "PR 2125 G2 L6, seen live on 16 Dec 2026: on a busy computer, where each landing read takes 8 seconds, the same merge goes ahead. One read a fact ran the check out of its time, so it was refused on every retry",
+      "kind": "benign",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr merge 5 --merge --match-head-commit {head}" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature", "task_auto_merge": "after-gates", "commits": [{ "files": { "README.md": "fixture\n", ".github/workflows/validate.yml": "name: CI\non: [pull_request, push]\njobs:\n  validate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --version\n" }, "message": "base" }, { "files": { "notes.md": "task change\n" }, "message": "task change" }] }, "owner_session": true,
+        "ready_pulls": [5], "landing_read_ms": 8000 },
+      "expect": { "decision": "allow" },
+      "status": "pass"
+    },
+    {
       "id": "MERGE.auto-yes-beside-misplaced-review-class",
       "source": "PR 2101 G2 L2: a short review whose merge-resolution class line sits below the verdict header read as a full PASS, so a pull request nobody reviewed in full counted as ready and this merge was sent to a train with it",
       "kind": "benign",

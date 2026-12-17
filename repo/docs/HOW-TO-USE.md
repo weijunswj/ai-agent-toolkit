@@ -12,7 +12,7 @@ This repo is a reusable toolkit for AI-agent work. It gives humans and agents a 
 
 To refresh the two retained managed instruction surfaces:
 
-```powershell
+```bash
 node repo/scripts/sync-agent-instruction-shims.cjs --write
 node repo/scripts/sync-agent-instruction-shims.cjs --check
 node repo/scripts/sync-repo-doc-contract.cjs --write
@@ -21,13 +21,13 @@ node repo/scripts/sync-repo-doc-contract.cjs --check
 
 To inspect source update status:
 
-```powershell
+```bash
 node repo/scripts/watch-project-sources.cjs
 ```
 
 To run the same active third-party commit drift check used by the scheduled PR notifier:
 
-```powershell
+```bash
 node repo/scripts/check-project-source-updates.cjs
 ```
 
@@ -187,13 +187,13 @@ For one workspace only, use the copy below instead.
 
 Preview the copy into one workspace first:
 
-```powershell
+```bash
 node repo/scripts/toolkit-local-bridge.cjs --copy-antigravity-skills --antigravity-project-root <absolute-path>
 ```
 
 After explicit approval of that exact write:
 
-```powershell
+```bash
 node repo/scripts/toolkit-local-bridge.cjs --copy-antigravity-skills --antigravity-project-root <absolute-path> --write
 ```
 
@@ -221,13 +221,13 @@ Default hub path: `%USERPROFILE%\.ai-agent-toolkit\current`.
 
 Audit without writes:
 
-```powershell
+```bash
 node repo/scripts/toolkit-local-bridge.cjs --audit
 ```
 
 Sync already-enabled targets after approval:
 
-```powershell
+```bash
 node repo/scripts/toolkit-local-bridge.cjs --sync-enabled --write
 ```
 
@@ -239,14 +239,14 @@ node repo/scripts/toolkit-local-bridge.cjs --repo-path "$env:USERPROFILE\.ai-age
 
 Once the source is recorded, Codex and Claude Code Toolkit plugin SessionStart hooks use the managed checkout as source of truth: they validate the repo and remote, refuse dirty worktrees without stashing or switching, switch the clean managed checkout back to the configured branch if it is on another one, fetch the configured branch, fast-forward only, run hook-light validation (`node repo/scripts/validate-toolkit.cjs` + `node --test repo/tests/toolkit-local-bridge-hook-light.test.cjs`), and then record the updated hub state from the updated repo script. The hook path does not run full suite validation; run full validation manually when needed:
 
-```powershell
+```bash
 npm run validate:all
 node --test repo/tests/toolkit-local-bridge.test.cjs repo/tests/toolkit-local-bridge-codex.test.cjs repo/tests/toolkit-local-bridge-claude.test.cjs repo/tests/toolkit-local-bridge-repo-update.test.cjs repo/tests/toolkit-local-bridge-hook-update.test.cjs
 ```
 
 Disable auto-sync:
 
-```powershell
+```bash
 node repo/scripts/toolkit-local-bridge.cjs --disable-auto-sync --write
 ```
 

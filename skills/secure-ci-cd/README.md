@@ -5,7 +5,7 @@ Secure CI/CD installer planning, approval-gated template review, safe docs-based
 
 The `SKILL.md` file is a canonical AI-facing surface in this folder. Update it directly, then run the targeted checks:
 
-```powershell
+```bash
 node repo/scripts/audit-skill-portability.cjs
 ```
 
@@ -15,7 +15,7 @@ New plain-text baselines use the `toolkit-plain-references-baseline/v2` format. 
 
 Legacy baselines with stored text still work. Normal checks and installer refreshes leave them unchanged. To replace that stored text explicitly, run the installed checker from the repository root:
 
-```powershell
+```bash
 node .github/scripts/plain-text-check.cjs --migrate-baseline
 ```
 

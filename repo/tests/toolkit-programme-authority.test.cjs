@@ -221,7 +221,7 @@ test('only the appointed controller writes: every command x scenario x role', ()
   const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'programme-split-'));
   const file = (name, value) => { const target = path.join(dir, `${name}.json`); fs.writeFileSync(target, JSON.stringify(value)); return target; };
-  const catalogue = file('catalogue', { outcomes: CATALOGUE });
+  const catalogue = file('catalogue', { outcomes: CATALOGUE.map(({ order, ...outcome }) => outcome) });
   const patches = {
     ordinary: file('ordinary', { next_action: 'Continue the build' }),
     uat: file('uat', { uat: { state: 'PASSED', at_head: SHA_A } }),

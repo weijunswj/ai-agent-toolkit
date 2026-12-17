@@ -79,8 +79,8 @@ function world(t, tasks, { page = HAND, refuse = catalogue => catalogue, sweepLa
 }
 
 for (const [name, tasks] of [
-  ['filed CI tasks', [{ issue: 42, first: false }, { issue: 41, first: true }]],
-  ['one filed task named by two weaknesses', [{ issue: 42, first: false }, { issue: 41, first: false }, { issue: 41, first: true }]],
+  ['filed CI tasks', [{ issue: 42 }, { issue: 41 }]],
+  ['one filed task named by two weaknesses', [{ issue: 42 }, { issue: 41 }, { issue: 41 }]],
   ['no filed task', []],
 ]) test(`step 7 writes the parent through init-parent and its first sweep draws the page: ${name}`, async t => {
   const w = world(t, tasks);
@@ -93,12 +93,11 @@ for (const [name, tasks] of [
   assert.equal(sweep.status, 0, sweep.stdout + sweep.stderr);
   const doc = w.parent();
   assert.equal(doc.fence.holder_session, state.SETUP_HOLDER);
-  const order = [...doc.outcomes].sort((a, b) => a.order - b.order);
-  assert.ok(order.every(outcome => outcome.parent === PARENT), JSON.stringify(order));
+  assert.ok(doc.outcomes.every(outcome => outcome.parent === PARENT), JSON.stringify(doc.outcomes));
   if (tasks.length) {
-    assert.deepEqual(order.slice(0, 2).map(outcome => [outcome.issue, outcome.priority]), [[41, 'P0'], [42, undefined]], 'the task a held setting waits for goes first');
+    assert.deepEqual(doc.outcomes.filter(outcome => outcome.order !== 0), [], 'setup gives no task a queue number: the first controller does');
   }
-  assert.deepEqual(order.map(outcome => outcome.issue).sort((a, b) => a - b), [11, 12, 13, 41, 42], 'every child is catalogued once; a nested task joins once its own parent is listed');
+  assert.deepEqual(doc.outcomes.map(outcome => outcome.issue).sort((a, b) => a - b), [11, 12, 13, 41, 42], 'every child is catalogued once; a nested task joins once its own parent is listed');
   const page = w.github.issues.get(PARENT).body;
   assert.match(page, /programme-state:BEGIN /);
   assert.ok(page.includes('- Decision 160: '), 'the hand-written page stays');
@@ -167,7 +166,7 @@ test('a run that finished with success but swept nothing is no drawing of an unc
 // The page is noted before this setup starts its sweep, whatever happened to the parent record first.
 test('an earlier page is never read as this setup\'s drawing before its sweep ran: a kept record, an unreadable page, a lost answer', async t => {
   const { page: left, record } = await earlier(t);
-  const tasks = [{ issue: 41, first: true }];
+  const tasks = [{ issue: 41 }];
   const finish = async (name, w, more = {}) => {
     const sweepRunReader = () => null;
     const waiting = await w.setup({ sweepRunReader, ...more });
@@ -193,10 +192,11 @@ test('an earlier page is never read as this setup\'s drawing before its sweep ra
 
 // A page an earlier governance period drew still shows its status block: it is not this setup's drawing.
 test('a status block left from an earlier governance period is never read as drawn; the first sweep draws over it', async t => {
-  const old = world(t, []);
+  // The earlier period ended before its newest task was filed.
+  const old = world(t, [], { children: OLDER.slice(0, -1) });
   await old.setup();
   const left = old.github.issues.get(PARENT).body;
-  const w = world(t, [{ issue: 41, first: true }], { page: left, sweepLater: true });
+  const w = world(t, [{ issue: 41 }], { page: left, sweepLater: true });
   const waiting = await w.setup();
   assert.match(waiting.out, /^Running: the first sweep is drawing parent issue #3\./m, waiting.out);
   assert.match((await w.setup()).out, /^Running: the first sweep is drawing parent issue #3\./m, 'a later run still waits for this setup\'s sweep');
@@ -210,7 +210,7 @@ test('a status block left from an earlier governance period is never read as dra
 test('a refused parent record is said with its failing check, never as something to try again; the next run finishes', async t => {
   let faulty = true;
   const refuse = catalogue => (faulty ? { outcomes: catalogue.outcomes.map(({ parent, ...outcome }) => outcome) } : catalogue);
-  const w = world(t, [{ issue: 42, first: false }, { issue: 41, first: true }], { refuse });
+  const w = world(t, [{ issue: 42 }, { issue: 41 }], { refuse });
   const stopped = await w.setup();
   assert.equal(stopped.code, 2, stopped.out);
   assert.match(stopped.out, /^Stopped: the parent's programme state could not be written: Toolkit's own check refused the record, because task 1 in its list is missing parent \(STATE_INVALID\)\. Fix: say setup toolkit to update Toolkit, then say toolkit governance; if it stops here again, report this line as a Toolkit fault, since trying again will not help\.$/m);

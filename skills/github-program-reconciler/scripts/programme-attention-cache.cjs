@@ -30,7 +30,7 @@
 //   turn-end live landing read lists it no more at that head. Optional: an older cache holds none.
 // - the lanes the programme's tasks use (`lanes`: { in_use, picks }), for the free-lane half of the
 //   turn-end check (INT-TK421-1526): how many lanes the gate sessions at work take (programme-state.cjs
-//   lanesInUse) and the next tasks a free lane takes, in pick order (freeLanePick), each as its task
+//   lanesInUse) and the next tasks to start, lowest queue number first (freeLanePick), each as its task
 //   number and its open pull request's number or null, and the open tasks whose next step is a controller
 //   chore (`chores`: the first few by issue, each with its chore kind, and how many in all), and the open tasks their lanes
 //   hold (`held`: issue numbers, lowest first, programme-state.cjs heldTasks; a lane stays on its task until every row is
@@ -63,9 +63,11 @@ const OWNER_STEP_LIMIT = 200;
 const AGENT_UAT_LIMIT = 200;
 // At most this many builder entries are kept (one per task with an open pull request).
 const BUILDER_LIMIT = 200;
-// At most this many next tasks a free lane takes are kept: one per build slot (landing-route.cjs OPEN_PR_CAP),
-// so the turn-end check can name a pick for every free slot.
-const LANE_PICKS = require('./landing-route.cjs').OPEN_PR_CAP;
+// At most this many next tasks are kept, and a longer list is refused whole: one per build slot
+// (landing-route.cjs OPEN_PR_CAP) for the lowest queue numbers, and one per slot for the tasks that go on in their
+// own lanes, so the turn-end check can name a pick for every free slot even with no lane free
+// (programme-takeover-work.cjs lanePicks, which stops there).
+const LANE_PICKS = 2 * require('./landing-route.cjs').OPEN_PR_CAP;
 // The controller's chores the lanes part holds at most (programme-state.cjs laneChores, given this limit), and
 // their kinds (programme-state.cjs CONTROLLER_CHORES; a test holds the two lists equal).
 const CHORES_LIMIT = 8;
@@ -161,15 +163,19 @@ function agentUatsOf(value) {
   return out;
 }
 
-// The builders of the open pull requests, { issue, pr, builder } with `builder` a session hash
-// (gateSessionHash), one per pull request, when the list and every entry are well formed, else null.
+// The builders programme-state.cjs prBuilders lists, as the cache keeps them: each session as its hash only.
+const hashBuilders = list => list.map(({ issue, pr, session, at }) => ({ issue, pr, builder: gateSessionHash(session), at }));
+
+// The builders of the open pull requests, { issue, pr, builder, at } with `builder` a session hash
+// (gateSessionHash) and `at` when its assignment was issued, one per pull request, when the list and every
+// entry are well formed, else null.
 function buildersOf(value) {
   if (!Array.isArray(value) || value.length > BUILDER_LIMIT) return null;
   const out = [];
   for (const entry of value) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !positive(entry.pr) || !/^[0-9a-f]{32}$/.test(String(entry.builder))) return null;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !positive(entry.pr) || !/^[0-9a-f]{32}$/.test(String(entry.builder)) || !ISO(entry.at)) return null;
     if (out.some(other => other.pr === entry.pr)) return null;
-    out.push({ issue: entry.issue, pr: entry.pr, builder: entry.builder });
+    out.push({ issue: entry.issue, pr: entry.pr, builder: entry.builder, at: entry.at });
   }
   return out;
 }
@@ -278,7 +284,10 @@ function buildersPart(value) {
   if (!Object.hasOwn(value, 'builders')) return { builders: null, builders_unknown: 'NOT_RECORDED' };
   if (value.builders === null) return { builders: null, builders_unknown: REASON.test(String(value.builders_unknown)) ? value.builders_unknown : 'MALFORMED' };
   const list = buildersOf(value.builders);
-  return list ? { builders: list, builders_unknown: null } : { builders: null, builders_unknown: 'MALFORMED' };
+  if (list) return { builders: list, builders_unknown: null };
+  // Entries with no time are an older Toolkit's, which the next refresh replaces; nothing is damaged.
+  const older = Array.isArray(value.builders) && value.builders.some(entry => entry && typeof entry === 'object' && entry.at === undefined);
+  return { builders: null, builders_unknown: older ? 'NOT_RECORDED' : 'MALFORMED' };
 }
 
 // The waits part of a cache file as read: { waits, waits_unknown }, as buildersPart.
@@ -398,13 +407,16 @@ function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown =
   } catch { return false; }
 }
 
-// Replaces one task's builder entries after an accepted controller write on it, as patchAgentUats does.
+// Replaces one task's builder entries after an accepted controller write on it, as patchAgentUats does. A
+// pull request another task holds too keeps that task's entry while its builder is the newer (prBuilders' rule).
 function patchBuilders(repository, issue, entries, deps = {}) {
   const file = cacheFile(repository, deps);
   const before = readCache(repository, deps);
   const own = buildersOf(entries);
   if (!file || !before || !before.builders || !positive(issue) || !own || own.some(entry => entry.issue !== issue)) return false;
-  const list = buildersOf([...before.builders.filter(entry => entry.issue !== issue && !own.some(other => other.pr === entry.pr)), ...own]);
+  const newer = (a, b) => (Date.parse(a.at) - Date.parse(b.at) || b.issue - a.issue) > 0;
+  const others = before.builders.filter(entry => entry.issue !== issue && !own.some(mine => mine.pr === entry.pr && newer(mine, entry)));
+  const list = buildersOf([...others, ...own.filter(mine => !others.some(entry => entry.pr === mine.pr))]);
   if (!list) return false;
   if (JSON.stringify(list) === JSON.stringify(before.builders)) return true;
   try {
@@ -596,4 +608,4 @@ function readGateSessions(repository, deps = {}) {
   return records;
 }
 
-module.exports = Object.freeze({ CACHE_SCHEMA, HOLDERS, HELD_LIMIT, LANE_PICKS, CHORES_LIMIT, LANES_HELD_LIMIT, CHORE_KINDS, lanesOf, NET_LIMIT, OWNER_STEP_LIMIT, AGENT_UAT_LIMIT, BUILDER_LIMIT, OWNER_KINDS, agentUatsOf, agentUatDecidedAt, patchAgentUats, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, heldLandingsOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession, buildersOf, patchBuilders, patchLanes, WAIT_LIMIT, WAIT_ON_LIMIT, waitsOf, patchWaits });
+module.exports = Object.freeze({ CACHE_SCHEMA, hashBuilders, HOLDERS, HELD_LIMIT, LANE_PICKS, CHORES_LIMIT, LANES_HELD_LIMIT, CHORE_KINDS, lanesOf, NET_LIMIT, OWNER_STEP_LIMIT, AGENT_UAT_LIMIT, BUILDER_LIMIT, OWNER_KINDS, agentUatsOf, agentUatDecidedAt, patchAgentUats, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, heldLandingsOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession, buildersOf, patchBuilders, patchLanes, WAIT_LIMIT, WAIT_ON_LIMIT, waitsOf, patchWaits });

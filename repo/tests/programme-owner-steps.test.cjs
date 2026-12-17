@@ -13,7 +13,7 @@ const OTHER = '4'.repeat(40);
 const PR_HEAD = 'c'.repeat(40);
 
 function world(changes, attention = []) {
-  const outcomes = Object.keys(changes).map((issue, order) => ({ issue: Number(issue), class: 'COMMITTED', parent: 421, order }));
+  const outcomes = Object.keys(changes).map((issue, i) => ({ issue: Number(issue), class: 'COMMITTED', parent: 421, order: i + 1 }));
   const parent = { ...state.newParent({ repository: 'acme/app', parentIssue: 421, outcomes }), attention };
   const docs = new Map(outcomes.map(outcome => {
     const child = { ...state.newChild({ repository: 'acme/app', outcome }), lifecycle: 'ACTIVE' };

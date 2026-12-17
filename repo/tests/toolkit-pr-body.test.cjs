@@ -219,6 +219,8 @@ test('the Agent UAT line reader draws quotes, tags and invisible evidence as Git
     ['a rule', `> a quoted note\n---\n${LINE}`],
     ['a list item', `> a quoted note\n- an item\n${LINE}`],
     ['a list item starting at 1', `> a quoted note\n1. an item\n${LINE}`],
+    // GitHub's render starts a list there: only a paragraph outside a quote keeps `2.` as its text.
+    ['a list item starting at 2', `> a quoted note\n2. two\n${LINE}`],
     ['an HTML block', `> a quoted note\n<div>\n${LINE}`],
     ['a lone > line', `> a quoted note\n>\n${LINE}`],
     ['a code fence', `> a quoted note\n\`\`\`\ncode\n\`\`\`\n${LINE}`],
@@ -238,9 +240,8 @@ test('the Agent UAT line reader draws quotes, tags and invisible evidence as Git
     ['a quote in a nested list item', `- one\n  - two\n    > a quoted note\n${LINE}`, 'none'],
     ['a no-break space line', `> a quoted note\n${cp(0xa0)}\n${LINE}`, 'none'],
     ['a form feed line', `> a quoted note\n${cp(0x0c)}\n${LINE}`, 'none'],
-    // Still drawn inside the quote: text, an ordered item not at 1 and an indented line continue it.
+    // Still drawn inside the quote: text and an indented line continue it.
     ['a plain line', `> a quoted note\nmore of it\n${LINE}`, 'none'],
-    ['an ordered item not at 1', `> a quoted note\n2. two\n${LINE}`, 'none'],
     ['an indented line', `> a quoted note\n    more\n${LINE}`, 'none'],
     // A quoted list item's paragraph: a four-space line after a blank `>` line is the item's text, not code.
     ['a quoted list item paragraph', `> 1.  item\n>\n>     more\n${LINE}`, 'none'],
