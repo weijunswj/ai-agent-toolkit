@@ -2576,6 +2576,29 @@ test('red-first (#1467 R2, row 15): an assignment with no host 30 minutes on and
   assert.deepEqual(assigned(waits.writeTranscript().desktop().net([]), 'g1-9-a1', 31).run(), nextLine('Starts on your next message: G1 a1'));
 });
 
+// PR 2121 G2 L1 (#2069): the list compared the recorded id with the whole Assignment line of the brief, and real
+// lines add a note after the id. Red on main: a launched gate was listed as having no launch recorded too.
+test('red-first (#2069, PR 2121 G2 L1): a note after the id on the Assignment line still names the assignment', t => {
+  const noted = 'g1-9-a1 (issue #9, round 2)';
+  for (const line of [noted, '`g1-9-a1` (issue #9)']) {
+    const here = assigned(fixture(t).controller().launch(1, { brief: `Assignment: ${line}` }).writeTranscript().desktop().net([]), 'g1-9-a1', 31).run();
+    assert.match(here.output.reason, /Gate launches with no gate-session record \(1\):/, line);
+    assert.doesNotMatch(here.output.reason, /no launch recorded/, line);
+  }
+  const waits = refuseStart(fixture(t).controller(), 'G1 a1', { prompt: `Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: ${noted}\nBuild it.` });
+  assert.deepEqual(assigned(waits.writeTranscript().desktop().net([]), 'g1-9-a1', 31).run(), nextLine('Starts on your next message: G1 a1'));
+  // The same line decides whether a programme record for the assignment acted on its session's result.
+  const acted = (line, id) => listsResult(sideResult(t, { rows: turnRows({ calls: [PUSH] }), covered: false,
+    then: fx => fx.launch(100, { hoursAgo: 4, brief: `Assignment: ${line}` }).shell(`node programme.cjs gate-session --issue 9 --assignment ${id} --host claude-code --session ctl --controller`) }));
+  assert.equal(acted(noted, 'g1-9-a1'), false, 'recorded under its id');
+  assert.equal(acted(noted, 'g1-9-a10'), true, 'another assignment was recorded');
+  // Control: an id the recorded one only starts, or one named in the note, is another assignment.
+  for (const line of ['g1-9-a10 (issue #9)', 'g1-9-a2 (after g1-9-a1)']) {
+    const other = assigned(fixture(t).controller().launch(1, { brief: `Assignment: ${line}` }).writeTranscript().desktop().net([]), 'g1-9-a1', 31).run();
+    assert.match(other.output.reason, UNLAUNCHED, line);
+  }
+});
+
 test('#1467 R2 guard: a launched, recorded, closed or older record is never listed as having no launch recorded', t => {
   const at = { now: () => iso(NOW - 31 * 60000) };
   const rows = [

@@ -173,7 +173,7 @@ const CACHE_OLD_MS = 3 * 60 * 60 * 1000;
 
 const { freeSlots, movedHeads, oneLine, reviewCapItems } = require('./toolkit-owed-landing-items.cjs');
 const { LiveGate, landingRead, parentRecheck, unblockRead } = require('./toolkit-owed-live-reads.cjs');
-const { NEXT_GATE, launchPrs, readyLine, taskOf } = require('./toolkit-owed-ready-line.cjs');
+const { NEXT_GATE, assignmentId, launchPrs, readyLine, taskOf } = require('./toolkit-owed-ready-line.cjs');
 const { ChatMemory, RESTATED, TurnEnd, hashOf, refOf, waitable } = require('./toolkit-owed-turn-end.cjs');
 const { UnreadReads, heldWhy, unsavedWhy } = require('./toolkit-owed-unread.cjs');
 const { WindDown } = require('./toolkit-owed-check-wind-down.cjs');
@@ -774,14 +774,16 @@ function fixesOwed({ repository, transcript, side, cache, cacheModule, landing, 
 }
 
 // The session results and messages not acted on (the same window and rules as above), from local files only.
-function resultsOwed({ repository, transcript, side, nowMs, self, cover }) {
+// `checkDue(session)`: whether a session marked as still at work has reached its next check time (TurnEnd).
+function resultsOwed({ repository, transcript, side, nowMs, self, cover, checkDue = () => false }) {
   const items = [];
   const notes = [];
   const own = String(repository).toLowerCase();
   // When this chat last acted on a session: a message to it, or a programme record naming it or its assignment.
-  const actedAt = (names, session, assignment) => Math.max(-Infinity, ...[
-    ...transcript.messages.filter(message => names.includes(message.target)).map(message => message.at),
-    ...transcript.records.filter(record => record.command.includes(session) || (assignment && record.command.includes(assignment))).map(record => record.at),
+  const names = (command, id) => Boolean(id) && command.split(/[^\w.-]+/).includes(id);
+  const actedAt = (targets, session, assignment) => Math.max(-Infinity, ...[
+    ...transcript.messages.filter(message => targets.includes(message.target)).map(message => message.at),
+    ...transcript.records.filter(record => record.command.includes(session) || names(record.command, assignmentId(assignment))).map(record => record.at),
   ].filter(Number.isFinite));
   // RESULT_UNREAD: a session this chat started ended a turn that did work, and nothing here since names
   // it. Its turns since this chat last acted on it are read from its own transcript, so a quiet turn (a
@@ -797,7 +799,7 @@ function resultsOwed({ repository, transcript, side, nowMs, self, cover }) {
   const transcripts = new SideTranscripts(transcript.file);
   let unread = 0;
   for (const entry of side.started) {
-    if (entry.archived || entry.running || entry.turns < 1 || !Number.isFinite(entry.endedAt) || nowMs - entry.endedAt > RESULT_WINDOW_MS || finished.has(entry.session)) continue;
+    if (entry.archived || entry.running || entry.turns < 1 || !Number.isFinite(entry.endedAt) || (nowMs - entry.endedAt > RESULT_WINDOW_MS && !checkDue(entry.session)) || finished.has(entry.session)) continue;
     const launch = transcript.launches.find(item => item.session === entry.session);
     // A session still held at its first turn (its brief's first-turn line, no go-ahead sent yet) replied
     // READY as asked: that is no result to act on until its go-ahead (a reviewer parked with its builder).
@@ -827,7 +829,7 @@ function resultsOwed({ repository, transcript, side, nowMs, self, cover }) {
     if (turns && turns.every(idle)) {
       const pausing = pausedNow(read) ? turns.filter(turn => !noWork(turn) && !onlyAnswers(turn, self)).at(-1) : null;
       if (pausing && nowMs - pausing.lastAt >= PAUSE_MS) {
-        items.push({ key: `paused:${entry.session}:${pausing.lastAt}`, section: 'result', text: `${entry.title || '(no title)'}: session_id ${entry.session}, paused for ${Math.floor((nowMs - pausing.lastAt) / 3600000)} hours on its own background work: check it is still running` });
+        items.push({ key: `paused:${entry.session}:${pausing.lastAt}`, section: 'result', session: entry.session, text: `${entry.title || '(no title)'}: session_id ${entry.session}, paused for ${Math.floor((nowMs - pausing.lastAt) / 3600000)} hours on its own background work: check it is still running` });
       }
       continue;
     }
@@ -838,7 +840,9 @@ function resultsOwed({ repository, transcript, side, nowMs, self, cover }) {
     const when = worked && worked !== turns.at(-1)
       ? `its turn that did work ended at ${new Date(worked.lastAt).toISOString().slice(0, 16)}Z (later turns did none)`
       : `its turn ended at ${new Date(entry.endedAt).toISOString().slice(0, 16)}Z`;
-    items.push({ key: `result:${entry.session}:${entry.endedAt}`, section: 'result', text: `${entry.title || '(no title)'}: session_id ${entry.session}, ${when}` });
+    // A turn that could not be read may have reported something, so no mark holds it back.
+    const reportedAt = turns ? turns.filter(turn => reports(turn, launch)).at(-1)?.lastAt : entry.endedAt;
+    items.push({ key: `result:${entry.session}:${entry.endedAt}`, section: 'result', session: entry.session, ...(reportedAt ? { reportedAt } : {}), text: `${entry.title || '(no title)'}: session_id ${entry.session}, ${when}` });
   }
   if (unread) notes.push({ kind: 'side-transcripts', text: `${unread} session turn${unread === 1 ? '' : 's'} listed under "Session results not acted on" could not be read from ${unread === 1 ? 'its' : 'their'} own transcript, so whether ${unread === 1 ? 'it' : 'each'} did any work was not checked` });
   // A message a session this chat started sent here, with nothing sent to it, archived or recorded for it
@@ -962,7 +966,7 @@ function unrecordedTurns(root, nowMs, deps) {
 // The list, local files first: everything this computer holds is worked out before any live read, so a slow
 // computer still gets it (`gate`, toolkit-owed-live-reads.cjs LiveGate). What could not be read goes to
 // `unread` (toolkit-owed-unread.cjs), whose items the caller adds once every read is done.
-function owedList({ root, repository, transcript, cache, cacheModule, refreshing = false, self, env, deps, unread = new UnreadReads(), gate = new LiveGate() }) {
+function owedList({ root, repository, transcript, cache, cacheModule, refreshing = false, self, env, deps, unread = new UnreadReads(), gate = new LiveGate(), checkDue }) {
   const command = args => require('./toolkit-user-state.cjs').programmeCommand(args, { userHome: deps.home });
   const nowMs = deps.nowMs ?? Date.now();
   const controller = Boolean(transcript && transcript.controller);
@@ -997,7 +1001,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   // Ready work nobody is on: only here, in a Claude desktop controller chat (row 10).
   const desktop = controller && side && !side.note;
   if (desktop) {
-    const results = resultsOwed({ repository, transcript, side, nowMs, self, cover });
+    const results = resultsOwed({ repository, transcript, side, nowMs, self, cover, checkDue });
     items.push(...results.items);
     unread.addAll(results.notes);
   }
@@ -1022,8 +1026,9 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     }
     // An assignment kept on this computer with no host UNLAUNCHED_MS after it was given, and no session for it
     // here: none this chat launched or is waiting to start names it (#1467 row 15). A launch this chat
-    // made owes its record above instead; a record an older Toolkit wrote (no host) is never listed.
-    const named = new Set([...(transcript.launchedAssignments || []), ...[...transcript.launches, ...waitingStarts].map(entry => entry.assignment)].filter(Boolean));
+    // made owes its record above instead; a record an older Toolkit wrote (no host) is never listed. A brief's
+    // Assignment line often adds a note after the id, and the record holds the id alone (PR 2121 G2 L1).
+    const named = new Set([...(transcript.launchedAssignments || []), ...[...transcript.launches, ...waitingStarts].map(entry => entry.assignment)].map(assignmentId).filter(Boolean));
     for (const { issue, assignment, host, sessions, closed, at } of recorded) {
       const age = nowMs - Date.parse(at);
       if (host !== null || sessions.length || closed || named.has(assignment) || !(age >= UNLAUNCHED_MS)) continue;
@@ -1190,7 +1195,7 @@ const SECTIONS = Object.freeze({
   fixdue: { title: 'Fixes owed, with the builder idle', step: () => 'Send each builder its findings this turn (the verdict comment and its report) and ask for the sibling check (gate rules), so it fixes them and every sibling case at its next turn; or say in the PR why the fix waits.' },
   ready: { title: 'Ready for the next gate', step: (command, rows, landing, turn) => (rows.every(row => row.parked) ? 'Send each parked session its go-ahead this turn.' : `Send the parked session its go-ahead, or start the next gate${turn.automated ? '' : ', this turn'}.`) },
   moved: { title: 'Pull requests whose head moved past their G2 PASS, with no review running (read live from GitHub)', step: (command, rows, landing) => `Each needs a delta review (\`${landing.train('find', '--pr <n>')}\` says so): assign it this turn (${command('assign --issue <task> --role G2 --assignment g2d-<task>-pr<n>')}, its id naming pr<n>) and start it, or send a reviewer parked for it its go-ahead. A builder saying only the owner's merge OK is left does not make it ready. If the head should not have moved, say why in the pull request.` },
-  result: { title: 'Session results not acted on', step: () => 'Read each session\'s final report now and act on it this turn: record it (gate-session, return, update), send the next step, or archive the session once its work is stored.' },
+  result: { title: 'Session results not acted on', step: () => 'Read each session\'s final report now and act on it this turn: record it (gate-session, return, update), send the next step, or archive the session once its work is stored. One still at work (its own tests or CI) or parked on purpose has no result yet: mark it with `wait <ref> --because "<reason>" --check <hours>h` (the command below), and this check lists it again then, or once it reports.' },
   message: { title: 'Session messages not acted on', step: () => 'Read each message now and act on it this turn: answer it, record what it reports, or send the next step. One that only acknowledges needs nothing.' },
   owner: { title: 'Steps waiting on the owner that can run now', step: command => `Name each one to the owner in your closing message, in one plain line in your own words with what it needs. ${UAT_EVIDENCE} From then on this check shows its own line to the owner at every turn end until the step is recorded; in a chat the owner did not start it cannot, so name each in every message to the owner. When the owner decides, record it on the task (${command('update --issue <n> --patch <file>')}, or ${command('return')} for a gate's return), file any follow-up and act on it.` },
   ownerack: { title: 'Acknowledged findings whose next step is the owner\'s', step: () => `Put each in this turn's Needs you list once, as the owner's step in plain words, only if the owner can do it now; if it still waits on something else, ack it again with your own next step instead (that replaces the owner's step and keeps the due time). ${UAT_EVIDENCE}` },
@@ -1477,7 +1482,7 @@ function owedCheck(input, deps = {}) {
   const cacheAgeMs = cache ? nowMs - Date.parse(cache.as_of) : 0;
   if (transcript && cacheAgeMs > CACHE_OLD_MS) unread.add('cache-old', `the attention cache is ${cacheModule.ageText(cacheAgeMs)} old, though a background refresh should run every hour`);
   const command = args => require('./toolkit-user-state.cjs').programmeCommand(args, { userHome: deps.home });
-  const owed = transcript ? owedList({ root, repository, transcript, cache, cacheModule, refreshing, self, env, deps, unread, gate }) : { items: [], waiting: [] };
+  const owed = transcript ? owedList({ root, repository, transcript, cache, cacheModule, refreshing, self, env, deps, unread, gate, checkDue: session => turn.checkDue(session) }) : { items: [], waiting: [] };
   // The owner steps lead the list; they need the transcript too, since only a controller's chat shows them.
   const owner = transcript ? ownerStepsDue({ cache, cacheModule, env, deps, nowMs }) : { items: [], lines: [], notes: [] };
   unread.addAll(owner.notes);
@@ -1604,7 +1609,7 @@ const hookCommand = args => `node "${__filename}" ${args}`;
 const windDownCommand = answer => hookCommand(`wind-down ${answer}`);
 const CLI_SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-// `wind-down yes|no [--session <id>]` (WindDown.command) and `wait <ref>|all --because "<reason>" [--session <id>]`
+// `wind-down yes|no [--session <id>]` (WindDown.command) and `wait <ref>|all --because "<reason>" [--check <hours>h] [--session <id>]`
 // (TurnEnd.command): the chat is the Claude Code session `CLAUDE_CODE_SESSION_ID` names, as the turn-end hook's
 // session_id does. Each returns the exit code.
 function commandMain(owner, name, args, deps) {
