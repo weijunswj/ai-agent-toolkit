@@ -79,4 +79,4 @@ function mergeComments(stored, changed) {
   return [...byId.values()].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id);
 }
 
-module.exports = { ReadCache, mergeComments, SCHEMA };
+module.exports = { ReadCache, mergeComments, OVERLAP_MS, SCHEMA };

@@ -14,13 +14,11 @@
 // Usage: node decision-history.cjs --repo <owner/name> --child <n> [--parent <n>]
 //          [--record-prefix <prefix>] [--edits] [--full] [--max <n>] [--json]
 //        node decision-history.cjs --repo <owner/name> --programme [--parent <n>] [...]
-//        node decision-history.cjs --ledger <file> --child <n> --parent <n> [...]
 //
 // --parent and --record-prefix default to .github/toolkit-programme.json in the repository.
 // --programme reads the parent and every sub-issue once, for the backfill when governance is first
-// enabled; G0 never uses it. --ledger reads a toolkit.decision-ledger.v1 crawl instead of GitHub.
+// enabled; G0 never uses it.
 
-const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const { resolveExecutable } = require('./resolve-executable.cjs');
 const { OTHER_COMMENTS, splitTag, groupByTag, isArchiveComment } = require('./decision-tags.cjs');
@@ -88,22 +86,6 @@ function entriesFromComments(issue, comments, { repo = '', prefix = null } = {})
     });
   }
   return { entries, counts };
-}
-
-// Entries from a toolkit.decision-ledger.v1 crawl. The crawl predates comment tags, so its entries
-// are untagged unless the ledger carries a `tag`; its keyword topics are kept only as hints.
-function entriesFromLedger(ledger, issue) {
-  if (ledger?.schema !== 'toolkit.decision-ledger.v1' || !Array.isArray(ledger.issues)) throw new Error('--ledger must be a toolkit.decision-ledger.v1 file');
-  const found = ledger.issues.find(item => Number(item.issue) === Number(issue));
-  if (!found) return { entries: [], counts: { comments: 0, bots: 0, index_comments: 0, missing: true } };
-  const entries = (found.entries || []).filter(entry => entry.kind !== 'index').map(entry => ({
-    issue, id: String(entry.comment_id), tag: entry.tag ? String(entry.tag).toUpperCase() : null,
-    url: entry.url || `#issuecomment-${entry.comment_id}`, created_at: String(entry.created_at || ''),
-    date: String(entry.created_at || entry.date || '').slice(0, 10) || 'undated', author: entry.author || null,
-    record: entry.record_id || null, supersedes: [].concat(entry.supersedes || []).map(String),
-    summary: summaryOf(entry.summary), mentions: mentions(entry.summary), text: String(entry.summary || ''), hint: entry.topic || null
-  }));
-  return { entries, counts: { comments: Number(found.comments ?? entries.length), bots: 0, index_comments: (found.index_comment_ids || []).length } };
 }
 
 // One issue's trace analysed on its own. `explicit` is every record some read entry names in
@@ -176,7 +158,6 @@ function capped(items, max, render) {
 
 function coverage(number, trace) {
   const { counts } = trace;
-  if (counts.missing) return `#${number}: not in the ledger, so not read`;
   return `#${number}: ${counts.comments} comments read (${trace.tagged} tagged in ${trace.tags} tag(s), ${trace.other.length + trace.other_replaced.length} other, ${counts.index_comments} index, ${counts.bots} bot)`;
 }
 
@@ -223,8 +204,7 @@ function renderSummary(history, options = {}) {
   const { child, parent } = history;
   const out = [`Decision history for #${child}${history.parent_trace ? ` (parent #${parent})` : ''}`];
   const traces = [[child, history.child_trace], history.parent_trace && [parent, history.parent_trace]].filter(Boolean);
-  const missing = traces.some(([, trace]) => trace.counts.missing);
-  out.push(`Read: ${traces.map(([number, trace]) => coverage(number, trace)).join('; ')}.${missing ? '' : ' Nothing skipped.'}`);
+  out.push(`Read: ${traces.map(([number, trace]) => coverage(number, trace)).join('; ')}. Nothing skipped.`);
   if (history.body_edits) out.push(`#${child} body: ${history.body_edits}`);
   out.push('', ...traceLines(child, history.child_trace, settings));
   if (history.parent_trace) out.push('', ...traceLines(parent, history.parent_trace, settings));
@@ -240,8 +220,7 @@ function renderProgramme(parent, traces, options = {}) {
     comments += trace.counts.comments;
     out.push(`- ${coverage(number, trace)}; ${trace.live.length} live, ${trace.replaced.length} replaced, ${trace.confirmation ? `confirmed ${trace.confirmation.at.slice(0, 10)}` : 'not confirmed'}`);
   }
-  const missing = traces.filter(item => item.trace.counts.missing).length;
-  out.push(`Total: ${comments} comments, ${missing ? `${missing} issue(s) not in the ledger` : 'nothing skipped'}.`);
+  out.push(`Total: ${comments} comments, nothing skipped.`);
   const parentTrace = traces.find(item => item.number === parent)?.trace;
   if (parentTrace) out.push('', ...traceLines(parent, parentTrace, { max: DEFAULT_MAX, full: false, ...options }));
   out.push('', 'Each child gets its own decision history when G0 picks it up. Nothing here is a spec until the owner confirms it.');
@@ -320,14 +299,13 @@ function readBodyEdits(repo, issue) {
 }
 
 function parseArgs(argv) {
-  const args = { repo: '', child: null, parent: null, recordPrefix: null, ledger: '', programme: false, edits: false, full: false, max: DEFAULT_MAX, json: false };
+  const args = { repo: '', child: null, parent: null, recordPrefix: null, programme: false, edits: false, full: false, max: DEFAULT_MAX, json: false };
   for (let i = 0; i < argv.length; i += 1) {
     const value = () => argv[++i] || '';
     if (argv[i] === '--repo') args.repo = value();
     else if (argv[i] === '--child') args.child = Number(value());
     else if (argv[i] === '--parent') args.parent = Number(value());
     else if (argv[i] === '--record-prefix') args.recordPrefix = value();
-    else if (argv[i] === '--ledger') args.ledger = value();
     else if (argv[i] === '--programme') args.programme = true;
     else if (argv[i] === '--edits') args.edits = true;
     else if (argv[i] === '--full') args.full = true;
@@ -335,13 +313,10 @@ function parseArgs(argv) {
     else if (argv[i] === '--json') args.json = true;
     else throw new Error(`Unknown argument: ${argv[i]}`);
   }
-  const usage = 'Usage: decision-history.cjs --repo <owner/name> (--child <n> | --programme) [--parent <n>] [--record-prefix <prefix>] [--edits] [--full] [--max <n>] [--json], or --ledger <file> --child <n> --parent <n>';
-  if (args.repo && !/^[\w.-]+\/[\w.-]+$/.test(args.repo)) throw new Error(usage);
-  if (!args.repo && !args.ledger) throw new Error(usage);
+  const usage = 'Usage: decision-history.cjs --repo <owner/name> (--child <n> | --programme) [--parent <n>] [--record-prefix <prefix>] [--edits] [--full] [--max <n>] [--json]';
+  if (!/^[\w.-]+\/[\w.-]+$/.test(args.repo)) throw new Error(usage);
   if (args.programme === (args.child !== null)) throw new Error(usage);
   for (const key of ['child', 'parent']) if (args[key] !== null && !(Number.isInteger(args[key]) && args[key] > 0)) throw new Error(`--${key} must be an issue number`);
-  if (args.ledger && args.parent === null) throw new Error('--ledger needs --parent');
-  if (args.ledger && args.edits) throw new Error('--edits reads GitHub; it does not work with --ledger');
   if (args.recordPrefix !== null && !RECORD_PREFIX.test(args.recordPrefix)) throw new Error('--record-prefix must be 1-40 letters, digits, dots, underscores or hyphens');
   if (!Number.isInteger(args.max) || args.max <= 0) throw new Error('--max must be a positive integer');
   return args;
@@ -354,16 +329,15 @@ function main(argv = process.argv.slice(2), out = process.stdout, deps = {}) {
 
 function run(argv, out) {
   const args = parseArgs(argv);
-  const ledger = args.ledger ? JSON.parse(fs.readFileSync(args.ledger, 'utf8')) : null;
-  if ((args.parent === null || args.recordPrefix === null) && args.repo) {
+  if (args.parent === null || args.recordPrefix === null) {
     const bound = bindingParent(readBinding(args.repo));
     if (args.parent === null) args.parent = bound.parent;
     if (args.recordPrefix === null && bound.recordPrefix) args.recordPrefix = bound.recordPrefix;
     if (args.parent === null) throw new Error('.github/toolkit-programme.json names no parent issue; pass --parent <n>');
   }
-  const read = issue => (ledger ? entriesFromLedger(ledger, issue) : entriesFromComments(issue, readComments(args.repo, issue), { repo: args.repo, prefix: args.recordPrefix }));
+  const read = issue => entriesFromComments(issue, readComments(args.repo, issue), { repo: args.repo, prefix: args.recordPrefix });
   if (args.programme) {
-    const numbers = ledger ? [args.parent, ...ledger.issues.map(item => Number(item.issue)).filter(n => n !== args.parent)] : [...readSubIssues(args.repo, args.parent)];
+    const numbers = [...readSubIssues(args.repo, args.parent)];
     const reads = numbers.map(number => ({ number, ...read(number) }));
     const explicit = explicitSet(...reads.map(item => item.entries));
     const traces = reads.map(({ number, entries, counts }) => ({ number, trace: { ...analyseTrace(entries, explicit), counts } }));
@@ -382,5 +356,5 @@ if (require.main === module) {
 }
 
 module.exports = Object.freeze({
-  CONFIRMATION_TAG, writerComments, entriesFromComments, entriesFromLedger, analyseTrace, childHistory, renderSummary, renderProgramme, summaryOf, parseArgs, main, bindingParent
+  CONFIRMATION_TAG, writerComments, entriesFromComments, analyseTrace, childHistory, renderSummary, renderProgramme, summaryOf, parseArgs, main, bindingParent
 });
