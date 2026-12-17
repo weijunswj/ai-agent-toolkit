@@ -67,7 +67,7 @@
 const g2 = require('./g2-verdict.cjs');
 const { namedTasks } = require('./programme-rows.cjs');
 const layout = require('./programme-page-layout.cjs');
-const { knownLimits } = require('./programme-child-rows.cjs');
+const { doneWhenChecks, knownLimits } = require('./programme-child-rows.cjs');
 
 const ID = '[LM][1-9][0-9]?';
 const COUNT = /^(Lows|Mediums): (0|[1-9][0-9]{0,2})[ \t]*$/;
@@ -77,8 +77,6 @@ const FINDING_LIKE = /^[ \t]*finding\b/i;
 const PRINTABLE = /^[\x20-\x7e\t]*$/;
 const LINE_MAX = 400;
 const ROW_TAG = new RegExp(`^\\*\\*PR ([1-9][0-9]{0,8}) G2d? (${ID}(?:(?:, | and )${ID})*)(?: \\(|:\\*\\*)`);
-const CHECKBOX = /^ {0,3}[-*+][ \t]+\[([ xX])\][ \t]+(.*)$/;
-const HEADING = /^ {0,3}#{1,6}[ \t]+(.*?)[ \t#]*$/;
 
 // What a verdict's header lines (g2-verdict.cjs headerLines) carry: { ok, lows, mediums, findings:
 // [{ id, kind, family, fix, then }], blockless, problem } (`then` row, fix, text or null). `blockless` is true when the counts read and are not
@@ -176,21 +174,15 @@ function carriedLows(comments, line) {
 }
 
 // The finding ids a task page rows for pull request `pr`, each mapped to whether a row of it is ticked: the
-// DONE WHEN section's top-level checkbox items whose text starts with that pull request's tag, and the
+// DONE WHEN rows (programme-child-rows.cjs doneWhenChecks) whose text starts with that pull request's tag, and the
 // ACCEPTED KNOWN LIMITS entries with that tag (never ticked).
 function rowTags(page, pr) {
   const ids = new Map();
-  const body = layout.withoutBlocks(String(page ?? '').replace(/\r\n?/g, '\n'));
-  let inDoneWhen = false;
-  for (const line of layout.markdownLines(body).lines) {
-    if (!line.top) continue;
-    const heading = HEADING.exec(line.text);
-    if (heading) { inDoneWhen = heading[1].trim().toUpperCase() === 'DONE WHEN'; continue; }
-    if (!inDoneWhen) continue;
-    const item = CHECKBOX.exec(line.text);
-    const tag = item && ROW_TAG.exec(item[2]);
+  const body = layout.withoutBlocks(String(page ?? '').replace(/\r\n/g, '\n'));
+  for (const row of doneWhenChecks(body)) {
+    const tag = row.sure && row.top ? ROW_TAG.exec(row.text) : null;
     if (!tag || Number(tag[1]) !== pr) continue;
-    for (const id of tag[2].split(/, | and /)) ids.set(id, ids.get(id) === true || item[1] !== ' ');
+    for (const id of tag[2].split(/, | and /)) ids.set(id, ids.get(id) === true || row.ticked);
   }
   for (const limit of knownLimits(body)) {
     if (limit.tag?.pr !== pr) continue;
