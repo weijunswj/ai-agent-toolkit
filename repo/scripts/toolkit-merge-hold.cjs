@@ -267,7 +267,7 @@ const MAX_APPROVALS = 100;
 const MAX_PROMPT_CHARS = 8000;
 const MAX_COMMAND_CHARS = 1024 * 1024;
 
-const { STORE_PUSH_MESSAGE, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, plainGitLine, runAt, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
+const { STORE_PUSH_MESSAGE, WordsInOrder, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, plainGitLine, runAt, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
 const { PushDestinations, gitDirs } = require('./toolkit-push-destinations.cjs');
 // A connector's merge or auto-merge tool, whatever its server is called (a claude.ai connector's
@@ -2733,7 +2733,7 @@ function mayMerge(input) {
   let json, raw;
   try { json = JSON.stringify(args); raw = stringValues(args); } catch { json = raw = String(args); }
   for (const text of [json, raw]) {
-    if (landingWords(text) || mentions(/\bgit\b[\s\S]*\bpush\b/i, text) || stateWords(text) || stateWords(unescaped(text)) || mentions(HOOK_FEED, text) || mentions(HOST_NAMED, text)) return true;
+    if (landingWords(text) || mentions(new WordsInOrder('git', 'push'), text) || stateWords(text) || stateWords(unescaped(text)) || mentions(HOOK_FEED, text) || mentions(HOST_NAMED, text)) return true;
   }
   // A command in Toolkit's own folder is guarded too (ToolkitFolders); a folder that cannot be read
   // here is not, as before.

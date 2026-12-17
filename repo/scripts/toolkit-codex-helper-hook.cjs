@@ -327,22 +327,40 @@ function braceGroup(text) {
 // the text as bash splits it into words, in one pass: per word with brace groups, 2 * (groups + 1) *
 // (each group's alternatives multiplied, a sequence counted as its 64-item cap) * (word length + 1).
 // That bounds it, since a word gives at most that many strings, each no longer than the word and paid
-// for twice (built and scanned). Quoted and backslash-escaped braces are not expanded, as in bash.
+// for twice (built and scanned). Quoted and backslash-escaped braces are not expanded, as in bash, but a
+// `$(...)` or backtick span is a command of its own, also inside double quotes (`"$(echo {a,b})"`), and
+// the word around it goes on after it. The checks read a command both with its spans as text and with
+// them as commands, so the cost is the higher of the two readings.
 // A command whose words may spend more than half the reader's brace budget floor (braceBudget's 65,536,
 // with the rest of the budget left for the words without groups) may be refused by the merge hold or
 // the closure check as unreadable, whatever its words, so it is flagged (BRACE_COST_LIMIT).
 const BRACE_COST_LIMIT = 65536 / 2;
 const SEQUENCE_ITEMS = 64;
 function braceCost(text) {
-  let total = 0; let start = 0; let groups = 0; let product = 1; let quote = '';
-  const open = [];
+  const asText = braceReadingCost(text, false);
+  return /`|\$\(/.test(text) ? Math.max(asText, braceReadingCost(text, true)) : asText;
+}
+// The cost of one reading: `spans` reads each `$(...)` and backtick span as commands.
+function braceReadingCost(text, spans) {
+  let total = 0; let start = 0; let groups = 0; let product = 1; let quote = ''; let open = [];
   const endWord = (at) => {
     if (groups) total += 2 * (groups + 1) * product * (at - start + 1);
-    groups = 0; product = 1; open.length = 0; start = at + 1;
+    groups = 0; product = 1; open = []; start = at + 1;
   };
+  // The spans being read, innermost last: what ends each, its open parentheses, and the word it stands in.
+  const inside = [];
+  const enter = (end, at) => { inside.push({ end, parens: 0, start, groups, product, quote, open }); groups = 0; product = 1; quote = ''; open = []; start = at + 1; };
+  const leave = (at) => { endWord(at); ({ start, groups, product, quote, open } = inside.pop()); };
   for (let at = 0; at < text.length; at += 1) {
     const char = text[at];
     if (quote === "'") { if (char === "'") quote = ''; continue; }
+    if (spans && quote !== '$') {
+      const span = inside.at(-1);
+      if (char === '$' && text[at + 1] === '(') { at += 1; enter(')', at); continue; }
+      if (char === '`') { if (span?.end === '`') leave(at); else enter('`', at); continue; }
+      if (!quote && char === '(' && span) span.parens += 1;
+      if (!quote && char === ')' && span?.end === ')') { if (span.parens) span.parens -= 1; else { leave(at); continue; } }
+    }
     // A double-quoted string, and bash's $'...' quoting ($), take backslash escapes.
     if (quote) { if (char === '\\') at += 1; else if (char === (quote === '$' ? "'" : '"')) quote = ''; continue; }
     if (char === '\\') { at += 1; continue; }
@@ -358,6 +376,7 @@ function braceCost(text) {
       else if (group.sequence) { groups += 1; product *= SEQUENCE_ITEMS; }
     }
   }
+  while (inside.length) leave(text.length);
   endWord(text.length);
   return total;
 }
