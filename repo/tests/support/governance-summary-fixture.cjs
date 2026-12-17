@@ -203,4 +203,37 @@ const CONFORMANT_BRANCH = { status: 'conformant', reason: null, toolkit_ruleset:
 const CONFORMANT_SECURITY = { status: 'conformant', fixes: {}, settings: { allow_auto_merge: true }, checks: { S7: { status: 'ok', details: [] } } };
 const settingsOf = branch => summary.settingsRows({ rulesetResult: { status: 'present' }, keepState: null, protectionResult: branch, securityResult: CONFORMANT_SECURITY, workflows: running(ALL_FILES) });
 
-module.exports = { CI_SKIPPABLE, CI_LINE, RULESET_CHECK, protectedBy, healthy, takeoverCheck, ALL_FILES, CHECKS_OK, CONFORMANT_BRANCH, CONFORMANT_SECURITY, settingsOf, agentsLast, tableOf, cellsOf, rowOf, ownerText, lastLine, running, SESSION, SLUG, RUNNING, NEEDED, fixture, ALL_RUN, QUIET, NO_APP, run, COPIES_MERGED, PLAIN_TEXT, NO_FORCE_PUSH, DEPENDABOT, SETTINGS_ON, OWN_SQAG_RULES, tickets, epochOf, reply, fakeGitHub, governedSince };
+const CI = 'name: CI\non: [pull_request]\njobs:\n  validate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n';
+// One GitHub repository with the repository's own ruleset "protect-main" (on the default branch), read
+// and written through Toolkit's own ruleset writer, and Toolkit's ruleset once written.
+// `ci` is the repository's own workflow file; `noForcePush` false starts with no no-force-push
+// ruleset, which the yes then adds.
+function ownRulesetGitHub(t, { requiredChecks, ci = CI, noForcePush = true, dependencyUpdates = null, files = {}, ownRules = OWN_SQAG_RULES() }) {
+  const commitFiles = Object.fromEntries(Object.entries({ ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/workflows/ci.yml': ci, '.github/dependabot.yml': DEPENDABOT, ...files }).filter(([, text]) => text !== null));
+  const ctx = fixture(t, { quiet: true, requiredChecks, dependencyUpdates, commitFiles });
+  const binding = { status: 'ok', text: fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8') };
+  const own = { id: 7, name: 'protect-main', target: 'branch', source_type: 'Repository', enforcement: 'active', bypass_actors: [], conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } }, rules: ownRules };
+  const github = { toolkit: null, writes: [], noForcePush };
+  const spawn = (command, args, options) => {
+    if (args.includes('PUT')) { github.writes.push(['own ruleset', args[3], JSON.parse(options.input)]); own.rules = JSON.parse(options.input).rules; }
+    return { status: 0, stdout: JSON.stringify(own) };
+  };
+  const { ghOwnRulesetWriter } = require(path.join(scripts, 'toolkit-governance-protection.cjs'));
+  ctx.cli = {
+    ...QUIET,
+    rulesetReader: () => ({ ok: true, rulesets: github.noForcePush ? [NO_FORCE_PUSH] : [] }),
+    protectionReader: () => ({ ok: true, default_branch: 'main', repository: { allow_merge_commit: true, allow_squash_merge: true, allow_rebase_merge: true },
+      rules: [...own.rules.map(rule => ({ ...rule, ruleset_id: 7 })), ...(github.toolkit ? github.toolkit.rules.map(rule => ({ ...rule, ruleset_id: 99 })) : [])],
+      classic: null, toolkit_ruleset: github.toolkit ? { id: 99 } : null,
+      rulesets: [...(github.noForcePush ? [{ id: 5, name: NO_FORCE_PUSH.name, source_type: 'Repository' }] : []), { id: 7, name: 'protect-main', source_type: 'Repository', branches: { include: ['~DEFAULT_BRANCH'], exclude: [] } }, ...(github.toolkit ? [{ id: 99, name: protectionRulesetBody([]).name, source_type: 'Repository' }] : [])] }),
+    securityReader: () => ({ ok: true, ...SETTINGS_ON, binding }),
+    rulesetCreator: () => { if (github.noForcePush) throw new Error('not expected'); github.writes.push(['no-force-push ruleset']); github.noForcePush = true; return { ok: true }; },
+    protectionWriter: (slug, checks, existing) => { github.writes.push(['toolkit ruleset', checks, existing]); github.toolkit = protectionRulesetBody(checks); return { ok: true, id: 99 }; },
+    ownRulesetWriter: (slug, entry) => ghOwnRulesetWriter(slug, entry, { spawn }),
+    securityWriter: () => { throw new Error('not expected'); },
+    securityFileWriter: () => [],
+  };
+  return { ctx, own, github };
+}
+
+module.exports = { CI, ownRulesetGitHub, CI_SKIPPABLE, CI_LINE, RULESET_CHECK, protectedBy, healthy, takeoverCheck, ALL_FILES, CHECKS_OK, CONFORMANT_BRANCH, CONFORMANT_SECURITY, settingsOf, agentsLast, tableOf, cellsOf, rowOf, ownerText, lastLine, running, SESSION, SLUG, RUNNING, NEEDED, fixture, ALL_RUN, QUIET, NO_APP, run, COPIES_MERGED, PLAIN_TEXT, NO_FORCE_PUSH, DEPENDABOT, SETTINGS_ON, OWN_SQAG_RULES, tickets, epochOf, reply, fakeGitHub, governedSince };

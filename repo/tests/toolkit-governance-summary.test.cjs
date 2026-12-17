@@ -19,7 +19,7 @@ const governance = require(path.join(scripts, 'toolkit-governance-state.cjs'));
 const gate = require(path.join(scripts, 'toolkit-governance-gate.cjs'));
 const { BankTickets } = require(path.join(scripts, 'toolkit-governance-bank.cjs'));
 const summary = require(path.join(scripts, 'toolkit-governance-summary.cjs'));
-const { CI_SKIPPABLE, CI_LINE, RULESET_CHECK, protectedBy, CONFORMANT_BRANCH, settingsOf, agentsLast, tableOf, cellsOf, rowOf, ownerText, lastLine, running, SESSION, SLUG, RUNNING, NEEDED, fixture, ALL_RUN, QUIET, NO_APP, run, COPIES_MERGED, PLAIN_TEXT, DEPENDABOT, SETTINGS_ON, tickets, epochOf, reply, fakeGitHub, governedSince } = require('./support/governance-summary-fixture.cjs');
+const { ownRulesetGitHub, CI_SKIPPABLE, CI_LINE, RULESET_CHECK, protectedBy, CONFORMANT_BRANCH, settingsOf, agentsLast, tableOf, cellsOf, rowOf, ownerText, lastLine, running, SESSION, SLUG, RUNNING, NEEDED, fixture, ALL_RUN, QUIET, NO_APP, run, COPIES_MERGED, PLAIN_TEXT, DEPENDABOT, SETTINGS_ON, tickets, epochOf, reply, fakeGitHub, governedSince } = require('./support/governance-summary-fixture.cjs');
 
 test('the controller is no table row: a Next line under the table says takeover until a controller holds the parent document', async t => {
   const ctx = fixture(t, { quiet: true });
