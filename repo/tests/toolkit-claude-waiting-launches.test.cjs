@@ -151,6 +151,22 @@ test('red-first: a refused start with no title is told apart by its proposal, na
   assert.deepEqual(run([['task_a1', OPENINGS.desktop[0], 2, true], ['task_a1', started, 1, false]]), [], 'its own start');
 });
 
+// PR 2139 G2 L5: the owner started the refused session from its own card, so a retry by its proposal id was
+// answered "no longer pending", yet the start stayed listed as waiting for up to a day.
+test('red-first (PR 2139 G2 L5): a waiting start clears once the app says its proposal is no longer pending', () => {
+  const gone = id => `Proposal ${id} is no longer pending, so there is nothing to start.`;
+  const run = list => waiting.waitingLaunches({ ...starts(list.map(([title, id, ...rest]) => [title, ...rest, { title: title || undefined, prompt: undefined, proposal_id: id }])), nowMs: NOW }).entries.map(entry => entry.proposal);
+  assert.deepEqual(run([['', 'task_a1', OPENINGS.desktop[0], 2, true], ['', 'task_a1', gone('task_a1'), 1, true]]), [], 'started from its card');
+  assert.deepEqual(run([['G1 x', 'task_a1', OPENINGS.desktop[0], 2, true], ['', 'task_a1', gone('task_a1'), 1, true]]), [], 'refused under a title, retried by its id alone');
+  assert.deepEqual(run([['G1 x', 'task_a1', OPENINGS.desktop[0], 2, true], ['', 'task_a1', started, 1, false]]), [], 'the same, started by its id alone');
+  // Controls: another proposal, a longer id, an answer that came before the refusal, and an unrelated refusal.
+  assert.deepEqual(run([['', 'task_a1', OPENINGS.desktop[0], 2, true], ['', 'task_b2', gone('task_b2'), 1, true]]), ['task_a1'], 'another proposal');
+  assert.deepEqual(run([['', 'task_a1', OPENINGS.desktop[0], 2, true], ['', 'task_a12', gone('task_a12'), 1, true]]), ['task_a1'], 'a longer id');
+  assert.deepEqual(run([['', 'task_a1', gone('task_a1'), 3, true], ['', 'task_a1', OPENINGS.desktop[0], 2, true]]), ['task_a1'], 'said before the refusal');
+  assert.deepEqual(run([['', 'task_a1', OPENINGS.desktop[0], 2, true], ['', 'task_a1', OPENINGS.known[0], 1, true]]), ['task_a1'], 'Toolkit\'s own refusal says nothing about the proposal');
+  assert.deepEqual(run([['', 'task_a1', OPENINGS.desktop[0], 2, true], ['', 'task_a1', `Error: ${gone('task_a1')}`, 1, true]]), ['task_a1'], 'the app\'s words only at the very start');
+});
+
 // The prompt hook adds its context only when the owner's message opens a turn, never when it joins one
 // under way (F5: Claude Code queues it into the running turn). Read from the end of the transcript.
 test('S1 M3 rows 4 and 7: a turn under way is told from a turn that ended, past this message\'s own rows', () => {

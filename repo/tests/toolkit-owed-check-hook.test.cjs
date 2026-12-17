@@ -2338,7 +2338,7 @@ test('S6-3 red-first: the unblock read and the parent re-check share one gh dead
   const hooks = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin', 'hooks', 'hooks.json'), 'utf8')).hooks;
   const entry = hooks.Stop.flatMap(group => group.hooks).find(item => item.command.includes('toolkit-owed-check-hook.cjs'));
   const total = Object.values(liveReads.LIVE_READ_DEADLINES_MS).reduce((sum, ms) => sum + ms, 0);
-  assert.deepEqual(Object.keys(liveReads.LIVE_READ_DEADLINES_MS).sort(), ['landing', 'recheck']);
+  assert.deepEqual(Object.keys(liveReads.LIVE_READ_DEADLINES_MS).sort(), ['landing', 'merges', 'recheck']);
   assert.ok(total + 10000 <= entry.timeout * 1000, `${total} ms of live reads against a ${entry.timeout} s timeout`);
 });
 

@@ -71,6 +71,10 @@ function refusalKind(content) {
   return 'unknown';
 }
 
+// The proposal the app says is no longer pending (started from its card, or withdrawn), or null: only the app's
+// own words at the very start, and the whole id.
+const settledProposal = content => /^\s*Proposal (task_[A-Za-z0-9_-]+) is no longer pending\b/.exec(textOf(content))?.[1] ?? null;
+
 const oneLine = text => String(text ?? '').replace(/\s+/g, ' ').trim();
 
 // ---- turn openings (#2069 S1) ----
@@ -123,9 +127,12 @@ const toldAs = entry => `${nameOf(entry)}${!entry.title && entry.proposal ? ` (p
 
 // The waiting launches among `calls` (transcript order, { id, name, input, at } with `at` in epoch ms):
 // each refused start (an id in `errors`, kind go or desktop, under a day old) that no later real start
-// cleared, newest per title, or per proposal for one with no title. A later real start clears a refusal of the same title, or of the same
+// cleared, newest per title, or per proposal for one with no title. A later real start clears a refusal of the same title, the
+// same proposal, or the same
 // assignment id when its brief names one, whatever note follows it (assignmentId; #2069: a fix round restarts
-// under a new title, "X at sha2" after "X at sha1", and the refusal must not wait on).
+// under a new title, "X at sha2" after "X at sha1", and the refusal must not wait on). A later try the app answers
+// with "Proposal <id> is no longer pending" clears that proposal's refusal too: the owner started it from its card
+// (PR 2139 G2 L5), or it was withdrawn.
 // `startedTitles` ({ title, at }) are the sessions the desktop app shows started from this chat (titles only);
 // `bound` ({ assignment, at }) the assignments a gate session was recorded for on this computer, at `at`: one recorded after a refusal of that assignment clears
 // it. A call's `turn` (how many turns had opened) and `ownerTurn` (it came in a turn the owner opened, before that
@@ -141,12 +148,14 @@ function waitingLaunches({ calls = [], results = new Map(), errors = new Set(), 
     const proposal = oneLine(input.proposal_id);
     const own = title || `proposal:${proposal || call.id}`;
     if (!errors.has(call.id)) {
-      // A real start clears any earlier refusal of the same title, or of the same assignment.
+      // A real start clears any earlier refusal of the same title, proposal or assignment.
       if (!/session_id: local_/.test(textOf(results.get(call.id)))) continue;
       const id = assignmentId(route().parseBrief(briefOf(input), { opening: false }).assignment);
-      for (const [key, entry] of byTitle) if (key === own || (id && assignmentId(entry.assignment) === id)) byTitle.delete(key);
+      for (const [key, entry] of byTitle) if (key === own || (proposal && entry.proposal === proposal) || (id && assignmentId(entry.assignment) === id)) byTitle.delete(key);
       continue;
     }
+    const settled = settledProposal(results.get(call.id));
+    if (settled) for (const [key, entry] of byTitle) if (entry.proposal === settled) byTitle.delete(key);
     const kind = refusalKind(results.get(call.id));
     if (kind === 'unknown') { unknown += 1; continue; }
     if (kind === 'known' || !Number.isFinite(call.at) || nowMs - call.at > WINDOW_MS) continue;
