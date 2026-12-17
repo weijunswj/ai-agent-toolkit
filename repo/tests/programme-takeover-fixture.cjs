@@ -12,6 +12,7 @@ const state = require('../../skills/github-program-reconciler/scripts/programme-
 const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
 const { sessionHash } = require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+const { placed } = require('./support/queue-numbers.cjs');
 const { BranchFakeGitHub } = require('./toolkit-programme-branch-fake.cjs');
 
 const REPO = 'acme/app';
@@ -60,7 +61,7 @@ function fixture({ held = true, missing = false, holder = controller, backend = 
     }
   };
   const first = new state.StateStore({ ...common, store: STORE });
-  const empty = state.newParent({ repository: REPO, parentIssue: 421, outcomes });
+  const empty = placed(state.newParent({ repository: REPO, parentIssue: 421, outcomes }));
   if (!missing) first.write('parent', 421, held ? state.claimDocument(empty, holder, {}) : empty, { sha: null, previous: null });
   if (branch) {
     const move = { binding: state.validateBinding(v2), confirm: () => true };

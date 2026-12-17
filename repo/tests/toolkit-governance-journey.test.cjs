@@ -494,7 +494,7 @@ test('a CI fix that protection waits on is marked in its task, and its key does 
   tasks.file('example-owner/example-repo', 3, [{ ...finding, waits: 'default-branch protection' }]);
   const [plainBody, waitsBody] = requests.filter(item => item.method === 'POST' && item.endpoint.endsWith('/issues')).map(item => item.input.body);
   assert.doesNotMatch(plainBody, /toolkit-weakness-waits|Waits on it/);
-  assert.match(waitsBody, /^\*\*Waits on it:\*\* default-branch protection is not turned on until this fix lands, so this task goes first in the queue\.$/m);
+  assert.match(waitsBody, /^\*\*Waits on it:\*\* default-branch protection is not turned on until this fix lands, so the controller gives this task the lowest queue number\.$/m);
   assert.match(waitsBody, /^<!-- toolkit-weakness-waits:default-branch-protection -->$/m);
   const mark = body => /<!-- toolkit-weakness:([0-9a-f]{12}) -->/.exec(body)[1];
   assert.equal(mark(waitsBody), mark(plainBody), 'a rerun finds the same task');
@@ -505,7 +505,7 @@ test('a CI fix that protection waits on is marked in its task, and its key does 
 const DRAWN = 'Programme parent.\n<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN STATE v2 toolkit=1.0.0 sha256=000000000000 -->\n# QUEUE\n<!-- AI-AGENT-TOOLKIT:programme-state:END STATE -->\n';
 function pastStep5(t) {
   const ctx = merged(t);
-  new journey.JourneyRecords({ registryOptions: ctx.registryOptions }).keep(ctx.id, { merged: ctx.commit, protection: 'done', tasks: [{ issue: 42, first: false }, { issue: 41, first: true }] });
+  new journey.JourneyRecords({ registryOptions: ctx.registryOptions }).keep(ctx.id, { merged: ctx.commit, protection: 'done', tasks: [{ issue: 42 }, { issue: 41 }] });
   return ctx;
 }
 
@@ -541,8 +541,8 @@ test('step 7 shows the one App command, says not done yet until the App reads ba
   assert.deepEqual([seeds, starts], [[], []], 'nothing is written before the App reads back');
   const drawing = await setupRun(ctx, { ...readers, appReader: appAnswer(true) });
   assert.equal(drawing.code, 0, drawing.out);
-  // J23b: the task a held setting waits for goes first, as P0.
-  assert.deepEqual(seeds, [{ outcomes: [{ issue: 41, class: 'COMMITTED', parent: 3, order: 1, priority: 'P0' }, { issue: 42, class: 'COMMITTED', parent: 3, order: 2 }] }]);
+  // Setup gives no task a queue number: only the controller does.
+  assert.deepEqual(seeds, [{ outcomes: [{ issue: 42, class: 'COMMITTED', parent: 3, order: 0 }, { issue: 41, class: 'COMMITTED', parent: 3, order: 0 }] }]);
   assert.deepEqual(starts, ['example-owner/example-repo']);
   assert.match(drawing.out, /^Running: the first sweep is drawing parent issue #3\. Toolkit waits for it, up to 15 minutes, and carries on\.$/m);
   assert.match(drawing.out, /^Agents: [^\n]*setup --wait once, in the background/m, 'the agent starts the one wait');

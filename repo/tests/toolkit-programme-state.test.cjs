@@ -568,21 +568,21 @@ test('rendered blocks never contain private values and use the Toolkit marker fo
   assert.equal(managedBlock.blockState(blocks[0], { source: state.BLOCK_SOURCE, name: state.BLOCK_NAME, version: '3.9.1', body: childBody }), 'current');
 });
 
-test('the Programme Graph has six columns, works out the NOW bands and QUEUED (optional tasks last), sorts each by order then child number, then COMPLETED by completion, then RETIRED, and flattens nesting', () => {
+test('the Programme Graph has six columns, works out the NOW bands and QUEUED, sorts each by queue number with unnumbered tasks last, then COMPLETED by completion, then RETIRED, and flattens nesting', () => {
   const outcomes = [
     { issue: 8, class: 'COMMITTED', parent: 7, order: 9, name: 'Shared host contract', description: 'One contract for both hosts' },
     { issue: 9, class: 'RETIRED', parent: 7, order: 0, description: 'Old predecessor' },
-    { issue: 10, class: 'COMMITTED', parent: 7, order: 0 },
-    { issue: 11, class: 'COMMITTED', parent: 7, order: 0 },
+    { issue: 10, class: 'COMMITTED', parent: 7, order: 1 },
+    { issue: 11, class: 'COMMITTED', parent: 7, order: 2 },
     { issue: 12, class: 'COMPLETED', parent: 7, order: 0 },
-    { issue: 13, class: 'OPTIONAL', parent: 7, order: 0 },
-    { issue: 15, class: 'COMMITTED', parent: 7, order: 1 },
-    { issue: 14, class: 'COMMITTED', parent: 7, order: 1 },
+    { issue: 13, class: 'OPTIONAL', parent: 7, order: 6 },
+    { issue: 15, class: 'COMMITTED', parent: 7, order: 5 },
+    { issue: 14, class: 'COMMITTED', parent: 7, order: 4 },
     { issue: 16, class: 'COMMITTED', parent: 8, order: 0 },
-    { issue: 17, class: 'COMMITTED', parent: 8, order: 99 },
-    { issue: 18, class: 'OPTIONAL', parent: null, order: 0 },
+    { issue: 17, class: 'COMMITTED', parent: 8, order: 12 },
+    { issue: 18, class: 'OPTIONAL', parent: null, order: 7 },
     { issue: 19, class: 'OPTIONAL', parent: 7, order: 0 },
-    { issue: 21, class: 'COMMITTED', parent: null, order: 0 },
+    { issue: 21, class: 'COMMITTED', parent: null, order: 3 },
   ];
   const parent = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes });
   const doc = (issue, changes = {}) => ({ ...state.newChild({ repository: 'acme/app', outcome: outcomes.find(entry => entry.issue === issue) }), ...changes });
@@ -611,7 +611,7 @@ test('the Programme Graph has six columns, works out the NOW bands and QUEUED (o
   // Cells: Task (the name), Child # (`#n`), Status (a band in flight, QUEUED, COMPLETED or RETIRED), Waiting on, Last Updated, Queue #.
   const rows = lines.filter(line => /^\|[^|]*\|#\d+\|/.test(line)).map(line => line.slice(1, -1).split('|'));
   const issueOf = row => /^#(\d+)$/.exec(row[1])[1];
-  assert.deepEqual(rows.map(row => Number(issueOf(row))), [8, 11, 17, 10, 21, 14, 15, 13, 18, 19, 12, 16, 9], 'WORKING · IN PROGRESS, then BLOCKED by order, then one QUEUED band of tasks not started, with optional tasks last, each by order and child number; finished oldest first');
+  assert.deepEqual(rows.map(row => Number(issueOf(row))), [8, 11, 17, 10, 21, 14, 15, 13, 18, 19, 12, 16, 9], 'WORKING · IN PROGRESS, then BLOCKED, then one QUEUED band of tasks not started, optional ones included, each by queue number with the unnumbered task last; finished oldest first');
   assert.equal(/\bNEXT\b/.test(body), false, 'there is no Next group');
   assert.equal(/OPTIONAL|LATER|WORKING · QUEUED/.test(body), false, 'one QUEUED band: optional and blocked tasks show as QUEUED');
   const statusOf = Object.fromEntries(rows.map(row => [`#${issueOf(row)}`, row[2]]));
@@ -627,7 +627,7 @@ test('the Programme Graph has six columns, works out the NOW bands and QUEUED (o
     ['#12', 'COMPLETED', 'a finished row says so'],
     ['#9', 'RETIRED', 'a retired row says so'],
   ]) assert.equal(statusOf[issue], expected, `${issue}: ${why}`);
-  assert.deepEqual(rows[0], ['Shared host contract', '#8', 'WORKING · IN PROGRESS', 'G1', '-', '1'], 'the name, then the child number and the gate a task in progress waits on, ranked first in the queue (row 56); PRs and description are on the task page');
+  assert.deepEqual(rows[0], ['Shared host contract', '#8', 'WORKING · IN PROGRESS', 'G1', '-', '9'], 'the name, then the child number, the gate a task in progress waits on and its own queue number; PRs and description are on the task page');
   assert.equal(body.includes('One contract for both hosts'), false);
   assert.equal(/#549|#552|#553/.test(body), false, 'the parent names no PRs; each task page lists them');
   assert.equal(rows[5][0], 'per-repository governance states', 'a release prefix is not part of the name');
@@ -635,23 +635,23 @@ test('the Programme Graph has six columns, works out the NOW bands and QUEUED (o
   assert.deepEqual(rows[12], ['#9', '#9', 'RETIRED', '-', '2026-10-01 08:00', '-'], 'retired is its own group below COMPLETED');
   assert.equal(children.get(9).pr.number, 553, 'rendering preserves historical state');
   assert.deepEqual(rows[11].slice(1), ['#16', 'COMPLETED', '-', '2026-10-20 08:00', '-'], 'a finished nested child goes down to COMPLETED');
-  assert.deepEqual(rows[1].slice(1), ['#11', 'BLOCKED', 'Blocked: task #8: the shared contract lands first', '-', '-'], 'a started task with a readable blocker and nobody at work is BLOCKED, after every task in flight');
-  assert.deepEqual(rows[2].slice(1), ['#17', 'BLOCKED', 'Owner: decision', '-', '-']);
-  assert.deepEqual(rows.slice(3, 10).map(row => row[5]), ['2', '3', '4', '5', '6', '7', '8'], 'the queued tasks in pick order, after the task at work');
+  assert.deepEqual(rows[1].slice(1), ['#11', 'BLOCKED', 'Blocked: task #8: the shared contract lands first', '-', '2'], 'a started task with a readable blocker and nobody at work is BLOCKED, after every task in flight');
+  assert.deepEqual(rows[2].slice(1), ['#17', 'BLOCKED', 'Owner: decision', '-', '12']);
+  assert.deepEqual(rows.slice(3, 10).map(row => row[5]), ['1', '3', '4', '5', '6', '7', '-'], 'each queued task shows its own number, and one nobody placed shows none');
   assert.equal(rows[10][0], 'External Operation Authority');
   assert.equal(body.includes('Roadmap') || body.includes('<details>'), false, 'one table, nothing else');
 });
 
-test('the Programme Graph sorts by status band (WORKING · IN PROGRESS, WORKING · LANE HELD, BLOCKED, QUEUED, COMPLETED, RETIRED), each in queue order; tasks marked last and optional tasks close the queue', () => {
+test('the Programme Graph sorts by status band (WORKING · IN PROGRESS, WORKING · LANE HELD, BLOCKED, QUEUED, COMPLETED, RETIRED), each by queue number, whatever the class', () => {
   const outcomes = [
-    { issue: 2, class: 'COMMITTED', parent: 7, order: 0 },
-    { issue: 3, class: 'COMMITTED', parent: 7, order: 1 },
-    { issue: 4, class: 'COMMITTED', parent: 7, order: 0, last: true },
-    { issue: 5, class: 'COMMITTED', parent: 7, order: 0, last: true },
-    { issue: 6, class: 'COMMITTED', parent: 7, order: 2 },
-    { issue: 8, class: 'OPTIONAL', parent: 7, order: 0 },
-    { issue: 9, class: 'COMMITTED', parent: 7, order: 0, last: true },
-    { issue: 10, class: 'OPTIONAL', parent: 7, order: 0, last: true },
+    { issue: 2, class: 'COMMITTED', parent: 7, order: 1 },
+    { issue: 3, class: 'COMMITTED', parent: 7, order: 7 },
+    { issue: 4, class: 'COMMITTED', parent: 7, order: 4 },
+    { issue: 5, class: 'COMMITTED', parent: 7, order: 2 },
+    { issue: 6, class: 'COMMITTED', parent: 7, order: 5 },
+    { issue: 8, class: 'OPTIONAL', parent: 7, order: 3 },
+    { issue: 9, class: 'COMMITTED', parent: 7, order: 0 },
+    { issue: 10, class: 'OPTIONAL', parent: 7, order: 6 },
     { issue: 11, class: 'COMPLETED', parent: 7, order: 0 },
     { issue: 12, class: 'RETIRED', parent: 7, order: 0 },
   ];
@@ -666,17 +666,17 @@ test('the Programme Graph sorts by status band (WORKING · IN PROGRESS, WORKING 
   const rows = graphOf(parent, children).split('\n').filter(line => /^\|[^|]*\|#\d+\|/.test(line)).map(line => line.slice(1, -1).split('|'));
   const table = rows.map(row => `${row[1]} ${row[2]}`);
   assert.deepEqual(table, [
-    '#3 WORKING · IN PROGRESS',
     '#4 WORKING · IN PROGRESS',
+    '#3 WORKING · IN PROGRESS',
     '#2 WORKING · LANE HELD',
     '#5 BLOCKED',
-    '#6 QUEUED',
     '#8 QUEUED',
-    '#9 QUEUED',
+    '#6 QUEUED',
     '#10 QUEUED',
+    '#9 QUEUED',
     '#11 COMPLETED',
     '#12 RETIRED',
-  ], 'tasks in flight lead, then started tasks nobody is on (a note only: PAUSED; a readable blocker: BLOCKED), each band in the queue work order, where a task marked last comes after the others (row 56); the queue puts tasks marked last and optional tasks last, by order');
+  ], 'tasks in flight lead, then started tasks nobody is on (a note only: PAUSED; a readable blocker: BLOCKED), each band by queue number; a task nobody placed comes last');
   const bands = ['WORKING · IN PROGRESS', 'WORKING · LANE HELD', 'BLOCKED', 'QUEUED', 'COMPLETED', 'RETIRED'];
   const ranks = rows.map(row => bands.indexOf(row[2]));
   assert.ok(ranks.every((rank, at) => rank >= 0 && (at === 0 || rank >= ranks[at - 1])), `the Status column never steps back a band: ${table.join(', ')}`);
@@ -722,76 +722,9 @@ test('the Programme Graph renders deterministic Singapore update times from task
   }
 });
 
-test('a priority tie is named only among queued rows of one group', () => {
-  const outcomes = [
-    { issue: 2, class: 'COMMITTED', parent: 7, order: 1 },
-    { issue: 3, class: 'COMMITTED', parent: 7, order: 1 },
-    { issue: 4, class: 'COMMITTED', parent: 7, order: 1 },
-    { issue: 5, class: 'OPTIONAL', parent: 7, order: 1 },
-    { issue: 6, class: 'COMPLETED', parent: 7, order: 1 },
-    { issue: 8, class: 'COMMITTED', parent: 7, order: 2 },
-    { issue: 10, class: 'COMMITTED', parent: 7, order: 1 },
-  ];
-  const parent = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes });
-  const pr = { number: 9, state: 'OPEN', head: null, checks: { state: 'UNKNOWN', required_total: 0, required_passed: 0, at_head: null } };
-  const children = new Map([
-    [4, { ...state.newChild({ repository: 'acme/app', outcome: outcomes[2] }), pr }],
-    [10, { ...state.newChild({ repository: 'acme/app', outcome: outcomes[6] }), lifecycle: 'ACTIVE' }],
-  ]);
-  assert.deepEqual(state.orderTies(parent, children).map(tie => tie.map(outcome => outcome.issue)), [[2, 3]], 'two NOW rows sharing an order, optional and finished rows do not tie');
-  assert.deepEqual(state.orderTies(parent, new Map()).map(tie => tie.map(outcome => outcome.issue)), [[2, 3, 4, 10]]);
-});
-
-test('a queued outcome marked last sorts in the last step with optional ones, after every other queued outcome, even ones added after it', () => {
-  const ajv = new Ajv2020({ strict: false, allErrors: true });
-  const validateParent = ajv.compile(schema('parent-state-v1.schema.json'));
-  const outcomes = [
-    { issue: 2, class: 'COMMITTED', parent: 7, order: 1 },
-    { issue: 3, class: 'COMMITTED', parent: 7, order: 2, last: true },
-    { issue: 4, class: 'OPTIONAL', parent: 7, order: 3 },
-    { issue: 5, class: 'COMMITTED', parent: 7, order: 4 },
-    { issue: 6, class: 'COMPLETED', parent: 7, order: 5 },
-    { issue: 8, class: 'OPTIONAL', parent: 7, order: 0, last: true },
-  ];
-  const parent = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes });
-  assert.deepEqual(state.validateParent(parent), []);
-  assert.equal(validateParent(parent), true, JSON.stringify(validateParent.errors));
-  const rows = body => body.split('\n').filter(line => /^\|#\d+\|/.test(line)).map(line => Number(line.split('|')[1].slice(1)));
-  const current = body => state.renderCurrentBlockBody(body, new Map(), new Map(), BOARD_NOW, null, factsFor(body, new Map()));
-  const body = graphOf(parent);
-  assert.deepEqual(rows(body), [2, 5, 8, 3, 4, 6], 'other work first, then tasks marked last and optional tasks together by order, then finished rows');
-  assert.match(body, /Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED \(each in queue order: by Queue #, else in work order\), then QUEUED \(tasks not started\) in work order \(priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for, and one waiting on another keeps its place\), then the latest 10 COMPLETED/);
-  assert.equal(rows(body)[0], 2, 'the top unpinned task leads, so it starts next');
-  assert.doesNotMatch(current(parent), /Start next/, 'CURRENT leaves what starts next to the graph');
-  // A task added later takes the next order and still lands before the pinned one.
-  const added = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes: [...outcomes, { issue: 9, class: 'COMMITTED', parent: 7, order: 6 }] });
-  assert.deepEqual(rows(graphOf(added)), [2, 5, 9, 8, 3, 4, 6]);
-  // Only the pinned task left: it leads. A finished pinned task sorts as finished.
-  const alone = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes: outcomes.filter(entry => [3, 6].includes(entry.issue)) });
-  assert.deepEqual(rows(graphOf(alone)), [3, 6]);
-  const done = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes: [{ issue: 3, class: 'COMPLETED', parent: 7, order: 2, last: true }, { issue: 2, class: 'COMMITTED', parent: 7, order: 9 }] });
-  const doneBody = graphOf(done);
-  assert.deepEqual(rows(doneBody), [2, 3]);
-  assert.match(doneBody, /then QUEUED \(tasks not started\) in work order \(priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for, and one waiting on another keeps its place\), then the latest 10 COMPLETED/);
-  // Rows marked last tie only with each other.
-  const ties = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes: [
-    { issue: 2, class: 'COMMITTED', parent: 7, order: 1 },
-    { issue: 3, class: 'COMMITTED', parent: 7, order: 1, last: true },
-    { issue: 4, class: 'COMMITTED', parent: 7, order: 2, last: true },
-    { issue: 5, class: 'COMMITTED', parent: 7, order: 2, last: true },
-  ] });
-  assert.deepEqual(state.orderTies(ties, new Map()).map(tie => tie.map(entry => entry.issue)), [[4, 5]]);
-  // Only true pins; anything else is refused by both validators.
-  for (const value of [false, 'yes', 1]) {
-    const bad = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes: [{ issue: 2, class: 'COMMITTED', parent: 7, order: 1, last: value }] });
-    assert.match(state.validateParent(bad).join('\n'), /outcomes\[0\]\.last must be true or left out/);
-    assert.equal(validateParent(bad), false);
-  }
-});
-
 test('older class names are read as COMMITTED and anything else is refused', () => {
   for (const cls of ['CORE', 'HARDENING', 'LATER']) {
-    const parent = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes: [{ issue: 8, class: cls, parent: 7, order: 0 }] });
+    const parent = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes: [{ issue: 8, class: cls, parent: 7, order: 1 }] });
     assert.deepEqual(state.validateParent(parent), [], `${cls} still reads`);
     const body = graphOf(parent);
     assert.match(body, /^\|#8\|#8\|QUEUED\|-\|-\|1\|$/m, `${cls} shows as QUEUED with no release`);

@@ -894,7 +894,7 @@ test('E4: attention writes the open net findings into the cache for the turn-end
 // ---- Owner waits --------------------------------------------------------------------------------
 
 test('attention lists every task waiting on the owner, read from the children at read time, and says unknown when a child cannot be read', () => {
-  const catalogue = [423, 424, 425, 426, 427].map((issue, order) => ({ issue, class: 'COMMITTED', parent: 421, order }));
+  const catalogue = [423, 424, 425, 426, 427].map((issue, at) => ({ issue, class: 'COMMITTED', parent: 421, order: at + 1 }));
   // Agent UAT first: an owed UAT waits on the owner only once the agent's UAT passed at its head.
   const agentPassed = (doc, head) => { doc.private = { ...doc.private, agent_uat: { state: 'PASSED', at_head: head, evidence: 'evidence/agent-uat/REPORT.md' } }; };
   const fx = fixture({ catalogue });
