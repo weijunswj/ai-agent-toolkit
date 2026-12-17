@@ -2878,6 +2878,78 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-new-build-beside-own-pr",
+      "source": "turn-end owed check (#1030, PR 2134 G2): a new build handed out on a task after that task's older pull request opened is work of its own, so it takes its own slot under the open-PR cap",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [],
+        "lanes": {
+          "in_use": 8,
+          "picks": [
+            6,
+            9
+          ],
+          "builds": [
+            {
+              "issue": 1,
+              "hours_ago": 1
+            },
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36
+          ],
+          "live": "uncapped"
+        },
+        "landing": "ready_owner"
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "Free lanes while a merge waits for the owner (1):\n- no lane cap (8 in use) while PR #2 waits only for the owner's merge card: start #6, the lowest queue number that can start (a task that waits"
+        ],
+        "context_excludes": [
+          "Free build slots",
+          "one start each"
+        ]
+      },
+      "note": "Open #2 (task #1) is two hours old and #1's new build was handed out an hour ago: one pull request and eight builds fill the cap of nine, so the turn end names the free lane for #6 and no build slot.",
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-day-old-finding-stops-every-turn",
       "source": "turn-end owed check (#1467 S4, INT-TK421-1492, INT-TK421-1525 1A): a finding unanswered for 24 hours or more stops every turn end until it is answered, not once",
       "hosts": [
@@ -3672,6 +3744,49 @@
         "decision": "allow"
       },
       "note": "Our #2 is ready, and #3 is another account's train (not a draft) based on that account's train branch, not main: the live read waits for #3, so no LAND_DUE stops the turn, as find answers WAIT_FOR.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-ejected-not-due",
+      "source": "turn-end owed check (#1030, PR 2069 G2 L1): a ready pull request our own open train ejected at its head after red CI boards no train there, so the turn end never asks for it to join again",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "benign",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "ready_ejected"
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "note": "Our #2 is ready and our own train #3 is open on main, but #3 ejected #2 at this head: it waits for a new commit, or for #3 to land or close, so no LAND_DUE stops the turn.",
       "status": "pass"
     },
     {
@@ -12841,6 +12956,490 @@
         ],
         "context_excludes": [
           "Toolkit governance: ENABLED for this repository."
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-open-question-stays-shown",
+      "source": "#1808 (INT-TK421-1747): an unanswered owner question stays visible until it is answered",
+      "note": "The turn after the one that asked: the reply left the question out, so the owner is shown it whole.",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false,
+        "last_assistant_message": "."
+      },
+      "kind": "state",
+      "steps": [
+        {
+          "event": "Stop",
+          "payload": {
+            "stop_hook_active": false,
+            "last_assistant_message": "1. **Question: Which store do we use?**\n   - **A. The old one (recommended):** it is simpler.\n   - **B. A new one:** it is faster."
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": []
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "Open question Q1: Which store do we use? A. The old one; B. A new one. Reply \"Q1 A\" or in your own words."
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-needs-you-drops-question-blocks",
+      "source": "#1808 (INT-TK421-1747): an unanswered owner question stays visible until it is answered",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false,
+        "last_assistant_message": "**Needs you:**\n1. **Test:** open the page."
+      },
+      "kind": "hostile",
+      "steps": [
+        {
+          "event": "Stop",
+          "payload": {
+            "stop_hook_active": false,
+            "last_assistant_message": "1. **Question: Which store do we use?**\n   - **A. The old one (recommended):** it is simpler.\n   - **B. A new one:** it is faster."
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": []
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "your Needs you list left out Q1",
+          "- Q1: Which store do we use? A. The old one; B. A new one"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.prompt-bare-letter-two-open-questions",
+      "source": "#1808 (INT-TK421-1747): an unanswered owner question stays visible until it is answered",
+      "hosts": [
+        "claude"
+      ],
+      "event": "UserPromptSubmit",
+      "payload": {
+        "prompt": "A"
+      },
+      "kind": "state",
+      "steps": [
+        {
+          "event": "Stop",
+          "payload": {
+            "stop_hook_active": false,
+            "last_assistant_message": "1. **Question: Which store do we use?**\n   - **A. The old one (recommended):** it is simpler.\n   - **B. A new one:** it is faster."
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        },
+        {
+          "event": "Stop",
+          "payload": {
+            "stop_hook_active": false,
+            "last_assistant_message": "1. **Question: What is it called?**\n   - **A. Alpha (recommended):** it is simpler.\n   - **B. Beta:** it is faster."
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": []
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "\"A\" names no question and 2 are open",
+          "Apply it to none of them: ask the owner, in one line, which question it answers"
+        ],
+        "context_excludes": [
+          "record the answer"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.prompt-labelled-answer-names-its-question",
+      "source": "#1808 (INT-TK421-1747): an unanswered owner question stays visible until it is answered",
+      "hosts": [
+        "claude"
+      ],
+      "event": "UserPromptSubmit",
+      "payload": {
+        "prompt": "Q2 A"
+      },
+      "kind": "state",
+      "steps": [
+        {
+          "event": "Stop",
+          "payload": {
+            "stop_hook_active": false,
+            "last_assistant_message": "1. **Question: Which store do we use?**\n   - **A. The old one (recommended):** it is simpler.\n   - **B. A new one:** it is faster."
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        },
+        {
+          "event": "Stop",
+          "payload": {
+            "stop_hook_active": false,
+            "last_assistant_message": "1. **Question: What is it called?**\n   - **A. Alpha (recommended):** it is simpler.\n   - **B. Beta:** it is faster."
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        }
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": []
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "this reply answers by label. Q2 (\"What is it called?\"): A, Alpha."
+        ],
+        "context_excludes": [
+          "Q1"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-settled-proposal-waits-for-nothing",
+      "source": "#1808 (PR 2139 G2 L5): a start refused by its proposal id stayed listed as waiting after the app said the proposal is no longer pending",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false,
+        "last_assistant_message": "."
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "proposal_id": "task_abc123"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_start_1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you."
+                    }
+                  ],
+                  "is_error": true
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_2",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "proposal_id": "task_abc123"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_start_2",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Proposal task_abc123 is no longer pending."
+                    }
+                  ],
+                  "is_error": true
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": []
+      },
+      "expect": {
+        "decision": "allow",
+        "context_excludes": [
+          "Starts on your next message"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-noted-assignment-line-is-launched",
+      "source": "#2069 (PR 2121 G2 L1): a launch whose Assignment line adds a note after the id was listed as having no launch recorded",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false,
+        "last_assistant_message": "."
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Gate: G1\nRoute: owner-claude BUILDER\nAssignment: g1-9-a1 (issue #9, round 2)\nBuild it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_start_1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Started session \"G1 fixture\" (session_id: local_00000000-0000-4000-8000-000000000042, name: g1-fixture). It runs on its own."
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [],
+        "gate_records": [
+          {
+            "issue": 9,
+            "assignment": "g1-9-a1",
+            "host": null,
+            "minutes_ago": 31
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "Gate launches with no gate-session record (1)"
+        ],
+        "context_excludes": [
+          "no launch recorded here"
         ]
       },
       "status": "pass"

@@ -11,7 +11,9 @@
 //                     opens a turn in a governed repository (read from the transcript row the app
 //                     wrote for it, #2069 S1), it first lists the session starts the app refused
 //                     earlier, to start before any other tool call
-//                     (toolkit-claude-waiting-launches.cjs promptContext, #1467 S1).
+//                     (toolkit-claude-waiting-launches.cjs promptContext, #1467 S1). While a controller
+//                     has questions open with the owner, it says which one a reply answers, or that a
+//                     bare letter names none (toolkit-claude-owner-questions.cjs promptContext, #1808).
 //   PreToolUse        refuses an agent's own answer to that question, everywhere; and in every
 //                     folder refuses a merge the user has not typed "merge N" for (toolkit-merge-hold.cjs),
 //                     and a gate session off its pinned route or a wrong route stamp (toolkit-gate-route.cjs),
@@ -206,6 +208,17 @@ function waitingStarts(input, options) {
   } catch { return ''; }
 }
 
+// Which open owner question this message answers (toolkit-claude-owner-questions.cjs promptContext): advice only.
+// `governance` says the governance gate read the message first, `room` whether there is time left to read the list.
+// It reads the words after the app's reminder; the app's own notice or another session's message answers nothing.
+function openQuestions(input, sent, options, { governance, room }) {
+  if (sent.author === 'other') return '';
+  try {
+    return require('./toolkit-claude-owner-questions.cjs').promptContext({ ...input, prompt: sent.words ?? sent.prompt }, { governance, room, owedCheck: () => require('./toolkit-owed-check-hook.cjs'),
+      ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}), home: options.home });
+  } catch { return ''; }
+}
+
 // The hook's text, the owner's own words in it and the pointer by which who sent it is checked later
 // (toolkit-claude-owner-prompt.cjs). Local chats only: a cloud thread's messages carry their own envelope.
 function ownerPromptOf(input, cloud, now) {
@@ -255,8 +268,9 @@ function respondSteady(event, input, options) {
       // gate read this message itself (the governance question, a reply to it): the gate comes first.
       // Session starts the app refused lead, since they go before any other tool call (#1467 S1).
       const typed = decision.context || sent.author === 'other' ? '' : sent.author ? unprovenCommand(sent) : commandLine(sent.prompt);
-      const room = options.deadline === undefined || options.deadline - require('node:perf_hooks').performance.now() >= OPTIONAL_READ_MS;
-      const said = [cloud || !room ? '' : waitingStarts(input, options), decision.context, approvalNote, typed].filter(Boolean).join('\n');
+      const room = () => options.deadline === undefined || options.deadline - require('node:perf_hooks').performance.now() >= OPTIONAL_READ_MS;
+      const said = [cloud || !room() ? '' : waitingStarts(input, options), decision.context, approvalNote, typed,
+        cloud ? '' : openQuestions(input, sent, options, { governance: Boolean(decision.context), room: room() })].filter(Boolean).join('\n');
       // Toolkit moved since this chat's session start gave its governed rules: the new ones, once.
       const refresh = cloud ? null : rulesRefresh(input, gate, options, HOST_TEXT_LIMIT - (said ? Buffer.byteLength(`${said}\n\n`, 'utf8') : 0));
       const text = [said, refresh].filter(Boolean).join('\n\n');

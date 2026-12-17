@@ -145,6 +145,15 @@ function outsideBlocks(text) {
   return result;
 }
 
+// What a failed generator said, in one line, without the path of the scratch `tree` it ran in. Node.js prints
+// an uncaught error as the script's path, the source line and then `<name>Error: <message>`, which is the line
+// taken; a generator that reports its own failure says it in its first line.
+function failureLine(output, tree) {
+  const lines = output.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const line = lines.find(text => /^(?:Uncaught )?[A-Za-z]*(?:Error|Exception)\b.*?: ./.test(text)) || lines[0] || '';
+  return [tree, tree.replace(/\\/g, '/')].reduce((text, root) => text.replaceAll(`${root}\\`, '').replaceAll(`${root}/`, ''), line);
+}
+
 // Rebuilds the generated files of a merge stopped on conflicts. `spawn` runs git and the generators;
 // `node` is the Node.js the generators run under. Both stay injectable for the tests.
 class GeneratedFileRebuild {
@@ -226,7 +235,7 @@ class GeneratedFileRebuild {
         const env = { ...process.env };
         delete env.TOOLKIT_WORKSPACE_ROOT;
         const ran = this.#spawn(this.#node, [path.join(tree, ...script.split('/')), ...args, '--workspace', tree], { cwd: tree, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true });
-        if (ran.error || ran.status !== 0) return { reason: `${script} ${args.join(' ')} failed: ${(ran.error ? ran.error.message : `${ran.stderr || ''}${ran.stdout || ''}`).trim().split('\n')[0] || `exit ${ran.status}`}` };
+        if (ran.error || ran.status !== 0) return { reason: `${script} ${args.join(' ')} failed: ${ran.error ? ran.error.message : failureLine(`${ran.stderr || ''}${ran.stdout || ''}`, tree) || `exit ${ran.status}`}` };
       }
       if (this.#git(tree, ['add', '--', ...paths]).status !== 0) return { reason: 'the rebuilt files could not be staged' };
       if (this.#conflicts(tree).size) return { reason: 'a conflict is left after the rebuild' };
