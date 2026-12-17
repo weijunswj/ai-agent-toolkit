@@ -510,13 +510,16 @@ test('a G0 refused for a plan under another name is told the naming rule', t => 
   assert.match(String(store.judge({ chat: { ...chat, id: 'local_two', assignment: null }, effects: [{ kind: 'plan', plan: 'a' }, { kind: 'plan', plan: 'b' }] }).deny), /plan a and plan b\. If this is the same plan under another name/, 'two plans in one call');
 });
 
-test('a G2 verdict sent on standard input or in a variable is read or refused', t => {
+test('a G2 verdict sent on standard input, in a variable or from a file the call writes is read or refused', t => {
   const dir = scratch(t);
   const work = checkout(dir);
   const home = path.join(dir, 'home');
   fs.mkdirSync(home);
   const second = verdict(B);
   const json = JSON.stringify({ body: second });
+  fs.mkdirSync(path.join(work, 'sub'));
+  fs.writeFileSync(path.join(work, 'old.md'), verdict(A));
+  fs.writeFileSync(path.join(work, 'sub', 'there.md'), second);
   const shapes = [
     [`gh pr comment 1790 --body-file - <<'EOF'\n${second}\nEOF`, /already gave its verdict for head aaaaaaa/],
     [`gh pr comment 1790 -F - <<'EOF'\n${second}\nEOF`, /already gave its verdict/],
@@ -531,6 +534,23 @@ test('a G2 verdict sent on standard input or in a variable is read or refused', 
     // Not a verdict, or this chat's own head again: passes.
     [`gh pr comment 1790 --body-file - <<'EOF'\nA note for the builder.\nEOF`, null],
     [`gh api repos/acme/app/issues/1790/comments -F body=@- <<'EOF'\n${verdict(A)}\nEOF`, null],
+    // PR 1854 G2 M1: the call writes the body file itself, so on disk it is missing or still the old text.
+    [`cat > v.md <<'EOF'\n${second}\nEOF\ngh pr comment 1790 --body-file v.md`, /already gave its verdict for head aaaaaaa/],
+    [`cat <<'EOF' > v.md\n${second}\nEOF\ngh pr comment 1790 --body-file=v.md`, /already gave its verdict/],
+    [`cat > v.json <<'EOF'\n${json}\nEOF\ngh api repos/acme/app/issues/1790/comments --input v.json`, /already gave its verdict/],
+    [`cat > v.md <<'EOF'\n${second}\nEOF\ngh api repos/acme/app/issues/1790/comments -F body=@v.md`, /already gave its verdict/],
+    [`cat > v.md <<EOF\n${second}$X\nEOF\ngh pr comment 1790 --body-file v.md`, /cannot read before it runs/],
+    ...['printf "%s" "$V" > old.md', 'printf x >old.md', 'node draft.cjs | tee old.md', 'cp next.md old.md', 'cp drafts/old.md .', 'mv next.md ./old.md', 'node draft.cjs > "$F"', 'python -c "open(\'old.md\',\'w\')"',
+      "bash -c 'node draft.cjs > old.md'", 'sed -i s/a/b/ old.md', 'git checkout next -- old.md','cat next.md >> old.md'].map(write => [`${write} && gh pr comment 1790 --body-file old.md`, /cannot read before it runs/]),
+    ['node draft.cjs && gh pr comment 1790 --body-file not-there-yet.md', /cannot read before it runs/],
+    ['cd "$D" && gh pr comment 1790 --body-file v.md', /cannot read before it runs/],
+    ['cd sub && gh pr comment 1790 --body-file there.md', /already gave its verdict/],
+    // A file the call only reads, or one that holds this chat's own head, passes.
+    ['cat old.md && gh pr comment 1790 --body-file old.md', null],
+    ['cp old.md kept.md && gh pr comment 1790 --body-file old.md', null],
+    ['cp old.md sub/old.md && gh pr comment 1790 --body-file old.md', null],
+    ['node check.cjs && gh pr comment 1790 --body-file old.md 2>&1', null],
+    [`cat > v.md <<'EOF'\n${verdict(A)}\nEOF\ngh pr comment 1790 --body-file v.md`, null],
     ['gh pr view 1790 --json body', null],
     ['gh api repos/acme/app/issues/1790/comments --jq ".[].body"', null],
   ];
