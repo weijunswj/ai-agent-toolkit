@@ -462,7 +462,7 @@ test('completeness model: a clock-ahead run hands each piece only its own units'
   const out = sink();
   assert.equal(runTests.main(['--clock-ahead'], { root: engine.ROOT, out, err: sink(), pieces: [dated('first', [FIRST_UNIT]), dated('other', [OTHER_UNIT])] }), 0);
   assert.deepEqual(given, { first: [FIRST_UNIT], other: [OTHER_UNIT] });
-  assert.match(out.text(), /No test file is affected/);
+  assert.match(out.text(), /No test file is picked/);
 });
 
 test('completeness model: a moved clock on a unit whose piece cannot move it is refused before any run folder exists', (t) => {

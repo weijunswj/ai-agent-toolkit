@@ -274,7 +274,7 @@ function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.
     if (options.mode === 'plan') return plan(root, out, pieces);
     const selection = selectFiles(root, options, out, pieces, claims.owner);
     if (!selection.files.length) {
-      out.write('No test file to run here for this change. Name a test file to run it.\n');
+      out.write('No test file is picked for this run. Name a test file to run it.\n');
       return 0;
     }
     const system = shards.platformSystem();
