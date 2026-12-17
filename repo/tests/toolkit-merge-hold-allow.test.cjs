@@ -160,7 +160,8 @@ test('the host-allow shape reader is default-deny', () => {
 test('with GitHub slow, calls that are not merges read nothing and answer at once', () => {
   const ctx = setup();
   const reads = [];
-  const transport = { request(method, endpoint) { reads.push(endpoint); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000); return { status: 404 }; } };
+  const github = signedIn(undefined, undefined, ctx.repo);
+  const transport = { request(method, endpoint, body) { reads.push(endpoint); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000); return github.request(method, endpoint, body); } };
   assert.equal(hook.eventDeadlineMs('PreToolUse'), hook.PRE_TOOL_DEADLINE_MS);
   assert.ok(hook.PRE_TOOL_DEADLINE_MS >= 60000, 'room for a train with several closing issues at 1 s per read');
   for (const event of ['UserPromptSubmit', 'PostToolUse', 'SessionStart', 'Stop']) assert.equal(hook.eventDeadlineMs(event), hook.OTHER_EVENT_DEADLINE_MS);
@@ -170,9 +171,9 @@ test('with GitHub slow, calls that are not merges read nothing and answer at onc
   }
   assert.deepEqual(reads, []);
   assert.ok(globalThis.performance.now() - started < 5000, `${Math.round(globalThis.performance.now() - started)} ms`);
-  // The merge itself spends reads on the same slow transport (its pull request first).
+  // The merge itself spends reads on the same slow transport: where the default branch is, then its pull request.
   ctx.hook(ctx.call(exact(5, ctx.head)), { closureGuard: undefined, transport });
-  assert.ok(reads.length >= 1 && /pulls\/5$/.test(reads[0]), JSON.stringify(reads));
+  assert.ok(reads[0] === 'graphql' && /pulls\/5$/.test(reads[1]), JSON.stringify(reads));
 });
 
 // #1585 (PR 1954 G2 L3): run as a command, the hook counts its deadline from its process start
@@ -190,8 +191,9 @@ test('as a command, the PreToolUse deadline counts from the process start', () =
   assert.match(late.permissionDecisionReason, /ran out of its own time/);
   // Early in the process the same call reads GitHub (the slow-start row's late start leaves time).
   const reads = [];
-  const early = runMain(hook, 'PreToolUse', call, { ...options, transport: { request(method, endpoint) { reads.push(endpoint); return { status: 404 }; } } }, 1000).hookSpecificOutput;
-  assert.ok(reads.length >= 1 && /pulls\/5$/.test(reads[0]), JSON.stringify(reads));
+  const github = signedIn(undefined, undefined, ctx.repo);
+  const early = runMain(hook, 'PreToolUse', call, { ...options, transport: { request(method, endpoint, body) { reads.push(endpoint); return github.request(method, endpoint, body); } } }, 1000).hookSpecificOutput;
+  assert.ok(reads[0] === 'graphql' && /pulls\/5$/.test(reads[1]), JSON.stringify(reads));
   assert.doesNotMatch(early.permissionDecisionReason || '', /ran out of its own time/);
 });
 
