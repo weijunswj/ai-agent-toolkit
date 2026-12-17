@@ -869,11 +869,11 @@ test('6A: the Codex quick screen flags a command whose brace expansions may spen
   // early, so the braces on the next line were not counted. Red before: none of these was flagged.
   for (const command of [`true # it's\necho ${groups}`, `echo "$(true # it's\necho ${groups})"`, `echo "$(true # a ) b\necho ${groups})"`, `true;# say "hi\necho ${groups}`, `# it's\r\necho ${groups}`,
     // Inside backticks a comment ends at the closing backtick, but not at an escaped one.
-    `echo \`true # it's\` ${groups}`, `echo \`true # \\\`it's\necho ${groups}\``]) {
+    `echo \`true # it's\` ${groups}`, `echo "\`true # \\\`it's\necho ${groups}\`"`]) {
     assert.equal(hook.flagged(shell(command)), true, command);
   }
   // A # inside a word or a string starts no comment, and cmd.exe has no comments, so what follows still counts.
-  for (const command of [`echo a#b ${groups}`, `echo "#" ${groups}`, `echo \\# ${groups}`, `echo # ${groups}`]) {
+  for (const command of [`true # it's\necho a#b ${groups}`, `true # it's\necho "#" ${groups}`, `true # it's\necho \\# ${groups}`, `echo # ${groups}`]) {
     assert.equal(hook.flagged(shell(command)), true, command);
   }
   for (const command of ["true # it's\nls src/{a,b}", `true # it\necho '${groups}'`]) {
