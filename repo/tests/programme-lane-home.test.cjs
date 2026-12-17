@@ -101,7 +101,7 @@ test('red-first (row 41): a start on a blocked home\'s lent lane records the bor
   // The borrowed gate ends: the lane goes back to the home, and the borrower waits as the first pick for a free lane.
   ok(fx.run(['interrupt', '--issue', String(BORROW), '--reason', 'G1 returned']), 'the borrowed gate ends');
   assert.deepEqual(fx.band(BORROW), { status: state.NOW_PAUSED, reason: `Lane went back to #${HOME}; waits for a free lane`, chore: null });
-  assert.equal(fx.inUse(), 1, 'the borrower holds no lane once its lane went back: only the home does');
+  assert.equal(fx.inUse(), 0, 'no gate chat is working, so no lane is in use');
   const queue = fx.queue();
   assert.deepEqual(queue.rows.map(row => [row.number, row.issue]), [[1, BORROW], [2, OTHER], [3, HOME], [4, PREREQ]], 'every task keeps its number and its place');
   assert.equal(queue.next, HOME, 'the one lane is the home\'s, so it goes back to its own task');
@@ -129,7 +129,7 @@ test('with lanes free, show --queue and the free-lane pick take the lowest numbe
   assert.equal(state.freeLanePick(fx.parent(), docs, facts, { skip: new Set([BORROW, OTHER]) }), HOME);
 });
 
-test('row 41: a home waiting only on CI, a review, a landing or a lane wait keeps its lane and lends nothing', () => {
+test('row 41: a home waiting only on CI, a review, a landing or a lane wait lends nothing, and with nobody on it a new start takes the free lane as its own', () => {
   for (const [what, change] of [
     ['its own open PR (CI or review)', doc => ({ blockers: [], pr: { ...doc.pr, number: 77, state: 'OPEN', head: 'a'.repeat(40) } })],
     ['a pr blocker on its own PR (landing)', doc => ({ blockers: ['pr #77: lands after its train'], pr: { ...doc.pr, number: 77, state: 'OPEN', head: 'a'.repeat(40) } })],
@@ -140,11 +140,7 @@ test('row 41: a home waiting only on CI, a review, a landing or a lane wait keep
     fx.store.mutate('child', HOME, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, ...change(doc) }) });
     assert.notEqual(fx.band(HOME).status, state.NOW_BLOCKED, what);
     const run = fx.assign(BORROW, 'G1', 'g1-borrow');
-    if (what === 'the owner\'s decision') {
-      // An owner decision shows BLOCKED on the owner, but no prerequisite holds it: its lane is not lent.
-      assert.equal(fx.inUse(), 1, `${what}: the home holds its lane`);
-    }
-    assert.equal(run.error?.code, 'LANE_CAP', `${what}: nothing borrows a lane that is not lent`);
+    ok(run, `${what}: the home has no gate chat working, so the one lane is free`);
     assert.equal(fx.child(BORROW).private?.lane_borrow, undefined, what);
   }
 });
@@ -172,14 +168,14 @@ test('row 41: with room under the cap, or no cap, a start is a home of its own a
   assert.equal(left.child(BORROW).private?.lane_borrow, undefined);
 });
 
-test('row 41: while its home stays blocked, a borrower between gates keeps the lent lane', () => {
+test('row 41: while its home stays blocked, a borrower between gates keeps its place and its borrow record', () => {
   const fx = fixture({ live: 1 });
   ok(fx.assign(BORROW, 'G1', 'g1-borrow'), 'borrows');
   ok(fx.run(['interrupt', '--issue', String(BORROW), '--reason', 'G1 returned']), 'gate ends');
   assert.equal(fx.band(BORROW).status, state.NOW_LANE_HELD);
   assert.match(fx.band(BORROW).reason, new RegExp(`; lane borrowed from #${HOME}$`));
-  assert.equal(fx.assign(OTHER, 'G0', 'g0-other').error?.code, 'LANE_CAP', 'the borrower holds the lent lane');
-  ok(fx.assign(BORROW, 'G2', 'g2-borrow'), 'the borrower\'s next gate stays on the lent lane');
+  assert.equal(fx.inUse(), 0, 'between gates it takes no lane');
+  ok(fx.assign(BORROW, 'G2', 'g2-borrow'), 'the borrower\'s next gate');
   assert.equal(fx.child(BORROW).private.lane_borrow.home, HOME, 'the borrow stands');
 });
 
@@ -217,25 +213,23 @@ test('red-first (row 42): the programme graph leads every row with one plain sta
   assert.deepEqual(['WORKING · LANE HELD', 'BLOCKED', 'QUEUED', 'COMPLETED', 'RETIRED'].map(archive.statusGroup), ['NOW', 'NOW', 'QUEUED', 'COMPLETED', 'RETIRED']);
 });
 
-// G2 round 1 on PR 2031 (M2): a borrower that got a prerequisite of its own dropped out of the lane count,
-// so a second start took the lent lane as a new home, and when the first home unblocked two lanes were in
-// use on a cap of 1. Red on 29d2b0d: the start was allowed.
-test('row 41: a borrower blocked itself still holds the lent lane; nothing else starts on it', () => {
+// G2 round 1 on PR 2031 (M2): a borrower that got a prerequisite of its own lends nothing on: a second start
+// beside it is a home of its own, never a second borrower of the same home.
+test('row 41: a borrower blocked itself lends nothing on; a start beside it borrows nothing', () => {
   const fx = fixture({ live: 1 });
   ok(fx.assign(BORROW, 'G1', 'g1-borrow'), 'borrows');
   ok(fx.run(['interrupt', '--issue', String(BORROW), '--reason', 'G1 returned']), 'gate ends');
   ok(fx.patch(BORROW, { blockers: [`task #${OTHER}: lands first`] }), 'the borrower gets a prerequisite of its own');
   assert.deepEqual(fx.band(BORROW), { status: state.NOW_BLOCKED, reason: `Blocked: task #${OTHER}: lands first; lane borrowed from #${HOME}` });
   assert.equal(fx.band(HOME).reason, `Blocked: task #${PREREQ}: the store change lands first; lane lent to #${BORROW}`);
-  assert.equal(fx.inUse(), 1, 'the borrowed lane is still counted, idle');
-  const start = fx.assign(PREREQ, 'G1', 'g1-prereq');
-  assert.equal(start.error?.code, 'LANE_CAP', 'no second home on the lent lane');
+  assert.equal(fx.inUse(), 0, 'both wait with nobody on them');
+  ok(fx.assign(PREREQ, 'G1', 'g1-prereq'), 'the one lane is free');
   assert.equal(fx.child(PREREQ).private?.lane_borrow, undefined);
   // The home unblocks: the lane is its again, and the blocked borrower holds none.
   ok(fx.patch(HOME, { blockers: [] }), 'the home unblocks');
   assert.equal(fx.band(HOME).status, state.NOW_LANE_HELD);
   assert.equal(fx.band(BORROW).reason, `Blocked: task #${OTHER}: lands first`);
-  assert.equal(fx.inUse(), 1, 'one lane on a cap of 1');
+  assert.equal(fx.inUse(), 1, 'the one gate working');
 });
 
 // G2 round 1 on PR 2031 (L1): update --patch wrote and removed the record, though only assign and reopen

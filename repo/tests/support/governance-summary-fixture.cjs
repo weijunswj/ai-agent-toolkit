@@ -16,6 +16,7 @@ const governance = require(path.join(scripts, 'toolkit-governance-state.cjs'));
 const gate = require(path.join(scripts, 'toolkit-governance-gate.cjs'));
 const { BankTickets } = require(path.join(scripts, 'toolkit-governance-bank.cjs'));
 const { protectionRulesetBody } = require(path.join(scripts, 'toolkit-governance-protection.cjs'));
+const summary = require(path.join(scripts, 'toolkit-governance-summary.cjs'));
 const governanceApp = require(path.join(scripts, 'toolkit-governance-app.cjs'));
 const SESSION = 'session-card-1';
 const SLUG = 'toolkit-test-fixture/card';
@@ -64,10 +65,16 @@ function fixture(t, { quiet = false, taskPrs = null, dependencyUpdates = null, m
   return { repo, registryOptions, cli: QUIET, copy };
 }
 const appFound = args => {
+  // The evidence store: private, and this computer can write to it.
+  if (args[0] === 'repos/toolkit-test-fixture/store') return { ok: true, value: { private: true, permissions: { push: true } } };
   const kind = /\/actions\/(variables|secrets)\?/.exec(args[0])[1];
   return { ok: true, value: { total_count: 1, [kind]: [{ name: kind === 'variables' ? governanceApp.APP.variable : governanceApp.APP.secret }] } };
 };
-const QUIET = Object.freeze({ permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appFound });
+// GitHub runs every Toolkit workflow, and the newest cloud sweep signed in as the App and succeeded.
+const { WORKFLOW_FILES, GUARD_FILES } = require(path.join(scripts, 'toolkit-governance-workflows.cjs'));
+const ALL_RUN = () => ({ ok: true, actions: true, workflows: [...WORKFLOW_FILES, ...GUARD_FILES].map(entry => ({ path: entry.file, state: 'active' })) });
+const SWEPT = Object.freeze({ status: 'completed', conclusion: 'success', created_at: new Date().toISOString(), url: 'https://example.com/run' });
+const QUIET = Object.freeze({ permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appFound, workflowReader: ALL_RUN, finishedSweepReader: () => ({ ok: true, run: SWEPT }) });
 const NO_APP = args => ({ ok: true, value: { total_count: 0, [/\/actions\/(variables|secrets)\?/.exec(args[0])[1]]: [] } });
 
 async function run(ctx, argv, { interactive = false, answers = [] } = {}) {
@@ -143,4 +150,51 @@ function fakeGitHub(ctx, { squash = true, alerts = 'enabled', unreadable = null,
 }
 const governedSince = t => fixture(t, { quiet: true, requiredChecks: ['plain-text'], commitFiles: { ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/dependabot.yml': DEPENDABOT } });
 
-module.exports = { SESSION, SLUG, RUNNING, NEEDED, fixture, QUIET, NO_APP, run, COPIES_MERGED, PLAIN_TEXT, NO_FORCE_PUSH, DEPENDABOT, SETTINGS_ON, OWN_SQAG_RULES, tickets, epochOf, reply, fakeGitHub, governedSince };
+// The controller takeover's read of the table (toolkit-governance-takeover.cjs).
+const takeoverCheck = async ctx => {
+  const done = await run(ctx, ['takeover-check']);
+  assert.equal(done.code, 0, done.err);
+  assert.equal(done.out.trim().split('\n').length, 1, 'one line of JSON');
+  return JSON.parse(done.out);
+};
+// A long-governed repository with every setting in order and every choice on.
+const DEPENDENCIES = fs.readFileSync(path.join(__dirname, '..', '..', '..', require(path.join(scripts, 'toolkit-governance-security.cjs')).WORKFLOW_TEMPLATE_REL), 'utf8');
+function healthy(t, workflow = DEPENDENCIES) {
+  const ctx = fixture(t, { quiet: true, requiredChecks: ['plain-text'], taskPrs: { auto_merge: 'after-gates' }, dependencyUpdates: { auto_merge: 'patch-minor' },
+    commitFiles: { ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/dependabot.yml': DEPENDABOT, [require(path.join(scripts, 'toolkit-governance-security.cjs')).WORKFLOW_REL]: workflow } });
+  fakeGitHub(ctx, { squash: false });
+  return ctx;
+}
+
+// ---- reading what was printed ----
+
+// What the agent is told sits in one last line that starts with "Agents"; nothing for the agent sits elsewhere.
+function agentsLast(out) {
+  const paragraphs = out.trim().split(/\n\s*\n/);
+  assert.match(paragraphs.at(-1), /^Agents: [^\n]+$/, 'the last paragraph is the one Agents line');
+  for (const paragraph of paragraphs.slice(0, -1)) assert.doesNotMatch(paragraph, /^Agents:|AskUserQuestion|\{"questions"/m, 'no agent instruction outside it');
+}
+const tableOf = out => out.split('\n').filter(line => /^\| \d/.test(line));
+// A table line's cells without its number: [what, description, status, recommended, other].
+const cellsOf = line => line.slice(2, -2).split(' | ').slice(1);
+const rowOf = (out, name) => tableOf(out).find(line => cellsOf(line)[0] === name);
+// What the owner reads: everything above the Agents line.
+const ownerText = out => out.split('\nAgents:')[0].trimEnd();
+const lastLine = out => ownerText(out).split('\n').at(-1);
+// GitHub runs every one of `files` (toolkit-governance-workflows.cjs workflowState).
+const running = files => ({ actions: true, active: new Set(files), off: [] });
+
+// ---- a repository with everything set up, as facts ----
+
+// A settings branch is a read in the shape protectionOffer and settingsRows take (P1 to P6).
+const ALL_FILES = new Set([
+  '.github/workflows/toolkit-programme-sweep.yml', '.github/workflows/toolkit-programme-sweep-gate.yml',
+  require(path.join(scripts, 'toolkit-cloud-workflows-copied.cjs')).SWEEP_WORKFLOW, require(path.join(scripts, 'toolkit-governance-security.cjs')).WORKFLOW_REL,
+  '.github/workflows/plain-text.yml', require(path.join(scripts, 'toolkit-cloud-workflows-copied.cjs')).COPIED_FILES['personal-data-guard'][0],
+]);
+const CHECKS_OK = () => ({ P1: { status: 'ok', details: [], missing: [], extra: [] }, P2: { status: 'ok', details: [] }, P3: { status: 'ok', details: [], missing: [] }, P4: { status: 'ok', details: [] }, P5: { status: 'ok', details: [] }, P6: { status: 'ok', details: [] } });
+const CONFORMANT_BRANCH = { status: 'conformant', reason: null, toolkit_ruleset: null, checks: CHECKS_OK() };
+const CONFORMANT_SECURITY = { status: 'conformant', fixes: {}, settings: { allow_auto_merge: true }, checks: { S7: { status: 'ok', details: [] } } };
+const settingsOf = branch => summary.settingsRows({ rulesetResult: { status: 'present' }, keepState: null, protectionResult: branch, securityResult: CONFORMANT_SECURITY, workflows: running(ALL_FILES) });
+
+module.exports = { healthy, takeoverCheck, ALL_FILES, CHECKS_OK, CONFORMANT_BRANCH, CONFORMANT_SECURITY, settingsOf, agentsLast, tableOf, cellsOf, rowOf, ownerText, lastLine, running, SESSION, SLUG, RUNNING, NEEDED, fixture, ALL_RUN, QUIET, NO_APP, run, COPIES_MERGED, PLAIN_TEXT, NO_FORCE_PUSH, DEPENDABOT, SETTINGS_ON, OWN_SQAG_RULES, tickets, epochOf, reply, fakeGitHub, governedSince };

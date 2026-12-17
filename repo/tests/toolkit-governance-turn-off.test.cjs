@@ -143,8 +143,10 @@ test('each turn-off card asks in the owner\'s question shape: numbered bold ques
     assert.deepEqual(journey.ownerTextProblems(lines.join('\n')), [], name);
     assert.deepEqual(require(path.join(__dirname, '..', 'scripts', 'toolkit-owner-format.cjs')).ownerFormat.longLines(lines.join('\n')), [], name);
   }
-  // The rule that holds either way stays one short line, apart from the list.
-  assert.deepEqual(turnoff.cardLines(turnoff.STEPS.pr, { slug }).slice(-2), ['', 'The store, parent issue and its tasks stay.']);
+  // The rule that holds either way stays one short line above the question; what to do next is last.
+  const card = turnoff.cardLines(turnoff.STEPS.pr, { slug });
+  assert.equal(card[card.findIndex(line => line.startsWith('1. **Question: ')) - 1], 'The store, parent issue and its tasks stay.');
+  assert.deepEqual(card.slice(-2), ['', '**Next: answer A or B.**']);
 });
 
 test('Turn off removes only Toolkit\'s three rulesets, reads them back gone, then opens the one pull request (T1b, T11)', async t => {
@@ -174,7 +176,7 @@ test('a ruleset that will not go stops the turn-off before any pull request (T11
   await cli(ctx, w, ['off']);
   const stopped = await reply('Turn off');
   assert.equal(stopped.code, 2);
-  assert.match(stopped.out, /^Stopped: Toolkit's rulesets could not be removed \(forbidden\)\. Fix: /m);
+  assert.match(stopped.out, /^Stopped: Toolkit's rulesets could not be removed \(forbidden\)\.\n\n\*\*Next: /m);
   assert.deepEqual(w.events.filter(event => event[0] === 'publishOff'), []);
 });
 

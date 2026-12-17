@@ -13,7 +13,7 @@
 //
 //   home lent (blocked, a borrower named)  -> BLOCKED, `lane lent to #<borrower>`; holds no lane
 //   borrower while its home stays lent      -> holds the lent lane like any held task, even while it is
-//                                              blocked itself (the lane stays idle; it is never lent on)
+//                                              blocked itself (a borrowed lane is never lent on)
 //   home unblocks                           -> held again: the lane goes back to it once the borrowed gate
 //                                              ends (a running gate is never stopped)
 //   borrower once its home is not lent      -> holds no lane: it waits for a free one, which goes by queue
@@ -25,6 +25,8 @@
 //
 // A home waiting only on CI, a review, a landing or the owner is not lent, so it lends nothing and a start
 // past the cap is still refused (LANE_CAP). With no lane cap nothing is borrowed: every start has a lane.
+// All of this decides only where a lent lane goes back to: the lane cap counts working gate chats (programme-state.cjs
+// lanesInUse), so an idle task here, held, lent or borrowing, takes no lane.
 // Pure functions only: the documents and board facts are passed in.
 
 const BORROW = /^[1-9][0-9]{0,8}$/;
@@ -66,7 +68,7 @@ function laneFacts({ outcomes, docs, isHome, isActive, blocked, ended = () => nu
 }
 
 // Whether the task holds a lane it borrowed: its home is still lent. It holds it even while it is blocked
-// itself, since a borrowed lane is never lent on: the lane cap still counts it (the lane stays idle).
+// itself, since a borrowed lane is never lent on.
 function holdsBorrowed(issue, lanes) {
   const home = lanes?.borrowers?.get(issue);
   return home !== undefined && lanes.lent.has(home);
@@ -77,6 +79,12 @@ function holdsBorrowed(issue, lanes) {
 function wentBack(issue, lanes) {
   const home = lanes?.borrowers?.get(issue);
   return home === undefined || lanes.lent.has(home) ? null : home;
+}
+
+// The homes a lent lane goes back to, lowest issue first: each has a borrower on record and is not lent any more.
+// A free lane is theirs before any other task's (programme-queue-numbers.cjs startPicks).
+function returning(lanes) {
+  return [...new Set(lanes?.borrowers?.values() || [])].filter(home => lanes.homes.has(home) && !lanes.lent.has(home)).sort((a, b) => a - b);
 }
 
 // What happened to a borrower's lane once its home is no longer lent (wentBack), in words: it went back to
@@ -111,4 +119,4 @@ function applyStart(doc, decision, now) {
   return { ...doc, private: { ...rest, lane_borrow: { home: decision.home, at: new Date(Date.parse(now)).toISOString() } } };
 }
 
-module.exports = Object.freeze({ borrowHome, borrowProblems, laneFacts, holdsBorrowed, wentBack, backText, startDecision, applyStart });
+module.exports = Object.freeze({ borrowHome, borrowProblems, laneFacts, holdsBorrowed, wentBack, returning, backText, startDecision, applyStart });

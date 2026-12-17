@@ -211,17 +211,17 @@ test('S7 allow auto-merge off beside the unprotected branch waits on the protect
 // G2 round 1 (g2-1546-s4) L1, kept as a test: after the finish, dependency auto-merge waiting on
 // protection names the real cause. Red before (b12c3cd): on GitHub Free it kept "change by hand: the
 // default branch is not protected the way auto-merge needs", a step GitHub Free cannot take; with
-// protection on but this working tree's required checks not merged, it retried as "could not be read
-// back" though everything was read.
-test('S7 after the finish: not available on GitHub Free, and waiting for the required checks to merge', () => {
+// protection on but checked against other required checks, it retried as "could not be read back" though
+// everything was read.
+test('S7 after the finish: not available on GitHub Free, and required checks that changed on GitHub since they were read', () => {
   const { securityLeft } = require('../scripts/toolkit-governance-migration.cjs');
   const security = require('../scripts/toolkit-governance-security.cjs');
   const [noAutoMerge, unprotected] = security.PROTECTION_WAITS;
   const wait = 'dependency auto-merge waits until default-branch protection is set (its step is above)';
   const free = securityLeft({ S7: { status: 'drift', details: [noAutoMerge, unprotected] } }, { fileDetails: new Set(), waitsOnProtection: false, protectionHeld: false, protectionFree: true, wait });
   assert.deepEqual(free, { steps: [], waits: [], free: true });
-  const unmerged = securityLeft({ S7: { status: 'drift', details: [noAutoMerge] } }, { fileDetails: new Set(), waitsOnProtection: false, protectionHeld: false, protectionOn: true, wait });
-  assert.deepEqual(unmerged, { steps: [], waits: [], unmerged: true });
+  const changed = securityLeft({ S7: { status: 'drift', details: [noAutoMerge] } }, { fileDetails: new Set(), waitsOnProtection: false, protectionHeld: false, protectionOn: true, wait });
+  assert.deepEqual(changed, { steps: [], waits: [], changed: true });
   // Guard: any other S7 line is still a step on GitHub Free.
   const missing = `${security.WORKFLOW_REL} is missing`;
   const other = securityLeft({ S7: { status: 'drift', details: [missing, unprotected] } }, { fileDetails: new Set(), waitsOnProtection: false, protectionHeld: false, protectionFree: true, wait });

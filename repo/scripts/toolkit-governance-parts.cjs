@@ -51,7 +51,7 @@ const FRESH_MS = 24 * 60 * 60 * 1000;
 const RETRY_MS = 60 * 60 * 1000;
 const MAX_ENTRIES = 32;
 // The summary rows that can go unread (toolkit-governance-summary.cjs summaryRows), at most this many kept.
-const UNREAD_KEYS = Object.freeze(['store', 'permissions', 'app', 'protection', 'security', 'workflows', 'guards', 'done-when']);
+const UNREAD_KEYS = Object.freeze(['governance', 'task-auto-merge', 'store', 'permissions', 'app', 'protection', 'security', 'lanes', 'parent', 'workflows', 'guards', 'done-when']);
 const MAX_UNREAD = UNREAD_KEYS.length;
 const STORE_STATES = Object.freeze(['usable', 'missing', 'not-private', 'read-only', 'unverified']);
 const APP_STATES = Object.freeze(['found', 'missing', 'unverified']);
@@ -79,6 +79,7 @@ const SETTINGS = Object.freeze({
   SECURITY_CODE_SCANNING: 'CodeQL code scanning is not set up',
   SECURITY_PRIVATE_REPORTING: 'private vulnerability reporting is off',
   SECURITY_AUTO_MERGE: 'Dependabot auto-merge is not fully set up',
+  WORKFLOWS_SWITCHED_OFF: 'a Toolkit workflow is switched off on GitHub',
 });
 
 function fileOf(registryOptions = {}) { return path.join(userStateDirectory(registryOptions), BASENAME); }
@@ -268,7 +269,7 @@ function record(registryOptions, repositoryId, { app = null, store = null, store
   const saved = { app: cleanApp(app), store: cleanStore(storeRepository, store), settings: cleanSettings(settings, settingsFix), parent: cleanParent(parent), start_failures: cleanStart(start) };
   if (!saved.app && !saved.store && !saved.settings && !saved.parent && !saved.start_failures) return null;
   const read = [...(saved.app && !unknown(saved.app) ? ['app'] : []), ...(saved.store && saved.store.state !== 'unverified' ? ['store'] : []),
-    ...(saved.settings && !saved.settings.unread ? ['protection', 'security'] : [])];
+    ...(saved.settings && !saved.settings.unread ? ['governance', 'task-auto-merge', 'protection', 'security'] : [])];
   return update(registryOptions, repositoryId, entry => withRead({ ...(entry || {}), ...Object.fromEntries(Object.entries(saved).filter(([, value]) => value)), checked_at: now.toISOString() }, read));
 }
 
@@ -406,7 +407,7 @@ function sessionLines(state, registryOptions = {}, deps = {}) {
     const notRead = entry && cleanUnread(entry.unread);
     if (notRead) {
       const names = notRead.map(item => require('./toolkit-governance-table.cjs').NAME[item.key] || item.key);
-      lines.push(`Toolkit governance: toolkit governance could not read ${names.join(', ')} on ${slug}${entry.unread_since ? ` (since ${String(entry.unread_since).slice(0, 16)}Z)` : ''}: ${[...new Set(notRead.map(item => item.why))].join('; ')}. Its table shows what Toolkit's own records hold for ${notRead.length === 1 ? 'it' : 'them'}, not a live read. This is for you, the agent: find out why and fix it (the GitHub sign-in with gh auth status, the network, the app's settings file), then say toolkit governance to read ${notRead.length === 1 ? 'it' : 'them'} again; tell the user only a step that is truly theirs, in one plain line.`);
+      lines.push(`Toolkit governance: toolkit governance could not read ${names.join(', ')} on ${slug}${entry.unread_since ? ` (since ${String(entry.unread_since).slice(0, 16)}Z)` : ''}: ${[...new Set(notRead.map(item => item.why))].join('; ')}. Its table says NOT READ for ${notRead.length === 1 ? 'it' : 'them'}, with what Toolkit's own records hold. This is for you, the agent: find out why and fix it (the GitHub sign-in with gh auth status, the network, the app's settings file), then say toolkit governance to read ${notRead.length === 1 ? 'it' : 'them'} again; tell the user only a step that is truly theirs, in one plain line.`);
     }
     const checkedAt = Date.parse(entry?.checked_at || '');
     const unread = !app || unknown(app) || (store && (!kept || kept.state === 'unverified')) || Boolean(notRead);
