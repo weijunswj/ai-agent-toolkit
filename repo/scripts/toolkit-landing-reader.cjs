@@ -218,8 +218,10 @@ function withNames(commands, names) {
 // A function whose whole body is echo, printf, Write-Output or Write-Host lines, up to the brace that opens it,
 // and the words such a line may hold: plain ones, the function's own, variables, the date and `>&2`. Anything
 // else (another program, a pipe, a file, a backtick, a typographic quote PowerShell ends a string at) is none.
+// In a string a variable is its $ and one character, the rest of its name being plain text: read both ways, a
+// string that never closes took twice as long for each variable more.
 const FUNCTION_OPENS = /(^|[\s;&|])(?:function[ \t]{1,8}([\w-]{1,64})(?:[ \t]{0,8}\([ \t]{0,8}\))?|([A-Za-z_][\w-]{0,63})[ \t]{0,8}\([ \t]{0,8}\))(?=\s{0,8}\{\s)/gi;
-const PRINTED = /[ \t]{1,16}(?:"(?:[^"`$\\\u2018-\u201f]|\\[^"]|\$(?:[A-Za-z_]\w*|[@*#0-9]|\{[A-Za-z0-9_@*#]{1,64}\}|\(date(?: [\w+%:. '-]{0,64})?\)))*"|'[^'\u2018-\u201f]*'|\$(?:[A-Za-z_]\w*|[@*#0-9])|[\w.:,+%/=-]+|1?>&2)(?=[\s;}])/y;
+const PRINTED = /[ \t]{1,16}(?:"(?:[^"`$\\\u2018-\u201f]|\\[^"]|\$(?:[A-Za-z0-9_@*#]|\{[A-Za-z0-9_@*#]{1,64}\}|\(date(?: [\w+%:. '-]{0,64})?\)))*"|'[^'\u2018-\u201f]*'|\$(?:[A-Za-z_]\w*|[@*#0-9])|[\w.:,+%/=-]+|1?>&2)(?=[\s;}])/y;
 const PRINT_LINE = /\s{0,64}(?:echo|printf|write-output|write-host)(?=[\s;}])/iy;
 const LINE_ENDS = /[ \t]{0,16}(?:[;\n]|(?=\}))/y;
 const BODY_ENDS = /\s{0,64}\}(?=[ \t]{0,16}(?:[;\r\n]|$))/y;

@@ -15,6 +15,7 @@ const test = require('node:test');
 
 const hostile = require('./support/hostile-inputs.cjs');
 const checkFacts = require('./support/check-facts.cjs');
+const { signedIn } = require('./support/own-account-github.cjs');
 const workflows = require('../scripts/toolkit-cloud-workflows.cjs');
 const refresh = require('../scripts/toolkit-cloud-workflows-refresh.cjs');
 const { commitLine, scopeWithProof } = require('../scripts/toolkit-copies-proof.cjs');
@@ -273,12 +274,12 @@ test('the merge hold lets an owner-started session merge a proved refresh pinned
   const head = ctx.refreshHead({ commit: named });
   const session = 'owner-session';
   gate.startSession({ session_id: session, source: 'startup', cwd: ctx.repo }, { registryOptions: ctx.registryOptions, environment: {}, host: 'claude' });
-  const transport = { request(method, endpoint) {
+  const transport = signedIn(null, (method, endpoint) => {
     const pr = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(endpoint);
     if (pr) return { status: 200, json: { number: Number(pr[1]), title: refresh.TITLE, body: 'Refresh', commits: 0, head: { sha: head } } };
     if (/\/pulls\/\d+\/commits\?/.test(endpoint)) return { status: 200, json: [] };
     return { status: 404 };
-  } };
+  }, ctx.repo);
   const decide = (command, id = session) => hold.decide({ cwd: ctx.repo, session_id: id, tool_name: 'Bash', tool_input: { command } }, { registryOptions: ctx.registryOptions, environment: {}, host: 'claude', transport });
   // Row 1: the exact pinned merge passes with no typed approval.
   assert.equal(decide(`gh pr merge 7 --merge --match-head-commit ${head}`), null);
@@ -325,20 +326,20 @@ test('the hook lets a proved refresh merge through within its own deadline on a 
   const head = ctx.refreshHead({ commit: named });
   const session = 'owner-session';
   gate.startSession({ session_id: session, source: 'startup', cwd: ctx.repo }, { registryOptions: ctx.registryOptions, environment: {}, host: 'claude' });
-  const transport = { request(method, endpoint) {
+  const transport = signedIn(null, (method, endpoint) => {
     const pr = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(endpoint);
     if (pr) return { status: 200, json: { number: Number(pr[1]), title: refresh.TITLE, body: 'Refresh', commits: 0, head: { sha: head } } };
     if (/\/pulls\/\d+\/commits\?/.test(endpoint)) return { status: 200, json: [] };
     return { status: 404 };
-  } };
+  }, ctx.repo);
   const hook = require('../scripts/toolkit-governance-hook.cjs');
   const scopeProofs = new Map();
   stoppedClock(t);
   const out = hook.respond('PreToolUse', { cwd: ctx.repo, session_id: session, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: `gh pr merge 7 --merge --match-head-commit ${head}` } },
     { registryOptions: ctx.registryOptions, environment: {}, transport, scopeProofs });
   assert.deepEqual(out, refreshAllow(head), `allowed through both passes: ${JSON.stringify(out)}`);
-  assert.equal(scopeProofs.size, 1, 'one scope for both passes');
-  assert.equal([...scopeProofs.values()][0].proved_refresh.toolkit_commit, named);
+  assert.equal(scopeProofs.size, 2, 'one read of the default branch and one scope for both passes');
+  assert.deepEqual([...scopeProofs.values()].flatMap(kept => kept.proved_refresh?.toolkit_commit || []), [named]);
   // A proof with no time left and no stored proof stops at once, holds and names the step with no
   // time limit, which stores its proof (red before: "run the same merge again", which raced again).
   const late = scopeWithProof(ctx.repo, ctx.main, head, { registryOptions: ctx.registryOptions, deadline: globalThis.performance.now() - 1, receipts: null });
@@ -378,7 +379,7 @@ test('a refresh --land-refresh proved passes the hold from its stored proof, tho
   const allow = { checkPullRequest: () => ({ status: 'allowed' }) };
   stoppedClock(t);
   // Too little of the call is left for any render: the proof's own share of it is already over.
-  const decide = (command, deadline) => hold.decide(ctx.input(command), { registryOptions: ctx.registryOptions, environment: {}, host: 'claude', closureGuard: allow, deadline });
+  const decide = (command, deadline) => hold.decide(ctx.input(command), { registryOptions: ctx.registryOptions, environment: {}, host: 'claude', closureGuard: allow, transport: signedIn(null, undefined, ctx.repo), deadline });
   assert.equal(decide(landed.merge, globalThis.performance.now() + 2000), null, 'the land line\'s merge passes from the receipt');
   // A head the receipt does not name is proved again under the same short deadline, runs out and
   // names the step that finishes it first; it is never let through.
@@ -398,7 +399,7 @@ test('a held copy proof names --land-refresh first and keeps the merge card and 
   const allow = { checkPullRequest: () => ({ status: 'allowed' }) };
   stoppedClock(t);
   // 2 s left of the call: the proof's share (deadline - 2500 ms) is already over.
-  const decide = () => hold.decide(ctx.input(`gh pr merge 7 --merge --match-head-commit ${edited}`), { registryOptions: ctx.registryOptions, environment: {}, host: 'claude', closureGuard: allow, deadline: globalThis.performance.now() + 2000 })?.deny || '';
+  const decide = () => hold.decide(ctx.input(`gh pr merge 7 --merge --match-head-commit ${edited}`), { registryOptions: ctx.registryOptions, environment: {}, host: 'claude', closureGuard: allow, transport: signedIn(null, undefined, ctx.repo), deadline: globalThis.performance.now() + 2000 })?.deny || '';
   const check = refused => {
     const step = refused.indexOf('--land-refresh');
     const card = refused.indexOf('Toolkit\'s merge card is how the user approves this merge');
@@ -414,7 +415,7 @@ test('a held copy proof names --land-refresh first and keeps the merge card and 
   assert.equal(landed.route, 'owner', landed.line);
   check(decide());
   // Codex shows no card, but its refusal still ends with the typed line after the step.
-  const codex = hold.decide(ctx.input(`gh pr merge 7 --merge --match-head-commit ${edited}`), { registryOptions: ctx.registryOptions, environment: {}, host: 'codex', closureGuard: allow, deadline: globalThis.performance.now() + 2000 })?.deny || '';
+  const codex = hold.decide(ctx.input(`gh pr merge 7 --merge --match-head-commit ${edited}`), { registryOptions: ctx.registryOptions, environment: {}, host: 'codex', closureGuard: allow, transport: signedIn(null, undefined, ctx.repo), deadline: globalThis.performance.now() + 2000 })?.deny || '';
   assert.match(codex, /--land-refresh.*the user's approval lands it\. Ask the user to type/s, codex);
 });
 
@@ -432,6 +433,7 @@ test('with a stored proof the hook lets a proved refresh through within its call
     // The first also counts ten seconds the busy computer itself took before it.
     clock.pass(Math.min(900, timeoutMs) + (reads.length === 1 ? 10000 : 0));
     if (timeoutMs < 900) throw Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' });
+    if (endpoint === 'graphql') return signedIn(null, undefined, ctx.repo).request(method, endpoint, body);
     const pr = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(endpoint);
     if (pr) return { status: 200, json: { number: Number(pr[1]), title: refresh.TITLE, body: 'Refresh', commits: 0, head: { sha: ctx.head } } };
     if (/\/pulls\/\d+\/commits\?/.test(endpoint)) return { status: 200, json: [] };
@@ -445,8 +447,8 @@ test('with a stored proof the hook lets a proved refresh through within its call
   assert.deepEqual(out, refreshAllow(ctx.head), `allowed (${clock.passed()} ms, ${reads.length} reads): ${JSON.stringify(out)}`);
   assert.equal(proofs.mock.callCount(), 0, 'the stored proof stands in for a second one');
   const pull = `repos/${SLUG}/pulls/7`;
-  assert.deepEqual(reads.map(read => read.endpoint.replace(/\?.*$/, '')), [pull, `${pull}/commits`, pull], 'the pull request, its commits and the pull request again were read, and nothing else');
-  assert.equal(clock.passed(), 12700, 'ten seconds of its own and three reads, inside the call');
+  assert.deepEqual(reads.map(read => read.endpoint.replace(/\?.*$/, '')), ['graphql', pull, `${pull}/commits`, pull], 'where the default branch is, the pull request, its commits and the pull request again were read, and nothing else');
+  assert.equal(clock.passed(), 13600, 'ten seconds of its own and four reads, inside the call');
 });
 
 test('the refresh body carries the UAT line the auto-merge check accepts and says who lands it', () => {

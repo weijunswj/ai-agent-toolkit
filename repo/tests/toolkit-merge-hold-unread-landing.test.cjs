@@ -220,6 +220,16 @@ test('a landing the hold cannot read whole is refused, whatever runs it: a pull 
   assert.deepEqual(passing(ctx, POWERSHELL, POWERSHELL_MERGES), []);
 });
 
+// A variable's letters in a printed string are read one way only. Red before: each variable more took twice as
+// long, so a string of 30 that never closes held the check far past its own time.
+test('a printed string of many variables that never closes is read at once', t => {
+  const ctx = context(t);
+  const started = performance.now();
+  assert.match(decide(ctx, BASH[0], `log() { echo "${'$a0'.repeat(30)}; }; log pr merge 5`), /may merge a pull request/);
+  const took = Math.round(performance.now() - started);
+  assert.ok(took < 10000, `took ${took} ms`);
+});
+
 // Codex's quick screen decides which calls are refused when a check stalls, and mayMerge which are when
 // it fails, so neither may be narrower than the hold.
 test('the screens for a stalled or failed merge check catch every landing the hold cannot read whole', () => {
@@ -312,7 +322,7 @@ test('hostile shapes beside an unread landing never let it through, and the read
     // long for twice the text.
     '1', '-R gh ', '-R $a ', '> gh ', '< gh ', '--repo gh ', '> ', '>"', '<(', 'alias a=gh ', 'f() gh f ', 'alias.a=gh a ', 'xargs -I% ', 'gh api repos/$a/$b ', 'gh pr -x ',
     // What the later rules look for: a function's body, a renamed gh, a git alias and a fed name with {} in it.
-    'f() { echo ', 'f() { echo "', 'f() { echo a; ', 'x api -X PUT ', 'x repo sync ', 'api ', 'Alias.m= git m ', 'xargs -I {}x ']) {
+    'f() { echo ', 'f() { echo "', 'f() { echo "$a0', 'f() { echo a; ', 'x api -X PUT ', 'x repo sync ', 'api ', 'Alias.m= git m ', 'xargs -I {}x ']) {
     const result = hostile.timing(text => decide(ctx, BASH[0], text), size => piece.repeat(Math.floor(size / piece.length)), { maxSize: 1 << 17, runs: 1 });
     assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
   }
