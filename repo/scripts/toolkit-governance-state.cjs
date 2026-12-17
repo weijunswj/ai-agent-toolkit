@@ -199,15 +199,19 @@ function listedConfig(stdout) {
 // Whether this worktree's HEAD is damaged, judged as git's own check (validate_headref) judges it, so
 // governance reports an ERROR exactly where git no longer opens the repository: a symbolic link must
 // point into refs/; a file's first 255 bytes must start with `ref:`, any whitespace and `refs/`, or
-// with a 40-character object id in either case (any text may follow). A HEAD that is missing is left
-// to git (hand-made test repositories have none).
+// with a 40-character object id in either case (any text may follow). Windows keeps a link's target with
+// backslashes, which git reads as slashes. A HEAD that is missing is left to git (hand-made test
+// repositories have none).
 const HEAD_READ_BYTES = 255;
 function headDamaged(gitDir) {
   const file = path.join(gitDir, 'HEAD');
   let stat;
   try { stat = fs.lstatSync(file); } catch { return false; }
   try {
-    if (stat.isSymbolicLink()) return !fs.readlinkSync(file).startsWith('refs/');
+    if (stat.isSymbolicLink()) {
+      const target = fs.readlinkSync(file);
+      return !(process.platform === 'win32' ? target.replaceAll('\\', '/') : target).startsWith('refs/');
+    }
     if (!stat.isFile()) return true;
     const buffer = Buffer.alloc(HEAD_READ_BYTES);
     const fd = fs.openSync(file, 'r');

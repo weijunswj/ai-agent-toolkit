@@ -104,15 +104,15 @@ test('E1: a HEAD that is a symbolic link is judged by where it points, as git ju
     fs.rmSync(head, { force: true });
     let linked = true;
     try { fs.symlinkSync(target, head, 'file'); } catch (error) {
-      // A Windows account without the right to make links: the same answers come from the file calls.
+      // A Windows account without the right to make links: the file calls answer as they do for a real
+      // link there, with the target in backslashes.
       if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
       linked = false;
       const [lstatSync, readlinkSync] = [fs.lstatSync, fs.readlinkSync];
       t.mock.method(fs, 'lstatSync', (file, ...rest) => (file === head ? { isSymbolicLink: () => true, isFile: () => false } : lstatSync(file, ...rest)));
-      t.mock.method(fs, 'readlinkSync', (file, ...rest) => (file === head ? target : readlinkSync(file, ...rest)));
+      t.mock.method(fs, 'readlinkSync', (file, ...rest) => (file === head ? target.replaceAll('/', '\\') : readlinkSync(file, ...rest)));
     }
-    // Git for Windows does not read HEAD as a link unless the repository says links are on.
-    if (linked && process.platform !== 'win32') assert.equal(gitIn(repo, ['rev-parse', '--git-dir']).status, reason === null ? 0 : 128, `${target}: git's own answer`);
+    if (linked) assert.equal(gitIn(repo, ['rev-parse', '--git-dir']).status, reason === null ? 0 : 128, `${target}: git's own answer`);
     assert.equal(governance.readIdentity(repo, { runGit: NO_GIT }).reason, reason, target);
     t.mock.restoreAll();
   }

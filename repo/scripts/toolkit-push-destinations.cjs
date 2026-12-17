@@ -7,7 +7,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const bindingCache = require('./toolkit-governance-binding.cjs');
-const governance = require('./toolkit-governance-state.cjs');
 const { validateRemoteIdentity, repositoryIdForCanonicalRemote } = require('./toolkit-repository-identity.cjs');
 const { githubSlug } = require('./toolkit-shell-call.cjs');
 
@@ -38,15 +37,15 @@ const REMOTE_NAME = /^[A-Za-z0-9._-]+$/;
 
 // { default, current, root, dirs } for a push from `cwd` to `remote`, or null outside a repository.
 // `gitDir` (from --git-dir or GIT_DIR) names the repository's git folder itself, in place of the one
-// `cwd` is in.
-function pushTarget(cwd, remote, gitDir = null) {
+// `cwd` is in, which `findGitRoot` finds.
+function pushTarget(findGitRoot, cwd, remote, gitDir) {
   let root = null;
   let dirs;
   if (gitDir) {
     dirs = gitDirsAt(gitDir);
     if (dirs && path.basename(dirs.common) === '.git') root = path.dirname(dirs.common);
   } else {
-    try { root = governance.findGitRoot(cwd); } catch { root = null; }
+    try { root = findGitRoot(cwd); } catch { root = null; }
     if (!root) return null;
     dirs = gitDirs(root);
   }
@@ -62,12 +61,6 @@ function pushTarget(cwd, remote, gitDir = null) {
   return { default: defaultBranch, current, root, dirs };
 }
 
-// The repository ID of the checkout at `root` when the governance state names it an evidence store
-// (rule S1), else null. A state that cannot be read names none.
-function evidenceStoreId(root, registryOptions = {}) {
-  try { const state = governance.governanceState(root, registryOptions); return state.rule === 'S1' ? state.repository_id : null; } catch { return null; }
-}
-
 function repositoryIdOf(url) {
   const remote = validateRemoteIdentity(url);
   return remote.valid ? repositoryIdForCanonicalRemote(remote.canonical) : null;
@@ -81,9 +74,11 @@ function repositoryIdOf(url) {
 // no include or worktree config, no URL rewrite, no empty value. For any other git gives its own list
 // (`git remote get-url --push --all`). What git cannot read, or does not answer in time, is no address,
 // so the refusal stays. git gets PUSH_GIT_MS for the whole command. Settings outside the repository's
-// own files are the user's own and are read only where git is asked.
+// own files are the user's own and are read only where git is asked. `governance` is the governance state
+// reader (toolkit-governance-state.cjs), passed in because what that module loads reaches the merge hold.
 const PUSH_GIT_MS = 2 * bindingCache.GIT_TIMEOUT_MS;
 class PushDestinations {
+  #governance;
   #registryOptions;
   #targets = new Map();
   #settings = new Map();
@@ -92,15 +87,18 @@ class PushDestinations {
   #gitTime = PUSH_GIT_MS;
   // Whether git was needed and gave no answer (stopped at the time limit, or not started).
   unanswered = false;
-  constructor(registryOptions = {}) { this.#registryOptions = registryOptions; }
+  constructor(governance, registryOptions = {}) {
+    this.#governance = governance;
+    this.#registryOptions = registryOptions;
+  }
 
   #once(map, key, read) {
     if (!map.has(key)) map.set(key, read());
     return map.get(key);
   }
 
-  target(root, remote, repository) {
-    return this.#once(this.#targets, `${root}\0${remote}\0${repository}`, () => pushTarget(root, remote, repository));
+  target(folder, remote, gitDir = null) {
+    return this.#once(this.#targets, `${folder}\0${remote}\0${gitDir}`, () => pushTarget(this.#governance.findGitRoot, folder, remote, gitDir));
   }
 
   // git's output in this repository, or null when it refused or the command's time for git ran out.
@@ -117,11 +115,11 @@ class PushDestinations {
   #settingsOf(dirs) {
     return this.#once(this.#settings, dirs.gitDir, () => {
       let entries;
-      try { entries = governance.placedConfig(fs.readFileSync(path.join(dirs.common, 'config'))); } catch { return null; }
+      try { entries = this.#governance.placedConfig(fs.readFileSync(path.join(dirs.common, 'config'))); } catch { return null; }
       const elsewhere = ({ section, key }) => /^include(?:if)?$/.test(section) || (section === 'extensions' && key === 'worktreeconfig');
       if (entries && !entries.some(elsewhere)) return entries;
       const listed = this.#git(dirs, ['config', '--list', '-z']);
-      return listed === null ? null : governance.listedConfig(listed);
+      return listed === null ? null : this.#governance.listedConfig(listed);
     });
   }
 
@@ -153,20 +151,26 @@ class PushDestinations {
   // governance state names one (rule S1), and whether every one is a store bound on this computer.
   stores(target, remote) {
     const names = remote ? [remote] : [...new Set(['origin', this.#unnamed(target)])];
-    const own = () => this.#once(this.#stores, target.root, () => evidenceStoreId(target.root, this.#registryOptions));
+    const own = () => this.#once(this.#stores, target.root, () => this.#evidenceStoreId(target.root));
     const isStore = (name, url) => /TRANSPORT-[^/\s]*?(?:\.git)?\/?$/i.test(url) || (name === 'origin' && target.root !== null && own() !== null && repositoryIdOf(url) === own());
     const found = names.map(name => ({ name, urls: this.#addressesOf(target, name) }));
     const every = test => found.every(({ name, urls }) => urls.length > 0 && urls.every(url => test(name, url)));
-    return { store: every(isStore), bound: every((name, url) => boundStore(url, this.#registryOptions)) };
+    return { store: every(isStore), bound: every((name, url) => this.#boundStore(url)) };
+  }
+
+  // The repository ID of the checkout at `root` when the governance state names it an evidence store
+  // (rule S1), else null. A state that cannot be read names none.
+  #evidenceStoreId(root) {
+    try { const state = this.#governance.governanceState(root, this.#registryOptions); return state.rule === 'S1' ? state.repository_id : null; } catch { return null; }
+  }
+
+  // Whether a remote URL is an evidence store an enabled binding cached on this computer names, at
+  // any freshness (the attribution guard's reading). A cache that cannot be read names none.
+  #boundStore(url) {
+    const slug = githubSlug(url);
+    if (!slug) return false;
+    try { return this.#governance.evidenceStoreRepositories(this.#registryOptions).stores.has(slug); } catch { return false; }
   }
 }
 
-// Whether a remote URL is an evidence store an enabled binding cached on this computer names, at
-// any freshness (the attribution guard's reading). A cache that cannot be read names none.
-function boundStore(url, registryOptions = {}) {
-  const slug = githubSlug(url);
-  if (!slug) return false;
-  try { return governance.evidenceStoreRepositories(registryOptions).stores.has(slug); } catch { return false; }
-}
-
-module.exports = Object.freeze({ PushDestinations, gitDirs, pushTarget });
+module.exports = Object.freeze({ PushDestinations, gitDirs });

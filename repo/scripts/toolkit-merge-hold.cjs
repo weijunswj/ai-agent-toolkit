@@ -266,7 +266,7 @@ const MAX_COMMAND_CHARS = 1024 * 1024;
 
 const { STORE_PUSH_MESSAGE, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, plainGitLine, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
-const { PushDestinations, gitDirs, pushTarget } = require('./toolkit-push-destinations.cjs');
+const { PushDestinations, gitDirs } = require('./toolkit-push-destinations.cjs');
 // A connector's merge or auto-merge tool, whatever its server is called (a claude.ai connector's
 // server name is a UUID): the tool name ends in one of these after a _ or -.
 const AUTO_MERGE_NAME = 'enable[_-]?(?:pr[_-]?|pull[_-]?request[_-]?)?auto[_-]?merge';
@@ -1429,7 +1429,7 @@ function ambiguousTarget(cwd) {
 }
 
 // The default branch name for ref-write checks from this folder.
-function defaultBranchOf(cwd) { return pushTarget(cwd, 'origin')?.default || 'main'; }
+function defaultBranchOf(cwd) { return new PushDestinations(governance).target(cwd, 'origin')?.default || 'main'; }
 
 // What a `gh pr merge` names, from the words before `merge` (`-R owner/name`) and after it: the
 // pull request (a number or URL), the repository a flag or URL names, the head commit, --auto and the flags.
@@ -1877,7 +1877,7 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
   const api = /\bgh(?:\.exe)?\s+api\b/i.test(text);
   const alwaysRefused = alwaysRefusedApi(() => defaultBranchOf(cwd));
   if (api && alwaysRefused(text)) return refuse('this API call merges or moves a branch in a way an approval cannot cover (GraphQL merges, the merge queue, branch merges or a ref write to the default branch), so it is refused. Use `gh pr merge <number> --match-head-commit <sha>` after the user approves, or ask the user to do it.');
-  const destinations = new PushDestinations(registryOptions);
+  const destinations = new PushDestinations(governance, registryOptions);
   const reasons = [...new Set([...pushReasons(segments(text), cwd, { destinations, shell, read: readPushes(text, { folder: cwd, shell }).readings.flat().filter(({ sub, stored }) => sub === 'push' && !stored) }), ...pushReasons(sharedParts, cwd, { destinations, shell })])];
   if (reasons.length) return refuse(reasons.join(' Also: '));
   // Any landing left once those judged as approvals (shellMerges) are out; only unjudgedMerge compares targets.
@@ -2229,7 +2229,7 @@ function standingAnswer(input, cwd, { environment = process.env, registryOptions
   // shares between its pre-pass and final pass), so a refresh's copy proof runs once; the proof stops
   // short of the call's deadline, leaving time for the closure reads after it.
   const scope = head => {
-    const branch = pushTarget(root, 'origin')?.default;
+    const branch = new PushDestinations(governance).target(root, 'origin')?.default;
     const base = branch ? mergeScope.commitOf(root, `refs/remotes/origin/${branch}`) : null;
     if (!base) return null;
     const key = `${root}\n${base}\n${head}`;
