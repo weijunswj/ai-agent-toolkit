@@ -662,6 +662,7 @@ test('every row that is not ON names its step, counted in the steps left, or say
 // The toolkit-uat-v4 values of 27 Nov: private on GitHub Free, the finish wrote what GitHub offers there,
 // the guards and cloud workflows merged.
 test('the summary after a GitHub Free finish says what is on and what GitHub Free does not offer', () => {
+  const swept = new Date(Date.now() - 3600000).toISOString();
   const files = new Set(['.github/workflows/toolkit-programme-sweep.yml', '.github/workflows/toolkit-programme-sweep-gate.yml',
     require(path.join(scripts, 'toolkit-cloud-workflows-copied.cjs')).SWEEP_WORKFLOW, require(path.join(scripts, 'toolkit-governance-security.cjs')).WORKFLOW_REL,
     '.github/workflows/plain-text.yml', require(path.join(scripts, 'toolkit-cloud-workflows-copied.cjs')).COPIED_FILES['personal-data-guard'][0]]);
@@ -670,7 +671,7 @@ test('the summary after a GitHub Free finish says what is on and what GitHub Fre
     task: { auto_merge: 'after-gates', merge_train: 'on' }, requiredChecks: ['plain-text', 'personal-data'],
     finish: { on: ['the free dependency and security settings'], unavailable: ['the no-force-push ruleset', 'default-branch protection'], held: [] }, drift: null,
     files, permissions: { checked: true, app: 'Claude Code', missing: 0, stale: 0 }, app: { variable: 'found', secret: 'found' }, appCommand: 'x', copies: null, stale: null,
-    controller: { holder: null }, sweepRun: { status: 'completed', conclusion: 'success' },
+    controller: { holder: null }, sweep: { ok: true, run: { status: 'completed', conclusion: 'success', created_at: swept } },
   };
   const text = summary.renderSummary(facts);
   assert.equal(text.split('\n')[0], '**Governance: on, but not every part could be read just now.**');
@@ -681,7 +682,7 @@ test('the summary after a GitHub Free finish says what is on and what GitHub Fre
     '| 1.2 | Transport Store | To store evidence and data | ON - example-owner/TRANSPORT-toolkit-uat-v4 | A. CURRENT | B. Change Location |',
     '| 1.3 | Permissions | Update Claude Code permissions | UPDATED | A. CURRENT | - |',
     // A personal account's GitHub never shows the App's permissions here: its newest sweep is the proof.
-    '| 1.4 | GitHub App | For repo automation | ON - its last cloud sweep signed in | A. CURRENT | - |',
+    `| 1.4 | GitHub App | For repo automation | ON - its last cloud sweep signed in on ${swept.slice(0, 10)} | A. CURRENT | - |`,
     // GitHub's settings were not read in this summary: the rows are the turn-on record, said as such.
     '| 1.5 | Branch protection and rulesets | Set up with governance, as the visibility allows | NOT READ - NOT AVAILABLE per the turn-on record: GitHub Free (private): local guards stand in | A. CHECK AGAIN | - |',
     '| 1.6 | Security settings | Set up with governance, as the plan allows | NOT READ - ON per the turn-on record | A. CHECK AGAIN | - |',
