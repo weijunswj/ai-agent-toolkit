@@ -207,4 +207,4 @@ function needsYouRest(line) {
 
 const ownerFormat = Object.freeze(new OwnerFormat());
 
-module.exports = Object.freeze({ LETTERS, MAX_SENTENCES, REPLY_NOTES, OwnerFormat, OwnerFormatError, fenceStep, ownerFormat, replyLines });
+module.exports = Object.freeze({ ATX_HEADING, LETTERS, MAX_SENTENCES, REPLY_NOTES, OwnerFormat, OwnerFormatError, fenceStep, needsYouRest, ownerFormat, replyLines });

@@ -242,6 +242,9 @@ class TurnEnd {
     return { items: open, waiting };
   }
 
+  // Of `items`, those still to judge that this chat was not told of (toolkit-claude-session-waiter.cjs).
+  untold(items) { return this.open(items).items.filter(item => this.#isNew(item)); }
+
   #isNew(item) {
     const hash = hashOf(item.key);
     if (item.quiet) return !this.#seen.has(hash) || this.#nowMs - this.#seen.get(hash) >= item.quiet;
