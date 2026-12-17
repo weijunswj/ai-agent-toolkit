@@ -448,7 +448,7 @@ test('the merge rules are compared with the default branch as GitHub has it, not
   waits(s, /this folder's copy of the default branch is behind GitHub's/);
   assert.match(judged(s), /^Toolkit: this folder's copy of the default branch is behind GitHub's: run git fetch origin, then run this merge again\. Only if it is refused again: /);
   for (const host of HOSTS) assert.match(judged(s, { host, session: `${SESSION}-${host}` }), /git fetch origin/, host);
-  s.github = 502;
+  s.main = null;
   waits(s, /GitHub did not say where the default branch is, so Toolkit cannot tell whether example\/repo#50 changes the merge rules/);
   assert.match(judged(s), /^Toolkit: [^:]*: run this merge again\. Only if it is refused again: /);
 });

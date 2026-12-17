@@ -253,6 +253,8 @@ const gate = require('./toolkit-governance-gate.cjs');
 const mergeScope = require('./toolkit-auto-merge-eligible.cjs');
 const { firstOwn } = require('./toolkit-message-sender.cjs');
 const projectsCloud = require('./toolkit-projects-cloud.cjs');
+// Loaded only for a merge on the standing answer.
+const standingParts = () => require('./toolkit-standing-merge.cjs');
 const bindingCache = require('./toolkit-governance-binding.cjs');
 const { UNREAD_LANDING, alwaysRefusedApi, landingWords, mayHoldUnreadLanding, prMergeAt } = require('./toolkit-landing-reader.cjs');
 const { validateRemoteIdentity, repositoryIdForCanonicalRemote } = require('./toolkit-repository-identity.cjs');
@@ -2237,7 +2239,7 @@ function standingAnswer(input, cwd, { environment = process.env, registryOptions
   // short of the call's deadline, leaving time for the closure reads after it.
   const main = () => {
     const key = `live-main:${root}`;
-    const { LiveMain } = require('./toolkit-standing-merge.cjs');
+    const { LiveMain } = standingParts();
     if (!scopeProofs.has(key)) scopeProofs.set(key, new LiveMain({ repository, has: commit => mergeScope.commitOf(root, commit) === commit, transport, deadline, floorMs: READ_FLOOR_MS }));
     return scopeProofs.get(key).read();
   };
@@ -2600,7 +2602,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     return (account = signedInThrough(reader, { timeoutMs: Math.max(1, Math.ceil(deadline - globalThis.performance.now())) }));
   };
   // What the pull request itself makes a merge on the standing answer wait for (toolkit-standing-merge.cjs).
-  const standingMerge = () => new (require('./toolkit-standing-merge.cjs').StandingMerge)({ standing, account: ownAccount, transport: github, uatVerdict: mergeScope.uatVerdict, deadline, floorMs: READ_FLOOR_MS });
+  const standingMerge = () => new (standingParts().StandingMerge)({ standing, account: ownAccount, transport: github, uatVerdict: mergeScope.uatVerdict, deadline, floorMs: READ_FLOOR_MS });
   for (const merge of merges) {
     // Preserve specific authority refusals; closure safety still precedes approval consumption.
     const { refusal, approval, standing: byStanding, evidence: byEvidence } = judge(merge, approvals, standing, evidence, named => standingMerge().others(named));

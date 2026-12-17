@@ -85,16 +85,21 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         assert.deepEqual([...new Set([...sender.matchAll(/\bfs\.(\w+)/g)].map((match) => match[1]))], ['statSync']);
         assert.doesNotMatch(sender, /\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b/);
         assert.doesNotMatch(head, /\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b/);
-        // The check of the pull request a standing answer merges starts nothing and sends nothing itself.
+        // The check of the pull request a standing answer merges starts nothing, and only reads: where the
+        // default branch is, by a GraphQL query, and the pull request.
         const standing = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-standing-merge.cjs'), 'utf8');
         assert.deepEqual([...standing.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'./toolkit-train-owner.cjs'", "'../../skills/github-program-reconciler/scripts/own-account.cjs'"]);
-        assert.doesNotMatch(standing, /\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b|\.request\(/);
+        assert.deepEqual([...standing.matchAll(/\.request\('([A-Z]+)', ('graphql', \{ query: '\w+|`[^`]*`, undefined)/g)].map((match) => [match[1], match[2]]), [['POST', "'graphql', { query: 'query"], ['GET', '`repos/${merge.repository}/pulls/${merge.pr}`, undefined']]);
+        assert.equal([...standing.matchAll(/\.request\(/g)].length, 2);
+        assert.doesNotMatch(standing, /\bmutation\b|\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b/);
         // The train check it loads only reads: it starts only git, with read-only subcommands, and its one
         // GitHub request is a GraphQL query, never a mutation.
         const train = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-train-owner.cjs'), 'utf8');
         assert.deepEqual([...train.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:child_process'", "'./toolkit-risk-tier.cjs'", "'../../skills/github-program-reconciler/scripts/issue-closure.cjs'", "'../../skills/github-program-reconciler/scripts/g2-verdict.cjs'"]);
         assert.deepEqual([...train.matchAll(/this\.#run\(([^,]*)/g)].map((match) => match[1].trim()), ["'git'"]);
-        assert.deepEqual([...new Set([...train.matchAll(/this\.#git\(\['([\w-]+)'/g)].map((match) => match[1]))].sort(), ['cat-file', 'diff-tree', 'log', 'ls-tree', 'rev-list']);
+        assert.deepEqual([...new Set([...train.matchAll(/this\.#git\(\['([\w-]+)'/g)].map((match) => match[1]))].sort(), ['cat-file', 'diff-tree', 'log', 'ls-tree', 'merge-base', 'rev-list']);
+        // git's own merge of two merge bases is read from its output: it moves no branch and touches no file.
+        assert.deepEqual([...train.matchAll(/this\.#spawn\(\[([^\]]*)/g)].map((match) => match[1]), ["'merge-tree', '--write-tree', '-z', '--name-only', '--no-messages', ...commits"]);
         // The tier tool's diff runs through the same git call, whatever program it names.
         assert.deepEqual([...train.matchAll(/new riskTier\.(\w+)\(([^;]*?)\)\.changes/g)].map((match) => [match[1], match[2]]), [['GitChange', 'this.#cwd, (command, args) => this.#spawn(args)']]);
         assert.equal([...train.matchAll(/this\.#git\(/g)].length, [...train.matchAll(/this\.#git\(\['[\w-]+'/g)].length, 'every git call names its subcommand');

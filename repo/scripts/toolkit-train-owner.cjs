@@ -333,7 +333,7 @@ class TrainOwner {
     return bases.length === 1 && [[bases[0], train], [other, id]].every(([from, to]) => !this.#differs(from, to, file) || this.#onlyVersion(from, to, file, lists));
   }
 
-  #differs(from, to, file) { return this.#git(['--literal-pathspecs', 'diff-tree', '-r', '--no-renames', '--name-only', from, to, '--', file]).trim() !== ''; }
+  #differs(from, to, file) { return this.#git(['diff-tree', '-r', '--no-renames', '--name-only', from, to, '--', `:(top,literal)${file}`]).trim() !== ''; }
 
   #mergeBases(one, other) { return this.#git(['merge-base', '--all', one, other]).split('\n').filter(Boolean); }
 
