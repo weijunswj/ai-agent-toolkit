@@ -109,6 +109,11 @@ test('only people who can write here are listened to, and text from a record is 
   assert.doesNotMatch(text, /^- INT-FX1-99/m);
 });
 
+test('a comment whose first line is only its name shows how it goes on', async t => {
+  const world = worldOf(t, [{ id: 1, issue: 5, body: 'INT-FX1-1 OWNER-DECISION\n---\nParcels leave on Mondays.' }]);
+  assert.match((await world.command('--find', 'parcels leave')).text, /^- INT-FX1-1, comment on #5, 1 Dec 2026: OWNER-DECISION Parcels leave on Mondays\. issues/m);
+});
+
 test('Toolkit\'s own receipts stay out of a search unless asked for, and a name still finds one', async t => {
   const world = worldOf(t, [comment(1, 'parcels leave on Mondays'), { id: 2, issue: 1, body: 'INT-FX1-2 TAKEOVER: a new controller for parcels\n---\nparcels parcels' }]);
   assert.doesNotMatch((await world.command('--find', 'parcels')).text, /INT-FX1-2\b/);

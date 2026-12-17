@@ -153,6 +153,13 @@ class GitHubSource {
 
 const git = (cwd, args, signal) => run(resolveExecutable('git'), ['-C', cwd, ...args], { signal });
 
+// A heading without the spaces and closing marks at its end, read from the end once.
+function headingText(text) {
+  let end = text.length;
+  while (end && ' \t#'.includes(text[end - 1])) end -= 1;
+  return text.slice(0, end);
+}
+
 // One record for each heading of a Markdown file, with the text up to the next heading.
 function sectionsOf(file, text) {
   const sections = [];
@@ -160,8 +167,8 @@ function sectionsOf(file, text) {
   text.split(/\r?\n/).forEach((line, index) => {
     const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
     if (mark && (!fence || (mark[0] === fence[0] && mark.length >= fence.length))) fence = fence ? null : mark;
-    const heading = fence || mark ? null : /^ {0,3}#{1,6}[ \t]+(.+?)[ \t#]*$/.exec(line);
-    if (heading || !sections.length) sections.push({ line: index + 1, title: heading ? heading[1] : path.posix.basename(file), lines: [] });
+    const heading = fence || mark ? null : /^ {0,3}#{1,6}[ \t]+(.+)$/.exec(line);
+    if (heading || !sections.length) sections.push({ line: index + 1, title: heading ? headingText(heading[1]) : path.posix.basename(file), lines: [] });
     if (!heading) sections.at(-1).lines.push(line);
   });
   return sections.map(({ line, title, lines }) => ({ key: `document ${file}:${line}`, kind: 'document', title, text: lines.join('\n').slice(0, SECTION_TEXT), at: null, path: `${file}:${line}` }))

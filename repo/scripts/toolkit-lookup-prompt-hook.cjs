@@ -39,7 +39,7 @@ const FROM_ELSEWHERE = /<(?:cross-session-message|task-notification|side-session
 function ownWords(prompt) {
   const typed = String(prompt ?? '').replace(/<system-reminder>[\s\S]*?(?:<\/system-reminder>|$)/g, '\n');
   if (FROM_ELSEWHERE.test(typed)) return null;
-  return typed.replace(/<!--[\s\S]*?(?:-->|$)/g, ' ').replace(/<([a-z]+(?:[-_][a-z]+)+)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/g, '\n')
+  return typed.replace(/<!--[\s\S]*?(?:-->|$)/g, ' ').replace(/<([a-z]+(?:[-_][a-z]+)+)\b[^<>]*>[\s\S]*?(?:<\/\1>|$)/g, '\n')
     .replace(/^ {0,3}(`{3,}|~{3,})[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))/gm, '\n').replace(/^[ \t]*>.*$/gm, '').trim();
 }
 

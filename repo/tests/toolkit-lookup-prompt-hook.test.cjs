@@ -95,6 +95,10 @@ test('the person\'s own words are searched, without what the app added, quotes o
   assert.equal(ownWords('<!-- reply 1 -->\n<pasted_content id="1">x y z</pasted_content>\nis this right?'), 'is this right?');
   assert.equal(ownWords('is `a > b` right?\n```\nnever closed'), 'is `a > b` right?');
   assert.equal(ownWords('<scheduled-task name="x">do it</scheduled-task>'), '');
+  // Unclosed openings by the thousand: read once, not once for each (41 seconds before, milliseconds now).
+  const started = performance.now();
+  for (const piece of ['<a-b ', '<a-b>', '<!-- ', '```\n', '<system-reminder>']) ownWords(piece.repeat(60000));
+  assert.ok(performance.now() - started < 5000, 'a long message of unclosed tags is read in time');
 });
 
 test('with no copy yet the message goes on, and the copy is made once in the background', async t => {

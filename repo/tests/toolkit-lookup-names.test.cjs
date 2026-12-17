@@ -11,7 +11,7 @@ const { commitFixture, makeGoverned, recordAbsent, recordMerged } = require('./t
 const { LookupWorld, REPOSITORY, rawFixture } = require('./support/lookup-world.cjs');
 const { RecordNames } = require('../scripts/toolkit-lookup-names.cjs');
 const { RecordFinder } = require('../scripts/toolkit-lookup-finder.cjs');
-const { CommitSource, DocumentSource } = require('../scripts/toolkit-lookup-sources.cjs');
+const { CommitSource, DocumentSource, sectionsOf } = require('../scripts/toolkit-lookup-sources.cjs');
 const { contextOf } = require('../scripts/toolkit-lookup.cjs');
 
 function worldOf(t, options) {
@@ -88,6 +88,13 @@ test('documents with one name in two folders are linked by path and line, and un
   assert.match(text, /^- Document section: Rounding billing\/README\.md:5$/m);
   assert.match(text, /^- Document section: Rounding reports\/README\.md:7$/m);
   assert.doesNotMatch(text, /draft|CHANGELOG/);
+});
+
+test('headings are read in one pass, with their closing marks left out', () => {
+  assert.deepEqual(sectionsOf('a.md', 'Opening.\n# One #\ntext\n## Two ## \nmore\n### Three # four\nlast').map(({ title, path: place }) => [title, place]), [['a.md', 'a.md:1'], ['One', 'a.md:2'], ['Two', 'a.md:4'], ['Three # four', 'a.md:6']]);
+  const started = performance.now();
+  sectionsOf('a.md', `# a${' #'.repeat(200000)}b\ntext`);
+  assert.ok(performance.now() - started < 5000, 'one endless heading does not hold the search');
 });
 
 test('the tags in use are read from the merged programme file, and an unreadable one is said', async t => {

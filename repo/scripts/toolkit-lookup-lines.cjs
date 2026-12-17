@@ -5,16 +5,20 @@
 // break out of its line nor pass for a message from the host. Pure.
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-// Text lengths tried in turn until every line fits; below the last, whole lines are left out instead.
-const TEXT_STEPS = Object.freeze([220, 160, 120, 90, 70, 50, 35]);
+// Text lengths tried in turn until every line fits; a shorter text no longer says what a record is about,
+// so below the last whole lines are left out instead.
+const TEXT_STEPS = Object.freeze([220, 160, 120, 90, 70]);
 
 const two = value => String(value).padStart(2, '0');
 const dayOf = at => { const day = new Date(at); return `${day.getUTCDate()} ${MONTHS[day.getUTCMonth()]} ${day.getUTCFullYear()}`; };
 const minuteOf = at => { const day = new Date(at); return `${dayOf(at)}, ${two(day.getUTCHours())}:${two(day.getUTCMinutes())} UTC`; };
 
+// Far more than any line shows; a page of one endless row is not cleaned whole.
+const CLEANED_TEXT = 4000;
+
 // `text` as one plain line of at most `length` characters.
 function plainLine(text, length = Infinity) {
-  const line = String(text ?? '').replace(/<!--[\s\S]*?(?:-->|$)/g, ' ').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/<\/?[a-zA-Z][^>]*>/g, ' ')
+  const line = String(text ?? '').slice(0, CLEANED_TEXT).replace(/<!--[\s\S]*?(?:-->|$)/g, ' ').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/<\/?[a-zA-Z][^>]*>/g, ' ')
     .replace(/[\p{C}\p{Z}]+/gu, ' ').replace(/[<>`*]|~~|^[\s#:|-]+/g, '').replace(/ {2,}/g, ' ').trim();
   const letters = [...line];
   return letters.length > length ? `${letters.slice(0, length - 3).join('').trimEnd()}...` : line;
@@ -33,7 +37,12 @@ function headOf(record) {
     default: return 'Document section';
   }
 }
-const textOf = record => (record.kind === 'row' ? record.line : record.title);
+// A comment's first line may be only its name, so a short one is followed by what comes after it.
+const SHORT_TITLE = 40;
+const textOf = record => {
+  if (record.kind === 'row') return record.line;
+  return ['record', 'comment'].includes(record.kind) && record.title.trim().length < SHORT_TITLE ? `${record.title} ${record.text.replace(/^[\s-]+/, '')}` : record.title;
+};
 
 // One hit (toolkit-lookup-finder.cjs): a record with what it names, what names or replaces it and the
 // decisions beside it, its text cut to `length`.

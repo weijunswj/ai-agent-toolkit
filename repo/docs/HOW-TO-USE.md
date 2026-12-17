@@ -90,7 +90,7 @@ A setup step that is still running, such as the first sweep drawing the parent i
 
 ### Finding What Was Already Decided
 
-In Claude Code, in a repository where Toolkit's GitHub governance is on, Toolkit searches the repository's tasks, rows, decisions, pull requests and documents with the words of each message you type and shows the agent the closest ones, with links, before it answers. You do nothing for it. It takes a few seconds at most, never holds your message, and stays quiet for short answers such as "ok go" and for messages another chat sent.
+In Claude Code, in a repository where Toolkit's GitHub governance is on, Toolkit searches the repository's tasks, rows, decisions, pull requests and documents with the words of each message you type and shows the agent the closest ones, with links, before it answers. You do nothing for it, and your message never leaves this computer for it. It takes a few seconds at most, never holds your message, and stays quiet for short answers such as "ok go" and for messages another chat sent.
 
 Any agent on any app can look by itself, with governance on or off:
 

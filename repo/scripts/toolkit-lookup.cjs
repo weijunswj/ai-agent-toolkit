@@ -111,7 +111,7 @@ function decisionOf(value, context, records) {
     try { stat = fs.statSync(value); } catch { /* said below */ }
     if (!stat?.isFile()) return { problem: `${plainLine(value, 80)} is neither a decision tag or link of ${context.repository} nor a file` };
     if (stat.size > DRAFT_BYTES) return { problem: `${plainLine(value, 80)} is over ${DRAFT_BYTES / 1024} KB` };
-    const text = fs.readFileSync(value, 'utf8').replace(/^﻿/, '');
+    const text = fs.readFileSync(value, 'utf8').replace(/^\uFEFF/, '');
     const tag = context.names.named(firstLine(text))[0] || null;
     return { text, tag: tag && firstLine(text).replace(/^[\s#*_[`]+/, '').startsWith(tag) ? tag : null };
   }
