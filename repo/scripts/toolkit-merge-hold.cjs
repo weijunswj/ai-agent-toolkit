@@ -2816,7 +2816,6 @@ function cloudCard(refusal, merge, environment) {
 // A tool input's string values as written, joined by spaces (the hooks' inputText reading).
 const stringValues = (value) => (typeof value === 'string' ? value : value && typeof value === 'object' ? Object.values(value).map(stringValues).join(' ') : '');
 
-const GIT_PUSH = new WordsInOrder('git', 'push');
 // Whether a tool call may be a merge or a push, for the hooks' failure path.
 function mayMerge(input) {
   const tool = String(input && (input.tool_name || input.toolName) || '');
@@ -2833,7 +2832,7 @@ function mayMerge(input) {
   let json, raw;
   try { json = JSON.stringify(args); raw = stringValues(args); } catch { json = raw = String(args); }
   for (const text of [json, raw]) {
-    if (landingWords(text) || mentions(GIT_PUSH, text) || stateWords(text) || stateWords(unescaped(text)) || mentions(HOOK_FEED, text) || mentions(HOST_NAMED, text)) return true;
+    if (landingWords(text) || mentions(new WordsInOrder('git', 'push'), text) || stateWords(text) || stateWords(unescaped(text)) || mentions(HOOK_FEED, text) || mentions(HOST_NAMED, text)) return true;
   }
   // A command in Toolkit's own folder is guarded too (ToolkitFolders); a folder that cannot be read
   // here is not, as before.
