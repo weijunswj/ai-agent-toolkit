@@ -487,8 +487,9 @@ function resolutionProblem(comments, head, from, facts, depth = 0) {
   const at = String(head).slice(0, 12);
   const full = `it needs a full delta review from its last full PASS`;
   if (from === 'invalid') return `its PASS at ${at} has a merge-resolution class line that does not read (it takes one \`Review class: merge-resolution from=<full PASS head>\` in its header, and no other line that names that class): ${full}`;
-  const answer = facts.resolution(from, head).verdict;
-  if (answer !== 'CARRY' && answer !== 'SHORT') return `its PASS at ${at} is a short resolution review from ${from.slice(0, 12)}, but the commits since ${from.slice(0, 12)} ${answer === 'UNKNOWN' ? 'could not be read in full' : 'are more than main merges whose conflict fixes alone hold lines to check'}: ${full}`;
+  const read = facts.resolution(from, head);
+  const answer = read.verdict;
+  if (answer !== 'CARRY' && answer !== 'SHORT') return `its PASS at ${at} is a short resolution review from ${from.slice(0, 12)}, but the commits since ${from.slice(0, 12)} ${answer === 'UNKNOWN' ? `could not be read in full${resolutionCheck.unjudged(read)}` : 'are more than main merges whose conflict fixes alone hold lines to check'}: ${full}`;
   const before = verdictFor(comments, from);
   if (!before || before.verdict !== 'PASS') return `its PASS at ${at} is a short resolution review from ${from.slice(0, 12)}, which has no PASS: ${full}`;
   if (before.resolution !== null && depth + 1 >= MAX_SHORT_CHAIN) return `its PASS at ${at} follows ${MAX_SHORT_CHAIN} short resolution reviews in a row: ${full}`;
@@ -557,7 +558,7 @@ function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers, commen
     }
     const shortReview = carried === false && facts.resolution(moved.from, head);
     if (shortReview && shortReview.verdict === 'SHORT') return { skip: `${none}; its PASS at ${from} does not carry to it: a main merge since fixed a conflict in ${[...new Set(shortReview.files.map(entry => entry.file))].join(', ')} with lines to check, so it needs a short resolution review of only those lines (brief and verdict: ${resolutionCheck.classLine(moved.from)}), listed by ${landing.node('toolkit-merge-resolution.cjs', `--from ${moved.from} --to ${head}${facts.repository ? ` --repo ${facts.repository}` : ''}`)}` };
-    none += `; its PASS at ${from} does not carry to it (${carried === false ? 'a commit since is more than a version bump or a main merge whose conflict fixes alone hold lines to check' : 'the commits since could not be read in full'}): it needs a delta review`;
+    none += `; its PASS at ${from} does not carry to it (${carried === false ? 'a commit since is more than a version bump or a main merge whose conflict fixes alone hold lines to check' : `the commits since could not be read in full${resolutionCheck.unjudged(facts.resolution(moved.from, head))}`}): it needs a delta review`;
   }
   if (!isShard && !isSync) return { skip: none };
   const problem = carryProblem();
