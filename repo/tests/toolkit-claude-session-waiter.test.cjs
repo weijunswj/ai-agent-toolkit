@@ -209,6 +209,21 @@ test('red-first (#1808): the turn end asks for the waiter only while one is need
   assert.equal(alone(returnText()), '');
 });
 
+test('red-first (#1808): turn ends close together ask for one waiter, and one that ended with a session still at work is asked for again', { timeout: 30000 }, async t => {
+  const fx = controller(t);
+  assert.match(sectionOf(fx.run(), ASKS), /2 at work/);
+  assert.equal(sectionOf(fx.run(), ASKS), '', 'the next turn end, before it was started, asks for no second one');
+  const waiter = fx.wait();
+  const ours = { background_tasks: running(`node "${SCRIPT}"`) };
+  fx.returns(1);
+  // A turn end before it has settled: what is at work changed, and the running waiter covers that too.
+  assert.equal(sectionOf(fx.run(ours), ASKS), '');
+  assert.equal(waiter.ended, null);
+  fx.returns(1, returnText({ id: 'g1-1-r2', head: 'd'.repeat(40) }), NOW - MINUTE / 2);
+  assert.match((await waiter.done).text, /Still at work: Gate 2\./);
+  assert.match(sectionOf(fx.run({ background_tasks: [{ ...ours.background_tasks[0], status: 'completed' }] }), ASKS), /1 at work: Gate 2/);
+});
+
 test('#1808: the program itself ends at once, and says why, when it cannot serve the chat', async t => {
   const fx = controller(t);
   const run = spawnSync(process.execPath, [SCRIPT], { cwd: fx.work, encoding: 'utf8', timeout: 60000, windowsHide: true,
