@@ -17,7 +17,7 @@ const summary = require('./toolkit-governance-summary.cjs');
 // newest release older copies must update to) is not behind either, so it stays the step.
 function openBehind(text, { running, branchChecks, ownChecks, keyReadable }) {
   let binding = null;
-  try { binding = typeof text === 'string' ? JSON.parse(text.replace(/^﻿/, '')) : null; } catch { binding = null; }
+  try { binding = typeof text === 'string' ? JSON.parse(text.replace(/^\uFEFF/, '')) : null; } catch { binding = null; }
   if (!binding || typeof binding !== 'object') return false;
   if (Object.hasOwn(binding, 'min_toolkit')) {
     let newer = true;
