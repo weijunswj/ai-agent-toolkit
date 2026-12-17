@@ -302,7 +302,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Evidence, progress and finish](controller/evidence-and-finish.md)",
-      "rule_sha": "e21eb21e8987",
+      "rule_sha": "0f61027090a4",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {

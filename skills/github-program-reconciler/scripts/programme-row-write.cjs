@@ -10,6 +10,7 @@ const pages = require('./programme-page-write.cjs');
 const { ProgrammeError, screenSecrets } = require('./programme-state.cjs');
 const { withoutBlocks } = require('./programme-page-layout.cjs');
 const { DEFAULT_THRESHOLD } = require('./decision-trace-audit.cjs');
+const { ROW_NUMBERS_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
 
 const ROW_LIMIT = 4000;
 // A page at this size is drawn no more (programme-state.cjs), so first numbers never take one there.
@@ -139,18 +140,20 @@ function withNumbers(body, { first = false, room = Infinity, own = [] } = {}) {
 // A change made on a page with its numbers, and the numbers of what it put there; `plain` is the change alone.
 const numbering = (change, options = {}) => Object.assign(body => withNumbers(change(withNumbers(body, options)), options), change, { plain: change.plain ?? change });
 
-// A page with its rows' first numbers, or the page as it is when it has no room for them.
-const firstNumbers = body => withNumbers(body, { first: true, room: PAGE_ROOM });
+// Whether every Toolkit copy the binding lets run here knows a row by its fixed number.
+const numbersKnown = binding => readersReady(binding, ROW_NUMBERS_READERS_SINCE);
+// A page with its rows' first numbers, or the page as it is when an older copy may read it or it has no room for them.
+const firstNumbers = (body, binding) => (numbersKnown(binding) ? withNumbers(body, { first: true, room: PAGE_ROOM }) : body);
 
 // Gives a page its first numbers, as an edit of its own before the change `first` was asked for: an edit that changes every row and
 // one row's words at once could not be told from another command's on the same row. A change the page would refuse is refused before
 // anything is written. Nothing is written to a page that has numbers or has no room for them.
-function giveNumbers(writer, issue, change, check) {
+function giveNumbers(writer, issue, change, check, binding) {
   for (let tries = 1; ; tries += 1) {
     const page = writer.read(issue);
     check(page);
     change(page.body);
-    const next = firstNumbers(page.body);
+    const next = firstNumbers(page.body, binding);
     if (next === page.body || rows.doneWhenNumbers(page.body).numbered) return;
     try { writer.replace(issue, page.body, next); return; } catch (error) {
       // Another edit came first, came in at that moment and was put back, or came after the numbers.
@@ -302,13 +305,14 @@ function checkArgs(command, args, needs) {
 
 // Runs one command for the parent holder: `tasks` are the programme's issue numbers. The same command again changes
 // nothing already there. --dry-run shows the rows as they would read, and neither it nor a rehearsal writes anything. The first change on a page
-// whose rows have no numbers gives them theirs, once every Toolkit that may read the page knows them (`numbersRead`) and the page has room.
-function runRowWrite({ args, tasks, writer, rehearsal, numbersRead = false }) {
+// whose rows have no numbers gives them theirs, once every Toolkit that may read the page knows them (`binding`) and the page has room.
+function runRowWrite({ args, tasks, writer, rehearsal, binding }) {
+  const numbersRead = numbersKnown(binding);
   const to = args.move === undefined ? null : Number(args.to);
   for (const issue of [args.issue, ...(to ? [to] : [])]) if (!tasks.includes(issue)) throw refuse(`#${issue} is not a task of this programme`);
   const check = issue => page => { if (page.state !== 'open') throw refuse(`#${issue} is closed, and a closed task page keeps its text`); };
   const given = () => newRows(args.text !== undefined ? args.text : Array.isArray(args.add) ? args.add.join('\n') : fs.readFileSync(args.file, 'utf8'), text => screenText(text, 'the row'));
-  const ready = (issue, change) => { if (numbersRead) giveNumbers(writer, issue, change, check(issue)); };
+  const ready = (issue, change) => { if (numbersRead) giveNumbers(writer, issue, change, check(issue), binding); };
   let change = null;
   if (args.number) {
     if (!numbersRead) throw refuse('Older Toolkit copies that may still run here cannot read row numbers: raise min_toolkit first (refresh governance)');

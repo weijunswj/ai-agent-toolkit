@@ -718,14 +718,14 @@ test('a row number is never given twice, and a row added by hand or sharing a nu
   // All of a page's rows get a first number, or none does: here GitHub draws no plain task box for one, or the page is full.
   const { firstNumbers } = require(path.join(SCRIPTS, 'programme-row-write.cjs'));
   const room = 60000 - PAGE.length;
-  for (const full of [PAGE.replace('Rows get lost.', 'x'.repeat(room)), '# TASK\n\nNo rows.\n']) assert.equal(firstNumbers(full), full);
-  assert.equal(lastOf(firstNumbers(PAGE)), 3);
-  assert.equal(lastOf(firstNumbers(PAGE.replace(/\n/g, '\r\n'))), 3);
+  for (const full of [PAGE.replace('Rows get lost.', 'x'.repeat(room)), '# TASK\n\nNo rows.\n']) assert.equal(firstNumbers(full, { min_toolkit: SINCE }), full);
+  assert.equal(lastOf(firstNumbers(PAGE, { min_toolkit: SINCE })), 3);
+  assert.equal(lastOf(firstNumbers(PAGE.replace(/\n/g, '\r\n'), { min_toolkit: SINCE })), 3);
 });
 
 test('two row commands at once never leave two rows with one number, and every number a command gave stays', () => {
   const { runRowWrite } = require(path.join(SCRIPTS, 'programme-row-write.cjs'));
-  const command = args => writer => runRowWrite({ args: { issue: 30, ...args }, tasks: [30], writer, numbersRead: true });
+  const command = args => writer => runRowWrite({ args: { issue: 30, ...args }, tasks: [30], writer, binding: { min_toolkit: SINCE } });
   const jobs = [['add and add', { add: ['Row from A', 'Second from A'] }, { add: ['Row from B'] }], ['add and tick', { add: ['Row from A'] }, { tick: ['2'] }], ['reword and tick', { reword: '4', text: 'Charlie row, better' }, { tick: ['4'] }]];
   // The same commands on a page that has no numbers yet, where each may be the one that gives them.
   const first = [['add and add, first numbers', { add: ['Row from A', 'Second from A'] }, { add: ['Row from B'] }], ['add and tick, first numbers', { add: ['Row from A'] }, { tick: ['Bravo'] }]];

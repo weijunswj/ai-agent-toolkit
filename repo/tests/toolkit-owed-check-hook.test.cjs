@@ -2067,15 +2067,19 @@ test('O-48b the cache lanes part holds numbers only and is refused whole when ma
   const none = { items: [], count: 0 };
   const good = { in_use: 2, picks: [{ issue: 9, pr: null }, { issue: 6, pr: 60 }], chores: { items: [{ issue: 3, kind: 'merge' }], count: 4 } };
   // A lanes part with no held list, builds or working chats (an older writer) reads them as unknown, never as none.
-  assert.deepEqual(write(good), [{ ...good, reviews: null, returning: null, held: null, builds: null, working: null }, null]);
+  assert.deepEqual(write(good), [{ ...good, reviews: null, returning: null, held: null, builds: null, blocked: null, working: null }, null]);
   const held = { ...good, held: [3, 9] };
-  assert.deepEqual(write(held), [{ ...held, reviews: null, returning: null, builds: null, working: null }, null]);
-  assert.deepEqual(write({ ...good, held: null }), [{ ...good, reviews: null, returning: null, held: null, builds: null, working: null }, null]);
-  assert.deepEqual(write({ ...good, reviews: [6] }), [{ ...good, reviews: [6], returning: null, held: null, builds: null, working: null }, null]);
-  assert.deepEqual(write({ ...good, returning: [9] }), [{ ...good, reviews: null, returning: [9], held: null, builds: null, working: null }, null]);
+  assert.deepEqual(write(held), [{ ...held, reviews: null, returning: null, builds: null, blocked: null, working: null }, null]);
+  assert.deepEqual(write({ ...good, held: null }), [{ ...good, reviews: null, returning: null, held: null, builds: null, blocked: null, working: null }, null]);
+  assert.deepEqual(write({ ...good, reviews: [6] }), [{ ...good, reviews: [6], returning: null, held: null, builds: null, blocked: null, working: null }, null]);
+  assert.deepEqual(write({ ...good, returning: [9] }), [{ ...good, reviews: null, returning: [9], held: null, builds: null, blocked: null, working: null }, null]);
   // The chats at work: a task and a session hash each, once, never a session's own ID.
   const chat = { issue: 3, session: cache.gateSessionHash('a') };
-  assert.deepEqual(write({ ...good, working: [chat] }), [{ ...good, reviews: null, returning: null, held: null, builds: null, working: [chat] }, null]);
+  assert.deepEqual(write({ ...good, working: [chat] }), [{ ...good, reviews: null, returning: null, held: null, builds: null, blocked: null, working: [chat] }, null]);
+  // The tasks another task blocks: issue and pull request numbers only, each task once, with what it waits for.
+  const waits = { issue: 9, pr: 60, on: [6] };
+  assert.deepEqual(write({ ...good, blocked: [waits] }), [{ ...good, reviews: null, returning: null, held: null, builds: null, blocked: [waits], working: null }, null]);
+  for (const bad of [waits, [waits, waits], [{ ...waits, issue: 'x' }], [{ ...waits, pr: '60' }], [{ ...waits, on: ['free text'] }], [{ ...waits, on: 6 }]]) assert.deepEqual(write({ ...good, blocked: bad }), [null, 'MALFORMED'], JSON.stringify(bad));
   for (const bad of [chat, [chat, chat], [{ ...chat, session: CHILD(1) }], [{ session: chat.session }]]) assert.deepEqual(write({ ...good, working: bad }), [null, 'MALFORMED'], JSON.stringify(bad));
   // The held list is issue numbers only, lowest first, each once, at most LANES_HELD_LIMIT.
   for (const bad of [[9, 3], [3, 3], ['3'], [0], 3, Array.from({ length: cache.LANES_HELD_LIMIT + 1 }, (_, i) => i + 1)]) {
