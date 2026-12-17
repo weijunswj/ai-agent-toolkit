@@ -564,6 +564,17 @@ test('the sync check refuses a linked rule folder, a Windows junction included, 
   assert.deepEqual(fs.readdirSync(outside), ['hidden.md'], 'nothing is written through the link');
 });
 
+// Owner decision INT-TK421-1731 (16 Dec 2026): the same four steps in every repository, in this order.
+test('the global rules put the simplest tool first, then the repository\'s own language, then Bash', () => {
+  const text = readText(globalPath);
+  const section = text.slice(text.indexOf('## Tool Preference'), text.indexOf('## Model Safety Flags'));
+  const steps = ['Simplest tool first: the app\'s own file tools or one plain command', 'a small script in a language the repository already uses, never adding a language or runtime for it',
+    'then Bash, run directly, never inside another shell', 'PowerShell is only for a Windows job Bash cannot do and for commands the owner types, never a fallback: if Bash is missing, say so and run `setup toolkit`',
+    'An app built around another shell keeps it', 'External services, in order:'].map((step) => section.indexOf(step));
+  assert.equal(steps.includes(-1), false, `missing step: ${steps}`);
+  assert.deepEqual([...steps].sort((a, b) => a - b), steps, 'the steps are in order');
+});
+
 test('the sync check refuses a linked rule file without following it', { skip: process.platform === 'win32' && 'file symlinks need extra rights on Windows' }, t => {
   const { dir, sync } = syncWorkspace(t);
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-rules-outside-'));
