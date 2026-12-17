@@ -34,7 +34,7 @@
 //     mainRunning  whether main's required checks are running at its head
 //     lone         the pull request numbers landing alone now (see above), any order
 //     trains       the open train pull requests, oldest first: { pr, branch, base, head, aboard, closed }
-//                  with `aboard` the pull requests its member table lists, carried ones included and `closed` a failed boarding (failedBoarding)
+//                  with `aboard` the pull requests its member table lists, carried ones included and `closed` a failed boarding (failedBoardings)
 //     ready        the ready pull request numbers, oldest first
 //     maxMembers   a train's cap
 //     nextTrain    start the next train behind the last one instead of joining it
@@ -72,29 +72,41 @@ function stackTip(trains) {
   return { tip, others: ends.filter(entry => entry !== tip) };
 }
 
-// Whether a train pull request's body records a failed boarding: an `Ejected:` line (a member that
-// boarded and left again, after red CI or a failed delta review) or a row of its `### Ejected` table
-// whose reason is a conflict with the train (build's or join's). A row for a member already on main
-// is not a failure. `comments` are the train pull request's comments (REST `author_association` or
+// The failed boardings a train pull request records, as [{ pr, head, reason }]: an `Ejected:` line (a
+// member that boarded and left again, after red CI or a failed delta review) or a row of its `### Ejected`
+// table whose reason is a conflict with the train (build's or join's). A row for a member already on main
+// is not a failure. `head` is the head it left at (its first twelve characters in a line), null when the line names none. Any one closes the train to
+// joiners, and ejectedAt keeps the pull request itself off a train until that head moves. `comments` are the train pull request's comments (REST `author_association` or
 // GraphQL `authorAssociation`): an `Ejected:` line in one from an account that can write here counts
 // too, since eject and join have it posted there at once while the body waits for the train's CI, but
 // only when `account` (own-account.cjs: the controller's own account) wrote it; with that account
 // unknown no comment counts and only the body decides.
-function failedBoarding(body, comments = [], account = null) {
-  if (Array.isArray(comments) && comments.length && !(account instanceof OwnAccount)) throw new TypeError('failedBoarding needs the controller\'s own account (own-account.cjs) to read comments');
-  const ejected = line => /^Ejected: #\d+ /.test(line.trim());
+function failedBoardings(body, comments = [], account = null) {
+  if (Array.isArray(comments) && comments.length && !(account instanceof OwnAccount)) throw new TypeError('failedBoardings needs the controller\'s own account (own-account.cjs) to read comments');
+  const linesOf = text => String(text || '').split(/\r?\n/).map(line => line.trim());
+  const ejected = line => {
+    const named = /^Ejected: #(\d+) (?:at `?([0-9a-f]{12,40})\b)?/.exec(line);
+    return named ? [{ pr: Number(named[1]), head: named[2] || null, reason: /\((.+)\)(?=;|\.?$)/.exec(line)?.[1] || 'no reason recorded' }] : [];
+  };
   const writer = comment => WRITERS.includes(comment && (comment.author_association || comment.authorAssociation)) && account.wrote(comment);
-  if ((Array.isArray(comments) ? comments : []).some(comment => writer(comment) && String(comment.body || '').split(/\r?\n/).some(ejected))) return true;
-  const lines = String(body || '').split(/\r?\n/).map(line => line.trim());
-  if (lines.some(ejected)) return true;
+  const found = (Array.isArray(comments) ? comments : []).filter(writer).flatMap(comment => linesOf(comment.body).flatMap(ejected));
+  const lines = linesOf(body);
+  found.push(...lines.flatMap(ejected));
   const start = lines.findIndex(line => /^#{2,3} Ejected$/.test(line));
-  if (start < 0) return false;
+  if (start < 0) return found;
   for (const line of lines.slice(start + 1)) {
     if (/^#{1,6} /.test(line)) break;
     const cells = line.split('|').map(cell => cell.trim());
-    if (/^#\d+$/.test(cells[1] || '') && /^conflicts with the train\b/.test(cells[3] || '')) return true;
+    if (/^#\d+$/.test(cells[1] || '') && /^conflicts with the train\b/.test(cells[3] || '')) found.push({ pr: Number(cells[1].slice(1)), head: /^`?([0-9a-f]{40})`?$/.exec(cells[2])?.[1] || null, reason: cells[3] });
   }
-  return false;
+  return found;
+}
+
+// The failed boarding among an open train's `failed` (failedBoardings) that keeps pull request `pr` at
+// `head` off every train, or null: it left that train at this very head, so boarding it again would fail the
+// same way. Its next commit clears it. Find and the turn-end check (TRAIN_BOARD_DUE) both ask here.
+function ejectedAt(failed, pr, head) {
+  return failed.find(entry => entry.pr === pr && entry.head && String(head || '').startsWith(entry.head)) || null;
 }
 
 // Another account's landing in flight (#1934, one controller per GitHub account, owner decision D2 A),
@@ -152,8 +164,8 @@ function waitsForOwner({ autoMerge, autoMergeReason = null, scopeReasons = [], r
 // another account's still counts as a build with no PR yet. With `account` unknown every task pull
 // request counts and `unread` says why, so the cap never reads lower than it is.
 //   open        the open pull requests: { number, state, branch, author, head_repo, train }
-//   builds      the tasks whose live gate is a G1: { issue, prs } with `prs` the open pull requests
-//               that claim or track the task
+//   builds      the tasks whose live gate is a G1: { issue, prs } with `prs` the build's own open pull
+//               requests (ownPrs)
 //   repository  this repository, owner/name
 //   isBot       whether a pull request author is a bot
 //   account     the controller's own account (own-account.cjs)
@@ -172,6 +184,42 @@ function openPrLoad({ open = [], builds = [], repository, isBot, account }) {
   const counted = new Set(prs);
   const waiting = [...new Set(builds.filter(build => !(build.prs || []).some(number => counted.has(number))).map(build => build.issue))].sort((a, b) => a - b);
   return { count: prs.length + waiting.length, prs, builds: waiting, others: numbers(tasks.filter(pr => !ours(pr))), unread: account.known ? null : account.reason };
+}
+
+// The build that live G1 assignment of task `issue`'s document is, for the count above: { issue, pr, since, fix }.
+// `pr` is the pull request the task tracks (or null), `since` when the build was handed out (null when the
+// document does not say) and `fix` the open pull request its fix round works on (fixRound), or null. A
+// successor of a lost session goes on with that session's work, so its build dates from the first of them.
+function buildOf(issue, doc) {
+  const { gate_sessions: sessions, gate_history: history } = doc.private || {};
+  const at = assignment => (Array.isArray(sessions) ? sessions : []).find(entry => entry.assignment === assignment)?.at ?? null;
+  let since = at(doc.gate.assignment?.id);
+  for (const entry of [...(Array.isArray(history) ? history : [])].reverse()) {
+    if (entry.role !== 'G1' || entry.ended !== 'SUPERSEDED' || !since) break;
+    since = at(entry.assignment);
+  }
+  const fix = doc.private?.fix_round;
+  return { issue, pr: Number.isSafeInteger(doc.pr?.number) && doc.pr.number > 0 ? doc.pr.number : null, since, fix: fix?.assignment === doc.gate.assignment?.id ? fix?.pr ?? null : null };
+}
+
+// The task's document part `held` (its `private`) with the fix round a new assignment is: `fix_round`
+// { assignment, pr }, the open pull request --for-pr named, which a G1 that supersedes another keeps. No other
+// start has one. The failure it prevents: a fix round on an older pull request counted as one more build.
+function fixRound(held, { assignment, role, forPr = null }) {
+  const { fix_round: old, ...rest } = held || {};
+  const last = Array.isArray(rest.gate_history) ? rest.gate_history.at(-1) : null;
+  const pr = role !== 'G1' ? null : forPr ?? (old && last?.ended === 'SUPERSEDED' && last.assignment === old.assignment ? old.pr : null);
+  return pr === null ? rest : { ...rest, fix_round: { assignment, pr } };
+}
+const fixRoundValid = value => Boolean(value) && Object.keys(value).sort().join() === 'assignment,pr' && typeof value.assignment === 'string' && Number.isSafeInteger(value.pr) && value.pr > 0;
+
+// The numbers of `build`'s (buildOf) own pull requests among `prs`, the open ones that claim or track its
+// task: the one its fix round works on, and each opened since the build was handed out. An older one is
+// another build's, so it never stands in for this one. The failure this prevents: on 17 Dec 2026 two builds
+// with no pull request yet were left out of the count because their tasks had other pull requests open, so a
+// slot that was taken read as free. Where either time is unknown the pull request stands in.
+function ownPrs(build, prs) {
+  return prs.filter(pr => pr.number === build.fix || !build.since || !pr.created_at || Date.parse(pr.created_at) >= Date.parse(build.since)).map(pr => pr.number);
 }
 
 // The load line's read-only part about other accounts (openPrLoad's `others` and `unread`): the other
@@ -252,4 +300,4 @@ function loadReport({ load, ready = [], skipped = [], findStep = null, cap = OPE
   return { count: load.count, cap, prs: [...load.prs], builds: [...load.builds], others: [...(load.others || [])], skipped: [...skipped], ready: ready.map(entry => ({ number: entry.number, head: entry.head || null, tasks: [...entry.tasks] })), held, wait: over, line, steps };
 }
 
-module.exports = { ROUTES, TRAIN_CAP, OPEN_PR_CAP, AUTOMATION_BRANCHES, atCap, buildRefusal, failedBoarding, landingRoute, loadReport, openPrLoad, stackTip, theirLandings, waitsForOwner };
+module.exports = { ROUTES, TRAIN_CAP, OPEN_PR_CAP, AUTOMATION_BRANCHES, atCap, buildOf, buildRefusal, ejectedAt, failedBoardings, fixRound, fixRoundValid, landingRoute, loadReport, openPrLoad, ownPrs, stackTip, theirLandings, waitsForOwner };

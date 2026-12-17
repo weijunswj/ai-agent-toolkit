@@ -113,14 +113,15 @@ test('free slots: attention caches the builds assign counts; assign and interrup
   fx.setGate(BUILDS[0], { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-b0', role: 'G1' } });
   assert.equal(fx.run(['attention'], { as: [] }).error, null);
   const lanes = () => cache.readCache(REPOSITORY, { attentionDir: fx.attentionDir }).lanes;
-  assert.deepEqual(lanes().builds, [{ issue: BUILDS[0], pr: null }]);
+  const old = { issue: BUILDS[0], pr: null, since: null, fix: null };
+  assert.deepEqual(lanes().builds, [old]);
   assert.equal(lanes().picks.some(entry => entry.issue === TASK), true, 'the task is a pick before its start');
   const assigned = fx.assign('G1', 'g1-a1');
   assert.equal(assigned.error, null, assigned.error?.message);
-  assert.deepEqual(lanes().builds, [{ issue: TASK, pr: null }, { issue: BUILDS[0], pr: null }]);
+  assert.deepEqual(lanes().builds, [{ issue: TASK, pr: null, since: fx.child(TASK).private.gate_sessions[0].at, fix: null }, old]);
   assert.equal(lanes().picks.some(entry => entry.issue === TASK), false, 'a task started this turn is no pick');
   assert.equal(fx.run(['interrupt', '--issue', String(TASK), '--reason', 'next gate']).error, null);
-  assert.deepEqual(lanes().builds, [{ issue: BUILDS[0], pr: null }], 'an interrupted build frees its slot');
+  assert.deepEqual(lanes().builds, [old], 'an interrupted build frees its slot');
 });
 
 test('M1 rows 1, 2: G0 and G2 start over the cap and beside a ready PR, and read nothing', () => {
@@ -170,6 +171,57 @@ test('M2 row 13 through assign: builds with no PR yet count toward the cap; one 
   // A G0 or G2 gate on a task is no build.
   fx.setGate(431, { role: 'G2', state: 'ASSIGNED', assignment: { id: 'g2-431', role: 'G2' } });
   assert.equal(fx.assign('G1', 'g1-a3').error, null, 'eight: assigned');
+});
+
+// A running build counts until its own pull request opens, whatever else its task has open. Red on the parent:
+// on 17 Dec 2026 two builds with no pull request were left out of the count, since an older pull request naming
+// the same task stood in for each, so a taken slot read as free and one build too many could start.
+test('a running build with no pull request of its own counts once, though its task has older ones open', () => {
+  const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+  const fx = fixture();
+  fx.openPrs(OPEN_PR_CAP - 3);
+  const day = days => new Date(fx.github.clock + days * 24 * 3600 * 1000).toISOString();
+  const open = (number, body, createdAt) => fx.github.addPr(number, { head: sha(number), contexts: GREEN, branch: `task/${number}`, body, createdAt });
+  open(150, `Refs #${TASK}`, day(-2));
+  assert.equal(fx.assign('G1', 'g1-table').error, null, 'seven open: one more build starts');
+  const line = () => fx.load().line;
+  assert.match(line(), /^Open task work: 8 of 9 \(7 PRs [^;]*#150, 1 build with no PR yet on #424\)/, 'the older #150 is not this build\'s');
+  // The turn-end check counts from the cache the same way.
+  assert.equal(fx.run(['attention'], { as: [] }).error, null);
+  const kept = cache.readCache(REPOSITORY, { attentionDir: fx.attentionDir }).lanes.builds;
+  assert.deepEqual(kept, [{ issue: TASK, pr: null, since: fx.child(TASK).private.gate_sessions[0].at, fix: null }]);
+  // Another build is the ninth, and a tenth is held.
+  assert.equal(fx.assign('G1', 'g1-lookup', { issue: OTHER }).error, null);
+  fx.refuses(fx.assign('G1', 'g1-c', { issue: BUILDS[0] }), 'OPEN_PR_CAP', 'seven PRs and two builds');
+  // A successor of a lost session goes on with its work: its pull request, opened before the successor, stands in.
+  open(151, `Refs #${TASK}`, day(1));
+  assert.match(line(), /^Open task work: 9 of 9 \(8 PRs [^;]*#150, #151, 1 build with no PR yet on #425\)/);
+  fx.github.clock += 2 * 24 * 3600 * 1000;
+  assert.equal(fx.assign('G1', 'g1-table-2', { extra: ['--supersede', '--reason', 'session lost'] }).error, null);
+  assert.match(line(), /^Open task work: 9 of 9 \(8 PRs [^;]*#150, #151, 1 build with no PR yet on #425\)/);
+});
+
+test('a fix round counts as the open pull request --for-pr names, and so does its successor; the next build does not', () => {
+  const fx = fixture();
+  const ago = new Date(fx.github.clock - 48 * 3600 * 1000).toISOString();
+  for (const number of [150, 152]) fx.github.addPr(number, { head: sha(number), contexts: GREEN, branch: `task/${number}`, body: `Refs #${TASK}`, createdAt: ago });
+  const counted = () => fx.load().line.replace(/\).*/, ')');
+  const fixRound = () => fx.child(TASK).private.fix_round;
+  assert.equal(fx.assign('G1', 'g1-fix', { extra: ['--for-pr', '150'] }).error, null);
+  assert.deepEqual(fixRound(), { assignment: 'g1-fix', pr: 150 });
+  assert.equal(counted(), 'Open task work: 2 of 9 (2 PRs #150, #152, 0 builds with no PR yet)');
+  assert.equal(fx.assign('G1', 'g1-fix-2', { extra: ['--supersede', '--reason', 'session lost'] }).error, null);
+  assert.deepEqual(fixRound(), { assignment: 'g1-fix-2', pr: 150 });
+  assert.equal(counted(), 'Open task work: 2 of 9 (2 PRs #150, #152, 0 builds with no PR yet)');
+  // Only assign and reopen write it.
+  const patch = path.join(tmp(), 'patch.json');
+  fs.writeFileSync(patch, JSON.stringify({ private: { fix_round: { assignment: 'g1-fix-2', pr: 152 } } }));
+  fx.refuses(fx.run(['update', '--issue', String(TASK), '--patch', patch]), 'PATCH_REFUSED', 'a hand-made fix round');
+  // The next build is none: it has no pull request of its own.
+  assert.equal(fx.run(['interrupt', '--issue', String(TASK), '--reason', 'next build']).error, null);
+  assert.equal(fx.assign('G1', 'g1-next').error, null);
+  assert.equal(fixRound(), undefined);
+  assert.equal(counted(), 'Open task work: 3 of 9 (2 PRs #150, #152, 1 build with no PR yet on #424)');
 });
 
 // #1934 S1 (one controller per GitHub account): a teammate's open and ready PRs leave our count and our

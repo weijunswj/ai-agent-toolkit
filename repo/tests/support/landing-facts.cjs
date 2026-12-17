@@ -52,12 +52,12 @@ function graphqlAnswer(given, repository, query, at) {
   const author = user => (user ? { __typename: user.type === 'Bot' || /\[bot\]$/.test(user.login) ? 'Bot' : 'User', login: user.login.replace(/\[bot\]$/, '') } : null);
   const upper = value => (value ? value.toUpperCase() : null);
   const cut = (all, size, after = 0) => ({ pageInfo: { hasNextPage: all.length > after + size, endCursor: String(after + size) }, nodes: all.slice(after, after + size) });
-  // A run's `path` with an `@` names a file in another repository (an organisation's required workflow).
+  // Only its workflow's address says a run is an organisation's required workflow, from another repository's file.
   const workflowRun = run => {
-    const [file] = run.path.split('@');
+    const rules = /\/required_workflows\//.test(run.workflow_url) ? 'example/rules' : null;
     const managed = run.event === 'dynamic';
-    return { event: run.event, file: managed ? null : { path: file, repositoryName: file === run.path ? repository : 'example/rules' },
-      workflow: { resourcePath: `/${repository}/actions/workflows/${managed ? file.replace(/^dynamic\//, '') : path.posix.basename(file)}` } };
+    return { event: run.event, file: managed ? null : { path: run.path, repositoryName: rules || repository },
+      workflow: { resourcePath: `/${repository}/actions/workflows/${managed ? run.path.replace(/^dynamic\//, '') : rules ? `required/${rules}/${run.path}` : path.posix.basename(run.path)}` } };
   };
   const checks = (commit, size, after) => {
     const made = new Map(at('workflow_runs', commit).map(run => [run.check_suite_id, workflowRun(run)]));

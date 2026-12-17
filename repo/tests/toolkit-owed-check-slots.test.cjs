@@ -128,9 +128,9 @@ test('S-6 the cache keeps a pick per build slot and the builds, and refuses a ma
   const deps = { home: fx.home, now: () => iso(NOW) };
   const write = lanes => { cache.writeCache(fx.repository, { complete: true, net: [], lanes }, deps); const read = cache.readCache(fx.repository, deps); return [read.lanes, read.lanes_unknown]; };
   const base = { in_use: 1, picks: [], chores: { items: [], count: 0 } };
-  assert.deepEqual(write({ ...base, builds: [{ issue: 30, pr: null }, { issue: 40, pr: 25 }] })[0].builds, [{ issue: 30, pr: null }, { issue: 40, pr: 25 }]);
+  assert.deepEqual(write({ ...base, builds: [{ issue: 30, pr: null }, { issue: 40, pr: 25, since: iso(NOW), fix: 26 }] })[0].builds, [{ issue: 30, pr: null, since: null, fix: null }, { issue: 40, pr: 25, since: iso(NOW), fix: 26 }]);
   assert.equal(write(base)[0].builds, null, 'no builds key reads as unknown, never none');
-  for (const builds of [[{ issue: 30, pr: 0 }], [{ issue: 30 }], [{ issue: 30, pr: null }, { issue: 30, pr: 5 }], 'x', [{ issue: -1, pr: null }]]) {
+  for (const builds of [[{ issue: 30, pr: 0 }], [{ issue: 30 }], [{ issue: 30, pr: null }, { issue: 30, pr: 5 }], 'x', [{ issue: -1, pr: null }], [{ issue: 30, pr: null, since: 'soon' }], [{ issue: 30, pr: null, fix: 0 }]]) {
     assert.deepEqual(write({ ...base, builds }), [null, 'MALFORMED'], JSON.stringify(builds));
   }
 });
@@ -139,7 +139,7 @@ test('S-7 assign and the cache count the same builds (programme-state.cjs buildT
   const doc = (role, gateState, lifecycle, pr) => ({ gate: { role, state: gateState }, lifecycle, ...(pr ? { pr: { number: pr } } : {}) });
   const live = state.LIVE_GATE_STATES[0];
   const children = new Map([[5, doc('G1', live, 'BUILD', 50)], [3, doc('G1', live, 'BUILD')], [7, doc('G2', live, 'BUILD')], [8, doc('G1', live, 'DONE')], [9, doc('G0', live, 'PLAN')]]);
-  assert.deepEqual(state.buildTasks(children), { builds: [{ issue: 3, pr: null }, { issue: 5, pr: 50 }], skipped: [8] });
+  assert.deepEqual(state.buildTasks(children), { builds: [{ issue: 3, pr: null, since: null, fix: null }, { issue: 5, pr: 50, since: null, fix: null }], skipped: [8] });
   const open = [50, 51].map(number => ({ number, state: 'OPEN', head_repo: 'o/r', author: 'someone', branch: `toolkit/x-${number}`, body: '', train: [] }));
   // The signed-in account opened both pull requests, so both count.
   const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');

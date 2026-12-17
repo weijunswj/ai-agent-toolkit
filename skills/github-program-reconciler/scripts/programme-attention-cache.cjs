@@ -212,9 +212,9 @@ function decidedOf(value) {
 }
 
 // The lanes in use, the next tasks for a free lane, the controller's chores, the held tasks and the builds: { in_use,
-// picks: [{ issue, pr }], chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr }] or null,
+// picks: [{ issue, pr }], chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr, since, fix }] or null,
 // working: [{ issue, session }] or null }, when well formed, else null. A cache an older Toolkit wrote has no `held`, `builds` or
-// `working`; that and null read as null (unknown, never none).
+// `working`, or no `since` and `fix` in a build; that and null read as null (unknown, never none).
 function lanesOf(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || !Number.isSafeInteger(value.in_use) || value.in_use < 0) return null;
   if (!Array.isArray(value.picks) || value.picks.length > LANE_PICKS) return null;
@@ -242,7 +242,9 @@ function lanesOf(value) {
     builds = [];
     for (const entry of value.builds) {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !(entry.pr === null || positive(entry.pr)) || builds.some(other => other.issue === entry.issue)) return null;
-      builds.push({ issue: entry.issue, pr: entry.pr });
+      const { since = null, fix = null } = entry;
+      if (!(since === null || ISO(since)) || !(fix === null || positive(fix))) return null;
+      builds.push({ issue: entry.issue, pr: entry.pr, since, fix });
     }
   }
   let working = null;

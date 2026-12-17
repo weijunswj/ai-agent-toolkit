@@ -23,6 +23,8 @@ const BUMP = path.join(__dirname, '..', 'scripts', 'bump-version.cjs');
 const SLUG = 'example/repo';
 const FRONT = { pr: 50, branch: 'toolkit-train/one', members: [1] };
 const FIND = /Run node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" find --out <file>, alone, and follow its next step\./;
+// While main's checks run or a train is open, the step names only #2: a plain find also boards a ready one held back on purpose.
+const FIND_TWO = /Run node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" find --pr 2 --out <file>, alone, and follow its next step\. It boards only the pull requests it names, so for each other ready one that lands now add its number \(--pr 2,<n>\)\./;
 const lone = (f, live, options = {}) => new LoneLanding({ cwd: f.repo, registryOptions: f.opts.registryOptions, facts: repository => new LiveFacts(live, repository), ...options });
 
 // The fixture's repository has no bump command and no version of its own, so each row also covers a
@@ -44,7 +46,7 @@ test('the merge step refuses a pull request that would train, naming the train c
     const answer = lone(f, facts(f, state)).merge(SLUG, 2);
     if (!refused) { assert.equal(answer, null, what); continue; }
     assert.match(answer, refused, what);
-    if (!wait) assert.match(answer, FIND, what);
+    if (!wait) assert.match(answer, state.ready.length > 1 ? FIND : FIND_TWO, what);
     assert.match(answer, /none is used up\. If the owner wants #2 alone anyway, they merge it with GitHub's own Merge button\.$/, what);
   }
 });

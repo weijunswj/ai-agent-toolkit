@@ -222,7 +222,7 @@ const EJECT_PR_TRAILER = 'Train-Eject-PR';
 const { LandingCommands } = require('./toolkit-landing-commands.cjs'); // its steps' commands, by installed path
 const commands = new LandingCommands();
 // The steps the train prints, and why build or join leaves a pull request off.
-const { CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, STACK_NO_ONTO, UNLISTED_BELOW, ejectedNext, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackAbsent, stackGone, stackSelf, stackSteps, offBase } = require('./toolkit-merge-train-steps.cjs');
+const { CONFLICT, CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, STACK_NO_ONTO, UNLISTED_BELOW, ejectedNext, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackAbsent, stackGone, stackNotBelow, stackSelf, stackSteps, offBase } = require('./toolkit-merge-train-steps.cjs');
 const MAX_MEMBERS = require('../../skills/github-program-reconciler/scripts/landing-route.cjs').TRAIN_CAP;
 const COMMANDS = Object.freeze(['find', 'build', 'join', 'catchup', 'verify', 'body', 'split', 'land', 'eject', 'load']);
 // The commands that start, grow or land a train; the others only check or unwind one.
@@ -242,9 +242,8 @@ function git(cwd, args, { allowFail = false } = {}) {
 const { plainRef } = finder; // a branch or ref name with no option, path or range trick in it
 
 function safeRef(ref, name) {
-  if (!plainRef(ref)) {
-    throw new TrainError(`${name} is not a plain ref: ${JSON.stringify(ref)}`);
-  }
+  const problem = finder.refProblem(ref);
+  if (problem) throw new TrainError(`${name} is not a plain ref: ${JSON.stringify(ref)} ${problem}`);
   return ref;
 }
 
@@ -536,9 +535,9 @@ function mergeRebuilding(tree, head, message, { config = [], flags = [] } = {}) 
 }
 
 // Why a member whose every conflict is a file the train rebuilds still could not board, for its eject
-// reason (the reason's start stays the same for readers that match it); empty for any other conflict.
+// reason (steps CONFLICT); empty for any other conflict.
 function notRebuilt(merged) {
-  return merged.listed ? `; its generated files were not rebuilt: ${String(merged.reason).replace(/\s+/g, ' ').slice(0, 120)}` : '';
+  return merged.listed ? ` (its generated files were not rebuilt: ${String(merged.reason).replace(/\s+/g, ' ').slice(0, 120)})` : '';
 }
 
 // The open pull requests (finder.openForBoarding), or the problem that refuses when they cannot be read (a
@@ -632,10 +631,15 @@ function build(cwd, manifest, options) {
   if (same) return refuse([`train #${same.pr} is open on ${branch}, and a pushed train branch only moves forward (a rebuild is no fast-forward, and a force push is refused), so rebuild it on a new branch: ${rebuildLine(options.manifest, rebuildOf(same))}; build then names the steps that open the new train pull request and close #${same.pr}`]);
   const replaced = options.replaces === undefined ? null : trains.find(entry => entry.pr === options.replaces) || null;
   if (options.replaces !== undefined && !replaced) return refuse([`#${options.replaces} is no open train pull request here, so there is nothing to replace: drop --replaces, or run find again`]);
+  const theirs = replaced && finder.replaceProblem(open, replaced, listedOn(open.pulls.find(pull => pull.number === replaced.pr).body), landing(manifest).map(entry => entry.pr));
+  if (theirs) return refuse([theirs]);
   if (!stacked && !separate) {
     const beside = finder.trainsBeside(open, branch, replaced);
     if (beside.length) return refuse(beside);
   }
+  let taken;
+  try { taken = finder.branchTaken(open, branch); } catch (error) { taken = `whether ${branch} is free on GitHub could not be read (${error.message}): build again online`; }
+  if (taken) return refuse([taken]);
   // A carried pull request from an earlier build boards again as a candidate after the members. What an
   // earlier build rebuilt is judged again by this one's merges.
   const candidates = landing(manifest).map(({ by, regenerated, ...entry }) => entry);
@@ -680,7 +684,7 @@ function makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, 
     // A conflict only in files the train rebuilds boards with them rebuilt; any other conflict ejects.
     const merged = mergeRebuilding(tree, member.head, memberMessage(member));
     if (!merged.ok) {
-      ejected.push({ ...member, reason: `conflicts with the train; land it on its own, or rejoin once find --pr says its resolution carries or is reviewed${notRebuilt(merged)}` });
+      ejected.push({ ...member, reason: CONFLICT(notRebuilt(merged)) });
       continue;
     }
     boarded.push(merged.regenerated ? { ...member, regenerated: merged.regenerated } : member);
@@ -725,7 +729,7 @@ function makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, 
   return {
     ok: boarded.length > 0, branch, head, main, onto, stacked, level, bump, boarded: boarded.map(member => member.pr), carried: carried.map(entry => entry.pr), ejected: out.ejected,
     ...(separate ? { separate } : {}), ...(replace ? { replaces: replace.replaced.pr } : {}), next: ejectedNext(out.ejected, under),
-    steps: boarded.length ? [...(replace ? replaceSteps(replace.replaced, branch, { stacked, above: replace.above }) : []), ...(under ? stackSteps(under, branch, options) : [])] : [],
+    steps: boarded.length ? [...(replace ? replaceSteps(replace.replaced, branch, { stacked, above: replace.above, defaultBranch: unlisted.open.defaultBranch }) : []), ...(under ? stackSteps(under, branch, unlisted.open.defaultBranch, options) : [])] : [],
   };
 }
 
@@ -754,7 +758,7 @@ function checkedOut(cwd, branch) {
 
 // This computer's record of failed boardings, which find reads (toolkit-merge-train-finder.cjs).
 const failures = options => new finder.BoardingFailures(options.registryOptions || {});
-// The line every other computer reads (landing-route.cjs failedBoarding): posted as a comment on the
+// The line every other computer reads (landing-route.cjs failedBoardings): posted as a comment on the
 // train pull request at once, since its body is not edited while its CI runs.
 const ejectedComment = (pr, head, reason) => `Ejected: #${pr} at ${String(head || '').slice(0, 12) || 'unknown'} (${String(reason || 'no reason recorded').replace(/[\r\n]+/g, ' ').slice(0, 200)}); this train takes no more joiners.`;
 
@@ -781,7 +785,7 @@ function join(cwd, manifest, options) {
   // An open pull request a joiner holds but neither manifest lists would land unseen with the train.
   const { open, problem } = openPulls(cwd, manifest, options, 'join', [[[add.join.pr], 'train'], [joiners.map(member => member.pr), '']]);
   if (problem) return { ok: false, branch, head: start, main, problems: [problem] };
-  const below = base === main ? null : stackedBelowProblem(cwd, manifest, open, main);
+  const below = base === main ? null : stackedBelowProblem(cwd, manifest, open, main, add.join);
   if (below) return { ok: false, branch, head: start, main, problems: ['nothing joined', below] };
   // Listed, as at land: the train's rows, the joiners and members ejected after boarding. A row the train
   // ejected before it boarded is judged by its live head, so one moved inside a joiner is refused here.
@@ -857,7 +861,7 @@ function join(cwd, manifest, options) {
     // (the owner's rule). It is recorded here at once for find, and in the manifest, so the train body
     // (from body) carries it for every other reader.
     const conflicts = dropped.filter(entry => entry.reason === JOIN_CONFLICT);
-    const unsaved = conflicts.filter(entry => !failures(options).record(manifest.repository, branch, entry.pr, JOIN_CONFLICT)).map(entry => `#${entry.pr}`);
+    const unsaved = conflicts.filter(entry => !failures(options).record(manifest.repository, branch, entry)).map(entry => `#${entry.pr}`);
     const closedStep = conflicts.length ? [`train ${branch} takes no more joiners: ${unsaved.length ? `this computer could not record that for find (${unsaved.join(', ')}), so ` : ''}post ${conflicts.map(entry => `"${ejectedComment(entry.pr, entry.head, JOIN_CONFLICT)}"`).join(' and ')} as a comment on the train pull request now, so find and attention on every computer see it (a comment does not restart its CI), and update its body from body once no CI runs (it lists the dropped joiner under Ejected); the next ready pull requests start the next train behind it`] : [];
     if (!joined.length && !carried.length) {
       const dropRows = dropped.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason }));
@@ -898,10 +902,13 @@ function stackBase(cwd, manifest, main, joined) {
 }
 
 // Why a stacked train's "onto" is no base to judge it from, or null: that head must be on main (the train
-// under it landed) or inside the head of that open train of ours (it may have taken joiners since), else
-// the manifest could pass off a commit of the train's own as the train below.
-function stackedBelowProblem(cwd, { onto }, open, main) {
+// under it landed) or inside the head of that open train of ours (it may have taken joiners since), whose
+// branch the train being joined (`joined`) is based on, else the manifest could pass off a commit of the
+// train's own as the train below.
+function stackedBelowProblem(cwd, { onto }, open, main, joined) {
   if (isAncestor(cwd, onto.head, main)) return null;
+  const base = open.pulls.find(pull => pull.number === joined.pr)?.base?.ref;
+  if (base !== onto.branch) return stackNotBelow(onto, joined, base);
   const under = finder.openTrains(open.pulls, open.repository, null, open.viewer()).find(entry => entry.pr === onto.pr);
   return under && SHA.test(under.head || '') && isAncestor(cwd, onto.head, under.head) ? null : stackGone(onto, under);
 }
@@ -1022,7 +1029,7 @@ function eject(cwd, manifest, options) {
     };
     fs.writeFileSync(options.out || options.manifest, `${JSON.stringify(out, null, 2)}\n`);
     // An ejected member is a failed boarding: the train takes no more joiners, recorded at once for find.
-    const recorded = failures(options).record(manifest.repository, branch, member.pr, reason);
+    const recorded = failures(options).record(manifest.repository, branch, { ...member, reason });
     const comment = ejectedComment(member.pr, member.head, reason);
     return {
       ok: true,
@@ -1256,7 +1263,7 @@ function memberOverlap(cwd, members, main) {
 function ejectedRows(manifest) {
   if (!Array.isArray(manifest.ejected)) return [];
   return manifest.ejected.filter(row => row && Number.isInteger(row.pr) && row.pr > 0)
-    .map(row => ({ pr: row.pr, head: SHA.test(row.head || '') ? row.head : 'unknown', reason: String(row.reason || 'no reason recorded').replace(/[|\r\n`]/g, ' ').slice(0, 200) }));
+    .map(row => ({ pr: row.pr, head: SHA.test(row.head || '') ? row.head : 'unknown', reason: String(row.reason || 'no reason recorded').replace(/[|\r\n`]/g, ' ').slice(0, 300) }));
 }
 
 const ownerTest = member => /^UAT: OWNER_TEST_NEEDED\b/.test(member.uat.trim());
