@@ -351,7 +351,7 @@ class ToolkitGovernanceCli {
     // session start in the same install says, never as a path that is not there.
     const governedPath = state.state === 'ENABLED' ? managedToolkitFile('repo/contracts/agent-rules/toolkit-governed-rules.md') : null;
     const governedRules = governedPath && fs.existsSync(governedPath) ? governedPath : null;
-    if (governedRules) lines.push(`Governed rules: ${governedRules}. Toolkit's hooks give them to each new chat (Claude Code with its first message, Codex at its start); where no hook ran, read this file.`);
+    if (governedRules) lines.push(`Governed rules: ${governedRules}. Toolkit's hooks give them to each new chat, at its start or with its first message; where no hook ran, read this file.`);
     else if (governedPath) lines.push('Governed rules: this Toolkit copy has no governed rules file. Run `setup toolkit` to repair the plugin; until then hold programme records, gate admission and finality.');
     let hooks = null;
     try { hooks = this.#hookReader(); } catch { hooks = null; }
