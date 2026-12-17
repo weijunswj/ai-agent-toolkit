@@ -297,11 +297,14 @@ const HOLD_ROUTES = [
   (text) => POSITIONAL.test(text) && (/g\$|\$\{?[0-9@*]\}?h/i.test(text) || GH_PIECE_WORD.test(text)),
 ];
 const LANDING_WORD = /(?:\b|\\[nrt])(?:merge|sync|api|alias)(?![\w.-])/i;
-// A landing with a word filled in (`gh pr $V`, `$G pr merge`, `& ('g'+'h') pr merge`) or another name for gh
-// (`hub pr merge 5`). One spelling may show a word and another keep the mark beside it (`g"h" pr $V`), so each
-// fact is looked for in all of the text's readings. A redirection's & or | (`pr <&0 merge`) ends no command.
+// A landing with a word filled in (`gh pr $V`, `$G pr merge`, `& ('g'+'h') pr merge`, `cat words | xargs gh pr`)
+// or another name for gh (`hub pr merge 5`, `hub repo sync`, `hub api ...`). One spelling may show a word and
+// another keep the mark beside it (`g"h" pr $V`), so each fact is looked for in all of the text's readings. A
+// redirection's & or | (`pr <&0 merge`) ends no command.
 function filledLanding(readings) {
   const some = (pattern) => readings.some((reading) => pattern.test(reading));
+  if (some(/\b(?:xargs|parallel)\b/) && some(/\bgh\b/i) && some(/\b(?:pr|repo|api|alias)\b/i)) return true;
+  if (some(/\brepo\s[^;|&\n]{0,200}\bsync\b/i) || (some(/\bapi\s/i) && some(/\brepos(?:itories)?\/|\bgraphql\b/i))) return true;
   return (/[$@(`%!]/.test(readings[0]) && (some(/\bgh\b/i) || (some(LANDING_WORD) && some(/\b(?:pr|repo|api|alias)(?![\w.-])/i)))) || readings.some((reading) => /\bpr\s[^;|&\n]{0,200}\bmerge\b/i.test(reading.replace(/[<>][&|]|&>/g, '>')));
 }
 const RUNNER_WORDS = /\b(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|iex|invoke-expression)\b/gi;

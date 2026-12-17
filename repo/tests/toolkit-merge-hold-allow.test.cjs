@@ -43,7 +43,7 @@ function setup() {
   ctx.call = (command, { tool = 'Bash', extra = {} } = {}) => ({ cwd: ctx.repo, session_id: ctx.session, hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command, ...extra } });
   // What the Claude Code hook tells the host: { allow }, { deny } or null (it says nothing).
   ctx.hook = (input, options = {}) => {
-    const out = hook.respond('PreToolUse', input, { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed, transport: signedIn(), loneLanding: () => null, ...options }).hookSpecificOutput || {};
+    const out = hook.respond('PreToolUse', input, { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed, transport: signedIn(undefined, undefined, ctx.repo), loneLanding: () => null, ...options }).hookSpecificOutput || {};
     return out.permissionDecision ? { [out.permissionDecision]: out.permissionDecisionReason } : null;
   };
   ctx.typed = prompt => hold.recordPrompt({ cwd: ctx.repo, prompt, session_id: ctx.session }, { environment: {}, registryOptions: ctx.registryOptions });
@@ -108,7 +108,7 @@ test('closure matrix: every other call shape, pass, host or route gets no host a
   }
   // The merge hold names a checked merge only on a final pass that asks for it: never the pre-pass,
   // never the Codex hook (which does not ask), never by default.
-  const options = { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed, transport: signedIn() };
+  const options = { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed, transport: signedIn(undefined, undefined, ctx.repo) };
   assert.equal(hold.decide(ctx.call(exact(5, sha)), { ...options, host: 'claude', consume: false, checked: true }), null, 'pre-pass');
   assert.equal(hold.decide(ctx.call(exact(5, sha)), { ...options, host: 'codex' }), null, 'Codex');
   assert.equal(hold.decide(ctx.call(exact(5, sha)), { ...options, host: 'claude' }), null, 'by default');

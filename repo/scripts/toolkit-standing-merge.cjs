@@ -1,32 +1,81 @@
 'use strict';
 
-// Why a merge on the owner's standing answer (task auto-merge) still waits for the owner, once the closure
-// check has read its pull request. The merge hold (toolkit-merge-hold.cjs) judges the call, the session and
-// the merge scope first and asks this last, so every answer here is about the pull request itself:
+// Why a merge on the owner's standing answer (task auto-merge) still waits for the owner. LiveMain says where
+// the default branch is on GitHub now, which the merge hold's merge-rule check and the train check count a pull
+// request's changes from. StandingMerge answers once the hold (toolkit-merge-hold.cjs) has judged the call, the
+// session and the merge scope, so every answer of it is about the pull request itself:
 //   - whose it is: task auto-merge lands only this account's own work (and a bot's), so a teammate's eligible
 //     pull request never lands with no card, nor any while the signed-in login is unread;
 //   - its UAT: line, the half of the eligibility check (toolkit-auto-merge-eligible.cjs) the scope does not
 //     cover: without a valid one that check does not say yes, so the merge does not go through on it either;
 //   - whether it is a merge train that lands RISKY work, or one not read in full (toolkit-train-owner.cjs).
-// Every reason that holds is named together: the owner's one approval lands all of it, so none may be left out.
+// Every reason that holds is named together, beside a change to the merge rules too: the owner's one approval
+// lands all of it, so none may be left out.
 
 const { TrainOwner } = require('./toolkit-train-owner.cjs');
 const { openerOf } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 
-// `standing` is the hold's standing answer (its repository, folder and the default branch's commit here),
-// `account` a function giving the signed-in account (own-account.cjs), `transport` one giving the hook call's
-// GitHub transport (or `facts` a reader in its place, toolkit-train-owner.cjs GitHubTrainFacts), `uatVerdict`
-// the eligibility check's reader of a UAT: line, and `deadline` the call's performance.now() end. The merge train's land asks the same thing for its route.
-class StandingMerge {
-  #standing; #account; #transport; #facts; #uatVerdict; #deadline;
+const SHA = /^[0-9a-f]{40}$/;
+const outOfTime = what => `Toolkit ran out of its own time before reading ${what}`;
 
-  constructor({ standing, account, transport, facts = null, uatVerdict, deadline = Infinity }) {
+// The milliseconds one GitHub read may take before `deadline` (performance.now), as the transport's options, or
+// null where less than `floorMs` is left, so none starts that would be stopped part way as if GitHub had failed.
+function readOptions(deadline, floorMs) {
+  const left = deadline - globalThis.performance.now();
+  if (left < floorMs) return null;
+  return left === Infinity ? {} : { timeoutMs: Math.max(1, Math.ceil(left)) };
+}
+
+// The default branch's commit as GitHub has it now, read once for a hook call. The failure it prevents: a
+// folder whose copy of that branch is old read a pull request that puts back a newer change to the merge rules
+// as one that changes none, so it landed with no card, and one that merged the newer branch as changing them.
+// `has` says whether this folder has a commit, and `transport` is a function giving the call's GitHub transport.
+class LiveMain {
+  #repository; #has; #transport; #deadline; #floorMs; #answer = null;
+
+  constructor({ repository, has, transport, deadline = Infinity, floorMs = 0 }) {
+    this.#repository = repository;
+    this.#has = has;
+    this.#transport = transport;
+    this.#deadline = deadline;
+    this.#floorMs = floorMs;
+  }
+
+  // { commit }, or { commit: null, problem: why it is not known, step: what to do before asking the owner }.
+  read() { return (this.#answer ??= this.#ask()); }
+
+  #ask() {
+    const unknown = (problem, step = 'run this merge again') => ({ commit: null, problem, step });
+    const late = outOfTime('where GitHub\'s default branch is');
+    const options = readOptions(this.#deadline, this.#floorMs);
+    if (!options) return unknown(late);
+    const [owner, name] = this.#repository.split('/');
+    let response = null;
+    try {
+      response = this.#transport().request('POST', 'graphql', { query: 'query defaultBranch($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef { target { oid } }}}', variables: { owner, name } }, options);
+    } catch { if (!readOptions(this.#deadline, this.#floorMs)) return unknown(late); }
+    const commit = response?.status === 200 && !response.json?.errors?.length ? response.json?.data?.repository?.defaultBranchRef?.target?.oid : null;
+    if (!SHA.test(commit || '')) return unknown('GitHub did not say where the default branch is');
+    return this.#has(commit) ? { commit } : unknown('this folder\'s copy of the default branch is behind GitHub\'s', 'run git fetch origin, then run this merge again');
+  }
+}
+
+// `standing` is the hold's standing answer (its repository, folder and the default branch's commit), `account`
+// a function giving the signed-in account (own-account.cjs), `transport` one giving the hook call's GitHub
+// transport (or `facts` a reader in its place, toolkit-train-owner.cjs GitHubTrainFacts), `uatVerdict` the
+// eligibility check's reader of a UAT: line, `deadline` the call's performance.now() end and `floorMs` the least
+// time a read starts with. The merge train's land asks the same thing for its route.
+class StandingMerge {
+  #standing; #account; #transport; #facts; #uatVerdict; #deadline; #floorMs;
+
+  constructor({ standing, account, transport, facts = null, uatVerdict, deadline = Infinity, floorMs = 0 }) {
     this.#standing = standing;
     this.#account = account;
     this.#transport = transport;
     this.#facts = facts;
     this.#uatVerdict = uatVerdict;
     this.#deadline = deadline;
+    this.#floorMs = floorMs;
   }
 
   // Every reason `merge` of `pull` (GitHub's REST pull request) waits, as { why, first }, `first` being a
@@ -44,6 +93,24 @@ class StandingMerge {
     return { ...deny(`task auto-merge is on for ${this.#standing.repository}, but ${found.map(entry => entry.why).join(' Also, ')}`), ...(first ? { first } : {}) };
   }
 
+  // The same beside a reason the hold found before the closure check read the pull request, so it is read here:
+  // { text: sentences to add to that refusal, first }. One it cannot read says there may be more.
+  others(merge) {
+    const { pull, unread } = this.#read(merge);
+    if (!pull) return { text: ` Say in the merge summary that there may be more: ${unread}.`, first: null };
+    const found = this.reasons(merge, pull);
+    return { text: found.map(entry => ` Also, ${entry.why}`).join(''), first: found.map(entry => entry.first).find(Boolean) || null };
+  }
+
+  #read(merge) {
+    const late = { unread: outOfTime('the pull request') };
+    const options = readOptions(this.#deadline, this.#floorMs);
+    if (!options) return late;
+    let response = null;
+    try { response = this.#transport().request('GET', `repos/${merge.repository}/pulls/${merge.pr}`, undefined, options); } catch { if (!readOptions(this.#deadline, this.#floorMs)) return late; }
+    return response?.status === 200 && response.json?.number === merge.pr ? { pull: response.json } : { unread: 'GitHub did not answer the read of the pull request' };
+  }
+
   #otherAccount(name, pull) {
     const account = this.#account();
     if (!account.known) return { why: `Toolkit could not read which GitHub account is signed in here (${account.reason}), so it cannot tell whether ${name} is this account's own pull request. Task auto-merge lands only pull requests this account opened, so this merge needs the user's typed approval.` };
@@ -58,10 +125,11 @@ class StandingMerge {
     return { why: `the eligibility check does not pass ${name}: its description has ${uat.state === 'absent' ? 'no UAT: line' : 'a UAT: line that does not count'}${uat.problem ? ` (${uat.problem})` : ''}, so this merge needs the user's typed approval. Once the gate that owns the pull request puts one valid line there, it can land with no approval.` };
   }
 
+  // A head typed in capitals is the same commit, which git writes in small letters.
   #train(merge, pull) {
     const { root, repository, base } = this.#standing;
-    return new TrainOwner({ cwd: root, base: base(), repository, transport: this.#transport, facts: this.#facts, deadline: this.#deadline }).reason(pull, merge.sha);
+    return new TrainOwner({ cwd: root, base: base(), repository, transport: this.#transport, facts: this.#facts, deadline: this.#deadline }).reason(pull, merge.sha.toLowerCase());
   }
 }
 
-module.exports = Object.freeze({ StandingMerge });
+module.exports = Object.freeze({ LiveMain, StandingMerge });

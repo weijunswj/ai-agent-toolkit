@@ -832,7 +832,7 @@ class Fixture {
   }
 
   // Who is signed in for task auto-merge: fixture-owner, or a 502 with `repo.signed_in` unread; later fixtures' answers win.
-  #accountFixture(spec) { return spec.repo?.task_auto_merge ? { user: spec.repo.signed_in === 'unread' ? { fixtureStatus: 502 } : { login: 'fixture-owner' }, ...this.ownTrain } : {}; }
+  #accountFixture(spec) { return spec.repo?.task_auto_merge ? { ...require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-own-train.cjs')).accountAnswers(spec.repo, args => this.#git(this.work, args)), ...this.ownTrain } : {}; }
 
   #closureFixture(spec) {
     if (!spec.issue_closure || spec.issue_closure === 'unavailable') return {};

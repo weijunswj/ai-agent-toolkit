@@ -4,8 +4,14 @@
 // signed-in account's own merge train of #21 and #22, boarded on the fixture's branch by the commits the
 // train tool writes. `risky` is whether #22 changes a RISKY path, `rows` the tiers the body's table gives
 // the members in order (fewer rows leave a member out), `silent` GitHub not answering the read of them, and
-// `after` what the branch gets by hand once both have boarded: `commit` the files of one commit, or `merge` the
-// files of a pull request merged there and then closed, so GitHub no longer lists it as open.
+// `after` what the branch gets by hand once both have boarded: `commit` the files of one commit, `merge` the
+// files of a pull request merged there and then closed, so GitHub no longer lists it as open, `wrap` the whole
+// train merged by hand into a plain branch that takes its place, or `catchUp` the default branch, which has
+// moved with the files of `main`, merged in with the files of `own` edited into that merge. With `byHand` the
+// members are merged by hand, so no boarding commit says what the branch is, and with `mainAhead` GitHub's
+// default branch is at a commit this folder does not have.
+const VERSIONED = 'scripts/setup-fixture.json';
+const version = number => `{\n  "version": "${number}"\n}\n`;
 const KINDS = Object.freeze({
   normal: { risky: false, rows: ['NORMAL', 'NORMAL'] },
   unread: { risky: false, rows: ['NORMAL', 'NORMAL'], silent: true },
@@ -13,8 +19,13 @@ const KINDS = Object.freeze({
   'row-lowered': { risky: true, rows: ['NORMAL', 'NORMAL'] },
   'row-dropped': { risky: true, rows: ['NORMAL'] },
   'table-dropped': { risky: true, rows: [] },
-  bumped: { risky: false, rows: ['NORMAL', 'NORMAL'], after: { commit: { 'scripts/setup-fixture.json': '{\n  "version": "1.0.1"\n}\n' } } },
+  bumped: { risky: false, rows: ['NORMAL', 'NORMAL'], after: { commit: { [VERSIONED]: version('1.0.1') } } },
   'hand-commit': { risky: false, rows: ['NORMAL', 'NORMAL'], after: { commit: { 'scripts/setup-fixture.cjs': 'by hand\n' } } },
+  'by-hand': { risky: true, rows: [], byHand: true },
+  'by-hand-normal': { risky: false, rows: [], byHand: true },
+  wrapped: { risky: true, rows: [], after: { wrap: true } },
+  'main-ahead': { risky: false, rows: ['NORMAL', 'NORMAL'], mainAhead: true },
+  'bumped-again': { risky: false, rows: ['NORMAL', 'NORMAL'], after: { commit: { [VERSIONED]: version('1.0.1') }, catchUp: { main: { [VERSIONED]: version('1.0.1'), 'main.txt': 'moved\n' }, own: { [VERSIONED]: version('1.0.2') } } } },
   'merged-then-closed': { risky: false, rows: ['NORMAL', 'NORMAL'], after: { merge: { 'scripts/setup-fixture.cjs': 'member 23\n' } } },
 });
 const LOGIN = 'fixture-owner';
@@ -22,14 +33,14 @@ const LOGIN = 'fixture-owner';
 // Boards the members and gives GitHub's answers about the train. `git(args)` runs git in the fixture's
 // folder, `write(files)` writes files there and `branch` is the fixture's branch.
 function boardOwnTrain(kind, { repository, branch, git, write }) {
-  const { risky, rows, silent, after = {} } = KINDS[kind];
+  const { risky, rows, silent, byHand, mainAhead, after = {} } = KINDS[kind];
   const commit = (files, message) => { write(files); git(['add', '-A']); git(['commit', '--quiet', '-m', message]); };
   const heads = [21, 22].map(number => {
     git(['checkout', '--quiet', '-b', `member-${number}`, 'refs/remotes/origin/main']);
     commit({ [number === 22 && risky ? 'scripts/setup-fixture.cjs' : `member-${number}.txt`]: `member ${number}\n` }, `member ${number}`);
     const head = git(['rev-parse', 'HEAD']).trim();
     git(['checkout', '--quiet', branch]);
-    git(['merge', '--quiet', '--no-ff', '-m', `Merge train: board #${number} at ${head.slice(0, 12)}`, head]);
+    git(['merge', '--quiet', '--no-ff', '-m', byHand ? `Merge member-${number}` : `Merge train: board #${number} at ${head.slice(0, 12)}`, head]);
     return head;
   });
   if (after.commit) commit(after.commit, 'by hand');
@@ -39,7 +50,20 @@ function boardOwnTrain(kind, { repository, branch, git, write }) {
     git(['checkout', '--quiet', branch]);
     git(['merge', '--quiet', '--no-ff', '-m', 'Merge member-23', 'member-23']);
   }
-  const main = git(['rev-parse', 'refs/remotes/origin/main']).trim();
+  if (after.wrap) {
+    const train = git(['rev-parse', 'HEAD']).trim();
+    git(['checkout', '--quiet', '-B', branch, 'refs/remotes/origin/main']);
+    git(['merge', '--quiet', '--no-ff', '-m', 'Merge the work', train]);
+  }
+  if (after.catchUp) {
+    git(['checkout', '--quiet', '-b', 'moved-main', 'refs/remotes/origin/main']);
+    commit(after.catchUp.main, 'main moved');
+    git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+    git(['checkout', '--quiet', branch]);
+    git(['merge', '--quiet', '--no-ff', '--no-commit', 'moved-main']);
+    commit(after.catchUp.own, 'Merge main');
+  }
+  const main = mainAhead ? 'f'.repeat(40) : git(['rev-parse', 'refs/remotes/origin/main']).trim();
   const table = rows.length ? ['| Member | Reviewed head | Tier | Review |', '|---|---|---|---|', ...rows.map((tier, at) => `| #${21 + at} | \`${heads[at]}\` | ${tier} | G2 PASS |`)] : [];
   const pull = { number: 5, title: 'Merge train', body: ['## Merge train', '', ...table, '', 'Tier: NORMAL', 'UAT: NOT_REQUIRED (fixture)'].join('\n'), commits: 0,
     head: { sha: git(['rev-parse', 'HEAD']).trim() }, user: { login: LOGIN, type: 'User' } };
@@ -51,4 +75,12 @@ function boardOwnTrain(kind, { repository, branch, git, write }) {
     ...(silent ? {} : { graphql: { data: { repository: { defaultBranchRef: { target: { oid: main } }, pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: open }, p21: member(0), p22: member(1) } } } }) };
 }
 
-module.exports = Object.freeze({ KINDS: Object.freeze(Object.keys(KINDS)), boardOwnTrain });
+// GitHub's answers about the account and the default branch, which the merge hold asks before any merge on the
+// standing answer: the branch is where the fixture's folder has it.
+function accountAnswers({ signed_in: signedIn }, git) {
+  let main = null;
+  try { main = git(['rev-parse', 'refs/remotes/origin/main']).trim(); } catch { /* a fixture with no default branch here */ }
+  return { user: signedIn === 'unread' ? { fixtureStatus: 502 } : { login: LOGIN }, ...(main ? { graphql: { data: { repository: { defaultBranchRef: { target: { oid: main } } } } } } : {}) };
+}
+
+module.exports = Object.freeze({ KINDS: Object.freeze(Object.keys(KINDS)), accountAnswers, boardOwnTrain });
