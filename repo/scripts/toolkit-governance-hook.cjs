@@ -202,7 +202,7 @@ function answer(event, input, options) {
     const gives = givesRules(input);
     if (!gives && rules) { try { rules.forget(input && input.session_id); } catch { /* at worst given later */ } }
     const read = whileReading(environment, () => respondSteady(event, input, { ...options, ...(rules ? { sessionRules: rules } : {}) }));
-    // A start that could not read gave no rules, and its line promises nothing until the next start.
+    // A compaction's start that could not read gave no rules: forgotten, so the next message gives them.
     if (!read.steady && gives && rules) { try { rules.forget(input && input.session_id); } catch { /* the record only decides a later refresh */ } }
     return withAskingLine(read.steady ? read.value : { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: TREE_MOVING } }, environment);
   }
@@ -459,7 +459,7 @@ function whileReading(environment, fn, readOptions = {}) {
 // Stale-copy notes come at the session start, from the Toolkit copy its hooks run. When that copy moves on during the chat (in place, as the Claude Code CLI runs the managed
 // checkout: this chat's own start, or another chat's start mid-conversation), the next message gets
 // the new rules and notes once. Local sessions only. Accepted gaps: a start that found the tree moving
-// is not healed mid-chat (its line promises nothing until the next start); other session-start lines
+// gave no governance state or notes, and the next message brings only the rules; other session-start lines
 // whose wording changed (the held block, permissions, checkpoints) stay as given; a desktop app chat's
 // hooks run the account copy, which no start moves, so it never refreshes here; Codex is not covered.
 // Any failure adds nothing and never holds the message.

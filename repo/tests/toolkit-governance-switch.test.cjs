@@ -662,7 +662,7 @@ test('status names the governed rules file exactly where a session start gives t
   };
   const enabled = await named();
   assert.equal(enabled.state, 'ENABLED');
-  assert.match(enabled.line, /^Governed rules: .+[\\/]repo[\\/]contracts[\\/]agent-rules[\\/]toolkit-governed-rules\.md\. Each new chat gets them from the session-start hook; where no hook ran, read this file\.$/);
+  assert.match(enabled.line, /^Governed rules: .+[\\/]repo[\\/]contracts[\\/]agent-rules[\\/]toolkit-governed-rules\.md\. Toolkit's hooks give them to each new chat \(Claude Code with its first message, Codex at its start\); where no hook ran, read this file\.$/);
   const file = enabled.line.slice('Governed rules: '.length, enabled.line.indexOf('.md. ') + 3);
   assert.equal(path.resolve(file), path.resolve(ownFile), 'no managed checkout recorded: this copy\'s file');
   assert.match(fs.readFileSync(file, 'utf8'), /^# Toolkit-Governed Repository Rules/, 'the named file is the governed rules');

@@ -200,30 +200,31 @@ class PushDestinations {
     return [...new Set([...(remotes.has('origin') || this.#group(dirs, 'origin') ? ['origin'] : []), picked])];
   }
 
-  // The names in the remote group (`remotes.<name>`) called `name`, which wins over a remote of that name,
-  // or null when there is none. One that differs only in letter case names nothing that can be followed.
+  // The names in the remote group (`remotes.<name>`) called `name`, or null when there is none. One that differs only in letter case names nothing that can be followed.
   #group(dirs, name) {
     const called = ({ subsection, key }) => [subsection, key].filter(part => part !== null).join('.');
     const entries = (this.#settingsOf(dirs) || []).filter(entry => entry.section === 'remotes' && called(entry).toLowerCase() === name.toLowerCase());
     return entries.length ? entries.filter(entry => called(entry) === name).flatMap(entry => (entry.value || '').split(/\s+/).filter(Boolean)) : null;
   }
 
-  // Every remote git pushes to for `name`: itself, or each member of the group it names, whose members may
-  // be groups too. A group with no member to follow, or reached twice (one that names itself never ends),
-  // stays as its own name, which has no address.
+  // Every remote git may push to for `name`, as { name, lost }: itself, or each member of the group it
+  // names, whose members may be groups too. A remote with the group's own name counts as well, since git
+  // before 2.55 pushes to it and not to the group. A group with no member to follow, or reached twice (one
+  // that names itself never ends), is `lost`: where its push goes cannot be told.
   #members(target, name, followed = new Set()) {
     const group = this.#group(target.dirs, name);
-    if (!group || !group.length || followed.has(name)) return [name];
+    if (!group) return [{ name, lost: false }];
+    if (!group.length || followed.has(name)) return [{ name, lost: true }];
     followed.add(name);
-    return [...new Set(group.flatMap(member => this.#members(target, member, followed)))];
+    const remote = this.#settingsOf(target.dirs).some(({ section, subsection, key }) => section === 'remote' && subsection === name && /^(?:push)?url$/.test(key));
+    return [...(remote ? [{ name, lost: false }] : []), ...group.flatMap(member => this.#members(target, member, followed))];
   }
 
-  // Every address git pushes to for `remote` (a remote's name, or a URL or path), none when unreadable or
-  // for a group.
+  // Every address git pushes to for the one `remote` (its name, or a URL or path), none when unreadable.
   #addressesOf({ dirs }, remote) {
     return this.#once(this.#addresses, `${dirs.gitDir}\0${remote}`, () => {
       const entries = this.#settingsOf(dirs);
-      if (!entries || this.#group(dirs, remote)) return [];
+      if (!entries) return [];
       const values = key => entries.filter(entry => entry.section === 'remote' && entry.subsection === remote && entry.key === key).map(entry => entry.value);
       const [pushUrls, urls] = [values('pushurl'), values('url')];
       if (entries.some(({ section, value }) => section === 'url' || (section === 'remote' && !value))) {
@@ -243,7 +244,7 @@ class PushDestinations {
     if (!target) return null;
     const { remote, refspecs, everything } = readPush(args);
     const branchOf = spec => {
-      const plain = spec.slice(spec.lastIndexOf(':') + 1).replace(/^\+/, '').replace(/^refs\/heads\//, '');
+      const plain = spec.slice(spec.lastIndexOf(':') + 1).replace(/^\+/, '').replace(/^(?:refs\/)?heads\//, '');
       return plain === 'HEAD' || plain === '@' ? target.current : plain;
     };
     const pushed = refspecs.length ? refspecs.map(branchOf) : [target.current];
@@ -251,12 +252,13 @@ class PushDestinations {
     // Most pushes name no branch that could be a default one, and end here with no settings read.
     const possible = possibleDefaults(target.dirs);
     if (!reached(possible)) return null;
-    const hits = (remote ? [remote] : this.#unnamed(target)).flatMap(name => this.#members(target, name)).map(name => {
+    const hits = (remote ? [remote] : this.#unnamed(target)).flatMap(name => this.#members(target, name)).map(({ name, lost }) => {
       const known = knownDefault(target.dirs, name);
-      return { name, branch: reached(known ? [known] : possible), unseen: known ? null : name };
-    }).filter(({ name, branch }) => branch && !this.stores(target, name).store);
+      const branch = reached(known ? [known] : possible);
+      return { branch, unseen: known ? null : name, ...(branch && !lost ? this.stores(target, name) : { store: false, bound: false }) };
+    }).filter(({ branch, store }) => branch && !store);
     if (!hits.length) return null;
-    const real = hits.find(({ name }) => !this.stores(target, name).bound);
+    const real = hits.find(({ bound }) => !bound);
     return { branch: (real || hits[0]).branch, bound: !real, unseen: (real || hits[0]).unseen };
   }
 

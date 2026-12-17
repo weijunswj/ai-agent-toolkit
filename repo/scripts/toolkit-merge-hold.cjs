@@ -1398,7 +1398,7 @@ function defaultPushRefusal(args, root, repository, destinationsOf) {
   // message: a pull request is the wrong advice for a store, whose default branch is written
   // directly by toolkit-store.cjs under standing permission.
   if (push.bound) return STORE_PUSH_MESSAGE;
-  const unseen = push.unseen ? ` (Toolkit does not know the default branch of \`${push.unseen}\`, which this checkout has no record of, so \`${push.branch}\` counts as it. If another branch is its default, fetch that remote, run \`git remote set-head <remote> --auto\` and push again.)` : '';
+  const unseen = push.unseen ? ` (Toolkit does not know the default branch of \`${push.unseen}\`, which this checkout has no record of, so \`${push.branch}\` counts as it. If another branch is its default, fetch that remote, run \`git remote set-head <remote> --auto\` and push again. If it is a new, empty repository, push under another branch name first, such as \`git push <remote> <branch>:start\`: GitHub makes the first branch pushed the default one, and it can then be renamed to \`${push.branch}\` there.)` : '';
   return `this command pushes to the default branch \`${push.branch}\`. Changes must reach the default branch through a pull request the user merges; push to another branch and open one.${unseen}${destinations.unanswered ? UNANSWERED_PUSH : ''}`;
 }
 

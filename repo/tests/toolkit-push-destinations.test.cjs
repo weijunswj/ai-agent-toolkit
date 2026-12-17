@@ -5,7 +5,8 @@
 // pull request 2159 found pushes the merge hold let through to a real `main`, because the remote had
 // never been fetched, was a group, was chosen by an abbreviated option or by git's own default, or was
 // taken for an option's value (#1983, `PR 2159 G2 L2`).
-// The evidence for each case is git's own `push --dry-run` to local folders: nothing is ever pushed.
+// The evidence for each case is git's own `push --dry-run` to local folders; only the first push to a new
+// repository is made for real, to a folder of this test's own.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -76,6 +77,8 @@ const REFUSED = [
   ['--recurse-submodules with its value apart', { config: remote('origin', 'real'), fetched: ['origin'] }, ['--recurse-submodules', 'check', 'origin', 'main']],
   ['--receive-pack cut short with its value apart', { config: remote('origin', 'real'), fetched: ['origin'] }, ['--receive', 'git-receive-pack', 'origin', 'main']],
   ['-o behind other short options', { config: remote('origin', 'real'), fetched: ['origin'] }, ['-vo', 'note', 'origin', 'main'], { options: true }],
+  ['the branch as heads/main', { config: remote('origin', 'real'), fetched: ['origin'] }, ['origin', 'heads/main']],
+  ['the branch as HEAD:heads/main', { config: remote('origin', 'real'), fetched: ['origin'], branch: 'work' }, ['origin', 'HEAD:heads/main']],
   ['--all cut short', { config: remote('origin', 'real'), fetched: ['origin'], branch: 'work' }, ['--al', 'origin']],
 ];
 for (const [name, made, words, { signs, options } = {}] of REFUSED) {
@@ -97,6 +100,7 @@ const ALLOWED = [
   ['a store with no origin, as the push default', { config: `${remote('store', 'TRANSPORT-a')}${remote('upstream', 'real')}[remote]\n\tpushDefault = store\n`, fetched: ['upstream'] }, []],
   ['a signed store push', STORES, ['--signed', 'origin', 'main'], { signs: true }],
   ['another branch to a remote that was never fetched', { ...REAL_UNFETCHED, real: true }, ['second', 'HEAD:work']],
+  ['a branch whose own name starts with heads/', { config: remote('origin', 'real'), fetched: ['origin'], branch: 'work', real: true }, ['origin', 'HEAD:refs/heads/heads/main']],
   ['another branch with no origin', { ...NO_ORIGIN, branch: 'work', real: true }, ['upstream', 'work']],
   // Nothing was ever fetched here, so there is no default branch yet: the first push of a new repository.
   ['the first push of a new repository', { config: remote('origin', 'real'), real: true }, ['-u', 'origin', 'main']],
@@ -119,4 +123,36 @@ test('a repository that fetched from an address only is not new, and a group tha
   fs.writeFileSync(fetchHead, `${commit}\t\tbranch 'main' of ${url('real')}\n`);
   assert.match(decide(fetchedOnce, ['origin', 'main']), /`main`.*does not know the default branch of `origin`/);
   assert.match(decide(checkout(STORES.config, STORES), ['loop', 'main']), /default branch `main`/);
+});
+
+// Failure it guards: git 2.55 and later push to the group, an older one to the remote, so a group of stores
+// hid the real repository an older git pushes to (review of pull request 2178, L3).
+test('a name that is both a remote group and a remote is judged for both', () => {
+  const both = (remoteAt, members) => checkout(`${remote('all', remoteAt)}${remote('first', 'TRANSPORT-a')}${remote('second', 'real')}[remotes]\n\tall = ${members}\n`, { fetched: ['all', 'first', 'second'] });
+  assert.match(decide(both('real', 'first'), ['all', 'main']), /default branch `main`/, 'the remote is real, the group holds a store');
+  assert.match(decide(both('TRANSPORT-b', 'first second'), ['all', 'main']), /default branch `main`/, 'the remote is a store, the group holds a real repository');
+  assert.equal(decide(both('TRANSPORT-b', 'first'), ['all', 'main']), '', 'both reach only stores');
+  assert.match(decide(both('TRANSPORT-b', 'all first'), ['all', 'main']), /default branch `main`/, 'a group that names itself never ends');
+});
+
+// Failure it guards: the refusal's only advice was `git remote set-head`, which cannot work on an empty
+// repository, so its first push had no way forward (review of pull request 2178, L1).
+test('the refusal of a first push to a new, empty second remote names a step that works there', () => {
+  run(root, 'init', '-q', '--bare', '-b', 'main', url('fresh'));
+  const repo = checkout(`${remote('origin', 'real')}${remote('fresh', 'fresh')}\tfetch = +refs/heads/*:refs/remotes/fresh/*\n`, { fetched: ['origin'] });
+  const refusal = decide(repo, ['fresh', 'main']);
+  assert.match(refusal, /default branch `main`/);
+  assert.notEqual(git(repo, 'remote', 'set-head', 'fresh', '--auto').status, 0, 'an empty repository has no default branch to read');
+  const [, step] = /new, empty repository[^`]*`git push ([^`]+)`/.exec(refusal) || [];
+  assert.ok(step, `the refusal names the step: ${refusal}`);
+  const words = step.replace('<remote>', 'fresh').replace('<branch>', 'main').split(' ');
+  assert.equal(decide(repo, words), '', 'the step itself is not refused');
+  run(repo, 'push', '-q', ...words);
+  // What GitHub does next: the first branch pushed is the default one, and the user renames it.
+  const name = words[1].split(':')[1];
+  run(root, '--git-dir', url('fresh'), 'symbolic-ref', 'HEAD', `refs/heads/${name}`);
+  run(root, '--git-dir', url('fresh'), 'branch', '-m', name, 'main');
+  run(repo, 'fetch', '-q', 'fresh');
+  run(repo, 'remote', 'set-head', 'fresh', '--auto');
+  assert.doesNotMatch(decide(repo, ['fresh', 'main']), /does not know/, 'its default branch is now known');
 });
