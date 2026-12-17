@@ -13,6 +13,7 @@ const { GitHubFacts } = require('../scripts/toolkit-merge-train-finder.cjs');
 const gate = require('../scripts/toolkit-governance-gate.cjs');
 const { LoneLanding, boundedGh } = require('../scripts/toolkit-lone-landing.cjs');
 const { fixture } = require('./support/merge-train-fixture.cjs');
+const checkFacts = require('./support/check-facts.cjs');
 const { facts, ghPreload, green, pagedGh, running, sha, VERSION_FILE } = require('./support/landing-facts.cjs');
 
 const HOOK = path.join(__dirname, '..', 'scripts', 'toolkit-governance-hook.cjs');
@@ -42,14 +43,14 @@ function mergeHook(f, live, slowMs) {
   return { reason: JSON.parse(result.stdout).hookSpecificOutput.permissionDecisionReason, calls };
 }
 
-test('in the hook, nine open pull requests cost the check one read, so a slow computer still gets the merge card', t => {
+test('in the hook, nine open pull requests cost the check two reads, so a slow computer still gets the merge card', t => {
   const f = fixture(t);
   const { reason, calls } = mergeHook(f, facts(f, { ready: [2], ...inReview(REVIEWS) }), 4500);
   assert.match(reason, /^Toolkit: Toolkit.s merge card is how the user approves this merge/);
-  assert.equal(calls.length, 1, JSON.stringify(calls));
+  assert.equal(calls.length, 2, JSON.stringify(calls));
   const two = mergeHook(f, facts(f, { ready: [2, 4], ...inReview(REVIEWS) }), 4500);
   assert.match(two.reason, /^Toolkit: #4 is ready too, so #2 lands with a merge train, not alone/);
-  assert.equal(two.calls.length, 1);
+  assert.equal(two.calls.length, 2);
 });
 
 test('in the hook, a read that runs out of time refuses, says so and to retry, and blames neither GitHub nor the sign-in', t => {
@@ -66,7 +67,7 @@ function check(f, live, { budget = Infinity, refuse = () => null, batch = true, 
   const calls = [];
   const run = (file, args) => {
     const refused = refuse(args);
-    if (refused) return { status: 1, stdout: '', stderr: refused };
+    if (refused) return { status: 1, stdout: '', stderr: 'gh: refused', ...(typeof refused === 'string' ? { stderr: refused } : refused) };
     calls.push(args);
     const stdout = gh(args);
     return stdout === null ? { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' } : { status: stdout.includes('"errors":[') ? 1 : 0, stdout, stderr: '' };
@@ -96,13 +97,13 @@ function carried(f, head = sha(4)) {
 test('a retry goes on from the answers about exact commits a late check finished, and asks again for what can change', t => {
   const f = fixture(t);
   const live = carried(f);
-  const late = check(f, live, { budget: 4 });
+  const late = check(f, live, { budget: 5 });
   assert.match(late.answer, /ran out of its own time.*Retry it;/);
-  assert.deepEqual(late.calls, ['graphql', `compare/${OLD}...${sha(4)}`, `compare/${MAIN}...main?per_page=1`, `compare/${MAIN}...${OLD}`]);
-  const retry = check(f, live, { budget: 4 });
+  assert.deepEqual(late.calls, ['graphql', 'graphql', `compare/${OLD}...${sha(4)}`, `compare/${MAIN}...main?per_page=1`, `compare/${MAIN}...${OLD}`]);
+  const retry = check(f, live, { budget: 5 });
   assert.match(retry.answer, /^#4 is ready too/);
-  assert.deepEqual(retry.calls, ['graphql', `compare/${MAIN}...main?per_page=1`, `compare/${OLD}...${MAIN}`, `compare/${MAIN}...${sha(4)}`]);
-  assert.deepEqual(check(f, live).calls, ['graphql', `compare/${MAIN}...main?per_page=1`]);
+  assert.deepEqual(retry.calls, ['graphql', 'graphql', `compare/${MAIN}...main?per_page=1`, `compare/${OLD}...${MAIN}`, `compare/${MAIN}...${sha(4)}`]);
+  assert.deepEqual(check(f, live).calls, ['graphql', 'graphql', `compare/${MAIN}...main?per_page=1`]);
   // The same commits, with main rewritten since: the kept answers never say the merge came from main.
   const rewritten = amend(carried(f), value => { value.api[`repos/${SLUG}/compare/${MAIN}...main?per_page=1`].status = 'diverged'; });
   assert.equal(check(f, rewritten).answer, null, 'so #4 is not ready and #2 lands alone');
@@ -126,9 +127,9 @@ test('a kept answer that is damaged, another read\'s or over a day old is read a
   fs.writeFileSync(files[1], texts[2]);
   const again = check(f, live);
   assert.match(again.answer, /^#4 is ready too/);
-  assert.equal(again.calls.length, 4, 'the two, and the two that are never kept');
+  assert.equal(again.calls.length, 5, 'the two, and the three that are never kept');
   for (const file of files) fs.utimesSync(file, new Date(0), new Date(0));
-  assert.equal(check(f, live).calls.length, 6, 'an old answer is never used');
+  assert.equal(check(f, live).calls.length, 7, 'an old answer is never used');
   assert.ok(fs.readdirSync(folder).every(name => fs.statSync(path.join(folder, name)).mtimeMs > 0), 'and is removed when a new one is kept');
 });
 
@@ -175,6 +176,74 @@ test('the one read answers as one read a fact does, and a list it cuts short or 
   }
 });
 
+// Checks GitHub's statusCheckRollup does not hold as the separate reads do: runs started by hand (or on a
+// schedule, or by an issue, a comment or another workflow) are not in it, and a run GitHub manages itself has no
+// workflow file there. Red before: the one read took the rollup for the whole list, so the first four merges and
+// trains were let through on a failed, running or unseen check, and in the fifth no pull request was ever ready.
+const BY_HAND = { event: 'workflow_dispatch' };
+const ALSO_RUNNING = [{ id: 1 }, { ...BY_HAND, id: 9, status: 'in_progress', conclusion: null }];
+const checksAt = (live, head, runs) => amend(live, value => {
+  const { checks, workflow_runs: workflowRuns } = checkFacts.live(head, runs);
+  Object.assign(value.checks, checks);
+  Object.assign(value.workflow_runs, workflowRuns);
+});
+const CODEQL = { id: 2, name: 'Analyze (python)', event: 'dynamic', workflow: 'dynamic/github-code-scanning/codeql' };
+const UNROLLED = [
+  ['main\'s required check is running, started by hand', f => amend(facts(f, { ready: [2] }), value => Object.assign(value, checkFacts.live(null, ALSO_RUNNING))), /^main's required checks are still running/],
+  ['another ready pull request\'s only pass was started by hand', f => checksAt(facts(f, { ready: [2, 4] }), sha(4), [{ ...BY_HAND, id: 5 }]), /^#4 is ready too/],
+  ['a lone landing\'s required check is running, started by hand', f => checksAt(facts(f, { ready: [2], lone: [[3, green]] }), sha(3), ALSO_RUNNING), /^#3 is landing now/],
+  ['a required check failed, started by hand, beside a pass', f => checksAt(facts(f, { ready: [2, 4] }), sha(4), [{ id: 1 }, { ...BY_HAND, id: 9, conclusion: 'failure' }]), null],
+  ['a required check is CodeQL\'s default setup, passed', f => {
+    f.governed(null, { required_checks: ['validate', CODEQL.name] });
+    return [2, 4].reduce((live, number) => checksAt(live, sha(number), [{ id: 1 }, CODEQL]), facts(f, { ready: [2, 4] }));
+  }, /^#4 is ready too/],
+];
+for (const [what, make, expected] of UNROLLED) {
+  test(`the one read sees every check the separate reads see: ${what}`, t => {
+    const f = fixture(t);
+    const live = make(f);
+    const apart = check(f, live, { batch: false }).answer;
+    if (expected) assert.match(apart, expected); else assert.equal(apart, null);
+    const one = check(f, live);
+    assert.equal(one.answer, apart);
+    assert.deepEqual(one.calls, ['graphql', 'graphql'], 'the open pull requests, then the checks at their heads');
+  });
+}
+
+test('check suites past the first page are read on, and checks the one read cannot hold or place are read on their own, never as none', t => {
+  const f = fixture(t);
+  checkFacts.bindAt(f.repo, f.opts.registryOptions, checkFacts.workflowsCommit(f.repo));
+  const others = count => many(count, index => ({ id: 100 + index, name: `other-${index}`, ...BY_HAND }));
+  const failed = { ...BY_HAND, id: 900, conclusion: 'failure' };
+  const apartly = head => [`commits/${head}/check-runs?per_page=100`, `actions/runs?head_sha=${head}&per_page=100`, `commits/${head}/status?per_page=100`];
+  const read = (runs, expected, calls, options) => {
+    const live = checksAt(facts(f, { ready: [2, 4] }), sha(4), runs);
+    const apart = check(f, live, { batch: false }).answer;
+    if (expected) assert.match(apart, expected); else assert.equal(apart, null);
+    const one = check(f, live, options);
+    assert.equal(one.answer, apart);
+    assert.deepEqual(one.calls, calls);
+  };
+  // One suite a run: the failure sits on the third page, then a pass does.
+  read([{ id: 1 }, ...others(230), failed], null, ['graphql', 'graphql', 'graphql', 'graphql']);
+  read([...others(130), { id: 1 }], /^#4 is ready too/, ['graphql', 'graphql', 'graphql']);
+  // The checks at the heads, then a later page of them, refused; and the answer GitHub gives a query past its
+  // resource limit (read live on 17 December 2026): what it had read so far, beside the errors.
+  const nth = (count, answer) => { let asked = 0; return { refuse: args => (args[1] === 'graphql' && (asked += 1) === count ? answer : null) }; };
+  const cut = { stdout: JSON.stringify({ data: { repository: Object.fromEntries(['c0', 'c1'].map(key => [key, { status: null, checkSuites: { pageInfo: { hasNextPage: false }, nodes: [] } }])) },
+    errors: [{ type: 'RESOURCE_LIMITS_EXCEEDED', message: 'Resource limits for this query exceeded.' }] }) };
+  const late = [{ id: 1 }, ...others(130), failed];
+  read(late, null, ['graphql', ...apartly(sha(2)), ...apartly(sha(4))], nth(2, 'gh: Server Error (HTTP 502)'));
+  read([{ id: 1 }], /^#4 is ready too/, ['graphql', ...apartly(sha(2)), ...apartly(sha(4))], nth(2, cut));
+  read(late, null, ['graphql', 'graphql', ...apartly(sha(4))], nth(3, 'gh: Server Error (HTTP 502)'));
+  // Over a hundred runs in one suite, as one workflow's matrix makes.
+  read([{ id: 1 }, ...others(130).map(run => ({ ...run, suite: 7 })), { ...failed, suite: 7 }], null, ['graphql', 'graphql', ...apartly(sha(4))]);
+  // A workflow file of another repository at the same path never counts as this one's.
+  read([{ id: 1, workflow: '.github/workflows/validate.yml@refs/heads/main' }], null, ['graphql', 'graphql', ...apartly(sha(4))]);
+  // A run whose workflow run GitHub does not give, beside one it does.
+  read([{ id: 1 }, { id: 9, joined: false }], null, ['graphql', 'graphql', ...apartly(sha(4))]);
+});
+
 test('one call reads every task page the verdicts name, and a page GitHub does not have or will not give is not ready', t => {
   const f = fixture(t);
   const numbers = [2, 4, 6, 8];
@@ -185,15 +254,13 @@ test('one call reads every task page the verdicts name, and a page GitHub does n
     change?.(value);
   });
   const open = check(f, live());
-  assert.deepEqual([open.answer, open.calls], [null, ['graphql', 'graphql']]);
+  assert.deepEqual([open.answer, open.calls], [null, ['graphql', 'graphql', 'graphql']]);
   assert.match(check(f, live(value => { value.issues[108] = row(108); })).answer, /^#8 is ready too/);
   // GitHub answers the rest of the batch when one number is gone, and that one stays not ready.
   assert.equal(check(f, live(value => { delete value.issues[104]; })).answer, null);
   // A refused batch is read page by page, and a page that then fails refuses the merge.
-  let asked = 0;
-  const pages = { refuse: args => (args[1] === 'graphql' && (asked += 1) > 1 ? 'gh: Server Error (HTTP 502)' : null) };
+  const pages = { refuse: args => (args.at(-1).includes('issueOrPullRequest') ? 'gh: Server Error (HTTP 502)' : null) };
   assert.equal(check(f, live(), pages).answer, null);
-  asked = 0;
   assert.match(check(f, live(), { refuse: args => pages.refuse(args) || (args.at(-1).endsWith('/issues/104') ? 'gh: Server Error (HTTP 502)' : null) }).answer, /could not be read .*HTTP 502/);
 });
 

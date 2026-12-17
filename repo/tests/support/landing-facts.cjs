@@ -42,22 +42,38 @@ function facts(f, { repository = 'example/repo', ready = [], lone = [], trains =
 }
 
 // GitHub's GraphQL answer for the landing check's queries (toolkit-landing-reads.cjs) from the same facts, in
-// GitHub's own shapes: an App's login has no `[bot]` there, and a list is cut at 100 with its cursor. A check
-// list pages onward from its cursor; a longer comment or file list only says it was cut.
+// GitHub's own shapes, read live on 17 December 2026: an App's login has no `[bot]`, a list is cut at the size
+// asked for with its cursor, and a run GitHub manages itself (event `dynamic`) has no workflow file, only its
+// workflow's page. A commit's check suites hold every run. Its statusCheckRollup does not: it leaves out the
+// runs of the events UNROLLED names, and is null when nothing else is there. Both are answered, so a reader
+// that takes the rollup for the whole list fails here as it would live.
+const UNROLLED = new Set(['workflow_dispatch', 'schedule', 'issues', 'issue_comment', 'workflow_run']);
 function graphqlAnswer(given, repository, query, at) {
   const author = user => (user ? { __typename: user.type === 'Bot' || /\[bot\]$/.test(user.login) ? 'Bot' : 'User', login: user.login.replace(/\[bot\]$/, '') } : null);
   const upper = value => (value ? value.toUpperCase() : null);
-  const contexts = (commit, after = 0) => {
-    const runs = new Map(at('workflow_runs', commit).map(run => [run.check_suite_id, run]));
-    const all = [...at('checks', commit).map(run => {
-      const made = runs.get(run.check_suite?.id);
-      return { __typename: 'CheckRun', databaseId: run.id, name: run.name, status: upper(run.status), conclusion: upper(run.conclusion),
-        checkSuite: { app: run.app ? { databaseId: run.app.id } : null, workflowRun: made ? { event: made.event, file: { path: made.path } } : null } };
-    }), ...at('statuses', commit).map(entry => ({ __typename: 'StatusContext', context: entry.context, state: upper(entry.state) }))];
-    return all.length ? { contexts: { pageInfo: { hasNextPage: all.length > after + 100, endCursor: String(after + 100) }, nodes: all.slice(after, after + 100) } } : null;
+  const cut = (all, size, after = 0) => ({ pageInfo: { hasNextPage: all.length > after + size, endCursor: String(after + size) }, nodes: all.slice(after, after + size) });
+  // A run's `path` with an `@` names a file in another repository (an organisation's required workflow).
+  const workflowRun = run => {
+    const [file] = run.path.split('@');
+    const managed = run.event === 'dynamic';
+    return { event: run.event, file: managed ? null : { path: file, repositoryName: file === run.path ? repository : 'example/rules' },
+      workflow: { resourcePath: `/${repository}/actions/workflows/${managed ? file.replace(/^dynamic\//, '') : path.posix.basename(file)}` } };
   };
-  const pages = [...query.matchAll(/(c\d+): object\(oid:"([0-9a-f]{40})"\).*?after:"(\d+)"/g)];
-  if (pages.length) return { data: { repository: Object.fromEntries(pages.map(([, key, commit, after]) => [key, { statusCheckRollup: contexts(commit, Number(after)) }])) } };
+  const checks = (commit, size, after) => {
+    const made = new Map(at('workflow_runs', commit).map(run => [run.check_suite_id, workflowRun(run)]));
+    const nodes = at('checks', commit).map(run => ({ suite: run.check_suite?.id, app: run.app ? { databaseId: run.app.id } : null,
+      run: { databaseId: run.id, name: run.name, status: upper(run.status), conclusion: upper(run.conclusion) } }));
+    const statuses = at('statuses', commit).map(entry => ({ context: entry.context, state: upper(entry.state) }));
+    const suites = [...new Set(nodes.map(node => node.suite))].map(suite => ({ app: nodes.find(node => node.suite === suite).app, workflowRun: made.get(suite) || null,
+      checkRuns: cut(nodes.filter(node => node.suite === suite).map(node => node.run), 100) }));
+    const rolled = [...nodes.filter(node => !UNROLLED.has(made.get(node.suite)?.event)).map(node => ({ __typename: 'CheckRun', ...node.run, checkSuite: { app: node.app, workflowRun: made.get(node.suite) || null } })),
+      ...statuses.map(status => ({ __typename: 'StatusContext', ...status }))];
+    return { status: statuses.length ? { contexts: statuses } : null, checkSuites: cut(suites, size, after), statusCheckRollup: rolled.length ? { contexts: cut(rolled, 100, after) } : null };
+  };
+  const size = Number(/checkSuites\(first:(\d+)/.exec(query)?.[1] || 100);
+  const start = Number(/after:"(\d+)"/.exec(query)?.[1] || 0);
+  const commits = [...query.matchAll(/(c\d+): object\(oid:"([0-9a-f]{40})"\)/g)];
+  if (commits.length) return { data: { repository: Object.fromEntries(commits.map(([, key, commit]) => [key, checks(commit, size, start)])) } };
   const tasks = [...query.matchAll(/(t(\d+)): issueOrPullRequest/g)];
   if (tasks.length) {
     const issue = number => (given.issues || {})[number];
@@ -66,20 +82,19 @@ function graphqlAnswer(given, repository, query, at) {
   }
   const main = given.main_head || sha(0);
   const pulls = given.pulls || [];
-  const start = Number(/after:"(\d+)"/.exec(query)?.[1] || 0);
-  const size = Number(/pullRequests\(states:OPEN,first:(\d+)/.exec(query)[1]);
+  const pageSize = Number(/pullRequests\(states:OPEN,first:(\d+)/.exec(query)[1]);
   return { data: { viewer: given.viewer ? { login: given.viewer } : null, repository: { nameWithOwner: repository,
-    defaultBranchRef: { name: given.default_branch, target: { oid: main, committedDate: given.main_committed_at || '2026-11-30T00:00:00Z', statusCheckRollup: contexts(main) } },
-    pullRequests: { pageInfo: { hasNextPage: pulls.length > start + size, endCursor: String(start + size) }, nodes: pulls.slice(start, start + size).map(pull => {
+    defaultBranchRef: { name: given.default_branch, target: { oid: main, committedDate: given.main_committed_at || '2026-11-30T00:00:00Z', ...checks(main, size) } },
+    pullRequests: cut(pulls.map(pull => {
       const comments = (given.comments || {})[pull.number] || [];
       const paths = (given.files || {})[pull.number] || [];
       return { number: pull.number, title: pull.title || `Change ${pull.number}`, body: pull.body, isDraft: pull.draft === true, author: author(pull.user), baseRefName: pull.base.ref,
         headRefName: pull.head.ref, headRefOid: pull.head.sha, headRepository: pull.head.repo ? { nameWithOwner: pull.head.repo.full_name } : null,
-        files: { pageInfo: { hasNextPage: paths.length > 100 }, nodes: paths.slice(0, 100).map(file => ({ path: file })) },
+        files: cut(paths.map(file => ({ path: file })), 100),
         comments: { pageInfo: { hasPreviousPage: comments.length > 100 }, nodes: comments.slice(-100).map(comment => ({ body: comment.body, url: comment.html_url || `https://example.test/${pull.number}`, author: author(comment.user),
           authorAssociation: comment.author_association, createdAt: comment.created_at, updatedAt: comment.updated_at || comment.created_at })) },
-        commits: { nodes: [{ commit: { oid: pull.head.sha, statusCheckRollup: contexts(pull.head.sha) } }] } };
-    }) } } } };
+        commits: { nodes: [{ commit: { oid: pull.head.sha, ...checks(pull.head.sha, size) } }] } };
+    }), pageSize, start) } } };
 }
 
 // What `gh api` prints for a read of `repository`, from the facts file `live`: a function from gh's arguments

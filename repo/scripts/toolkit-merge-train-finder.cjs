@@ -135,8 +135,8 @@ const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
 const TIERS = Object.freeze(['LIGHT', 'NORMAL', 'RISKY']);
 
 // `spawn` starts gh: the merge hold passes one that names gh's full path and stops at its call's deadline.
-// `batch` reads what judging the open pull requests takes in one call (toolkit-landing-reads.cjs OpenPullsRead),
-// and what that call does not hold through REST; without it each fact is a read of its own. `keepIn` (the
+// `batch` reads what judging the open pull requests takes in a few calls (toolkit-landing-reads.cjs OpenPullsRead),
+// and what those do not hold through REST; without it each fact is a read of its own. `keepIn` (the
 // registry options naming Toolkit's user-state) keeps the answers about exact commits for a retry (KeptReads).
 class GitHubFacts {
   #spawn;

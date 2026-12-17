@@ -2,8 +2,8 @@
 
 // The merge train finder's GitHub reads, kept few (toolkit-merge-train-finder.cjs GitHubFacts uses both):
 //   - OpenPullsRead: one GraphQL call for what judging the open pull requests takes (the signed-in login, the
-//     default branch's head and checks, and every open pull request with its comments, files and checks), and
-//     one more for the task pages a verdict names;
+//     default branch's head and checks, and every open pull request with its comments and files), one more
+//     for the checks at the open heads once one is asked for, and one for the task pages a verdict names;
 //   - KeptReads: the answers about exact commits a read that ran out of time had finished, for its retry.
 // The failure they prevent: the lone landing check runs inside a hook's time, and one `gh` process a fact
 // (about 28 with nine pull requests open) used that time up on a busy computer, on every retry alike, so no
@@ -16,29 +16,59 @@ const requiredChecks = require('../../skills/github-program-reconciler/scripts/r
 const reviewCap = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
 
 const SHA = /^[0-9a-f]{40}$/;
+// GitHub stops a query that reads too much (RESOURCE_LIMITS_EXCEEDED): twenty busy pull requests and their
+// checks are past that in one call, and well inside it in two.
 const PULLS_A_PAGE = 20;
+const HEADS_A_CALL = 20;
 const TASKS_A_CALL = 50;
-const contexts = (after = '') => `contexts(first:100${after}) { pageInfo { hasNextPage endCursor } nodes { __typename ... on CheckRun { ${requiredChecks.ROLLUP_CHECK_RUN} } ... on StatusContext { context state } } }`;
+// A commit's checks: the runs in its check suites and its commit statuses. Its statusCheckRollup is a shorter
+// list: GitHub leaves out of it the runs started by hand, on a schedule, or by an issue, a comment or another
+// workflow, so a failed or running required check could go unseen. LATEST is what REST lists: a rerun job's
+// earlier attempts are left out.
+const checkSuites = (first, after = '') => `checkSuites(first:${first}${after}) { pageInfo { hasNextPage endCursor } nodes {
+  app { databaseId } workflowRun { event file { path repositoryName } workflow { resourcePath } }
+  checkRuns(first:100,filterBy:{checkType:LATEST}) { pageInfo { hasNextPage } nodes { databaseId name status conclusion } } } }`;
+const commitChecks = suites => `status { contexts { context state } } ${checkSuites(suites)}`;
 const pullsQuery = after => `query($owner:String!,$name:String!) { viewer { login } repository(owner:$owner,name:$name) { nameWithOwner
-  defaultBranchRef { name target { ... on Commit { oid committedDate statusCheckRollup { ${contexts()} } } } }
+  defaultBranchRef { name target { ... on Commit { oid committedDate ${commitChecks(100)} } } }
   pullRequests(states:OPEN,first:${PULLS_A_PAGE}${after ? `,after:${JSON.stringify(after)}` : ''},orderBy:{field:CREATED_AT,direction:DESC}) { pageInfo { hasNextPage endCursor } nodes {
     number title body isDraft author { __typename login } baseRefName headRefName headRefOid headRepository { nameWithOwner }
     files(first:100) { pageInfo { hasNextPage } nodes { path } }
     comments(last:100) { pageInfo { hasPreviousPage } nodes { body url author { __typename login } authorAssociation createdAt updatedAt } }
-    commits(last:1) { nodes { commit { oid statusCheckRollup { ${contexts()} } } } } } } } }`;
+  } } } }`;
 
 // Who wrote something, as REST names them: an App's login ends in `[bot]` there.
 const userOf = author => (author ? { login: author.__typename === 'Bot' ? `${author.login.replace(/\[bot\]$/, '')}[bot]` : author.login, type: author.__typename } : null);
 
-// What one call reads about `repository`'s open pull requests, in REST's shapes. `run(args)` runs gh and
+// The workflow file REST names for a check suite's workflow run: a file in `repository`, or the `dynamic/...`
+// name of a workflow GitHub manages itself, which has no file here. Null when the answer names neither.
+function workflowPath(run, repository) {
+  if (run.file) return run.file.repositoryName === repository ? run.file.path : null;
+  const managed = run.event === 'dynamic' && /^\/[^/]+\/[^/]+\/actions\/workflows\/([\w.-]+(?:\/[\w.-]+)+)$/.exec(run.workflow?.resourcePath || '');
+  return managed ? `dynamic/${managed[1]}` : null;
+}
+
+// One check suite's runs as contexts (required-checks.cjs fromRollup), or null when this answer does not hold
+// what REST does: over a hundred runs, or a GitHub Actions run whose workflow file it does not name.
+function suiteContexts(suite, repository) {
+  const { app, workflowRun: run, checkRuns } = suite || {};
+  if (!checkRuns || checkRuns.pageInfo.hasNextPage || !checkRuns.nodes.every(Boolean)) return null;
+  if (!checkRuns.nodes.length) return [];
+  const file = run ? workflowPath(run, repository) : null;
+  if (!app || (!file && (run || app.databaseId === requiredChecks.ACTIONS_APP))) return null;
+  const checkSuite = { app, workflowRun: run ? { event: run.event, file: { path: file } } : null };
+  return checkRuns.nodes.map(node => requiredChecks.fromRollup({ __typename: 'CheckRun', ...node, checkSuite }));
+}
+
+// What a few calls read about `repository`'s open pull requests, in REST's shapes. `run(args)` runs gh and
 // gives its result; one that did not finish (result.error) throws, since asking again in more calls takes
 // longer still. One GitHub refused (a spent GraphQL limit, a server error, a missing permission) reads null,
-// and so does any list this call cut short, so the caller reads that one through REST.
+// and so does any list these calls cut short, so the caller reads that one through REST.
 class OpenPullsRead {
   #repository;
   #run;
   #open;
-  #checks = new Map();
+  #commits = new Map();
   #tasks = new Map();
   #tasksRefused = false;
 
@@ -80,19 +110,16 @@ class OpenPullsRead {
     const { defaultBranchRef: branch, nameWithOwner } = first.repo;
     const main = branch?.target;
     if (!SHA.test(main?.oid || '') || !Number.isFinite(Date.parse(main.committedDate)) || ![...nodes.values()].every(node => SHA.test(node.headRefOid))) return null;
-    this.#checks.set(main.oid, main.statusCheckRollup);
-    const pulls = [...nodes.values()].map(node => {
-      const commit = node.commits.nodes[0]?.commit;
-      // A pull request pushed to a moment ago may still list its last commit's checks.
-      if (commit?.oid === node.headRefOid) this.#checks.set(commit.oid, commit.statusCheckRollup);
-      return { number: node.number, title: node.title, body: node.body, draft: node.isDraft, user: userOf(node.author),
-        base: { ref: node.baseRefName, repo: { full_name: nameWithOwner } },
-        head: { ref: node.headRefName, sha: node.headRefOid, repo: node.headRepository ? { full_name: node.headRepository.nameWithOwner } : null } };
-    });
+    this.#name = nameWithOwner;
+    this.#commits.set(main.oid, main);
+    const pulls = [...nodes.values()].map(node => ({ number: node.number, title: node.title, body: node.body, draft: node.isDraft, user: userOf(node.author),
+      base: { ref: node.baseRefName, repo: { full_name: nameWithOwner } },
+      head: { ref: node.headRefName, sha: node.headRefOid, repo: node.headRepository ? { full_name: node.headRepository.nameWithOwner } : null } }));
     this.#nodes = nodes;
     return { defaultBranch: branch.name, main: { head: main.oid, committedAt: main.committedDate }, viewer: first.viewer?.login ?? null, pulls };
   }
   #nodes = new Map();
+  #name = null;
 
   // A pull request's comments and changed files, or null when the read does not hold them all.
   comments(number) {
@@ -105,19 +132,36 @@ class OpenPullsRead {
     return !list || list.pageInfo.hasNextPage ? null : list.nodes.map(node => node.path);
   }
 
-  // The check contexts at `sha` (required-checks.cjs fromRollup), a list of over a hundred read on to its
-  // end, or null when the read holds none for that commit.
-  checks(sha) {
-    if (!this.open() || !this.#checks.has(sha)) return null;
-    let page = this.#checks.get(sha)?.contexts;
-    const nodes = [...(page?.nodes || [])];
-    while (page?.pageInfo.hasNextPage) {
-      const answer = this.#ask(`query($owner:String!,$name:String!) { repository(owner:$owner,name:$name) { c0: object(oid:"${sha}") { ... on Commit { statusCheckRollup { ${contexts(`, after:${JSON.stringify(page.pageInfo.endCursor)}`)} } } } } }`);
-      page = answer && !answer.errors.length ? answer.repo.c0?.statusCheckRollup?.contexts : null;
-      if (!page) return null;
-      nodes.push(...page.nodes);
+  // `selection` of each commit of `shas`, read in one call: null for each when GitHub refused any of it.
+  #commitsAt(shas, selection) {
+    const answer = this.#ask(`query($owner:String!,$name:String!) { repository(owner:$owner,name:$name) { ${shas.map((sha, index) => `c${index}: object(oid:"${sha}") { ... on Commit { ${selection} } }`).join(' ')} } }`);
+    return shas.map((sha, index) => (answer && !answer.errors.length ? answer.repo[`c${index}`] : null));
+  }
+
+  // The checks read at `sha`: main's with the open pull requests, an open head's in one call with the others'.
+  #commit(sha) {
+    const open = this.open();
+    const heads = open ? [...new Set(open.pulls.map(pull => pull.head.sha))].filter(head => !this.#commits.has(head)) : [];
+    if (heads.includes(sha)) {
+      const batch = [sha, ...heads.filter(head => head !== sha)].slice(0, HEADS_A_CALL);
+      for (const [index, commit] of this.#commitsAt(batch, commitChecks(50)).entries()) this.#commits.set(batch[index], commit);
     }
-    return requiredChecks.stopIfRunsHidden(nodes.map(requiredChecks.fromRollup));
+    return this.#commits.get(sha);
+  }
+
+  // The check contexts at `sha`, its check suites read on to the last, or null when the read does not hold that
+  // commit or every check at it, so a check it cannot see is never taken for none.
+  checks(sha) {
+    const commit = this.#commit(sha);
+    if (!commit) return null;
+    const contexts = (commit.status?.contexts || []).map(status => requiredChecks.fromRollup({ __typename: 'StatusContext', ...status }));
+    for (let page = commit.checkSuites; ;) {
+      const suites = page?.nodes.map(suite => suiteContexts(suite, this.#name));
+      if (!suites || suites.includes(null)) return null;
+      contexts.push(...suites.flat());
+      if (!page.pageInfo.hasNextPage) return contexts;
+      page = this.#commitsAt([sha], checkSuites(100, `,after:${JSON.stringify(page.pageInfo.endCursor)}`))[0]?.checkSuites;
+    }
   }
 
   // Task `number`'s page text (review-cap.cjs taskPageText; null when GitHub has no such page), read in one
