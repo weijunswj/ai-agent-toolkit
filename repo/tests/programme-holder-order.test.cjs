@@ -345,8 +345,8 @@ test('a holder order records the owner\'s answer to a G0 question on the same re
   assert.throws(() => orders.validateOrder(f.order({ ops: [{ command: 'return', issue: 423, consume: 'g0-q.r1', verdict: 'ACCEPT', reason: '' }] }), { nowMs: () => NOW }), { code: 'ORDER_INVALID' }, 'a blank reason is refused whole');
 });
 
-// One-task parent patches: `outcome` sets fields on one catalogued task and `move` slots one task right
-// after another in the hand order, so an order's size no longer grows with the catalogue.
+// One-task parent patches: `outcome` sets fields on one catalogued task, so an order's size no longer grows with
+// the catalogue.
 const catalogue = count => Array.from({ length: count }, (_, i) => ({ issue: 1000 + i, label: `T${i}`, class: 'COMMITTED', parent: 421, order: i + 1 }));
 const parentWith = outcomes => state.newParent({ repository: 'acme/app', parentIssue: 421, outcomes });
 const byIssue = doc => new Map(doc.outcomes.map(outcome => [outcome.issue, outcome]));

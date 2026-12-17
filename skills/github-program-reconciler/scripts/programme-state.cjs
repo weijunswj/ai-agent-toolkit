@@ -3327,16 +3327,20 @@ function explainQueue(parent, children, facts, { lanesFree = Infinity } = {}) {
   return {
     next: queueNumbers.startPicks(startable, { held: picks.filter(row => row.held).map(row => row.outcome.issue), lanesFree, limit: 1 })[0]?.issue ?? null,
     chores: picks.filter(row => row.chore).map(({ outcome, chore }) => ({ issue: outcome.issue, ...chore })),
-    rows: picks.map(({ outcome, number, band, waits, chore, working }) => {
+    rows: picks.map(row => {
+      const { outcome, number, band, waits, chore, working } = row;
+      const can = nextPick(row);
+      const after = outcome.after?.length ? `after ${outcome.after.map(issue => `#${issue}`).join(', ')}` : null;
       const reasons = [
+        can ? `can start${after ? ` (${after} ${outcome.after.length === 1 ? 'does' : 'do'} not hold it)` : ''}` : null,
         number === null ? 'no queue number yet, never picked' : null,
         working ? 'at work now' : null,
         waits ? `waits (${taskBand(outcome, children.get(outcome.issue), facts).reason})` : null,
         chore ? `controller's to-do now (${chore.step})` : null,
         facts.unblocked.has(outcome.issue) ? 'prerequisites met' : null,
-        outcome.after?.length ? `after ${outcome.after.map(issue => `#${issue}`).join(', ')}` : null,
+        can ? null : after,
       ].filter(Boolean);
-      return { number, issue: outcome.issue, band, waits, chore: chore?.kind ?? null, why: reasons.join(', ') || 'can start' };
+      return { number, issue: outcome.issue, band, waits, chore: chore?.kind ?? null, why: reasons.join(', ') };
     }),
     problems: queueNumbers.numberProblems(picks.map(row => row.outcome)),
     cycles,

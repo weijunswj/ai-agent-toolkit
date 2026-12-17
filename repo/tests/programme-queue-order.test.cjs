@@ -55,7 +55,7 @@ function fixture(tasks, { repository = 'example.test/app', recorded = true } = {
       attentionDir: path.join(dir, 'attention'), stateCheckpointDir: path.join(dir, 'checkpoints'), environment: {}, now: () => new Date(now).toISOString(), stdout: { write: text => { out += text; } }, stderr: { write: () => true } };
     try {
       const code = cli.main([...argv, ...(writer ? ['--controller', '--session', writer.session, '--prefix', writer.prefix] : []), '--json'], deps);
-      return { code, result: JSON.parse(out) };
+      return { code, result: JSON.parse(out), dir };
     } catch (error) { if (!error.code) throw error; return { error }; }
   };
   return { github, binding, store, queue, command, pass, run: () => pass().run({ apply: true }), child, mutate, rows, parent: () => store.read('parent', 1).doc, time: ms => { now = ms; } };
@@ -454,6 +454,39 @@ test('show --queue lists the tasks their lanes hold and flags a lane-hop against
   assert.match(uncapped, /^Held by their lanes \(open rows, no prerequisite block\): #2, #3; live lanes: no cap, so nothing is a lane-hop\.$/m);
   assert.doesNotMatch(uncapped, /Lane-hop/);
   assert.match(show(null), /^Held by their lanes \(open rows, no prerequisite block\): #2, #3; live lanes: unknown on this computer, so lane-hops were not checked\.$/m);
+});
+
+// The turn-end check names its picks from this computer's cache, which keeps the lanes part whole or not at all. Red
+// on 3004cdc: the writer passed the cache's size as the limit per kind, so with 19 or more tasks to keep the cache
+// refused the list (MALFORMED) and both the free-lane line and the build slot line went blank.
+const attentionCache = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-attention-cache.cjs'));
+const landingRoute = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/landing-route.cjs'));
+const { freeSlots } = require(path.join(ROOT, 'repo/scripts/toolkit-owed-landing-items.cjs'));
+for (const [queued, held] of [[16, 2], [17, 2], [18, 1], [25, 2], [9, 18], [30, 30]]) test(`with ${queued} queued tasks numbered above ${held} their lanes hold, the turn-end cache keeps the picks and the build slot line names them`, () => {
+  const f = fixture(Array.from({ length: queued + held }, (_, i) => ({ issue: i + 2, ...(i < queued ? {} : { lifecycle: 'ACTIVE' }) })));
+  const { error, dir } = f.command(['attention'], { writer: null });
+  assert.equal(error, undefined, error?.message);
+  const cache = attentionCache.readCache(f.binding.repository, { attentionDir: path.join(dir, 'attention'), now: () => new Date(epoch).toISOString() });
+  assert.ok(cache.lanes, `the lanes part was dropped: ${cache.lanes_unknown}`);
+  const cap = landingRoute.OPEN_PR_CAP;
+  const line = live => freeSlots({ repository: f.binding.repository, cache, landing: { read: true, open: [] }, cover: null, liveLanes: () => live,
+    loadReport: builds => landingRoute.loadReport({ load: { count: builds.length, prs: [], builds: builds.map(entry => entry.issue) } }) }).items[0]?.text;
+  const named = text => [.../can start (?:is|are) ([^(]*)/.exec(text)[1].matchAll(/#(\d+)/g)].map(match => Number(match[1]));
+  const first = (from, count) => Array.from({ length: count }, (_, i) => from + i);
+  assert.deepEqual(named(line('uncapped')), first(2, cap), 'one per free build slot, lowest number first');
+  // With no lane free only the tasks that go on in their own lanes can start, however high their numbers.
+  assert.deepEqual(named(line(cache.lanes.in_use)), first(queued + 2, Math.min(held, cap)), 'a pick for every slot even with no lane free');
+});
+
+test('show --queue says "can start" on each task that can, whatever its `after` names, and never on one that cannot', () => {
+  // #2 is started, so its `after` holds it no more; #4 and #5 wait on each other, so both set theirs aside; #6's is closed.
+  const f = fixture([{ issue: 2, lifecycle: 'ACTIVE', after: [3] }, { issue: 3 }, { issue: 4, after: [5] }, { issue: 5, after: [4] }, { issue: 6, after: [7] }, { issue: 7, lifecycle: 'DONE' }, { issue: 8, after: [3] }, { issue: 9, after: [7], order: 0 }]);
+  f.run();
+  const { parent, children, facts } = boardOf(f);
+  const queue = state.explainQueue(parent, children, facts);
+  assert.equal(queue.next, 2);
+  assert.deepEqual(queue.rows.map(row => [row.issue, row.why]), [[2, 'can start (after #3 does not hold it)'], [3, 'can start'], [4, 'can start (after #5 does not hold it)'], [5, 'can start (after #4 does not hold it)'],
+    [6, 'can start (after #7 does not hold it)'], [8, 'waits (waits on #3), after #3'], [9, 'no queue number yet, never picked, after #7']]);
 });
 
 test('show --queue lists every open task by its number with whether it can start, and writes nothing', () => {

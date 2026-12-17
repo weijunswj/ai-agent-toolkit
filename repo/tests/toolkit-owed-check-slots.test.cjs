@@ -122,7 +122,7 @@ test('S-5 a cache with no builds (an older Toolkit wrote it) is a note, and no s
 });
 
 test('S-6 the cache keeps a pick per build slot and the builds, and refuses a malformed builds list whole', t => {
-  assert.ok(cache.LANE_PICKS >= OPEN_PR_CAP, 'at least one pick per build slot, with spares for those left out');
+  assert.equal(cache.LANE_PICKS, 2 * OPEN_PR_CAP, 'one pick per build slot of any task, and one of the tasks that go on in their own lanes (lanePicks)');
   const fx = fixture(t);
   const deps = { home: fx.home, now: () => iso(NOW) };
   const write = lanes => { cache.writeCache(fx.repository, { complete: true, net: [], lanes }, deps); const read = cache.readCache(fx.repository, deps); return [read.lanes, read.lanes_unknown]; };

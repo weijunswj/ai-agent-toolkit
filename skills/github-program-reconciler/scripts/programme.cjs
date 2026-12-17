@@ -909,7 +909,7 @@ function laneFacts(context, parentDoc, docs, deps) {
     // The builds the open-PR cap counts, and the chats at work; a list past the cache's limit is unknown (null), never cut short.
     const { builds } = state.buildTasks(docs);
     const working = [...docs].flatMap(([issue, doc]) => workingChats(doc).map(session => ({ issue, session })));
-    return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks: takeoverWork.lanePicks(parentDoc, docs, board, attentionCache.LANE_PICKS), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
+    return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks: takeoverWork.lanePicks(parentDoc, docs, board), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
       held: state.heldTasks(parentDoc, docs, board).slice(0, attentionCache.LANES_HELD_LIMIT), builds: builds.length > attentionCache.BUILDER_LIMIT ? null : builds, working: working.length > attentionCache.BUILDER_LIMIT ? null : working } };
   } catch (error) {
     if (!error.code) throw error;

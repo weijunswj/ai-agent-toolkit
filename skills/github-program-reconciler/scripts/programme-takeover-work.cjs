@@ -47,14 +47,16 @@ function launchComputer(context, host, deps = {}) {
 }
 
 // The next tasks to start, lowest queue number first: [{ issue, pr }], pr the task's own open pull request or null.
-// At most `limit` (one per build slot) of every task, and as many of the tasks that go on in their own lanes
-// (programme-state.cjs heldTasks), which can start with no lane free. `unreadable` tasks are never picked:
-// nothing says whether one is at work. Shared with the turn-end check's cache (programme.cjs laneFacts).
-function lanePicks(parent, docs, board, limit, unreadable = []) {
+// One per build slot (landing-route.cjs OPEN_PR_CAP) of every task, and as many of the tasks that go on in their own
+// lanes (programme-state.cjs heldTasks), which can start with no lane free: at most twice the cap, the size the
+// turn-end check's cache keeps (programme-attention-cache.cjs LANE_PICKS; programme.cjs laneFacts). `unreadable`
+// tasks are never picked: nothing says whether one is at work.
+function lanePicks(parent, docs, board, unreadable = []) {
+  const { OPEN_PR_CAP: slots } = require('./landing-route.cjs');
   const picks = [];
   const held = new Set(state.heldTasks(parent, docs, board));
   const skip = new Set(unreadable);
-  const left = { any: limit, held: limit };
+  const left = { any: slots, held: slots };
   for (let next = state.freeLanePick(parent, docs, board, { skip }); next !== null && (left.any > 0 || left.held > 0); next = state.freeLanePick(parent, docs, board, { skip })) {
     skip.add(next);
     if (left.any <= 0 && !held.has(next)) continue;
@@ -216,7 +218,7 @@ class TakeoverWork {
     // recorded yet. Another account's pull request claims none (own-account.cjs).
     const ready = new Set(open.filter(pr => !pr.draft).map(pr => pr.number));
     const claims = state.referencedIssues(open, { repository: this.repository, account, recorded: recordedOn(issue => docs.get(issue)) });
-    const picks = lanePicks(parent, docs, board, cap, unreadable).map(({ issue, pr }) => ({ issue, pr: [pr, ...(claims.get(issue) || [])].find(number => ready.has(number)) || null }));
+    const picks = lanePicks(parent, docs, board, unreadable).map(({ issue, pr }) => ({ issue, pr: [pr, ...(claims.get(issue) || [])].find(number => ready.has(number)) || null }));
     const start = startPicks(picks.filter(pick => !pick.pr), { held: state.heldTasks(parent, docs, board), lanesFree: lanesFree ?? Infinity, limit: free }).map(pick => pick.issue);
     return { cap, in_use: inUse, unreadable, account_unread: !account.known, free, lanes_free: lanesFree, start, land: picks.filter(pick => pick.pr).slice(0, cap) };
   }

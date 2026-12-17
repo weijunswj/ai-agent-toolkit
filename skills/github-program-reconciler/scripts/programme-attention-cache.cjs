@@ -63,9 +63,10 @@ const OWNER_STEP_LIMIT = 200;
 const AGENT_UAT_LIMIT = 200;
 // At most this many builder entries are kept (one per task with an open pull request).
 const BUILDER_LIMIT = 200;
-// At most this many next tasks are kept: one per build slot (landing-route.cjs OPEN_PR_CAP) for the lowest queue
-// numbers, and one per slot for the tasks that go on in their own lanes, so the turn-end check can name a pick for
-// every free slot even with no lane free (programme-takeover-work.cjs lanePicks).
+// At most this many next tasks are kept, and a longer list is refused whole: one per build slot
+// (landing-route.cjs OPEN_PR_CAP) for the lowest queue numbers, and one per slot for the tasks that go on in their
+// own lanes, so the turn-end check can name a pick for every free slot even with no lane free
+// (programme-takeover-work.cjs lanePicks, which stops there).
 const LANE_PICKS = 2 * require('./landing-route.cjs').OPEN_PR_CAP;
 // The controller's chores the lanes part holds at most (programme-state.cjs laneChores, given this limit), and
 // their kinds (programme-state.cjs CONTROLLER_CHORES; a test holds the two lists equal).
