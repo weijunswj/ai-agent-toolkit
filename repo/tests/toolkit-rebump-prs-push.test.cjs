@@ -108,3 +108,24 @@ test('with no --authors only the signed-in account\'s pull requests are re-bumpe
   assert.equal(status(listed.result)[7], 'author not listed');
   assert.notEqual(status(listed.result)[8], 'author not listed', 'the listed teammate\'s is examined');
 });
+
+// Git answers one push to `origin` with a new push for each member of a remote group of that name, so a
+// group that names itself never ends. The push is a stub: no real push runs with the group set.
+test('a remote group in the computer\'s git settings holds the re-bump before a push', t => {
+  const f = fixture(t);
+  const head = f.pr().head.sha;
+  const settings = path.join(f.temp, 'group.gitconfig');
+  fs.writeFileSync(settings, '[remotes]\n\torigin = origin\n');
+  const before = process.env.GIT_CONFIG_GLOBAL;
+  t.after(() => { if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = before; });
+  process.env.GIT_CONFIG_GLOBAL = settings;
+  let pushes = 0;
+  const result = f.operation(true, { git: (cwd, args) => {
+    if (args[0] === 'push') { pushes += 1; return { status: 1, stdout: '', stderr: 'no push runs in this test' }; }
+    return f.raw(cwd, args);
+  } }).process(f.pr());
+  assert.equal(pushes, 0, 'no push is started');
+  assert.equal(result.status, 'held');
+  assert.match(result.reason, /remote group \(remotes\.origin\)/);
+  assert.equal(f.pr().head.sha, head);
+});

@@ -419,6 +419,7 @@ test('the default-branch push refusal lifts only when every address git pushes t
     'a store URL under two headers on one line': `[remote "origin"][core]\n\turl = ${STORE}\n[remote "origin"]\n\turl = ${REAL}\n`,
     'the real URL beside a store remote': `${origin(`url = ${REAL}`)}[remote "store"]\n\turl = ${STORE}\n`,
     'a URL key with no value, which git refuses': origin(`url = ${STORE}`, 'url'),
+    'a URL key with no value under another remote, which git refuses too': `${origin(`url = ${STORE}`)}[remote "other"]\n\turl\n`,
   };
   for (const [name, text] of Object.entries(refused)) {
     write(text);

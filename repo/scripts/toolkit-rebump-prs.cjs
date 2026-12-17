@@ -9,6 +9,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { isDeepStrictEqual } = require('node:util');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
+const { SETTING_NAMES, remoteGroupRefusal } = require('./toolkit-push-destinations.cjs');
 const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 const { VERSION_REL_PATH, SEMVER } = require('./toolkit-version.cjs');
 const { MANIFEST_REL_PATHS } = require('./bump-version.cjs');
@@ -258,6 +259,8 @@ class PrRebumpOperation {
       const latest = this.api(`repos/${this.repo}/pulls/${pr.number}`);
       if (this.eligible(latest) || latest.head.ref !== pr.head.ref || latest.head.sha !== snapshot.head ||
           this.remoteSha('main') !== snapshot.main || this.remoteSha(pr.head.ref) !== snapshot.head) throw new Error('main or PR changed before push; run a new report');
+      const group = remoteGroupRefusal(this.g(cwd, SETTING_NAMES).split(/\r?\n/));
+      if (group) throw new Error(`${group.stopped} Next: ${group.next}`);
       // No force, lease, rebase, default-branch push or GitHub merge operation.
       const push = this.git(cwd, ['push', 'origin', `HEAD:refs/heads/${pr.head.ref}`]);
       const readback = this.remoteSha(pr.head.ref);

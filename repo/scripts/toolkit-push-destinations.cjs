@@ -1,8 +1,9 @@
 'use strict';
 
-// Where a git push goes, for the merge hold (toolkit-merge-hold.cjs): the repository, its default and
+// Where a git push goes. For the merge hold (toolkit-merge-hold.cjs): the repository, its default and
 // current branch, and every address git would push to. It reads local git files and, only where they are
-// not plain, asks git for its settings and push list. It pushes nothing and reads no network.
+// not plain, asks git for its settings and push list. For the Toolkit commands that push: whether a
+// remote group could redirect or repeat that push. It pushes nothing and reads no network.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -70,12 +71,13 @@ function repositoryIdOf(url) {
 // read once, so many pushes cost little more than one, and only for a push about to be refused.
 //
 // git pushes to every `pushurl` of a remote, else to every `url` (an empty value clears the ones before
-// it), after `pushInsteadOf` and `insteadOf`. A plain config is read here with no git: every line placed,
-// no include or worktree config, no URL rewrite, no empty value. For any other git gives its own list
-// (`git remote get-url --push --all`). What git cannot read, or does not answer in time, is no address,
-// so the refusal stays. git gets PUSH_GIT_MS for the whole command. Settings outside the repository's
-// own files are the user's own and are read only where git is asked. `governance` is the governance state
-// reader (toolkit-governance-state.cjs), passed in because what that module loads reaches the merge hold.
+// it), after `pushInsteadOf` and `insteadOf`. A plain config is read here with no git: every line
+// placed, no include or worktree config, no URL rewrite, no remote setting without a value. For any
+// other git gives its own list (`git remote get-url --push --all`). What git cannot read, or does not
+// answer in time, is no address, so the refusal stays. git gets PUSH_GIT_MS for the whole command.
+// Settings outside the repository's own files are the user's own and are read only where git is asked.
+// `governance` is the governance state reader (toolkit-governance-state.cjs), passed in because what
+// that module loads reaches the merge hold.
 const PUSH_GIT_MS = 2 * bindingCache.GIT_TIMEOUT_MS;
 class PushDestinations {
   #governance;
@@ -138,7 +140,7 @@ class PushDestinations {
       if (!entries || entries.some(group)) return [];
       const values = key => entries.filter(entry => entry.section === 'remote' && entry.subsection === remote && entry.key === key).map(entry => entry.value);
       const [pushUrls, urls] = [values('pushurl'), values('url')];
-      if (entries.some(({ section }) => section === 'url') || [...pushUrls, ...urls].some(value => !value)) {
+      if (entries.some(({ section, value }) => section === 'url' || (section === 'remote' && !value))) {
         return (this.#git(dirs, ['remote', 'get-url', '--push', '--all', remote]) || '').split('\n').filter(Boolean);
       }
       if (pushUrls.length || urls.length) return pushUrls.length ? pushUrls : urls;
@@ -173,4 +175,21 @@ class PushDestinations {
   }
 }
 
-module.exports = Object.freeze({ PushDestinations, gitDirs });
+// What git is asked before a Toolkit command pushes: the name of every setting it reads there, from the
+// repository, the user, the computer, includes and the environment, one to a line.
+const SETTING_NAMES = Object.freeze(['config', '--list', '--name-only']);
+
+// Why a Toolkit command must not push to `origin` with these git settings (their names), as { stopped,
+// next }, or null. Git reads a remote group (`remotes.<name>`) before the remote of that name and starts
+// one new push for each member, so a group called `origin` sends the push elsewhere and, when it names
+// itself, starts pushes without end.
+function remoteGroupRefusal(names) {
+  const groups = [...new Set(names.filter(name => name.toLowerCase().startsWith('remotes.')))];
+  if (!groups.length) return null;
+  return {
+    stopped: `Git's settings have a remote group (${groups.slice(0, 5).join(', ')}), which could send this push elsewhere or repeat it without end, so nothing was pushed.`,
+    next: 'remove that setting, then retry; `git config --show-origin --get-regexp ^remotes` names the file it is in.',
+  };
+}
+
+module.exports = Object.freeze({ PushDestinations, SETTING_NAMES, gitDirs, remoteGroupRefusal });
