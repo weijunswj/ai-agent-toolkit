@@ -862,6 +862,16 @@ test('6A: the Codex quick screen flags a command whose brace expansions may spen
   for (const command of ['echo "$(ls src/{a,b})"', `echo "$(echo '${groups}')"`, `echo "$(date) ${groups}"`, `echo '$(echo ${groups})'`]) {
     assert.equal(hook.flagged(shell(command)), false, command);
   }
+  // PR 2164 G2 L1 (#1005): a `#` at a word start opens a comment to the line's end, but the screen read
+  // its text, so a quote mark in it opened a quote and a `)` in it ended a `$(...)` span early, hiding
+  // the braces after it. The issue closure check refuses each of these. Red before: none was flagged.
+  for (const command of [`true # it's\necho ${groups}`, `echo "$(true # it's\necho ${groups})"`, `echo "$(true # a ) b\necho ${groups})"`, `true;# "\necho ${groups}`]) {
+    assert.equal(hook.flagged(shell(command)), true, command);
+  }
+  // A `#` inside a word, quoted or escaped opens no comment, and a comment ends at its line's end.
+  for (const command of [`echo a#' ${groups}`, `echo "#" '${groups}'`, `echo \\# '${groups}'`, `true # x\necho '${groups}'`]) {
+    assert.equal(hook.flagged(shell(command)), false, command);
+  }
   // The bound: no group, no cost; each group multiplies it.
   assert.equal(hook.braceCost('echo hello world'), 0);
   assert.equal(hook.braceCost('a{b,c}'), 2 * 2 * 2 * 7);
@@ -875,7 +885,7 @@ test('6A: the Codex quick screen flags a command whose brace expansions may spen
 test('6A: the quick screens stay linear on long commands', () => {
   const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
   const claude = require('../scripts/toolkit-claude-attribution-hook.cjs');
-  for (const unit of ['git ', 'gh ', 'claude ', '{,', '{', 'cd', '.ai-agent', 'issue close ', 'merge ', 'pwsh -x ', '$1', 'g ', 'a/', '{a,b}', "'", '"\\', 'iex ', '"$(', '$(', '`', '"`', '$({,}']) {
+  for (const unit of ['git ', 'gh ', 'claude ', '{,', '{', 'cd', '.ai-agent', 'issue close ', 'merge ', 'pwsh -x ', '$1', 'g ', 'a/', '{a,b}', "'", '"\\', 'iex ', '"$(', '$(', '`', '"`', '$({,}', ' #', " #'\n", '$( #)\n']) {
     const command = unit.repeat(Math.ceil(200000 / unit.length));
     for (const [name, screen] of [['codex', hook.flagged], ['claude', claude.flagged]]) {
       const started = process.hrtime.bigint();
