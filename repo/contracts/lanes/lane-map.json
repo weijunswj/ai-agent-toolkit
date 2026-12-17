@@ -17,6 +17,7 @@
       "repo/scripts/toolkit-claude-helper-policy.cjs",
       "repo/scripts/toolkit-claude-hook-route.cjs",
       "repo/scripts/toolkit-claude-owner-prompt.cjs",
+      "repo/scripts/toolkit-claude-owner-questions.cjs",
       "repo/scripts/toolkit-claude-plugin-registry.cjs",
       "repo/scripts/toolkit-claude-subagent-depth.cjs",
       "repo/scripts/toolkit-claude-task-session.cjs",

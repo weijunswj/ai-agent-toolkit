@@ -541,7 +541,7 @@ test('O-27 the stop text asks for the owed work only, and a message to the owner
   // 13 Dec 2026 (owner, #1808): the controller printed the Needs-you heading over a "." on nearly every
   // automated turn, so the text says the "." stands alone, with no heading; only a task auto-merge landing
   // notice may follow it (PR 2079 G2 L1).
-  assert.match(reason, /^Toolkit owed check: this turn leaves work owed\. Do each owed item now, or record the reason it waits\. Then reply with only a \*\*Needs you:\*\* numbered list of the owner's own steps, each item "\*\*Title:\*\* what they do", when a step is theirs \(steps below that go to the owner included\), or a single "\." when none is\. With no owner step the reply is that bare "\.": no \*\*Needs you:\*\* heading, and nothing else but the landing notice below\. List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task \(a readable one where it fits: `pr #<n>: \.\.\.`, `task #<n>: \.\.\.` or `toolkit <x\.y\.z>: \.\.\.`\), until that is done; a wait for a build slot, a free lane or the pick order goes in its next_action, never a blocker\. An owner step's needed text stays in its item as given: the merge summary before Toolkit's merge card, and any exact line a step below gives\. A pull request landed this turn under task auto-merge adds its one-line notice \(what landed, its effect, how to undo it\) after the list or the "\."\. No other status, summary or list of what you did, and never repeat your last message or ask its question again\.\n/);
+  assert.match(reason, /^Toolkit owed check: this turn leaves work owed\. Do each owed item now, or record the reason it waits\. Then reply with only a \*\*Needs you:\*\* numbered list of the owner's own steps, each item "\*\*Title:\*\* what they do", when a step is theirs \(steps below that go to the owner included\), or a single "\." when none is\. With no owner step the reply is that bare "\.": no \*\*Needs you:\*\* heading, and nothing else but the landing notice below\. List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task \(a readable one where it fits: `pr #<n>: \.\.\.`, `task #<n>: \.\.\.` or `toolkit <x\.y\.z>: \.\.\.`\), until that is done; a wait for a build slot, a free lane or the pick order goes in its next_action, never a blocker\. An owner step's needed text stays in its item as given: the merge summary before Toolkit's merge card, and any exact line a step below gives\. A pull request landed this turn under task auto-merge adds its one-line notice \(what landed, its effect, how to undo it\) after the list or the "\."\. No other status, summary or list of what you did, and never repeat your last message: only a question the owner has not answered stays on the list\.\n/);
   assert.doesNotMatch(reason, /no message to them|end the turn with no message/);
   // No step sends the agent to write the owner a reason.
   assert.doesNotMatch(reason, /in your reply|say so|say in/i);
@@ -2338,7 +2338,7 @@ test('S6-3 red-first: the unblock read and the parent re-check share one gh dead
   const hooks = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin', 'hooks', 'hooks.json'), 'utf8')).hooks;
   const entry = hooks.Stop.flatMap(group => group.hooks).find(item => item.command.includes('toolkit-owed-check-hook.cjs'));
   const total = Object.values(liveReads.LIVE_READ_DEADLINES_MS).reduce((sum, ms) => sum + ms, 0);
-  assert.deepEqual(Object.keys(liveReads.LIVE_READ_DEADLINES_MS).sort(), ['landing', 'recheck']);
+  assert.deepEqual(Object.keys(liveReads.LIVE_READ_DEADLINES_MS).sort(), ['landing', 'merges', 'recheck']);
   assert.ok(total + 10000 <= entry.timeout * 1000, `${total} ms of live reads against a ${entry.timeout} s timeout`);
 });
 
@@ -2574,6 +2574,29 @@ test('red-first (#1467 R2, row 15): an assignment with no host 30 minutes on and
   // Waiting for the owner's next message: it starts then, so it is not owed as having no launch.
   const waits = refuseStart(fixture(t).controller(), 'G1 a1', { prompt: 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-9-a1\nBuild it.' });
   assert.deepEqual(assigned(waits.writeTranscript().desktop().net([]), 'g1-9-a1', 31).run(), nextLine('Starts on your next message: G1 a1'));
+});
+
+// PR 2121 G2 L1 (#2069): the list compared the recorded id with the whole Assignment line of the brief, and real
+// lines add a note after the id. Red on main: a launched gate was listed as having no launch recorded too.
+test('red-first (#2069, PR 2121 G2 L1): a note after the id on the Assignment line still names the assignment', t => {
+  const noted = 'g1-9-a1 (issue #9, round 2)';
+  for (const line of [noted, '`g1-9-a1` (issue #9)']) {
+    const here = assigned(fixture(t).controller().launch(1, { brief: `Assignment: ${line}` }).writeTranscript().desktop().net([]), 'g1-9-a1', 31).run();
+    assert.match(here.output.reason, /Gate launches with no gate-session record \(1\):/, line);
+    assert.doesNotMatch(here.output.reason, /no launch recorded/, line);
+  }
+  const waits = refuseStart(fixture(t).controller(), 'G1 a1', { prompt: `Gate: G1\nRoute: owner-claude BUILDER\nAssignment: ${noted}\nBuild it.` });
+  assert.deepEqual(assigned(waits.writeTranscript().desktop().net([]), 'g1-9-a1', 31).run(), nextLine('Starts on your next message: G1 a1'));
+  // The same line decides whether a programme record for the assignment acted on its session's result.
+  const acted = (line, id) => listsResult(sideResult(t, { rows: turnRows({ calls: [PUSH] }), covered: false,
+    then: fx => fx.launch(100, { hoursAgo: 4, brief: `Assignment: ${line}` }).shell(`node programme.cjs gate-session --issue 9 --assignment ${id} --host claude-code --session ctl --controller`) }));
+  assert.equal(acted(noted, 'g1-9-a1'), false, 'recorded under its id');
+  assert.equal(acted(noted, 'g1-9-a10'), true, 'another assignment was recorded');
+  // Control: an id the recorded one only starts, or one named in the note, is another assignment.
+  for (const line of ['g1-9-a10 (issue #9)', 'g1-9-a2 (after g1-9-a1)']) {
+    const other = assigned(fixture(t).controller().launch(1, { brief: `Assignment: ${line}` }).writeTranscript().desktop().net([]), 'g1-9-a1', 31).run();
+    assert.match(other.output.reason, UNLAUNCHED, line);
+  }
 });
 
 test('#1467 R2 guard: a launched, recorded, closed or older record is never listed as having no launch recorded', t => {

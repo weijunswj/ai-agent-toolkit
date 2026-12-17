@@ -7694,10 +7694,11 @@ function boardingOf(read, open, required, now, options = {}) {
   // With `options.carries` (the turn-end owed check's carry reader, programme-owner-steps.cjs carryReader):
   // each open pull request, not a draft or a train, whose head moved past its last passing review and needs
   // a delta review (g2-verdict.cjs movedPast, the merge train finder's judge: the PASS does not carry over
-  // the commits since): { number, head, from, at, carried }, carried false or 'unknown'. Null without it.
+  // the commits since): { number, head, from, at, carried }, carried false or 'unknown'. Null without it. The
+  // reader is also given how many review rounds the pull request has had and the default branch's name.
   const moved = typeof options.carries === 'function'
     ? [...pulls].filter(([number, pr]) => !pr.draft && !isTrain(number) && !held.has(number))
-      .map(([number, pr]) => ({ number, head: pr.head, ...movedPast(pr.comments, pr.head, options.carries) }))
+      .map(([number, pr]) => ({ number, head: pr.head, ...movedPast(pr.comments, pr.head, (from, to) => options.carries(from, to, { rounds: reviewCap.roundOf(pr.comments, '') - 1, branch })) }))
       .filter(entry => entry.from && entry.carried !== true).sort((a, b) => a.number - b.number)
     : null;
   const ready = [];
