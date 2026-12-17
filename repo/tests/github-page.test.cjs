@@ -164,6 +164,91 @@ test('a failed Agent UAT line the page shows is always counted', () => {
   for (const lines of [['Agent UAT: <!-- FAILED --><!-- -->PASSED (the run)'], [FENCE, FAILED, FENCE, '', LINE], ['<!--', FAILED, '-->', '', LINE]]) assert.equal(uat.agentUatVerdict(`${lines.join('\n')}\n`).passed, true, lines[0]);
 });
 
+// PR 2146 G2 L5: however a failure is dressed, the page shows it.
+test('a failed agent test shown beside a passed line never passes, however it is written', () => {
+  for (const [what, lines] of [
+    ['an emoji before the label', ['\u274c Agent UAT: FAILED (step 3)']],
+    ['an emoji name before it', [':x: Agent UAT: FAILED (step 3)']],
+    ['a picture before it', ['![red](https://example.com/x.png) Agent UAT: FAILED (step 3)']],
+    ['a bullet with a linked state', ['- Agent UAT: [FAILED](https://example.com/run)']],
+    ['a bullet with an emoji before the state', ['- Agent UAT: \u274c FAILED']],
+    ['a bullet with an emoji name before the state', ['- Agent UAT: :x: FAILED']],
+    ['a bullet with no space before a lower-case state', ['- Agent UAT:failed: step 3']],
+    ['a bullet with a count', ['- Agent UAT: 3 of 12 FAILED']],
+    ['a bullet with a count of runs', ['- Agent UAT: 2/9 runs failed']],
+    ['a bullet, ERROR', ['- Agent UAT: ERROR (step 3)']],
+    ['a bullet, INCOMPLETE', ['- Agent UAT: INCOMPLETE']],
+    ['a heading with another word', ['### Agent UAT: BROKEN']],
+    ['the label as a link', ['[Agent UAT](https://example.com/run): FAILED (step 3)']],
+    ['the whole line as a link', ['[Agent UAT: FAILED (step 3)](https://example.com/run)']],
+    ['the whole line as a reference link', ['[Agent UAT: FAILED][run]', '', '[run]: https://example.com/run']],
+    ['a character reference in the label', ['Agent&nbsp;UAT: FAILED (step 3)']],
+    ['a letter as a character reference', ['&#65;gent UAT: FAILED (step 3)']],
+    ['the colon as a character reference', ['Agent UAT&colon; FAILED (step 3)']],
+    ['an escape in the label', ['Agent UAT\\: FAILED (step 3)']],
+    ['a hyphen in the label', ['Agent-UAT: FAILED (step 3)']],
+    ['a name in brackets', ['Agent UAT (Windows): FAILED (step 3)']],
+    ['a name before the colon', ['Agent UAT on Windows: FAILED (step 3)']],
+    ['no colon', ['Agent UAT FAILED (step 3)']],
+    ['a dash for the colon', ['Agent UAT - FAILED']],
+    ['the state in the next table cell', ['| run | result |', '|---|---|', '| Agent UAT | FAILED |']],
+  ]) for (const [ending, body] of shapes(`Refs #1\n\n${lines.join('\n')}\n\n${LINE}\n`)) {
+    const read = uat.agentUatVerdict(body);
+    assert.equal(read.passed, false, `${what} (${ending}): ${read.has}`);
+  }
+  const OWNER = 'UAT: NOT_REQUIRED (tests prove it)';
+  for (const [what, before, after] of [
+    ['struck out over several lines', '~~Superseded:', 'by run 2~~'],
+    ['struck out by one mark', '~Superseded:', 'by run 2~'],
+    ['a link over several lines', '[The run', 'before](https://example.com/run)'],
+  ]) for (const [ending, [body, owner]] of [LINE, OWNER].map(line => shapes(`Refs #1\n\n${before}\n${line}\n${after}\n`)).reduce((one, two) => one.map(([name, text], at) => [name, [text, two[at][1]]]))) {
+    assert.equal(uat.agentUatVerdict(body).passed, false, `${what} (${ending})`);
+    assert.equal(uat.uatVerdict(owner).state, 'invalid', `${what}, the owner line (${ending})`);
+  }
+});
+
+// Controls: what a body says about its runs beside the one line is no second line.
+test('words about the runs beside a passed line do not refuse it', () => {
+  for (const lines of [['- Agent UAT: 9/9 runs'], ['- Agent UAT: 12 of 12 on Windows, after 2 failed first'], ['- Agent UAT: 0 failed'], ['Agent UAT covers the installed build.'], ['The agent UAT failed once, then passed.'],
+    ['| Agent UAT | Owner UAT |', '|---|---|', '| 9/9 | none |'], ['About ~3 minutes, [run](https://example.com/run):', LINE, 'and ~2 more']]) {
+    const body = lines.includes(LINE) ? lines.join('\n') : `${lines.join('\n')}\n\n${LINE}`;
+    assert.equal(uat.agentUatVerdict(`${body}\n`).passed, true, lines[0]);
+  }
+});
+
+// PR 2146 G2 L7: GitHub draws a task box for each of these, so each is an open row: ticked or not, it is no plain row.
+test('a task box in a raw list item, or in another spelling, is an open row', () => {
+  for (const [what, lines] of [
+    ['a raw list item', ['<ul>', '<li>[ ] raw</li>', '</ul>']],
+    ['a raw list item with no end tag', ['<ol><li>[ ] raw', '</ol>']],
+    ['its box on the next line', ['<ul>', '<li>', '[ ] raw</li>', '</ul>']],
+    ['its box in a paragraph of its own', ['<ul>', '<li>', '', '[ ] raw', '', '</li>', '</ul>']],
+    ['its box in a raw paragraph', ['<ul><li><p>[ ] raw</p></li></ul>']],
+    ['a raw list item in a line of text', ['text <li>[ ] raw</li>']],
+    ['a raw list item after a ticked row\'s words', ['- [x] two <li>[ ] raw</li>']],
+    ['a raw list item in a table', ['| a |', '|---|', '| <li>[ ] raw</li> |']],
+    ['a raw list item with its box ticked', ['<li>[x] raw</li>']],
+    ['a character reference for the first bracket', ['- &#91; ] raw']],
+    ['a name for it', ['- &lbrack; ] raw']],
+    ['one for the last bracket', ['- [ &rsqb; raw']],
+    ['one for the space', ['- [&nbsp;] raw']],
+    ['one in a raw list item', ['<ul><li>&#x5B; ] raw</li></ul>']],
+    ['an escaped bracket', ['- \\[ ] raw']],
+    ['a no-break space in a raw list item', ['<ul><li>[\u00a0] raw</li></ul>']],
+    ['its brackets on two lines', ['<ul><li>[', '] raw</li></ul>']],
+    ['the same with a character reference', ['<ul><li>&#91;', '] raw</li></ul>']],
+  ]) for (const [ending, text] of shapes(page(['- [x] one', '', ...lines]))) {
+    const { done_when: ticks } = rows.rowTicks(text);
+    assert.ok(ticks.ticked < ticks.total, `${what} (${ending}): ${JSON.stringify(ticks)}`);
+    assert.ok(rows.uncheckedRows(text) > 0, `${what} (${ending}): the count a close waits for`);
+    assert.ok(rows.doneWhenChecks(text).some(row => !row.ticked && /^raw/.test(row.text)), `${what} (${ending}): the open row is listed`);
+  }
+  // Controls: GitHub draws no box in these.
+  for (const line of ['<ul><li>words [ ] raw</li></ul>', '<ul><li><code>[</code> ] raw</li></ul>', '<div>[ ] raw</div>', '<ul><li>[\nx] raw</li></ul>', '<ul><li>words [\n] raw</li></ul>', '- words &#91; ] raw', '- `&#91; ] raw`']) {
+    assert.deepEqual(rows.rowTicks(page(['- [x] one', '', line])).done_when, { ticked: 1, total: 1 }, line);
+  }
+});
+
 test('the owner UAT line is read only where GitHub draws it as the body\'s own text', () => {
   const OWNER = 'UAT: NOT_REQUIRED (tests prove it)';
   assert.equal(uat.uatVerdict(`Refs #1\n\n${OWNER}\n`).state, 'NOT_REQUIRED', 'control');
@@ -176,7 +261,8 @@ test('the owner UAT line is read only where GitHub draws it as the body\'s own t
 });
 
 test('reading a page takes time in step with its length', () => {
-  for (const [what, unit] of [['comment openings', '<!-- a --> <!-- b\n'], ['open tags', '<b> '], ['quotes', '> '], ['backtick runs', '` `` ``` '], ['fences', `- ${FENCE}\n`], ['link openings', '[a]('], ['boxes', '- [ ] a\n']]) {
+  for (const [what, unit] of [['comment openings', '<!-- a --> <!-- b\n'], ['open tags', '<b> '], ['quotes', '> '], ['backtick runs', '` `` ``` '], ['fences', `- ${FENCE}\n`], ['link openings', '[a]('], ['boxes', '- [ ] a\n'],
+    ['raw list items', '<li>[ ] a\n'], ['character references', '&#91;'], ['emoji names', ':x:'], ['agent lines', 'Agent UAT: :x: [a](b) 3 of 12\n\n'], ['wrapped lines', '~a [b\n']]) {
     const build = size => page([unit.repeat(Math.ceil(size / unit.length))]);
     const read = hostile.timing(text => { rows.rowTicks(text); uat.agentUatVerdict(text); }, build, { maxSize: 1 << 16 });
     assert.ok(read.ok, `${what}: ${read.message}`);

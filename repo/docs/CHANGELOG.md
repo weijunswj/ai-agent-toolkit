@@ -1,5 +1,32 @@
 # Toolkit Changelog
 
+## 3.327.2
+
+### Fixed
+
+- **Long commands on a broken hook:** when the Codex hook cannot start, or a shell call or merge check cannot be read, the fallback screens now read a command in time that grows with its length. A very long command of `git` or `gh` words used to outlast the hook's time limit, and Codex then ran it.
+- **Braces inside quoted `$(...)`:** Codex's quick screen now counts brace expansions inside a double-quoted `$(...)` or backtick span, so a command too costly to read is refused when a check never finishes loading.
+- **One gate chat per job:** saving evidence under another plan is refused also when the path uses backslashes or names the plan's folder with no last slash.
+- **`gh pr new` in the turn-end check:** a session that opens its pull request with `gh pr new` now counts as having done work, as with `gh pr create`.
+- **Windows hook tests:** three families of the hook pack that passed 80% of their time budget are split: the merge rows with two or three steps join the merge sequences, and the PowerShell closure rows and the governance rows for a session start or a message are families of their own, in one new Windows job.
+
+## 3.327.1
+
+### Fixed
+
+- **A task with many pull requests is saved only when something changed:** past 20 kept pull request heads, every pass used to swap heads and save the record again, for finished tasks too. The same heads now stay, and an open pull request's head goes last.
+- **Every page shows a task's real title:** the programme page kept a name saved long ago after its issue was renamed. The saved `name` and `label` are gone from the task list, and the next cloud pass clears old ones. To rename a task, rename its issue.
+- **A pass never loses an edit made while it draws a page:** the programme page, task pages, frozen pages and pull request descriptions are now drawn the way row edits are written. An edit that lands between the read and the write is put back with the new blocks, or the pass names it. Where GitHub does not let the account read the edit list, the pass draws the page as before and says it could not check. A failed read after a write is tried again, and then named.
+- **Row edits tell the truth about other edits:** `row-write` says an edit was put back only when nothing of it was lost. It keeps a newer wording of its own row and reports it (a new row that may have been reworded stays beside the other text), keeps added and removed blank lines, and no longer brings back a row that another edit moved and the next one took out.
+- **Page clean-up leaves no empty headings:** `shape` lets a heading with nothing under it go and lists it under `headings_gone`; every other word is still kept. The page check names an empty hand-written heading.
+- **A failed agent test is seen however it is written:** an `Agent UAT` line with an emoji, picture or link, in a bullet with a count, `ERROR` or `INCOMPLETE`, with no colon or with a name before it, now stops a passed line beside it. A passed line that is struck out or linked over several lines no longer counts.
+- **A task box in raw HTML or written with character codes is an open row:** GitHub draws a box in a raw HTML list item and for `&#91; ] row`, which no check counted.
+- **Task auto-merge follows the whole eligibility check:** with task auto-merge on, the merge hold now also reads the pull request's `UAT:` line as GitHub has it and shows the owner's card when the line is missing or invalid, and when the default branch already holds the head. It read only the changed files before, so a merge could go through just after the eligibility check had said no.
+- **A merge train's own RISKY work waits for the owner:** a train that holds a hand commit on a RISKY path, a merge edited there, or a pull request merged into it by hand and then closed now shows the owner's card, naming the commit. Its version bump still lands with no card.
+- **Train refusals say more:** the refusal names every RISKY member, or says there may be more when it could not read them all; it gives every reason at once, also why a merge line already on record did not count.
+- **No false ask from an old copy of the default branch:** the train check counts from the default branch as GitHub has it now, and where this folder does not have that commit the refusal says to run `git fetch origin` first.
+- **The merge train's `land` and the merge hold agree:** `land` asks the hold's own check before it says a merge needs no ask, so a train with a RISKY member ejected after boarding, or a member with no review verdict, is named as the owner's merge.
+
 ## 3.327.0 (The governance table is numbered and reads what is really on)
 
 ### Added

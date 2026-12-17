@@ -436,7 +436,7 @@ const EDGE_SLACK_MS = 60 * 1000;
 const ASKS = part => String(part.name || '') === 'AskUserQuestion' || (/(?:^|__)wrap_up$/.test(String(part.name || '')) && Boolean(String(part.input?.ask || '').trim()));
 // A tool call that leaves something behind for others: a push, a store save, a pull request, issue or
 // programme write, or a file edit. A message sent is counted on its own.
-const WRITE_COMMAND = /git push|toolkit-store\.cjs save|gh (?:pr|issue) (?:create|comment|edit|merge|close|reopen)|gh api .*(?:-X (?:POST|PATCH|PUT)|--method (?:POST|PATCH|PUT)|-[fF] body)|programme\.cjs (?:checkpoint|handover|bind)/;
+const WRITE_COMMAND = /git push|toolkit-store\.cjs save|gh (?:pr|issue) (?:create|new|comment|edit|merge|close|reopen)|gh api .*(?:-X (?:POST|PATCH|PUT)|--method (?:POST|PATCH|PUT)|-[fF] body)|programme\.cjs (?:checkpoint|handover|bind)/;
 
 // Finds a side session's own transcript by its CLI session ids: beside this chat's transcript first,
 // then in the other project folders under the same projects folder (a worktree has its own). Null when

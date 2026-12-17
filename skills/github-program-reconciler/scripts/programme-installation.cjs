@@ -46,10 +46,7 @@ class InstallationTransport {
   request(method, path, body, options) { return this.route(method, path, body).request(method, path, body, options); }
 
   graphql(query, variables) {
-    const response = this.request('POST', 'graphql', { query, variables });
-    state.stopIfRunsRefused(response);
-    if (response.status !== 200 || response.json?.errors?.length) throw new state.ProgrammeError('GH_GRAPHQL_FAILED', `GraphQL query failed (${response.status}).`);
-    return response.json.data;
+    return state.graphqlData(this.request('POST', 'graphql', { query, variables }));
   }
 
   // Before any other read: each token must reach exactly its own repository and nothing else.

@@ -1245,6 +1245,9 @@ const SIDE_TURNS = [
   ['a held session\'s READY at its first turn, no tool call', { from: 'brief' }, false],
   ['a background-task wake that only read (CI still running)', { from: 'task', calls: [READ_CI, READ_CI] }, false],
   ['a background-task wake that pushed', { from: 'task', calls: [READ_CI, PUSH] }, true],
+  // PR 2114 G2 L3 (#1005): gh pr new is gh's alias of gh pr create; it was read as no write, so this turn was dropped.
+  ['a background-task wake that opened its pull request', { from: 'task', calls: [READ_CI, { name: 'Bash', input: { command: 'gh pr create --fill' } }] }, true],
+  ['a background-task wake that opened its pull request by the alias', { from: 'task', calls: [READ_CI, { name: 'Bash', input: { command: 'gh pr new --fill' } }] }, true],
   ['a background-task wake that sent a message', { from: 'task', calls: [READ_CI, SEND] }, true],
   ['a background-task wake that edited a file', { from: 'task', calls: [{ name: 'Edit', input: { file_path: 'a', old_string: 'b', new_string: 'c' } }] }, true],
   ['a verdict turn: tool calls, a store save and a message', { from: 'message', calls: [READ_CI, SAVE, SEND] }, true],
@@ -2119,7 +2122,7 @@ test('O-48e with no lane cap the lanes-in-use check stays quiet, and a merge wai
 // review, so the pick order still comes back to it first. Red on 2145b07: the own-PR task left the list.
 test('O-48d a task waiting on its own pull request stays on the held list', () => {
   const task = (issue, pr, blockers = []) => {
-    const outcome = { issue, label: `Task ${issue}`, class: 'COMMITTED', parent: 1, order: issue };
+    const outcome = { issue, class: 'COMMITTED', parent: 1, order: issue };
     const doc = { ...state.newChild({ repository: 'example.test/app', outcome }), lifecycle: 'ACTIVE', blockers };
     doc.pr = { ...doc.pr, number: pr, state: 'OPEN', head: 'a'.repeat(40) };
     doc.private = { ...doc.private, done_when: { ticked: 2, total: 8 } };

@@ -29,7 +29,7 @@ function fixture(tasks) {
   const github = new FakeGitHub({ repository: 'example.test/app', store: 'example.test/store' });
   const binding = { schema: state.SCHEMA.binding, repository: github.repository, parent_issue: 1, record_prefix: 'TEST-', writer_prefix: 'TEST-',
     store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'] };
-  const outcomes = tasks.map(({ lifecycle: _l, body: _b, stored: _s, ...task }, i) => ({ label: `Task ${task.issue}`, class: 'COMMITTED', parent: 1, order: i + 1, ...task }));
+  const outcomes = tasks.map(({ lifecycle: _l, body: _b, stored: _s, ...task }, i) => ({ class: 'COMMITTED', parent: 1, order: i + 1, ...task }));
   github.addIssue(1);
   for (const [i, outcome] of outcomes.entries()) github.addIssue(outcome.issue, { parent: 1, title: `Task ${outcome.issue} title`, body: tasks[i].body || '' });
   const store = new state.StateStore({ transport: github, store: binding.store, now: () => new Date(epoch).toISOString() });

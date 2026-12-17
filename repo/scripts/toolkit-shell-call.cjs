@@ -33,9 +33,29 @@ const path = require('node:path');
 const SHELL_TOOL_NAMES = Object.freeze(['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'exec_command', 'shell', 'local_shell']);
 const SHELL_TOOLS = new RegExp(`^(?:${SHELL_TOOL_NAMES.join('|')})$`);
 const UNREADABLE = 'Toolkit could not read this shell command, so it was refused. Retry it; if this repeats, run `setup toolkit`.';
+// Whole words that stand in a text in this order, in any letter case, with anything between them. Each is
+// looked for from where the one before it ends, so a search is one pass over the text. Named failure: as one
+// pattern (git, anything, push) the search began again at every git, so 180,000 characters of git words took
+// 13.6 s, and a slow check can outlast its hook. `test` stands in for a pattern's, so mentions takes one.
+class WordsInOrder {
+  #patterns;
+  constructor(...words) {
+    this.words = Object.freeze(words);
+    this.#patterns = words.map((word) => new RegExp(`\\b(?:${word})\\b`, 'gi'));
+  }
+  test(text) {
+    let at = 0;
+    return this.#patterns.every((pattern) => {
+      pattern.lastIndex = at;
+      const found = pattern.test(text);
+      at = pattern.lastIndex;
+      return found;
+    });
+  }
+}
 // The same broad screen the launcher uses when a check cannot run (toolkit-codex-helper-hook.ps1):
 // git ... commit or push, gh ... pr ... create, new, edit or merge, gh ... issue ... close, and gh ... merge, sync, alias or api.
-const GUARDED = [/\bgit\b[\s\S]*\b(?:commit|push)\b/i, /\bgh\b[\s\S]*\bpr\b[\s\S]*\b(?:create|new|edit|merge)\b/i, /\bgh\b[\s\S]*\bissue\b[\s\S]*\bclose\b/i, /\bgh\b[\s\S]*\b(?:merge|sync|alias|api)\b/i];
+const GUARDED = [['git', 'commit|push'], ['gh', 'pr', 'create|new|edit|merge'], ['gh', 'issue', 'close'], ['gh', 'merge|sync|alias|api']].map((words) => new WordsInOrder(...words));
 // What a shell may remove from inside a word: ASCII quotes, PowerShell's other quote marks, the
 // backslash and backtick escapes, and the $ of bash's $'...' quoting. `g"it"`, `gi\t` and `$'git'` run
 // git, so a raw-text screen for a word also reads the text without these (mentions) and the git
@@ -1248,4 +1268,4 @@ function githubSlug(url) {
   return match ? match[1].toLowerCase() : null;
 }
 
-module.exports = Object.freeze({ GUARDED_SCREEN: GUARDED, braceBudget, commandWord, mentions, runsProgram, spellingReadings, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, runAt, shellCommands, shellOf, shellPath, shellReadings });
+module.exports = Object.freeze({ GUARDED_SCREEN: GUARDED, WordsInOrder, braceBudget, commandWord, mentions, runsProgram, spellingReadings, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, runAt, shellCommands, shellOf, shellPath, shellReadings });

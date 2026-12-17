@@ -270,7 +270,7 @@ class FakeGitHub {
       const pr = !issue && this.prs.get(Number(match[1]));
       if (pr) {
         // A pull request read or edited through the issues API, as GitHub allows.
-        if (method === 'PATCH') { pr.body = body.body; pr.updated_at = this.tick(); }
+        if (method === 'PATCH') { this.pageEdits(pr); pr.body = body.body; this.pageEdits(pr); pr.updated_at = this.tick(); }
         return ok(200, { number: pr.number, id: pr.number, title: `PR ${pr.number}`, body: pr.body, state: pr.state === 'OPEN' || pr.state === 'DRAFT' ? 'open' : 'closed',
           state_reason: null, closed_at: null, updated_at: pr.updated_at || null, pull_request: { url: '' }, parent_issue_url: null, issue_dependencies_summary: { total_blocked_by: 0 } });
       }
@@ -465,8 +465,16 @@ class FakeGitHub {
 
   graphqlRoute(body) {
     if (body.query.includes('pageHistory')) {
-      const issue = this.issues.get(body.variables.number);
-      return ok(200, { data: { repository: { issue: issue ? { state: issue.state.toUpperCase(), body: issue.body, userContentEdits: { nodes: this.pageEdits(issue).slice(0, 20).map(edit => ({ ...edit })) } } : null } } });
+      const issue = this.issues.get(body.variables.number) || this.prs.get(body.variables.number);
+      return ok(200, { data: { repository: { issue: issue ? { state: issue.state.toUpperCase(), body: issue.body, userContentEdits: { nodes: this.pageEdits(issue).slice(0, body.variables.edits).map(edit => ({ ...edit })) } } : null } } });
+    }
+    // The titles of tasks a pass draws without reading (taskTitles): null, with a NOT_FOUND error, for no issue.
+    if (body.query.includes('taskTitles')) {
+      if (this.taskTitlesRefused) return ok(502, { message: 'Bad gateway' });
+      const numbers = [...body.query.matchAll(/t(\d+): issue\(number:\d+\)/g)].map(match => Number(match[1]));
+      const missing = numbers.filter(number => !this.issues.has(number) || this.issues.get(number).pull_request);
+      return ok(200, { data: { repository: Object.fromEntries(numbers.map(number => [`t${number}`, missing.includes(number) ? null : { title: this.issues.get(number).title }])) },
+        ...(missing.length ? { errors: missing.map(number => ({ type: 'NOT_FOUND', path: ['repository', `t${number}`] })) } : {}) });
     }
     // The default branch's workflows folder, answered like GitHub only where a read asks for it:
     // `defaultWorkflows` (a Tree the test sets, as check-facts.cjs workflowTree builds it), else null,
