@@ -853,10 +853,12 @@ test('6A: the Codex quick screen flags a command whose brace expansions may spen
   // bash expands its braces, but the screen skipped all of a double-quoted string. The word around a
   // span goes on after it. Red before: none of these was flagged.
   const groups = '{,}'.repeat(13);
-  for (const command of [`echo "$(echo ${groups})"`, `echo "\`echo ${groups}\`"`, `echo "a $(echo "b $(echo ${groups})") c"`, `x="$( (cd src; echo ${groups}) )"`, `echo "$(echo "q")$(echo ${groups})"`,
+  for (const command of [`echo "$(echo ${groups})"`, `echo "\`echo ${groups}\`"`, `echo "a $(echo "b $(echo ${groups})") c"`, `x="$( (true); echo ${groups})"`, `echo "$(echo "q")$(echo ${groups})"`,
     `echo ${'{,}'.repeat(5)}$(true)${'{,}'.repeat(5)}$(true)${'{,}'.repeat(5)}`]) {
     assert.equal(hook.flagged(shell(command)), true, command);
   }
+  // With the span read as text these braces stand outside the quotes, and the merge hold reads it so too.
+  assert.equal(hook.flagged(shell(`echo "$(echo "${groups}")"`)), true);
   for (const command of ['echo "$(ls src/{a,b})"', `echo "$(echo '${groups}')"`, `echo "$(date) ${groups}"`, `echo '$(echo ${groups})'`]) {
     assert.equal(hook.flagged(shell(command)), false, command);
   }
