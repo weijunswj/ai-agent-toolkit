@@ -103,16 +103,17 @@ test('S-4 picks skip a stacked start and never pass the free lanes', t => {
   assert.match(slotsOf(capped.run()), /7 build slots free, one start each: the pick order's next tasks are #6, #9 .*; only 2 lanes free \(2 of 4 in use\); where your own rules rank or reserve slots differently, pick by those/);
 });
 
-test('S-5 a cache with no builds (an older Toolkit wrote it) is a note, and no slot is listed', t => {
+test('S-5 a cache with no builds (an older Toolkit wrote it) is a read to repair, and no slot is listed', t => {
   const fx = slotsCase(t, { prs: [21], builds: [] });
   delete fx.lanes.builds;
   fx.net([]);
   const result = fx.run();
   assert.equal(slotsOf(result), '');
-  assert.match(JSON.stringify(result.output), /does not hold the builds the open-PR cap counts \(an older Toolkit wrote it, or it had more builds than it keeps\), so free build slots were not checked/);
+  assert.match(JSON.stringify(result.output), /free build slots were not checked: the attention cache does not hold the builds the open-PR cap counts \(an older Toolkit wrote it, or it had more builds than it keeps\)\. Run node/);
   // A lanes list its writer could not read names why.
-  cache.writeCache(fx.repository, { complete: true, net: [], lanes: null, lanesUnknown: 'CHILDREN_UNREADABLE' }, { home: fx.home, now: () => iso(NOW) });
-  assert.match(JSON.stringify(fx.run().output), /does not hold the builds the open-PR cap counts \(CHILDREN_UNREADABLE\)/);
+  const unread = slotsCase(t, { prs: [21], builds: [] });
+  cache.writeCache(unread.repository, { complete: true, net: [], lanes: null, lanesUnknown: 'CHILDREN_UNREADABLE' }, { home: unread.home, now: () => iso(NOW) });
+  assert.match(JSON.stringify(unread.run().output), /does not hold the builds the open-PR cap counts \(the last pass could not read it\)/);
   // No lanes part ever written (the cloud sweep holds the parent): nothing is said, as the free-lane check says nothing.
   const none = fixture(t).controller().writeTranscript().desktop().net([]);
   none.deps.liveLanes = () => 'uncapped';

@@ -4,6 +4,8 @@
 // what a call's context misses of it, and for check-expectations which rows changed meaning from base
 // to head and which of them a pull request body explains.
 
+const fs = require('node:fs');
+const path = require('node:path');
 const { knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
 
 // What is wrong with one `expect` (a row's, or one host's in `expect_by_host`), as validate reports it.
@@ -68,4 +70,16 @@ function explainedRows(body) {
   return explained;
 }
 
-module.exports = Object.freeze({ contextProblems, expectErrors, expectationChanges, explainedRows });
+// What is wrong with the owner message a hook printed on `host`, or nothing: each line must name an owner step of
+// that host's hook route (toolkit-<host>-hook-route.cjs ownerFault), whichever file printed it (INT-TK421-1733). A
+// host with no route of its own is not checked.
+function ownerMessageProblems(host, name, stdout) {
+  const route = path.join(__dirname, `toolkit-${host}-hook-route.cjs`);
+  if (!fs.existsSync(route)) return [];
+  let output = null;
+  try { output = JSON.parse(stdout); } catch { return []; }
+  const line = require(route).ownerFault(output);
+  return line === null ? [] : [`${name} showed the owner a message that names no owner step: ${String(line).slice(0, 160)}`];
+}
+
+module.exports = Object.freeze({ ownerMessageProblems, contextProblems, expectErrors, expectationChanges, explainedRows });

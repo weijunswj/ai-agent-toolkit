@@ -120,7 +120,7 @@ test('T2 startup, resume, clear and fork add no block', () => {
 
 test('T3 a gate chat whose session matches an open G1 record and a builders entry gets its job, with no controller part', () => {
   const fx = fixture({
-    cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash(SELF) }, { issue: 1699, pr: 1861, builder: attention.gateSessionHash(OTHER) }] },
+    cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash(SELF), at: '2026-11-01T00:00:00Z' }, { issue: 1699, pr: 1861, builder: attention.gateSessionHash(OTHER), at: '2026-11-01T00:00:00Z' }] },
     gates: [{ issue: 1698, assignment: 'g1-1698-s1', session: SELF }, { issue: 1699, assignment: 'g2-1699-r1', session: OTHER }],
   });
   const context = start(fx, 'compact', { env: { CLAUDE_CODE_HOST_SESSION_ID: SELF } });
@@ -215,7 +215,7 @@ test('T6 governance text near the 10,000-byte cap: block lines drop lowest prior
 
 test('T7 the compact read writes nothing, starts no process and reads no network', () => {
   const fx = fixture({
-    cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash(SELF) }] },
+    cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash(SELF), at: '2026-11-01T00:00:00Z' }] },
     gates: [{ issue: 1698, assignment: 'g1-1698-s1', session: SELF }], liveLanes: 4,
   });
   const runner = path.join(fx.base, 'spy-runner.cjs');
@@ -344,7 +344,7 @@ function codexStart(fx, source, { env = {}, governance = GOV, cwd = fx.repo, ses
 
 test('T11 Codex: a compacted chat gets the block after its governance lines, within its output budget', () => {
   const fx = fixture({
-    cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash('codex-gate-1') }] },
+    cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash('codex-gate-1'), at: '2026-11-01T00:00:00Z' }] },
     gates: [{ issue: 1698, assignment: 'g1-1698-s2', host: 'codex-exec', session: 'codex-gate-1' }], liveLanes: 5,
   });
   // An owner's own Codex chat: the controller lists. Codex passes no live-lanes reader (the settings
@@ -461,7 +461,7 @@ test('T11c Codex: a chat whose opening prompt declares a gate gets no controller
   assert.equal(codexStart(fx, 'compact', { transcript: codexLog(brief) }), `${GOV}\n${NOTHING}`);
   assert.equal(codexStart(fx, 'compact', { transcript: codexLog(`  - **Gate:** G2\n**Route:** owner-codex REVIEWER gpt-6.1-sol/xhigh\nReview PR 1.`, { padding: 300 * 1024 }) }), `${GOV}\n${NOTHING}`);
   // A gate chat its controller did record still gets its job from the record.
-  const recorded = fixture({ cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash('codex-gate-2') }] },
+  const recorded = fixture({ cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash('codex-gate-2'), at: '2026-11-01T00:00:00Z' }] },
     gates: [{ issue: 1698, assignment: 'g1-1698-x', host: 'codex-exec', session: 'codex-gate-2' }] });
   const job = codexStart(recorded, 'compact', { session: 'codex-gate-2', transcript: codexLog(brief) });
   assert.ok(job.includes('\n- This chat: G1 on #1698 (assignment g1-1698-x), PR #1860, handover '), job);
@@ -584,7 +584,7 @@ test('T11e Codex: a chat opened with create_thread reads the delivered prompt as
   fs.writeFileSync(after, `${lines.join('\n')}\n`);
   assert.ok(lists(codexStart(fx, 'compact', { transcript: after })), 'a non-gate delivery ends the opening');
   // A gate chat its controller did record still gets its job from the record.
-  const recorded = fixture({ cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash('codex-gate-2') }] },
+  const recorded = fixture({ cache: { ...CONTROLLER_CACHE, builders: [{ issue: 1698, pr: 1860, builder: attention.gateSessionHash('codex-gate-2'), at: '2026-11-01T00:00:00Z' }] },
     gates: [{ issue: 1698, assignment: 'g1-1698-x', host: 'codex-exec', session: 'codex-gate-2' }] });
   const job = codexStart(recorded, 'compact', { session: 'codex-gate-2', transcript: codexLog(brief, { created: true }) });
   assert.ok(job.includes('\n- This chat: G1 on #1698 (assignment g1-1698-x), PR #1860, handover '), job);

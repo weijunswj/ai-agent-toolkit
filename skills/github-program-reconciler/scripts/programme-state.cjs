@@ -7961,17 +7961,25 @@ function reviewDueOf(doc, now = new Date().toISOString(), { openHeads = null } =
 
 // The builder of every open pull request a task knows (its tracked `pr` and its PR history `prs`, so
 // stacked PRs count while the tracked one is merged): the task's newest G1 assignment with a recorded
-// session. From the documents given: [{ issue, pr, session }], lowest PR first per task, for this
-// computer's attention cache (FIX_DUE).
+// session (`at`, when it was issued). A pull request more than one task holds is listed once, with the
+// newest of their builders (a tie: the lower task number). From the documents given: [{ issue, pr, session,
+// at }], lowest PR first per task, for this computer's attention cache (FIX_DUE).
 function prBuilders(parent, docs) {
-  return (parent?.outcomes || []).flatMap(outcome => {
+  const all = (parent?.outcomes || []).flatMap(outcome => {
     const doc = docs.get(outcome.issue);
     if (!doc) return [];
     const open = [...new Set([doc.pr, ...(Array.isArray(doc.prs) ? doc.prs : [])].filter(pr => isInt(pr?.number, 1) && pr.state === 'OPEN').map(pr => pr.number))].sort((x, y) => x - y);
     const sessions = Array.isArray(doc.private?.gate_sessions) ? doc.private.gate_sessions : [];
     const builder = [...sessions].reverse().find(entry => entry.role === 'G1' && entry.session);
-    return builder ? open.map(pr => ({ issue: outcome.issue, pr, session: builder.session })) : [];
+    return builder ? open.map(pr => ({ issue: outcome.issue, pr, session: builder.session, at: builder.at })) : [];
   });
+  const newest = new Map();
+  for (const entry of all) {
+    const held = newest.get(entry.pr);
+    const later = held ? Date.parse(entry.at) - Date.parse(held.at) || held.issue - entry.issue : 1;
+    if (later > 0) newest.set(entry.pr, entry);
+  }
+  return all.filter(entry => newest.get(entry.pr) === entry);
 }
 
 // The reader of a pull request body's UAT line (toolkit-auto-merge-eligible.cjs uatVerdict, the merge
