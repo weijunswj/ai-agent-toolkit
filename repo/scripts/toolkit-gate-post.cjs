@@ -17,8 +17,8 @@
 // The reading is default-deny: a line above the section's first blank line that is not a field, or a field
 // below it, is refused, so no finding is left out of the counts. Every slip is named in one run.
 //
-// Exit 0: written, command printed. Exit 1: refused with the cause; a verdict leaves no file, and a body the
-// pre-flight refuses is left as that check leaves it. Exit 2: bad arguments.
+// Exit 0: written, command printed. Exit 1: refused with the cause; a refused verdict is not written, and a body
+// the pre-flight refuses is left as that check leaves it. Exit 2: bad arguments.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -180,7 +180,8 @@ class StoredReport {
     const refuse = why => { throw new Refused(`the report ${file} ${why}. Save it to the evidence store with \`toolkit-store.cjs save\`, then run this again.`); };
     const tracked = this.#git(folder, ['ls-files', '--full-name', '-z', '--error-unmatch', '--', name]);
     if (tracked.status !== 0) refuse('is not saved in an evidence store checkout');
-    if (this.#git(folder, ['diff', '--quiet', 'HEAD', '--', name]).status !== 0) refuse('changed since it was saved');
+    const changed = this.#git(folder, ['diff', '--quiet', 'HEAD', '--', name]).status;
+    if (changed !== 0) refuse(changed === 1 ? 'changed since it was saved' : 'could not be compared with its saved copy');
     const place = tracked.out.split('\0')[0];
     const commit = this.#git(folder, ['log', '-1', '--format=%H', 'HEAD', '--', name]).out.trim();
     const branch = this.#git(folder, ['rev-parse', '--abbrev-ref', 'HEAD']).out.trim();

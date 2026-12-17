@@ -10,6 +10,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { spawnSync } = require('node:child_process');
 const post = require('../scripts/toolkit-gate-post.cjs');
+const route = require('../scripts/toolkit-gate-route.cjs');
 const prBody = require('../scripts/toolkit-pr-body.cjs');
 const g2 = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
 const cap = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
@@ -18,8 +19,11 @@ const hostile = require('./support/hostile-inputs.cjs');
 
 const SCRIPTS = path.join(__dirname, '..', 'scripts');
 const HEAD = 'a'.repeat(40);
-const ROUTE = { G0: ['DISCOVERY', 'high'], G1: ['BUILDER', 'high'], G2: ['REVIEWER', 'xhigh'] };
-const STAMP = { G1: 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER', G2: 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus' };
+// Each gate's pin, read from the stack registry.
+const PROFILE = 'owner-claude';
+const registry = route.loadRegistry();
+const ROUTE = Object.fromEntries(Object.entries({ ...route.ROLE_MEMBER, G2: registry.profiles[PROFILE].reviewers[0].reviewer_id }).filter(([gate]) => /^G\d$/.test(gate)).map(([gate, member]) => [gate, { member, ...route.pinFor(registry, PROFILE, member) }]));
+const STAMP = Object.fromEntries(Object.entries(ROUTE).map(([gate, pin]) => [gate, `Route: host-verified ${pin.model}/${pin.effort} pin=${PROFILE}/${pin.member}`]));
 const GOOD = [`Verdict: FAIL ${HEAD} tier=RISKY`, 'Rows #1467: 135, 137 (part)', 'Finding: M1 kind=real family=fallback-unreachable', 'Finding: L1 kind=real family=false-conflict then=fix'];
 const report = (fields, text = '**Why FAIL:** one thing.') => `# G2 report\n\n- prose\n\n\`\`\`\n## Verdict comment\n\`\`\`\n\n## Verdict comment\n\n${fields.join('\n')}\n\n${text}\n\n## Findings in full\nlong\n`;
 
@@ -35,10 +39,11 @@ function computer(t) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const logs = path.join(dir, 'home', '.claude', 'projects', 'p');
   fs.mkdirSync(logs, { recursive: true });
-  const log = (id, opening, effort) => fs.writeFileSync(path.join(logs, `${id}.jsonl`), [{ type: 'user', message: { role: 'user', content: opening } }, { type: 'assistant', message: { model: 'claude-opus-5-5' }, effort }].map(entry => `${JSON.stringify(entry)}\n`).join(''));
-  for (const [gate, [member, effort]] of Object.entries(ROUTE)) log(gate, `Gate: ${gate}\nRoute: owner-claude ${member} opus-5.5/${effort}\nAssignment: ${gate.toLowerCase()}-x`, effort);
+  const log = (id, opening, effort) => fs.writeFileSync(path.join(logs, `${id}.jsonl`), [{ type: 'user', message: { role: 'user', content: opening } }, { type: 'assistant', message: { model: `claude-${ROUTE.G2.model.replace('.', '-')}` }, effort }].map(entry => `${JSON.stringify(entry)}\n`).join(''));
+  const brief = gate => `Gate: ${gate}\nRoute: ${PROFILE} ${ROUTE[gate].member} ${ROUTE[gate].model}/${ROUTE[gate].effort}\nAssignment: ${gate.toLowerCase()}-x`;
+  for (const gate of Object.keys(ROUTE)) log(gate, brief(gate), ROUTE[gate].effort);
   log('none', 'Keep the records.', 'high');
-  log('off', 'Gate: G2\nRoute: owner-claude REVIEWER opus-5.5/xhigh\nAssignment: g2-off', 'medium');
+  log('off', brief('G2'), 'medium');
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:CLAUDE|TOOLKIT|GH_|GITHUB_|GIT_)/i.test(name)));
   const home = path.join(dir, 'home');
   return { dir, home, env: chat => ({ ...env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CLAUDE_CODE_SESSION_ID: chat }), log: chat => path.join(logs, `${chat}.jsonl`) };
@@ -215,7 +220,6 @@ test('a G1 body gets exactly its own stamp, once, and the hook and the body pre-
   git(pc.dir, 'init', '--quiet', 'work');
   const cwd = path.join(pc.dir, 'work');
   const plain = '## WHY\n\nx\n\nTier: RISKY\nUAT: NOT_REQUIRED (tests)\nRefs #5\n';
-  const stale = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
   const body = (text, { chat = 'G1', extra = ['--pr', '5', '--repo', 'o/r'] } = {}) => {
     fs.writeFileSync(path.join(cwd, 'draft.md'), text);
     fs.rmSync(path.join(cwd, 'body.md'), { force: true });
@@ -225,7 +229,7 @@ test('a G1 body gets exactly its own stamp, once, and the hook and the body pre-
   const want = plain.replace('UAT:', `${STAMP.G1}\nUAT:`);
   const cases = [
     ['none', plain, want],
-    ['stale, kept in place', plain.replace('Tier', `${stale}\nTier`), plain.replace('Tier', `${STAMP.G1}\nTier`)],
+    ['stale, kept in place', plain.replace('Tier', `${STAMP.G2}\nTier`), plain.replace('Tier', `${STAMP.G1}\nTier`)],
     ['two', `Route: UNVERIFIED\n${plain}${STAMP.G1}\n`, `${STAMP.G1}\n${plain}`],
     ['CRLF', plain.replace(/\n/g, '\r\n'), want.replace(/\n/g, '\r\n')],
     ['a UAT line only in code', `\`\`\`\nUAT: NOT_REQUIRED (x)\n\`\`\`\n${plain}`, `\`\`\`\nUAT: NOT_REQUIRED (x)\n\`\`\`\n${want}`],
