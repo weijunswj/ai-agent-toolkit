@@ -370,6 +370,23 @@ function withoutComments(text) {
 const FILTERED = /^(?:title|textarea|style|xmp|iframe|noembed|noframes|script|plaintext)$/;
 const UNREADABLE = /^(?:video|select|svg|math)$/;
 const VOID = /^(?:area|base|basefont|br|col|embed|frame|hr|image|img|input|link|meta|param|source|track|wbr|keygen|bgsound)$/;
+// The character references that draw as a space, as nothing, or as a mark a reader looks for.
+const SPACES = 'nbsp NonBreakingSpace ensp emsp emsp13 emsp14 numsp puncsp thinsp ThinSpace hairsp VeryThinSpace MediumSpace Tab NewLine'.split(' ');
+const NOTHING = 'ZeroWidthSpace NegativeVeryThinSpace NegativeThinSpace NegativeMediumSpace NegativeThickSpace zwnj zwj lrm rlm NoBreak shy InvisibleTimes it InvisibleComma ic ApplyFunction af'.split(' ');
+const REFERENCES = new Map([...SPACES.map(name => [name, ' ']), ...NOTHING.map(name => [name, '\u200b']), ...Object.entries({ lsqb: '[', lbrack: '[', rsqb: ']', rbrack: ']',
+  colon: ':', lpar: '(', rpar: ')', ast: '*', midast: '*', lowbar: '_', UnderBar: '_', num: '#', plus: '+', period: '.', comma: ',', sol: '/', bsol: '\\', excl: '!', hyphen: '-', dash: '-' })]);
+const REFERENCE = /\\([!-/:-@[-`{-~])|&(?:#(\d{1,7})|#[xX]([0-9A-Fa-f]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));/g;
+
+// Page text with its backslash escapes and character references read as what they draw. A name not listed stays as written.
+function asDrawn(text) {
+  return text.replace(REFERENCE, (whole, escaped, decimal, hex, name) => {
+    if (escaped) return escaped;
+    if (name) return REFERENCES.get(name) ?? whole;
+    const point = decimal ? Number(decimal) : parseInt(hex, 16);
+    return point > 0 && point <= 0x10ffff ? String.fromCodePoint(point) : '\ufffd';
+  });
+}
+
 const CONTAINER = /^(?:blockquote|ul|ol|li|section|div|details|article|main|center|table)$/;
 const ODD = /^(?:blockquote|q|cite|del|s|strike|pre|code|tt|kbd|samp|a|h[1-6]|table|caption|thead|tbody|tfoot|tr|td|th)$/;
 
@@ -377,7 +394,7 @@ const ODD = /^(?:blockquote|q|cite|del|s|strike|pre|code|tt|kbd|samp|a|h[1-6]|ta
 // opens and ends nothing) and raw HTML as written. It keeps what each source line shows.
 class HtmlStream {
   constructor(lines, doubt) {
-    Object.assign(this, { lines, doubt, comment: false, open: [], odds: 0, quotes: 0, container: null, from: null, began: 0, work: 0 });
+    Object.assign(this, { lines, doubt, comment: false, open: [], odds: 0, quotes: 0, items: 0, container: null, from: null, began: 0, work: 0 });
   }
 
   // The raw tags open where `container` stands: one opened inside a quote or item ends with it.
@@ -395,6 +412,7 @@ class HtmlStream {
     this.open = open;
     this.odds = open.filter(entry => ODD.test(entry.word)).length;
     this.quotes = open.filter(entry => entry.word === 'blockquote').length;
+    this.items = open.filter(entry => entry.word === 'li').length;
   }
 
   get odd() { return this.odds > 0; }
@@ -405,6 +423,7 @@ class HtmlStream {
     const line = this.lines[index];
     if (this.comment) { if (text.trim()) line.covered = true; return; }
     if (!line.shown.trim() && text.trim()) { line.odd = this.odd; line.quote = line.quote || this.quotes > 0; }
+    if (this.items && text.trim()) line.listed = true;
     line.parts[line.parts.length - 1] += text;
     line.shown += text;
   }
@@ -478,7 +497,7 @@ class HtmlStream {
   }
 
   #tag(word, closes, index) {
-    if (!closes) { if (VOID.test(word)) return; this.open.push({ word, container: this.container }); if (ODD.test(word)) this.odds += 1; if (word === 'blockquote') this.quotes += 1; return; }
+    if (!closes) { if (VOID.test(word)) return; this.open.push({ word, container: this.container }); if (ODD.test(word)) this.odds += 1; if (word === 'blockquote') this.quotes += 1; if (word === 'li') this.items += 1; return; }
     const at = this.open.findLastIndex(entry => entry.word === word);
     this.work += this.open.length - Math.max(0, at);
     // An end tag inside a quote or item that nothing in it opened may end the quote or item itself.
@@ -607,6 +626,7 @@ function inline(rows, stream, doubt) {
 //             that changes how words read (ODD) holds its first words; `top` neither; `quote` it is in a quote, Markdown's or a raw one; `lazy` it goes on the
 //             quote or item above it with no mark of its own; `starts` it is its block's first line with words;
 //   code      part of inline code that runs over lines;
+//   listed    some of its words stand in a raw `<li>`, which draws a task box as a list item does;
 //   item      the list item that starts here or whose text starts here: { column, depth, line, quote, box: ' ', 'x'
 //             or null, text }, the box only as GitHub draws it (a hidden one is null), `text` what follows it;
 //   sure      whether GitHub certainly draws it so (`unsure` above).
@@ -616,7 +636,7 @@ class GitHubPage {
     this.unsure = blocks.unsure;
     const doubt = (line, why) => { if (!this.unsure || line < this.unsure.line) this.unsure = { line, why }; };
     this.lines = blocks.lines.map(line => ({ ...line, kind: line.text.trim() ? 'mark' : 'blank', shown: '', parts: [''], tags: '', hidden: false, covered: false, comments: false, opens: false,
-      level: 0, top: true, quote: false, lazy: false, odd: false, code: false, comment: false, starts: false, item: null, depth: 0, sure: true, fenced: false }));
+      level: 0, top: true, quote: false, lazy: false, odd: false, code: false, listed: false, comment: false, starts: false, item: null, depth: 0, sure: true, fenced: false }));
     const stream = new HtmlStream(this.lines, doubt);
     this.footnotes = blocks.leaves.some(leaf => within(leaf.container, 'footnote'));
     for (const leaf of blocks.leaves) {
@@ -664,6 +684,18 @@ class GitHubPage {
   doubtFrom(line = Infinity) {
     return this.unsure && this.unsure.line <= line ? `line ${this.unsure.line + 1}: ${this.unsure.why}` : null;
   }
+
+  // Whether a mark opened on a line above in the same paragraph and closed on one below may draw line `index` struck out or
+  // as a link's or a picture's words. Leans to yes.
+  wrapped(index) {
+    const line = this.lines[index];
+    if (line.kind !== 'text') return false;
+    const reads = (from, step, last) => { const texts = []; for (let at = from; this.lines[at]?.kind === 'text' && !last(this.lines[at]); at += step) texts.push(this.lines[at].shown); return texts; };
+    const above = line.starts ? '' : [...reads(index - 1, -1, entry => entry.starts), this.lines.slice(0, index).findLast(entry => entry.starts)?.shown ?? ''].join('\n');
+    const below = reads(index + 1, 1, entry => entry.starts).join('\n');
+    const [over, under] = [above, below].map(text => text.replace(/`[^`]*`/g, '').replace(/\\./g, '').replace(/\[[^[\]]*\]/g, ''));
+    return ((over.match(/~+(?=[^\s~])/g) || []).length % 2 === 1 && /[^\s~]~/.test(under)) || (over.includes('[') && under.includes(']'));
+  }
 }
 
 function within(container, type) {
@@ -683,4 +715,4 @@ function readPage(text) {
   return found;
 }
 
-module.exports = Object.freeze({ GitHubPage, readPage, withoutComments, MAX_DEPTH });
+module.exports = Object.freeze({ GitHubPage, asDrawn, readPage, withoutComments, MAX_DEPTH });

@@ -595,7 +595,7 @@ test('an interrupted cut settles by read-back: no second post, no replay, link k
   let landed = false, stopped = false;
   f.github.intercept(call => {
     if (call.method === 'PATCH' && /issues\/12$/.test(call.path)) landed = true;
-    if (landed && !stopped && call.method === 'GET' && /issues\/12$/.test(call.path)) {
+    if (landed && !stopped && call.body?.query?.includes('pageHistory') && call.body.variables.number === 12) {
       stopped = true; throw Object.assign(new Error('Interrupted readback'), { code: 'PASS_LOCK_LOST' });
     }
   });

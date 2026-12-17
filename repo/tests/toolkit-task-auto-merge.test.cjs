@@ -16,7 +16,7 @@ const gate = require('../scripts/toolkit-governance-gate.cjs');
 const governance = require('../scripts/toolkit-governance-state.cjs');
 const bindingCache = require('../scripts/toolkit-governance-binding.cjs');
 const programmeState = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-const { LOGIN, signedIn } = require('./support/own-account-github.cjs');
+const { BODY, LOGIN, signedIn } = require('./support/own-account-github.cjs');
 
 // A full head SHA this computer does not have.
 const UNKNOWN = '62405ebd4c27859d66036e18f13c856c645d366d';
@@ -122,7 +122,7 @@ const bash = (ctx, command, session) => ({ cwd: ctx.repo, session_id: session, t
 const decide = (ctx, input, environment = {}) => {
   const github = signedIn(ctx.login === undefined ? LOGIN : ctx.login, (method, endpoint) => {
     const pr = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(endpoint);
-    if (pr) return { status: 200, json: { number: Number(pr[1]), title: 'Fixture change', body: 'Refs only', commits: 0, head: { sha: ctx.prHead || ctx.head }, ...(ctx.opener === null ? {} : { user: { login: ctx.opener || LOGIN, type: ctx.openerType || 'User' } }) } };
+    if (pr) return { status: 200, json: { number: Number(pr[1]), title: 'Fixture change', body: BODY, commits: 0, head: { sha: ctx.prHead || ctx.head }, ...(ctx.opener === null ? {} : { user: { login: ctx.opener || LOGIN, type: ctx.openerType || 'User' } }) } };
     if (/\/pulls\/\d+\/commits\?/.test(endpoint)) return { status: 200, json: [] };
     return { status: 404 };
   });
@@ -806,7 +806,7 @@ for (const [kind, started] of [
   const start = id => { gate.startSession({ session_id: id, source: 'startup', cwd: ctx.repo }, { registryOptions: ctx.registryOptions, environment, host: 'claude-code', startedBySession: () => desktop.startedBySession(environment, { localAppData }) }); return id; };
   const transport = signedIn(LOGIN, (method, endpoint) => {
     const pr = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(endpoint);
-    if (pr) return { status: 200, json: { number: Number(pr[1]), title: 'Fixture change', body: 'Refs only', commits: 0, head: { sha: ctx.head }, user: { login: LOGIN, type: 'User' } } };
+    if (pr) return { status: 200, json: { number: Number(pr[1]), title: 'Fixture change', body: BODY, commits: 0, head: { sha: ctx.head }, user: { login: LOGIN, type: 'User' } } };
     if (/\/pulls\/\d+\/commits\?/.test(endpoint)) return { status: 200, json: [] };
     return { status: 404 };
   });

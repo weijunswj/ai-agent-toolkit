@@ -133,10 +133,14 @@ const DECIDED_REVIEW = ['PASSED', 'NOT_PASSED'];
 // UAT must be settled on record: an unrecorded UAT never counts as not required.
 const CLOSABLE_UAT = ['NOT_REQUIRED', 'PASSED', 'UAT_RETAINED'];
 const PATCHABLE_PARENT_FIELDS = ['outcomes', 'outcome', 'release_plan', 'private'];
-// The catalogue fields a one-task `outcome` patch may set (applyOutcomePatch). The class, label,
+// The catalogue fields a one-task `outcome` patch may set (applyOutcomePatch). The class,
 // parent, lane and owner stay with a whole `outcomes` patch; the queue number (`order`) is set only with the
 // number command (programme-queue-numbers.cjs).
-const OUTCOME_PATCH_FIELDS = ['name', 'description', 'after'];
+const OUTCOME_PATCH_FIELDS = ['description', 'after'];
+// The titles an older Toolkit saved beside a task. The pages show the issue's own title (taskTitle), so these are
+// only read past, and never added, until the saved-names release update clears them; remove them once no governed
+// store holds one.
+const SAVED_NAMES = ['label', 'name'];
 const BLOCK_SOURCE = 'programme-state';
 const BLOCK_NAME = 'STATE';
 const TRACE_BLOCK_NAME = 'TRACE';
@@ -210,7 +214,7 @@ const SHAPES = {
   fence: { all: ['epoch', 'holder_prefix', 'holder_session'] },
   effect: { all: ['intent_id', 'kind', 'target', 'state'] },
   // RETIRED_FIELDS are read from a document an older Toolkit wrote until the queue-numbers release update clears them.
-  outcome: { all: ['issue', 'label', 'name', 'description', 'class', 'parent', 'order', 'lane', 'owner_prefix', 'after', ...queueNumbers.RETIRED_FIELDS], optional: ['label', 'name', 'description', 'lane', 'owner_prefix', 'after', ...queueNumbers.RETIRED_FIELDS] },
+  outcome: { all: ['issue', 'description', 'class', 'parent', 'order', 'lane', 'owner_prefix', 'after', ...SAVED_NAMES, ...queueNumbers.RETIRED_FIELDS], optional: ['description', 'lane', 'owner_prefix', 'after', ...SAVED_NAMES, ...queueNumbers.RETIRED_FIELDS] },
   release_plan: { all: ['record', 'comment_id'], optional: ['record', 'comment_id'] },
   gate: { all: ['role', 'state', 'session_id', 'assignment', 'route', 'returns'], optional: ['assignment'] },
   assignment: { all: ['id', 'role'] },
@@ -367,10 +371,8 @@ function validateParent(doc) {
       check(errors, optional(outcome.parent, value => isInt(value, 1)), `${at}.parent must be an issue number or null`);
       check(errors, outcome.parent !== outcome.issue, `${at}.parent cannot be the outcome itself`);
       check(errors, isInt(outcome.order), `${at}.order must be a whole number: the task's queue number, or ${queueNumbers.NO_NUMBER} while it has none`);
-      check(errors, optional(outcome.label, isText), `${at}.label must be text`);
       check(errors, optional(outcome.lane, isText), `${at}.lane must be text`);
       check(errors, optional(outcome.owner_prefix, value => PREFIX.test(value)), `${at}.owner_prefix must be a record prefix`);
-      check(errors, optional(outcome.name, isText), `${at}.name must be text`);
       check(errors, optional(outcome.description, isText), `${at}.description must be text`);
     }
     // Expected parents must be the programme parent or another outcome, and the tree must have no loop.
@@ -1843,16 +1845,25 @@ function recordGateSession(doc, { assignment, host = null, session = null, close
 }
 
 // Adds the heads a pass saw (`seen`, from PR discovery, then the tracked PR's head) to the task's
-// private.pr_heads. A head already listed keeps its place, so a pass that sees nothing new writes
-// nothing; only the task's own PRs stay listed; past the limit the oldest go first, except the head
-// an owed UAT names.
+// private.pr_heads. A head already listed keeps its place; only the task's own PRs stay listed. Past the
+// limit the first to stay is the head an owed UAT names, then each open PR's head, each finished PR's, and
+// heads since pushed over, newest first. That order never turns on which heads the list already held, so a
+// pass that sees nothing new picks the same ones and writes nothing.
 function notePrHeads(child, seen = []) {
-  const task = new Set([child.pr?.number, ...(child.prs || []).map(pr => pr.number)].filter(number => isInt(number, 1)));
+  const own = [child.pr, ...(child.prs || [])].filter(pr => isInt(pr?.number, 1));
+  const task = new Set(own.map(pr => pr.number));
   const heads = [];
-  for (const entry of [...(child.private?.pr_heads || []), ...seen, { pr: child.pr?.number, head: child.pr?.head }]) {
+  const now = [...seen, { pr: child.pr?.number, head: child.pr?.head }];
+  for (const entry of [...(child.private?.pr_heads || []), ...now]) {
     if (task.has(entry.pr) && isSha(entry.head) && !heads.some(kept => kept.head === entry.head)) heads.push({ pr: entry.pr, head: entry.head });
   }
-  while (heads.length > PR_HEADS_LIMIT) heads.splice(heads.findIndex(entry => entry.head !== child.uat?.at_head), 1);
+  if (heads.length > PR_HEADS_LIMIT) {
+    const open = new Set(own.filter(pr => ['OPEN', 'DRAFT'].includes(pr.state)).map(pr => pr.number));
+    const newest = new Map([...heads, ...now.filter(entry => isSha(entry.head))].map(entry => [entry.pr, entry.head]));
+    const rank = entry => (entry.head === child.uat?.at_head ? 0 : (newest.get(entry.pr) === entry.head ? 1 : 3) + (open.has(entry.pr) ? 0 : 1));
+    const stay = new Set(heads.map((entry, at) => ({ entry, at, rank: rank(entry) })).sort((a, b) => a.rank - b.rank || b.entry.pr - a.entry.pr || b.at - a.at).slice(0, PR_HEADS_LIMIT).map(({ entry }) => entry));
+    heads.splice(0, heads.length, ...heads.filter(entry => stay.has(entry)));
+  }
   if (heads.length || child.private?.pr_heads) child.private = { ...child.private, pr_heads: heads };
   return child;
 }
@@ -2842,10 +2853,13 @@ function catalogueIndex(outcomes, issue) {
   return at;
 }
 
-// A write never adds an older class: an entry may keep one it already had until it is migrated.
+// A write never adds an older class or a saved title: an entry may keep one it already had until it is migrated.
 function refuseNewLegacy(previous, next) {
-  const had = new Map((previous?.outcomes || []).map(outcome => [outcome.issue, outcome.class]));
-  const added = (Array.isArray(next?.outcomes) ? next.outcomes : []).filter(outcome => LEGACY_CLASSES.includes(outcome?.class) && had.get(outcome.issue) !== outcome.class);
+  const had = new Map((previous?.outcomes || []).map(outcome => [outcome.issue, outcome]));
+  const outcomes = (Array.isArray(next?.outcomes) ? next.outcomes : []).filter(isObject);
+  const named = outcomes.filter(outcome => SAVED_NAMES.some(key => outcome[key] !== undefined && had.get(outcome.issue)?.[key] !== outcome[key]));
+  if (named.length) throw new ProgrammeError('PATCH_REFUSED', `${named.map(outcome => `#${outcome.issue}`).join(', ')}: ${SAVED_NAMES.join(' and ')} are gone; the pages show the issue's own title, so rename the issue.`);
+  const added = outcomes.filter(outcome => LEGACY_CLASSES.includes(outcome.class) && had.get(outcome.issue)?.class !== outcome.class);
   if (added.length) throw new ProgrammeError('PATCH_REFUSED', `${added.map(outcome => `#${outcome.issue} ${outcome.class}`).join(', ')}: ${LEGACY_CLASSES.join(', ')} are older class names kept only for migration; use ${CLASSES.join(', ')}.`);
 }
 
@@ -2874,6 +2888,10 @@ const RELEASE_UPDATES = Object.freeze([
   // ever one the controller gave, so a task without the number command's record has none (QUEUE_NUMBER_DUE
   // names it). Remove it, with RETIRED_FIELDS, once no governed store holds one.
   Object.freeze({ id: 'queue-numbers', scope: 'parent', per_pass: 1, needed: queueNumbers.needsClearing, apply: doc => queueNumbers.clearAutomatic(clone(doc)) }),
+  // The titles an older Toolkit saved beside each task (SAVED_NAMES): a renamed task kept its old one on the page.
+  Object.freeze({ id: 'saved-names', scope: 'parent', per_pass: 1,
+    needed: doc => (doc.outcomes || []).some(outcome => SAVED_NAMES.some(key => Object.hasOwn(outcome, key))),
+    apply: doc => ({ ...clone(doc), outcomes: doc.outcomes.map(outcome => Object.fromEntries(Object.entries(clone(outcome)).filter(([key]) => !SAVED_NAMES.includes(key)))) }) }),
 ]);
 
 // Runs the scope entries of registry over docs at the running release. records is the parent's
@@ -2931,6 +2949,15 @@ function runsRefusedError() {
 }
 function stopIfRunsRefused(response) {
   if (response?.json?.errors?.length && requiredChecks().runsRefused(response.json.errors)) throw runsRefusedError();
+}
+// The data of a GraphQL answer, the same for every transport. A failed one throws, and `details.refused` says that GitHub
+// refused this account a field (its error type), the one failure a caller may take another route for. `words` adds
+// GitHub's own words, which a cloud run's log leaves out.
+function graphqlData(response, words = () => '') {
+  stopIfRunsRefused(response);
+  const errors = response.json?.errors || [];
+  if (response.status === 200 && !errors.length) return response.json.data;
+  throw new ProgrammeError('GH_GRAPHQL_FAILED', `GraphQL query failed (${response.status})${words() || '.'}`, { refused: errors.length > 0 && errors.every(error => error?.type === 'FORBIDDEN') });
 }
 function checkContexts(contexts, workflowRuns = null) {
   if (requiredChecks().runsHidden(contexts, workflowRuns)) throw runsRefusedError();
@@ -3111,17 +3138,15 @@ function statusText(outcome, child) {
   return child.lifecycle === 'PLANNED' && !['OPEN', 'DRAFT'].includes(child.pr.state) ? 'QUEUED' : 'IN PROGRESS';
 }
 
-// The task's name: the catalogue name, else the issue title without a leading short code and dash
-// or a leading "Toolkit <version>:".
-// The task's name as written (not escaped); taskName is the same name escaped for a table cell.
-function taskTitle(outcome, issue) {
-  if (outcome.name) return String(outcome.name);
-  const title = String(issue?.title || '').replace(/^Toolkit \d+\.\d+(?:\.\d+)?\s*[:—–-]\s*/, '').replace(/^[A-Z][A-Za-z0-9]*(?:-[A-Z0-9]+)?\s+[—–-]\s+/, '');
-  return title || outcome.label || `#${outcome.issue}`;
+// The task's name: its issue's title as GitHub shows it, from the issue as read or, for a task this pass did
+// not read, from `titles` (unreadTitles); `#n` only when GitHub has no such issue to read. It is never kept in
+// state, so a renamed task is never shown under its old name. taskName is the same title escaped for a table cell.
+function taskTitle(outcome, issue, titles) {
+  return String(issue?.title || titles?.get(outcome.issue) || `#${outcome.issue}`);
 }
 
-function taskName(outcome, issue) {
-  return publicText(taskTitle(outcome, issue));
+function taskName(outcome, issue, titles) {
+  return publicText(taskTitle(outcome, issue, titles));
 }
 
 // When an outcome finished: the state's completion time, else the issue's close time.
@@ -4154,7 +4179,7 @@ function graphRow(outcome, child, issue, facts, at) {
   const { status, reason } = taskBand(outcome, child, facts);
   const progress = progressText(child);
   const cell = !progress ? reason : reason === '-' ? progress : `${progress}, ${reason}`;
-  return { status, text: `|${taskName(outcome, issue)}|#${outcome.issue}|${status}|${cell}|${at === null ? '-' : sgtMinute(at)}|${queueCell(outcome, isFinished(outcome, child))}|` };
+  return { status, text: `|${taskName(outcome, issue, facts.titles)}|#${outcome.issue}|${status}|${cell}|${at === null ? '-' : sgtMinute(at)}|${queueCell(outcome, isFinished(outcome, child))}|` };
 }
 
 // The Queue # cell: an open task's queue number, whatever its status, or `-` for one with none and for a
@@ -4212,7 +4237,7 @@ function renderTraceBlockBody(number, comments = [], repository = '', handover =
 // attention`. `facts` are the board facts of this read (boardFacts).
 function renderCurrentBlockBody(parent, children, issues, now, board, facts) {
   const rows = graphOrder(parent, children, issues, facts).map(outcome => ({ outcome, child: children.get(outcome.issue), band: taskBand(outcome, children.get(outcome.issue), facts) }));
-  const working = rows.filter(row => IN_FLIGHT_BANDS.includes(row.band.status)).map(row => `- ${[`#${row.outcome.issue} ${taskName(row.outcome, issues.get(row.outcome.issue))}`,
+  const working = rows.filter(row => IN_FLIGHT_BANDS.includes(row.band.status)).map(row => `- ${[`#${row.outcome.issue} ${taskName(row.outcome, issues.get(row.outcome.issue), facts.titles)}`,
     row.child.pr.number ? `PR #${row.child.pr.number}` : null, row.band.reason].filter(Boolean).join(' · ')}`);
   const holds = rows.filter(row => row.child && !isFinished(row.outcome, row.child) && !IN_FLIGHT_BANDS.includes(row.band.status)
     && (row.band.status !== QUEUED || row.child.blockers.length)).length;
@@ -5024,11 +5049,7 @@ class GitHubTransport {
 
   graphql(query, variables) {
     const response = this.request('POST', 'graphql', { query, variables });
-    stopIfRunsRefused(response);
-    if (response.status !== 200 || response.json?.errors?.length) {
-      throw new ProgrammeError('GH_GRAPHQL_FAILED', `GraphQL query failed (${response.status}): ${response.json?.errors?.[0]?.message || response.json?.message || ''}`);
-    }
-    return response.json.data;
+    return graphqlData(response, () => `: ${response.json?.errors?.[0]?.message || response.json?.message || ''}`);
   }
 }
 
@@ -5887,7 +5908,7 @@ function stateInvalid(what, errors) {
 function freeTextFields(kind, doc) {
   if (kind === 'parent') {
     return [['release_plan.record', doc.release_plan?.record],
-      ...(Array.isArray(doc.outcomes) ? doc.outcomes : []).flatMap((outcome, index) => ['label', 'name', 'description', 'lane'].map(field => [`outcomes[${index}].${field}`, outcome?.[field]])),
+      ...(Array.isArray(doc.outcomes) ? doc.outcomes : []).flatMap((outcome, index) => [...SAVED_NAMES, 'description', 'lane'].map(field => [`outcomes[${index}].${field}`, outcome?.[field]])),
       ...(Array.isArray(doc.page_archive) ? doc.page_archive : []).map((entry, index) => [`page_archive[${index}].title`, entry.title])];
   }
   return [['release', doc.release], ['next_action', doc.next_action],
@@ -6791,6 +6812,24 @@ class ProgrammeGraphReader {
     throw new ProgrammeError('GH_FAILED', `Issue ${number} has more comments than this reader pages through.`);
   }
 
+  // The titles of issues, a hundred to one request: Map(number -> title). A number GitHub has no issue for is
+  // left out; any other answer that is not whole throws, so a task is never drawn under a name nobody read.
+  taskTitles(numbers) {
+    const titles = new Map();
+    const [owner, name] = this.repository.split('/');
+    for (let start = 0; start < numbers.length; start += 100) {
+      const batch = numbers.slice(start, start + 100);
+      const response = this.transport.request('POST', 'graphql', { query: `query taskTitles($owner:String!,$name:String!){repository(owner:$owner,name:$name){${batch.map(number => `t${number}: issue(number:${number}) { title }`).join('\n')}}}`, variables: { owner, name } });
+      const repo = response.json?.data?.repository;
+      if (response.status !== 200 || !repo || (response.json.errors || []).some(error => error?.type !== 'NOT_FOUND')) throw ghFailure(response, 'Reading task titles');
+      for (const number of batch) {
+        const title = repo[`t${number}`]?.title;
+        if (isText(title)) titles.set(number, title);
+      }
+    }
+    return titles;
+  }
+
   // The issue facts, comments and blockers of a sweep's next tasks, TASK_FACTS_PER_READ to one GraphQL
   // request, in the shapes issue(), comments() and blockedBy() return: Map(issue -> { issue, comments,
   // blockedBy }). A task with more than a hundred comments pages back to its first, a request per
@@ -7435,9 +7474,18 @@ class GitHubMutator {
     return this.transport.request('PATCH', `repos/${this.repository}/issues/comments/${id}`, { body });
   }
 
+  // The row painter's write; it reads every page it wrote back together.
   writeBody(number, body) {
     this.mutations += 1;
     return this.transport.request('PATCH', `repos/${this.repository}/issues/${number}`, { body });
+  }
+
+  // Draws a page or a PR description again for a pass, from the exact text `before`; an edit that came in between
+  // is never left written over (programme-page-write.cjs replacePage says what it returns).
+  replaceBody(number, before, next) {
+    const transport = { graphql: (...args) => this.transport.graphql(...args),
+      request: (method, ...args) => { if (method !== 'GET') this.mutations += 1; return this.transport.request(method, ...args); } };
+    return require('./programme-page-write.cjs').replacePage({ transport, repository: this.repository, issue: number, before, next, pause: this.pause, stops: STOPS_PASS });
   }
 
   // Reopen a catalogued task closed as completed with rows left (INT-TK421-1673). Only an enabled v2
@@ -8434,7 +8482,7 @@ class Reconciler {
         const issue = read(sub.number);
         if (!issue || issue.is_pull_request || issue.parent !== nativeParent) continue;
         known.add(sub.number);
-        const outcome = newOutcome({ issue: sub.number, label: issue.title, parent: nativeParent });
+        const outcome = newOutcome({ issue: sub.number, parent: nativeParent });
         additions.push(outcome); outcomes.push(outcome);
       }
     }
@@ -8494,9 +8542,10 @@ class Reconciler {
     // whole parent board, so it reads the G2 verdicts the board's cells need (G2 L1 on PR 1733, round 3).
     const boardVerdicts = openPrs ? null : readBoardVerdicts({ reader: this.reader, binding: this.binding, now: this.now() });
     const rowStates = this.rowFacts(parent, children, outcomes, prGraph, comments);
+    const titles = sweep ? sweep.titles : this.unreadTitles(parent.outcomes, issues);
     if (closing && !sweep) this.pass.planning();
     this.pass.phaseAt('planning');
-    return { issues, subIssues, blockedBy, prs, outcomes, journals, references, detachHolds, comments, prPages, prHeads, prUpdated, discovery, additions, prGraph, closing, openPrs, boardVerdicts, rowStates,
+    return { issues, subIssues, blockedBy, prs, outcomes, journals, references, detachHolds, comments, prPages, prHeads, prUpdated, discovery, additions, prGraph, closing, openPrs, boardVerdicts, rowStates, titles,
       ...(sweep ? { sweep: { ...sweep.result, scoped } } : {}) };
   }
 
@@ -8579,6 +8628,7 @@ class Reconciler {
     const graph = this.listGraph(parent, outcomes, recordedOn(stored));
     const openPrs = this.openPrFacts(parent, children, graph);
     const closing = this.closing.scan(parent, graph, this.now, excludedGraphPr);
+    const titles = this.unreadTitles(outcomes, rows);
     this.pass.planning();
     this.pass.phaseAt('planning');
     const read = [], failed = [];
@@ -8674,7 +8724,7 @@ class Reconciler {
     // every read, so those reads may spend part of the reserve (endTaskReads).
     queued.endTaskReads?.();
     const left = order.filter(number => !read.includes(number) && !failed.includes(number));
-    return { lists, graph, openPrs, closing, read, prCache, ...primed,
+    return { lists, graph, openPrs, closing, titles, read, prCache, ...primed,
       counts: { reused: all.length - read.length, reread: read.filter(number => !urgent.has(number)).length },
       result: { order, read, failed, left, changedComplete: changed.complete, changedCursor: changed.complete ? null : changed.cursor || null,
         why: Object.fromEntries(['intents', 'gates', 'unverified', 'changed', 'drifted', 'checks', 'queued'].map((name, at) => [name, reasons[at].length])) } };
@@ -9959,7 +10009,7 @@ class Reconciler {
   boardFactsFor(parent, docs, observed) {
     if (!this.boardReaders) this.boardReaders = new WeakMap();
     if (!this.boardReaders.has(observed)) this.boardReaders.set(observed, new BoardFactsReader({ store: this.store, now: this.now(), ...boardVerdictsOf(observed), owedMerged: this.owedMergedOf(parent, docs, observed) }).seed(observed.journals));
-    return this.boardReaders.get(observed).facts(parent, docs);
+    return { ...this.boardReaders.get(observed).facts(parent, docs), titles: observed.titles };
   }
 
   // Every journal file for a child; only the live assignment's journals are read in full.
@@ -10156,6 +10206,13 @@ class Reconciler {
     if (number === parent.parent_issue) return null;
     const outcome = parent.outcomes.find(entry => entry.issue === number);
     return outcome ? taskTitle(outcome, issues.get(number)) : null;
+  }
+
+  // The titles of the tasks a pass draws in the programme's tables without reading their issues (finished ones off
+  // the native list, or all but one on a single-task pass), read live in one request a hundred.
+  unreadTitles(outcomes, read) {
+    const unread = outcomes.map(outcome => outcome.issue).filter(number => !read.has(number));
+    return unread.length ? this.reader.taskTitles(unread) : new Map();
   }
 
   // The links block for a task page (null for the parent page).
@@ -11361,7 +11418,7 @@ class Reconciler {
               || outcome.parent !== parentNumber && registeredParents(this.binding).includes(outcome.parent)) {
               throw new ProgrammeError('GRAPH_FACT_STALE','Native membership changed after observation; refresh again.');
             }
-            next.outcomes.push({...outcome,label:fresh.title});
+            next.outcomes.push({...outcome});
             added.push(setupTaskOf(fresh) || {code:'CHILD_ADDED',issue:outcome.issue});
           }
           // The catalogue entry and its notice commit together. A stale or failed add can never
@@ -11885,10 +11942,10 @@ class Reconciler {
         if (ahead && !again && catchUp(latest.body)) { parentAgain = () => drawParent(effect, redraw(), version, redraw, true); return { outcome: 'AGAIN' }; }
         if (ahead) return { outcome: 'SKIPPED', detail: ahead };
         if (pageMoved(parentNumber, latest, before)) return { outcome: 'NOT_DONE', code: 'BODY_MOVED', detail: 'The issue changed immediately before the write.' };
-        guard(); const response = this.mutator.writeBody(parentNumber, next.body);
-        const after = this.reader.issue(parentNumber);
-        if (after?.body === next.body) { finish(); return { outcome: 'DONE' }; }
-        return { outcome: !okStatus(response.status) && after?.body === before.body ? 'NOT_DONE' : 'UNKNOWN' };
+        guard();
+        const drawn = this.mutator.replaceBody(parentNumber, before.body, next.body);
+        if (drawn.outcome === 'DONE') finish();
+        return drawn;
       });
     };
     const drawParent = (effect, { body, currentBody }, version, redraw, again = false) => {
@@ -12080,11 +12137,10 @@ class Reconciler {
               return { outcome: 'NOT_DONE', code: 'BODY_MOVED', detail: 'the issue changed between the read and the write; the next pass re-plans it' };
             }
             guard();
-            const response = this.mutator.writeBody(number, next.body);
-            const after = this.reader.issue(number);
-            if (after && after.body === next.body) { verifiedBodies.add(number); return { outcome: 'DONE', ...(done ? { detail: done } : {}) }; }
-            if (!okStatus(response.status) && after && after.body === before.body) return { outcome: 'NOT_DONE', detail: `GitHub answered ${response.status}` };
-            return { outcome: 'UNKNOWN', detail: 'the body did not read back exactly as written' };
+            const drawn = this.mutator.replaceBody(number, before.body, next.body);
+            if (drawn.outcome !== 'DONE') return drawn;
+            verifiedBodies.add(number);
+            return { ...drawn, detail: [done, drawn.detail].filter(Boolean).join('; ') || null };
           });
         }
       }
@@ -12113,11 +12169,7 @@ class Reconciler {
           return { outcome: 'NOT_DONE', code: 'PAGE_COPY_FAILED', detail: `the copy of the page could not be saved (${error.code}); nothing was written` };
         }
         guard();
-        const response = this.mutator.writeBody(number, effect.body);
-        const after = this.reader.issue(number);
-        if (after && after.body === effect.body) return { outcome: 'DONE' };
-        if (!okStatus(response.status) && after && sha256(after.body) === effect.target.digest) return { outcome: 'NOT_DONE', detail: `GitHub answered ${response.status}` };
-        return { outcome: 'UNKNOWN', detail: 'the frozen page did not read back exactly as written' };
+        return this.mutator.replaceBody(number, latest.body, effect.body);
       });
     }
     flush();
@@ -12228,11 +12280,7 @@ class Reconciler {
           return { outcome: 'NOT_DONE', code: 'BODY_MOVED', detail: 'the PR changed between the read and the write; the next pass re-plans it' };
         }
         guard();
-        const response = this.mutator.writeBody(pr, next);
-        const after = this.reader.issue(pr);
-        if (after && after.body === next) return { outcome: 'DONE' };
-        if (!okStatus(response.status) && after && after.body === before.body) return { outcome: 'NOT_DONE', detail: `GitHub answered ${response.status}` };
-        return { outcome: 'UNKNOWN', detail: 'the PR description did not read back exactly as written' };
+        return this.mutator.replaceBody(pr, before.body, next);
       });
     }
 
@@ -12629,7 +12677,7 @@ module.exports = Object.freeze({
   // The closing check's row readers (programme-rows.cjs), for callers that load only this module.
   get closureRows() { return require('./programme-rows.cjs').closureRows; },
   SCHEMA, ASSIGNMENT_ID, BINDING_FILE, RETIRED_BINDING_KEYS, withoutRetiredKeys, withoutRetiredKeysText, CLASSES, LIFECYCLES, PATCHABLE_CHILD_FIELDS, PATCHABLE_PARENT_FIELDS, BLOCK_SOURCE, BLOCK_NAME, TRACE_BLOCK_NAME,
-  ProgrammeError, stopIfRunsRefused, GitHubTransport, StateStore, STORE_BACKENDS, ProgrammeGraphReader, GitHubMutator, Reconciler,
+  ProgrammeError, stopIfRunsRefused, graphqlData, GitHubTransport, StateStore, STORE_BACKENDS, ProgrammeGraphReader, GitHubMutator, Reconciler,
   canonical, canonicalText, contentDigest, sameState, validateParent, validateChild, validateBinding, bindingEnabled, assertValid, loadBinding,
   REFRESH_MARK,
   SETUP_HOLDER, isSetupSession, newParent, newOutcome, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
