@@ -177,7 +177,7 @@ const { LiveGate, landingRead, parentRecheck, unblockRead } = require('./toolkit
 const { NEXT_GATE, assignmentId, launchPrs, readyLine, taskOf } = require('./toolkit-owed-ready-line.cjs');
 const { ChatMemory, RESTATED, TurnEnd, hashOf, refOf, waitable } = require('./toolkit-owed-turn-end.cjs');
 const { UnreadReads, heldWhy, unsavedWhy } = require('./toolkit-owed-unread.cjs');
-const { WorkingChats, startStep, waiterOwed } = require('./toolkit-owed-working-chats.cjs');
+const { WorkingChats } = require('./toolkit-owed-working-chats.cjs');
 const { WindDown } = require('./toolkit-owed-check-wind-down.cjs');
 const { addOwnerLines } = require('./toolkit-claude-hook-route.cjs');
 const sha = text => crypto.createHash('sha256').update(text).digest('hex');
@@ -547,7 +547,7 @@ const pausedNow = read => read.running > 0 || read.newer;
 // ---- desktop session files ---------------------------------------------------------------------
 
 // The Claude desktop app's session files (toolkit-claude-desktop-chat.cjs).
-const { sessionFiles } = require('./toolkit-claude-desktop-chat.cjs');
+const { sessionFiles, startStep, waiterOwed } = require('./toolkit-claude-desktop-chat.cjs');
 
 const FORMAT_NOTE = 'the Claude desktop app\'s session files are not in the format this check knows, so finished side sessions were not checked';
 

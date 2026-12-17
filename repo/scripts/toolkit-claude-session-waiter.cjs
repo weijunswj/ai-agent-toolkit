@@ -25,7 +25,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { TurnEnd, hashOf, patiently } = require('./toolkit-owed-turn-end.cjs');
-const { startStep, titles } = require('./toolkit-owed-working-chats.cjs');
+const { sessionFiles, startStep, titles } = require('./toolkit-claude-desktop-chat.cjs');
 
 // Returns this close together arrive as one.
 const SETTLE_MS = 20 * 1000;
@@ -45,7 +45,7 @@ class StartedSessions {
   // The file that names this chat's one waiter ({ id }) and the returns its waiters reported ({ reported }): the
   // turn a return opens starts the next waiter before its own end notes that return as told.
   get claim() { return owedCheck().stateFile(this.#chat, this.#deps).replace(/\.json$/, '.waiter'); }
-  get folders() { return [...new Set(require('./toolkit-claude-desktop-chat.cjs').sessionFiles(this.#env, this.#deps).map(file => path.dirname(file)))]; }
+  get folders() { return [...new Set(sessionFiles(this.#env, this.#deps).map(file => path.dirname(file)))]; }
   // Whether a changed file may be a return: a session this chat started whose turn ended since this last saw it, or
   // one that cannot be told. The app also rewrites these files for a title or a pull request's state.
   returned(folder, name) {
