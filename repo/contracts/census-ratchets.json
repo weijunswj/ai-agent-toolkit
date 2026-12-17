@@ -58,10 +58,6 @@
         "max_lines": 1987
       },
       {
-        "path": "repo/tests/toolkit-governance-summary.test.cjs",
-        "max_lines": 2027
-      },
-      {
         "path": "repo/tests/toolkit-local-bridge.test.cjs",
         "max_lines": 3891
       },

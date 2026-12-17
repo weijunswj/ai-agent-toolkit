@@ -127,12 +127,12 @@ class AskedRuns {
   }
 
   // Whether the agent is still to be told `why` the reply `sender` points at did not count: each reason is said
-  // once per question.
-  tell(repositoryId, sessionId, why, sender = null) {
+  // once per question, and once more to a message that reads like an answer (`answers`).
+  tell(repositoryId, sessionId, why, sender = null, answers = false) {
     const data = this.#read();
     const entry = data.repositories[repositoryId];
     if (!entry) return true;
-    const said = sayOnce(AskedRuns.#map(entry, 'told')[sessionId], why, sender, this.#now().getTime());
+    const said = sayOnce(AskedRuns.#map(entry, 'told')[sessionId], why, sender, this.#now().getTime(), answers);
     entry.told = { ...AskedRuns.#map(entry, 'told'), [sessionId]: said.told };
     this.#save(data);
     return said.first;
