@@ -20,6 +20,8 @@ const NEIGHBOUR_TASK_RECORDS = 100;
 const NEIGHBOUR_MS = 24 * 60 * 60 * 1000;
 const AFFECTED_SHOWN = 30;
 const LINKED_SHOWN = 20;
+// Of the names a row holds, those its line gives.
+const NAMES_SHOWN = 3;
 // Rounds of checking replacements for records that were gone, before the answer says it is unchecked.
 const CHECK_ROUNDS = 4;
 
@@ -68,8 +70,8 @@ class RecordFinder {
 
   #hit(record, shown = new Set()) {
     const { tagged, replacedBy, rowsNaming, onTask } = this.#linked;
-    const names = record.kind === 'row' ? this.#names.named(record.line) : [];
-    const hit = { record, names, missing: names.filter(tag => !tagged.has(tag)), replacedBy: replacedBy.get(record.tag) || [], rows: rowsNaming.get(record.tag) || [],
+    const names = record.kind === 'row' ? this.#names.named(record.line).slice(0, NAMES_SHOWN) : [];
+    const hit = { record, names, missing: names.filter(tag => !tagged.has(tag)), rows: rowsNaming.get(record.tag) || [],
       mentions: this.#names.inUse ? [] : mentionsOf(record) };
     if (record.kind === 'record') {
       const list = onTask.get(record.number);
@@ -78,6 +80,8 @@ class RecordFinder {
       hit.before = near(list[at - 1]);
       hit.after = near(list[at + 1]);
     }
+    // What replaced each decision the line gives, its own and the ones beside it or named by it.
+    hit.replaced = new Map([record.tag, hit.before?.tag, hit.after?.tag, ...names].filter(tag => replacedBy.has(tag)).map(tag => [tag, replacedBy.get(tag)]));
     return hit;
   }
 
@@ -114,7 +118,7 @@ class RecordFinder {
     return records.map(record => this.#hit(record, shown));
   }
 
-  // One record and what links to it: { found, names, missing, namedBy }, newest first where several share a name.
+  // One record and what links to it: { found, leftOut, names, missing, namedBy }, newest first where several share a name.
   // `ref`: { tag }, { number } or { comment } (a comment's id).
   named(ref) {
     const { tagged, rowsNaming } = this.#linked;
@@ -130,6 +134,7 @@ class RecordFinder {
     const rows = [...tags].flatMap(tag => rowsNaming.get(tag) || []);
     return {
       found: found.map(record => this.#hit(record)),
+      leftOut: found.length || !ref.number ? null : this.#set.leftOut(ref.number),
       names: said.flatMap(tag => newestFirst(tagged.get(tag) || []).slice(0, 1)).slice(0, LINKED_SHOWN).map(record => this.#hit(record)),
       missing: [...(ref.tag && !found.length ? [ref.tag] : []), ...said.filter(tag => !tagged.has(tag))],
       namedBy: [...rows, ...newestFirst(linking)].slice(0, LINKED_SHOWN).map(record => this.#hit(record)),
@@ -155,7 +160,7 @@ function mentionsOf(record) {
   return [...new Set(found)].filter(number => number !== record.number);
 }
 
-const nodesOf = ({ hits, also = [] }) => [...new Set([...also, ...hits.flatMap(hit => [hit.record, hit.before, hit.after, ...hit.replacedBy])].map(record => record?.node).filter(Boolean))];
+const nodesOf = ({ hits, also = [] }) => [...new Set([...also, ...hits.flatMap(hit => [hit.record, hit.before, hit.after, ...[...hit.replaced.values()].flat()])].map(record => record?.node).filter(Boolean))];
 
 // One search, from the copy to lines that were checked on GitHub.
 class Lookup {

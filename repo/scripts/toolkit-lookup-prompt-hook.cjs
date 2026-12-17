@@ -60,8 +60,12 @@ async function linesFor(input, { signal, late = () => Boolean(signal?.aborted), 
   const search = command('--find "<topic>"');
   const value = await copy.load({ signal });
   if (!value) {
+    const unread = await copy.unread({ signal });
     await refresh();
-    return { text: 'Toolkit lookup: there is no copy of this repository\'s records on this computer yet; it is being made now.', step: `To look before you answer, run: ${search}` };
+    const { minuteOf, plainLine } = require('./toolkit-lookup-lines.cjs');
+    // Nothing is started while offline, so nothing is promised.
+    const state = unread ? `: GitHub could not be read at ${minuteOf(unread.at)} (${plainLine(unread.reason, 120)}).${offline ? '' : ' It is being tried again now.'}` : offline ? '.' : '; it is being made now.';
+    return { text: `Toolkit lookup: there is no copy of this repository's records on this computer yet${state}`, step: `To look before you answer, run: ${search}` };
   }
   const answer = await lookup.answer(value, (finder, spare) => ({ hits: finder.closest(topic, { spare, late }) }), { signal, late });
   if (copy.ageMs(value) > REFRESH_MS) await refresh();

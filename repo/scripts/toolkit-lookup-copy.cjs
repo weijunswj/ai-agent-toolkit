@@ -16,7 +16,7 @@ const { mergeComments, OVERLAP_MS } = require('../../skills/github-program-recon
 const { userStateDirectory } = require('./toolkit-user-state.cjs');
 const { keptItem } = require('./toolkit-lookup-records.cjs');
 
-const SCHEMA = 'toolkit.lookup-copy.v1';
+const SCHEMA = 'toolkit.lookup-copy.v2';
 // A builder marks its file after every batch of pages; one silent this long was stopped.
 const BUILD_SILENT_MS = 10 * 60 * 1000;
 // Windows refuses to replace a file another process has open: it is read in a moment, so try again.
@@ -75,7 +75,7 @@ class DisposableCopy {
       await this.#fs.mkdir(this.#directory, { recursive: true });
       await this.#fs.writeFile(draft, `${JSON.stringify(value)}\n`, { mode: 0o600, flag: 'wx' });
       for (let tries = 0; ; tries += 1) {
-        try { await this.#fs.rename(draft, this.#file); return true; } catch (error) {
+        try { await this.#fs.rename(draft, this.#file); await this.#fs.rm(this.#unread, { force: true }).catch(() => {}); return true; } catch (error) {
           if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || tries >= RENAME_WAITS_MS.length) throw error;
           await new Promise(done => { setTimeout(done, RENAME_WAITS_MS[tries]); });
         }
@@ -84,6 +84,21 @@ class DisposableCopy {
       await this.#fs.rm(draft, { force: true }).catch(() => {});
       return false;
     }
+  }
+
+  // A first copy is made in the background, so when GitHub cannot be read the reason is kept here for the
+  // next message to say: { at (epoch ms), reason }, or null. A saved copy ends it.
+  get #unread() { return `${this.#file}.unread`; }
+
+  async noteUnread(reason) {
+    await this.#fs.mkdir(this.#directory, { recursive: true }).then(() => this.#fs.writeFile(this.#unread, JSON.stringify({ at: this.#now(), reason }), { mode: 0o600 })).catch(() => {});
+  }
+
+  async unread({ signal } = {}) {
+    try {
+      const { at, reason } = JSON.parse(await this.#fs.readFile(this.#unread, { encoding: 'utf8', signal }));
+      return Number.isFinite(at) && isText(reason) ? { at, reason } : null;
+    } catch { return null; }
   }
 
   // Marks that this process is reading GitHub for the copy: { beat(), end() }, or null when another one is.

@@ -25,7 +25,7 @@ const { RecordNames } = require('./toolkit-lookup-names.cjs');
 const { CommitSource, DocumentSource, GitHubSource } = require('./toolkit-lookup-sources.cjs');
 const { DisposableCopy } = require('./toolkit-lookup-copy.cjs');
 const { Lookup } = require('./toolkit-lookup-finder.cjs');
-const { firstLine } = require('./toolkit-lookup-records.cjs');
+const { ownName } = require('./toolkit-lookup-records.cjs');
 const { lineOf, linesWithin, minuteOf, plainLine } = require('./toolkit-lookup-lines.cjs');
 
 // The command's own answers are read once, on request, so they may be longer than the message hook's.
@@ -89,9 +89,13 @@ function findText(answer, { repository, names }) {
   return [`Closest existing records (${checkedText(answer)}). ${base(repository)}`, ...lines, ...notesOf(names, answer)];
 }
 
-function nameText(answer, { repository, names }, label) {
-  const { found, names: said, namedBy, missing } = answer;
-  if (!found.length) return [`No record found for ${label} (${checkedText(answer)}).`, ...notesOf(names, answer), ...(namedBy.length ? ['Named by:', ...linesWithin(namedBy, ANSWER_BYTES)] : [])];
+const LEFT_OUT = 'left out: somebody who cannot write here opened it';
+const pageOf = ({ kind, number }) => `${kind === 'pull' ? 'Pull request' : 'Task'} #${number}`;
+
+function nameText(answer, { repository, names }, label, isComment) {
+  const { found, leftOut, names: said, namedBy, missing } = answer;
+  if (!found.length) return [leftOut ? `${pageOf(leftOut)} exists and was ${LEFT_OUT} (${checkedText(answer)}). https://github.com/${repository}/${leftOut.path}`
+    : `No record found for ${label} (${checkedText(answer)}).${isComment ? ' Comments by people who cannot write here are never read.' : ''}`, ...notesOf(names, answer), ...(namedBy.length ? ['Named by:', ...linesWithin(namedBy, ANSWER_BYTES)] : [])];
   return [`${label} (${checkedText(answer)}). ${base(repository)}`, ...found.map(hit => lineOf(hit, 400)),
     ...(said.length ? ['It names:', ...linesWithin(said, ANSWER_BYTES)] : []), ...missingLines(missing),
     ...(namedBy.length ? ['Named by:', ...linesWithin(namedBy, ANSWER_BYTES)] : ['Nothing found that names it.']), ...notesOf(names, answer)];
@@ -112,10 +116,11 @@ function decisionOf(value, context, records) {
     if (!stat?.isFile()) return { problem: `${plainLine(value, 80)} is neither a decision tag or link of ${context.repository} nor a file` };
     if (stat.size > DRAFT_BYTES) return { problem: `${plainLine(value, 80)} is over ${DRAFT_BYTES / 1024} KB` };
     const text = fs.readFileSync(value, 'utf8').replace(/^\uFEFF/, '');
-    const tag = context.names.named(firstLine(text))[0] || null;
-    return { text, tag: tag && firstLine(text).replace(/^[\s#*_[`]+/, '').startsWith(tag) ? tag : null };
+    return { text, tag: ownName(text, context.names)?.tag || null };
   }
-  const found = records.named(ref).found[0]?.record;
+  const { found: [hit], leftOut } = records.named(ref);
+  const found = hit?.record;
+  if (leftOut) return { problem: `${pageOf(leftOut).replace(/^./, letter => letter.toLowerCase())} was ${LEFT_OUT}`, record: leftOut };
   return found ? { text: found.whole || `${found.title}\n${found.text}`, tag: found.tag || null, record: found } : { problem: `no record found for ${plainLine(value, 80)}` };
 }
 
@@ -139,7 +144,12 @@ async function refresh({ copy, lookup }, onPage) {
   if (!claim) return null;
   try {
     const value = await copy.load();
-    if (!value) return (await lookup.build({ onPage: (count, list) => { claim.beat(); onPage?.(count, list); } })).value;
+    if (!value) {
+      try { return (await lookup.build({ onPage: (count, list) => { claim.beat(); onPage?.(count, list); } })).value; } catch (error) {
+        await copy.noteUnread(error.message);
+        throw error;
+      }
+    }
     const answer = await lookup.answer(value, () => ({ hits: [] }));
     if (answer.reason) throw answer.reason;
     await copy.save(answer.value);
@@ -169,16 +179,16 @@ async function main(argv, { cwd = process.cwd(), write = text => process.stdout.
   if (options.name !== null) {
     const ref = refOf(options.name, context.names, context.repository);
     if (!ref) { say([`Could not look: ${plainLine(options.name, 80)} is not a decision tag in use here, a number, or a link of ${context.repository}.`]); return 2; }
-    const answer = await lookup.answer(value, finder => { const named = finder.named(ref); return { ...named, hits: [...named.found, ...named.names, ...named.namedBy] }; });
+    const answer = await lookup.answer(value, finder => { const named = finder.named(ref); return { ...named, hits: [...named.found, ...named.names, ...named.namedBy], also: named.leftOut ? [named.leftOut] : [] }; });
     await copy.save(answer.value);
-    say(nameText(answer, context, plainLine(options.name, 80)));
+    say(nameText(answer, context, plainLine(options.name, 80), Boolean(ref.comment)));
     return 0;
   }
   if (options.affected !== null) {
     let decision = null;
     const answer = await lookup.answer(value, (finder, spare) => {
       decision = decisionOf(options.affected, context, finder);
-      return decision.problem ? { hits: [], missing: [] } : { ...finder.affected(decision.text, { tag: decision.tag, words: options.find || '', spare }), also: decision.record ? [decision.record] : [] };
+      return { ...(decision.problem ? { hits: [], missing: [] } : finder.affected(decision.text, { tag: decision.tag, words: options.find || '', spare })), also: decision.record ? [decision.record] : [] };
     });
     await copy.save(answer.value);
     if (decision.problem) { say([`Could not look: ${decision.problem} (${checkedText(answer)}).`]); return 1; }

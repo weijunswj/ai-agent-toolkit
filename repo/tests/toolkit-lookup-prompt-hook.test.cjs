@@ -117,6 +117,25 @@ test('with no copy yet the message goes on, and the copy is made once in the bac
   assert.equal(refreshes.length, 1, 'not a second time while it is being made');
 });
 
+test('with no copy yet and GitHub unreadable, the next message says so, until a copy is there', async t => {
+  const { world, ask, refreshes } = chatOf(t, 'lookup-no-copy-unreadable');
+  assert.match(await ask(QUESTION), /it is being made now\. /);
+  world.down = 'unreadable';
+  assert.equal((await world.command('--refresh')).code, 1);
+  world.tick();
+  const text = await ask(QUESTION);
+  assert.match(text, /^Toolkit lookup: there is no copy of this repository's records on this computer yet: GitHub could not be read at 1 Dec 2026, 00:00 UTC \(error connecting to api\.github\.com\)\. It is being tried again now\. To look before you answer, run: node "/);
+  assert.equal(refreshes.length, 2, 'and it is tried again');
+  assert.equal((await world.command('--refresh')).code, 1);
+  assert.match(await ask(QUESTION), /GitHub could not be read at 1 Dec 2026, 01:00 UTC/, 'the newest try');
+  const offline = await ask(QUESTION, { environment: { TOOLKIT_GOVERNANCE_OFFLINE: '1' } });
+  assert.doesNotMatch(offline, /now\./, 'nothing is started, so nothing is promised');
+  world.down = null;
+  assert.equal((await world.command('--refresh')).code, 0);
+  assert.match(await ask(QUESTION), /^- INT-FX-1, /m);
+  assert.deepEqual(fs.readdirSync(world.directory).filter(name => !name.endsWith('.json')), [], 'the note of the failed read is gone');
+});
+
 test('GitHub unreadable: the copy\'s lines say since when they were not checked', async t => {
   const { world, ask } = chatOf(t, 'lookup-unreadable');
   await world.command('--find', 'parcels');

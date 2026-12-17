@@ -19,8 +19,8 @@ const escaped = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // A tag stands alone: no letter, digit or joining mark on either side (`XABC-1` and `ABC-12a` are words).
 const BEFORE = '(?<![\\p{L}\\p{N}_-])';
 const AFTER = '(?![\\p{L}\\p{N}_])';
-// Markdown a record may open with before its tag (a heading, bold, a link, a quote of nothing).
-const LEAD = /^[\s#*_[`]+/u;
+// What a record may open with before its tag: Markdown (a heading, bold, a link) and the label `Record:`.
+const LEAD = /^(?:[\s#*_[`]|Record:)+/u;
 
 class RecordNames {
   #forms; #reason;
@@ -56,8 +56,8 @@ class RecordNames {
     return [...found].sort((a, b) => a[1] - b[1]).map(([tag]) => tag);
   }
 
-  // The tag a comment on task `issue` opens with, or null: the record's own name.
-  opening(text, issue) {
+  // The tag a comment on task `issue` opens with, or null: the record's own name. A draft has no task yet.
+  opening(text, issue = null) {
     const start = String(text ?? '').replace(LEAD, '');
     for (const form of this.#forms) {
       for (const pattern of [form.parent, form.task]) {
@@ -66,7 +66,7 @@ class RecordNames {
         const match = pattern.exec(start);
         pattern.lastIndex = 0;
         if (match?.index !== 0) continue;
-        if (pattern === form.task && Number(match[1]) !== Number(issue)) continue;
+        if (pattern === form.task && issue !== null && Number(match[1]) !== Number(issue)) continue;
         return match[0];
       }
     }

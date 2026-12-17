@@ -24,14 +24,17 @@ function plainLine(text, length = Infinity) {
   return letters.length > length ? `${letters.slice(0, length - 3).join('').trimEnd()}...` : line;
 }
 
+// Said on the line of a page somebody who cannot write here opened.
+const writerOf = record => (record.outsider ? ' by an outsider' : '');
+
 // What a record is, before its text.
 function headOf(record) {
   const day = record.at === null ? '' : `, ${dayOf(record.at)}`;
   switch (record.kind) {
     case 'record': return `${record.tag}, comment on #${record.number}${day}`;
     case 'row': return `#${record.number} row ${record.row}, ${record.open ? 'open' : 'closed'}`;
-    case 'task': return `#${record.number}, ${record.open ? 'open' : 'closed'} task`;
-    case 'pull': return `PR #${record.number}, ${record.open ? 'open' : 'closed'}${day}`;
+    case 'task': return `#${record.number}, ${record.open ? 'open' : 'closed'} task${writerOf(record)}`;
+    case 'pull': return `PR #${record.number}${writerOf(record)}, ${record.open ? 'open' : 'closed'}${day}`;
     case 'comment': return `Comment on #${record.number}${day}`;
     case 'commit': return `Commit${day}`;
     default: return 'Document section';
@@ -44,12 +47,14 @@ const textOf = record => {
   return ['record', 'comment'].includes(record.kind) && record.title.trim().length < SHORT_TITLE ? `${record.title} ${record.text.replace(/^[\s-]+/, '')}` : record.title;
 };
 
-// One hit (toolkit-lookup-finder.cjs): a record with what it names, what names or replaces it and the
-// decisions beside it, its text cut to `length`.
-function lineOf({ record, replacedBy = [], names = [], missing = [], rows = [], mentions = [], before = null, after = null }, length) {
-  const near = (label, neighbour) => (neighbour ? `; ${label}: ${neighbour.tag}, ${plainLine(textOf(neighbour), Math.min(length, 90))} ${neighbour.path}` : '');
-  return `- ${headOf(record)}${replacedBy.length ? `, REPLACED by ${replacedBy.map(newer => newer.tag).join(', ')}` : ''}: ${plainLine(textOf(record), length) || '(no text)'} ${record.path}`
-    + `${names.length ? `; names ${names.slice(0, 3).map(tag => (missing.includes(tag) ? `${tag} (no record found)` : tag)).join(', ')}` : ''}`
+// One hit (toolkit-lookup-finder.cjs): a record with what it names, what names it, the decisions beside it and
+// what replaced any of them, its text cut to `length`.
+function lineOf({ record, replaced = new Map(), names = [], missing = [], rows = [], mentions = [], before = null, after = null }, length) {
+  const mark = tag => (replaced.has(tag) ? `REPLACED by ${replaced.get(tag).map(newer => newer.tag).join(', ')}` : '');
+  const marked = tag => (mark(tag) ? `, ${mark(tag)}` : '');
+  const near = (label, neighbour) => (neighbour ? `; ${label}: ${neighbour.tag}${marked(neighbour.tag)}, ${plainLine(textOf(neighbour), Math.min(length, 90))} ${neighbour.path}` : '');
+  return `- ${headOf(record)}${marked(record.tag)}: ${plainLine(textOf(record), length) || '(no text)'} ${record.path}`
+    + `${names.length ? `; names ${names.map(tag => (missing.includes(tag) ? `${tag} (no record found)` : mark(tag) ? `${tag} (${mark(tag)})` : tag)).join(', ')}` : ''}`
     + `${rows.length ? `; named by ${rows.slice(0, 2).map(row => `#${row.number} row ${row.row}`).join(', ')}` : ''}${mentions.length ? `; mentions ${mentions.slice(0, 3).map(number => `#${number}`).join(', ')}` : ''}`
     + near('just before it there', before) + near('just after it', after);
 }
