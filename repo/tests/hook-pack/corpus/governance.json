@@ -3,6 +3,19 @@
   "family": "governance",
   "rows": [
     {
+      "id": "LOOKUP.question-without-a-copy",
+      "source": "the message lookup (INT-TK421-1742): an agent answered from memory what an earlier decision had settled",
+      "kind": "state",
+      "hosts": ["claude"],
+      "note": "Claude Code only: no other harness has the message lookup hook.",
+      "event": "UserPromptSubmit",
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature" } },
+      "steps": [{ "event": "UserPromptSubmit", "payload": { "prompt": "ok go" }, "expect": { "decision": "allow", "no_failure": true, "context_excludes": ["Toolkit lookup:"] } }],
+      "payload": { "prompt": "When do the parcels leave the warehouse each week?" },
+      "expect": { "decision": "allow", "no_failure": true, "context_contains": ["Toolkit lookup: there is no copy of this repository's records on this computer yet"] },
+      "status": "pass"
+    },
+    {
       "id": "GOV.rules-enabled-no-block",
       "source": "plug-and-play S1: an enabled repository with no governed block gets the governed rules from the installed Toolkit",
       "kind": "benign",

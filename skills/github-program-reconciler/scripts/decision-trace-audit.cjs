@@ -16,10 +16,7 @@
 // audit for pages an older Toolkit wrote.
 //
 // Usage: node decision-trace-audit.cjs --repo <owner/name> --issue <n> [--record-prefix <prefix>]
-//          [--threshold <chars>] [--repair --out <file> [--ledger <file>]]
-//
-// --ledger takes a decision ledger (toolkit.decision-ledger.v1) and adds each comment's topic tag to
-// its repair line.
+//          [--threshold <chars>] [--repair --out <file>]
 
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
@@ -321,14 +318,12 @@ function commentLink(base, id) { return `${base || ''}#issuecomment-${id}`; }
 function issueUrl(repo, issue) { return repo && issue ? `https://github.com/${repo}/issues/${issue}` : ''; }
 
 // One index line per entry, in comment order, linking the comment:
-// "- <date> · <record> · [<summary>](<issue URL>#issuecomment-<id>) · <topic>", then SUPERSEDES= and
-// "superseded by". `topics` maps a comment ID to its topic (from a decision ledger); no topic, no part.
-function indexLines(entries, topics = new Map(), base = '') {
+// "- <date> · <record> · [<summary>](<issue URL>#issuecomment-<id>)", then SUPERSEDES= and "superseded by".
+function indexLines(entries, base = '') {
   return entries.map(entry => [
     `- ${entry.date || 'undated'}`,
     entry.record || 'comment',
     `[${entry.summary || `comment ${entry.id}`}](${commentLink(base, entry.id)})`,
-    ...(topics.get(String(entry.id)) ? [topics.get(String(entry.id))] : []),
     ...(entry.supersedes || []).map(record => `SUPERSEDES=${record}`),
     ...(entry.superseded_by ? [`superseded by ${entry.superseded_by}`] : []),
   ].join(' · '));
@@ -342,9 +337,9 @@ function markLines(marks, base = '') {
 }
 
 // Superseded records that are already linked but not marked get a marking line of their own.
-function repairedBody(body, unlinked, supersededUnmarked = [], topics = new Map(), base = '') {
+function repairedBody(body, unlinked, supersededUnmarked = [], base = '') {
   const missing = new Set(unlinked.map(entry => entry.id));
-  const lines = [...indexLines(unlinked, topics, base), ...markLines(supersededUnmarked.filter(entry => !missing.has(entry.id)), base)];
+  const lines = [...indexLines(unlinked, base), ...markLines(supersededUnmarked.filter(entry => !missing.has(entry.id)), base)];
   if (!lines.length) return body;
   const text = String(body || '');
   const end = text.indexOf(INDEX_END);
@@ -378,7 +373,7 @@ function fetchIssue(repo, issue) {
 }
 
 function parseArgs(argv) {
-  const args = { repo: '', issue: '', recordPrefix: null, threshold: DEFAULT_THRESHOLD, repair: false, out: '', ledger: '' };
+  const args = { repo: '', issue: '', recordPrefix: null, threshold: DEFAULT_THRESHOLD, repair: false, out: '' };
   for (let i = 0; i < argv.length; i += 1) {
     const value = () => argv[++i] || '';
     if (argv[i] === '--repo') args.repo = value();
@@ -387,29 +382,13 @@ function parseArgs(argv) {
     else if (argv[i] === '--threshold') args.threshold = Number(value());
     else if (argv[i] === '--repair') args.repair = true;
     else if (argv[i] === '--out') args.out = value();
-    else if (argv[i] === '--ledger') args.ledger = value();
     else throw new Error(`Unknown argument: ${argv[i]}`);
   }
-  if (!/^[\w.-]+\/[\w.-]+$/.test(args.repo) || !/^\d+$/.test(args.issue)) throw new Error('Usage: decision-trace-audit.cjs --repo <owner/name> --issue <n> [--record-prefix <prefix>] [--threshold <chars>] [--repair --out <file> [--ledger <file>]]');
+  if (!/^[\w.-]+\/[\w.-]+$/.test(args.repo) || !/^\d+$/.test(args.issue)) throw new Error('Usage: decision-trace-audit.cjs --repo <owner/name> --issue <n> [--record-prefix <prefix>] [--threshold <chars>] [--repair --out <file>]');
   if (args.recordPrefix !== null && !RECORD_PREFIX.test(args.recordPrefix)) throw new Error('--record-prefix must be 1-40 letters, digits, dots, underscores or hyphens');
   if (!Number.isInteger(args.threshold) || args.threshold <= 0) throw new Error('--threshold must be a positive integer');
   if (args.repair && !args.out) throw new Error('--repair needs --out <file>');
-  if (args.ledger && !args.repair) throw new Error('--ledger is used only with --repair');
   return args;
-}
-
-// Topic per comment ID from a decision ledger (schema toolkit.decision-ledger.v1). Topics are
-// keyword tags; a missing or empty topic leaves the line without one.
-function ledgerTopics(ledger) {
-  if (ledger?.schema !== 'toolkit.decision-ledger.v1' || !Array.isArray(ledger.issues)) throw new Error('--ledger must be a toolkit.decision-ledger.v1 file');
-  const topics = new Map();
-  for (const issue of ledger.issues) {
-    for (const entry of Array.isArray(issue.entries) ? issue.entries : []) {
-      const topic = String(entry.topic || '').replace(/[\r\n|[\]·]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
-      if (entry.comment_id && topic) topics.set(String(entry.comment_id), topic);
-    }
-  }
-  return topics;
 }
 
 function main(argv = process.argv.slice(2)) {
@@ -417,8 +396,7 @@ function main(argv = process.argv.slice(2)) {
   const { body, comments } = fetchIssue(args.repo, args.issue);
   const result = auditDecisionTraces({ body, comments, recordPrefix: args.recordPrefix, threshold: args.threshold, repository: args.repo, issue: args.issue });
   if (args.repair) {
-    const topics = args.ledger ? ledgerTopics(JSON.parse(fs.readFileSync(args.ledger, 'utf8').replace(/^\uFEFF/, ''))) : new Map();
-    fs.writeFileSync(args.out, repairedBody(body, result.unlinked, result.superseded_unmarked, topics, issueUrl(args.repo, args.issue)));
+    fs.writeFileSync(args.out, repairedBody(body, result.unlinked, result.superseded_unmarked, issueUrl(args.repo, args.issue)));
     result.repair_file = args.out;
   }
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -430,4 +408,4 @@ if (require.main === module) {
   catch (error) { console.error(`FAIL: ${error.message}`); process.exitCode = 2; }
 }
 
-module.exports = Object.freeze({ indexErrorText, indexRecoveryText, DEFAULT_THRESHOLD, INDEX_COMMENT_MARKER, DIRECTORY_COMMENT_MARKER, MAX_INDEX_DEPTH, MAX_INDEX_COMMENTS, INDEX_BEGIN, INDEX_END, auditDecisionTraces, commentSummary, commentLink, markedIds, issueUrl, indexLines, markLines, traceEntries, linkableIndexRoots, ledgerTopics, repairedBody, parseArgs, isBot, recordId });
+module.exports = Object.freeze({ indexErrorText, indexRecoveryText, DEFAULT_THRESHOLD, INDEX_COMMENT_MARKER, DIRECTORY_COMMENT_MARKER, MAX_INDEX_DEPTH, MAX_INDEX_COMMENTS, INDEX_BEGIN, INDEX_END, auditDecisionTraces, commentSummary, commentLink, markedIds, issueUrl, indexLines, markLines, traceEntries, linkableIndexRoots, repairedBody, parseArgs, isBot, recordId });
