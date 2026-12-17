@@ -176,6 +176,7 @@ const { LiveGate, landingRead, parentRecheck, unblockRead } = require('./toolkit
 const { NEXT_GATE, assignmentId, launchPrs, readyLine, taskOf } = require('./toolkit-owed-ready-line.cjs');
 const { ChatMemory, RESTATED, TurnEnd, hashOf, refOf, waitable } = require('./toolkit-owed-turn-end.cjs');
 const { UnreadReads, heldWhy, unsavedWhy } = require('./toolkit-owed-unread.cjs');
+const { WorkingChats } = require('./toolkit-owed-working-chats.cjs');
 const { WindDown } = require('./toolkit-owed-check-wind-down.cjs');
 const { addOwnerLines } = require('./toolkit-claude-hook-route.cjs');
 const sha = text => crypto.createHash('sha256').update(text).digest('hex');
@@ -901,46 +902,6 @@ function netItems(net, { cache, cacheModule, live, nowMs, full = null, working =
   return items;
 }
 
-// The chats this computer recorded under more than one assignment that still have live work, so no list asks to
-// close or archive a builder that went on under a newer assignment (INT-TK421-1727). Which chats work is the
-// cache's own list (`lanes.working`, programme-state.cjs workingGates), patched on every accepted controller
-// write: an open record alone proves nothing, and read as work it hid a finished chat for good (G2 M1 on PR 2130).
-// Where the cache does not say, such a chat is left out while a record of it is open (any chat while the records
-// cannot be read, `recorded` null), and `note` says so.
-class WorkingChats {
-  #recorded;
-  #working;
-  #why;
-  #unsure = new Set();
-  constructor(cache, recorded) {
-    this.#recorded = recorded;
-    this.#working = cache?.lanes?.working ?? null;
-    this.#why = cache?.lanes ? 'NOT_RECORDED' : cache?.lanes_unknown;
-  }
-  // Whether the chat with this session hash works on.
-  has(session) {
-    const own = this.#recorded?.filter(record => session && record.sessions.at(-1) === session);
-    if (own && own.length < 2) return false;
-    if (this.#working) return this.#working.some(entry => entry.session === session);
-    const open = own ? own.some(record => !record.closed) : true;
-    if (open) this.#unsure.add(session);
-    return open;
-  }
-  // The same for the chat of the assignment a close due names. The sweep leaves such a close out on the
-  // assignment's own task (programme-state.cjs closeDueOf), but not one whose chat went on under another task, and
-  // the cache can hold one raised before the chat was bound again.
-  // That assignment is finished itself, so any live work of its chat is another's, recorded here or not.
-  named(close) {
-    const session = this.#recorded?.find(record => record.issue === close.issue && record.assignment === close.kind)?.sessions.at(-1);
-    if (!session) return false;
-    return this.#working ? this.#working.some(entry => entry.session === session) : this.has(session);
-  }
-  get note() {
-    const count = this.#unsure.size;
-    return count ? { kind: 'cache:working', text: `${count} chat${count === 1 ? '' : 's'} that may have a newer assignment ${count === 1 ? 'was' : 'were'} left out of the closes and archives: the attention cache does not say which chats are at work (${heldWhy(this.#why)})` } : null;
-  }
-}
-
 // A landing or agent-UAT item restates a cached finding (netItems leaves that finding to it). When the
 // finding it restates (same code and pull request or task) is unanswered for CATCH_ALL_HOURS or more, the
 // item stops every turn end, as the finding would (G2 H1 on PR 1731: a day-old LAND_DUE read live as
@@ -1453,32 +1414,6 @@ function controllerChat(input, env, deps) {
   return { root, repository, sessionId, transcript, notes };
 }
 
-// The questions the owner has not answered (toolkit-owner-questions.cjs): the ones this reply asks join the list
-// before anything is printed. A list that cannot be read or written is a read for the controller to repair.
-function questionsAsked({ input, repository, sessionId, ownerFormat, deps }) {
-  const { OwnerQuestions, boxQuestion } = require('./toolkit-owner-questions.cjs');
-  const reply = input.last_assistant_message;
-  try {
-    const questions = OwnerQuestions.of(repository, deps);
-    const tail = require('./toolkit-transcript-tail.cjs').readTail(input.transcript_path, QUESTION_TAIL_BYTES);
-    const box = boxQuestion((tail?.entries || []).filter(row => row.sessionId === undefined || row.sessionId === sessionId));
-    const found = questions.atTurnEnd({ reply, box, needsYou: ownerFormat.asksOwner(reply) });
-    return { ...found, notes: [
-      ...(found.unread.length ? [{ kind: 'questions', text: `${found.unread.join(', ')} of the questions the owner has not answered could not be read in ${questions.folder}` }] : []),
-      ...found.failed.map(question => ({ kind: 'questions', text: `this question to the owner could not be kept in ${questions.folder}: "${oneLine(question, 200)}"` })),
-    ] };
-  } catch (error) {
-    return { open: [], missing: [], dropped: [], notes: [{ kind: 'questions', text: `the list of questions the owner has not answered could not be read (${oneLine(error?.code || error?.name || 'error', 40)})` }] };
-  }
-}
-// The end-of-turn box is the turn's last call, so the transcript's end holds it.
-const QUESTION_TAIL_BYTES = 256 * 1024;
-function questionLines(open) {
-  const { lineOf } = require('./toolkit-owner-questions.cjs');
-  return [...open.slice(0, LIST_LIMIT).map(entry => ({ step: 'answer', text: lineOf(entry) })),
-    ...(open.length > LIST_LIMIT ? [{ step: 'answer', text: `${open.length - LIST_LIMIT} more open questions; the controller lists them.` }] : [])];
-}
-
 // Returns { output } (the JSON the host reads, or null to stay silent), an outcome for tests, and `commit`, which
 // saves this chat's memory once the output is printed.
 function owedCheck(input, deps = {}) {
@@ -1499,7 +1434,10 @@ function owedCheck(input, deps = {}) {
   // The reply format, read in code (#1467 row 108, #1808 row 59; toolkit-owner-format.cjs replyNote), only in a
   // chat its transcript shows acting as the controller.
   const { ownerFormat } = require('./toolkit-owner-format.cjs');
-  const asked = transcript ? questionsAsked({ input, repository, sessionId, ownerFormat, deps }) : { open: [], missing: [], dropped: [], notes: [] };
+  // The questions the owner has not answered, the ones this reply asks included (#1808).
+  const ownerQuestions = require('./toolkit-claude-owner-questions.cjs');
+  const asked = transcript ? ownerQuestions.turnEnd({ input, repository, sessionId, deps, needsYou: ownerFormat.asksOwner(input.last_assistant_message), turnOpening: require('./toolkit-claude-waiting-launches.cjs').turnOpening })
+    : { open: [], missing: [], dropped: [], notes: [] };
   const reply = transcript ? ownerFormat.replyNote(input.last_assistant_message) || require('./toolkit-owner-questions.cjs').droppedNote(asked.dropped) : null;
   const hostSession = String(env.CLAUDE_CODE_HOST_SESSION_ID || '');
   const self = CLAUDE_SESSION.test(hostSession) ? hostSession : null;
@@ -1532,7 +1470,7 @@ function owedCheck(input, deps = {}) {
   // the session starts their next message starts (#1467 S1). After a stop the steps are left out: the stop told the
   // controller to name each in its reply. A line that cannot be built goes on the controller's list instead.
   const lines = afterStop ? [] : [...owner.lines];
-  lines.push(...questionLines(asked.missing));
+  lines.push(...ownerQuestions.ownerLines(asked.missing));
   if (owed.waiting.length) lines.push({ step: 'next-message-starts', text: require('./toolkit-claude-waiting-launches.cjs').line(owed.waiting) });
   const owners = addOwnerLines(lines);
   if (owners.unbuilt.length && ownerStartedChat(env, deps)) unread.add('owner-line', owners.unbuilt.map(({ text }) => `a line for the owner could not be shown to them: "${oneLine(text, 200)}"`).join('; '));

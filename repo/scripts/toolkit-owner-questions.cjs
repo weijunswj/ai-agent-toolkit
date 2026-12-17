@@ -11,11 +11,11 @@
 //
 // How a question gets in: `question add` (toolkit-owed-check-hook.cjs), or the turn-end check itself, which reads
 // the house-format questions of the reply that ends the turn (questionsIn), and the app's end-of-turn box when the
-// reply has none (boxQuestion). How it leaves: `question close`, with the owner's words or why it is not needed.
+// reply has none (toolkit-claude-owner-questions.cjs). How it leaves: `question close`, with the owner's words or why it is not needed.
 // Toolkit's own cards (the merge card, the governance questions) keep their own records and never get in.
 //
 // The turn-end check shows each open one until then (atTurnEnd), and the prompt hook tells the controller how the
-// owner's reply reads (promptContext): a bare letter counts only while exactly one question is open.
+// owner's reply reads (replyContext): a bare letter counts only while exactly one question is open.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -92,24 +92,6 @@ function questionsIn(message) {
     } else if (line.trim() && !/^[ \t]/.test(line)) open = null;
   }
   return found.map(({ text, labels }) => shaped(text, labels)).filter(Boolean);
-}
-
-// The question the app's end-of-turn box asks: the last wrap_up call since the turn's opening in `rows` (a
-// transcript's newest rows, oldest first), with two or more reply buttons; null otherwise. A button that runs an app
-// action (commit, open a pull request) is the app's own step.
-function boxQuestion(rows) {
-  const { turnOpening } = require('./toolkit-claude-waiting-launches.cjs');
-  for (let index = (rows || []).length - 1; index >= 0; index -= 1) {
-    const row = rows[index];
-    if (turnOpening(row)) return null;
-    if (row?.type !== 'assistant' || row.isSidechain || !Array.isArray(row.message?.content)) continue;
-    const call = row.message.content.findLast(part => part?.type === 'tool_use' && /(?:^|__)wrap_up$/.test(String(part.name)));
-    if (!call) continue;
-    const { ask, actions } = call.input || {};
-    if (typeof ask !== 'string' || !Array.isArray(actions)) return null;
-    return shaped(ask, actions.filter(action => !action?.action).map(action => action?.label));
-  }
-  return null;
 }
 
 // ---- the list ----
@@ -304,21 +286,4 @@ function replyContext(prompt, open, { taken = null, answersOnly = false } = {}) 
   return `Toolkit owner questions still open: ${list}. If this message answers one, record it, act on it and run ${CLOSE_ANY}; if one is no longer needed, close it with --because "<why>" instead.`;
 }
 
-// The prompt hook's line for a message that reaches a controller's chat, or ''. A chat is a controller's when the
-// turn-end check keeps a memory of it. A message in an answer's shape is read whoever the host says sent it, since
-// one sent into a running turn has no row yet that names its sender; any other message gets the reminder only when
-// the owner's own message opened the turn. Cost per message: one folder listing while no question is open; then one
-// small file for each and one read of the transcript's end. Advice: any failure is ''.
-function promptContext(input, { taken = null, ...deps } = {}) {
-  try {
-    if (!require('../../skills/github-program-reconciler/scripts/programme-refresh-trigger.cjs').governedRoot(input.cwd)) return '';
-    const { controllersChat, questionsHere } = require('./toolkit-owed-check-hook.cjs');
-    const questions = questionsHere(input.cwd, deps);
-    const { open } = questions ? questions.read() : { open: [] };
-    if (!open.length || !controllersChat(input.session_id, deps)) return '';
-    return replyContext(input.prompt, open, { taken, answersOnly: true })
-      || (require('./toolkit-claude-waiting-launches.cjs').ownerOpened(input, deps) ? replyContext(input.prompt, open, { taken }) : '');
-  } catch { return ''; }
-}
-
-module.exports = Object.freeze({ KEEP_MS, OwnerQuestions, boxQuestion, droppedNote, lineOf, promptContext, questionsIn, replyContext, stopText });
+module.exports = Object.freeze({ KEEP_MS, OwnerQuestions, droppedNote, lineOf, questionsIn, replyContext, shaped, stopText });

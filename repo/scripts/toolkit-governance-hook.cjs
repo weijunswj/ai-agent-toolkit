@@ -13,7 +13,7 @@
 //                     earlier, to start before any other tool call
 //                     (toolkit-claude-waiting-launches.cjs promptContext, #1467 S1). While a controller
 //                     has questions open with the owner, it says which one a reply answers, or that a
-//                     bare letter names none (toolkit-owner-questions.cjs promptContext, #1808).
+//                     bare letter names none (toolkit-claude-owner-questions.cjs promptContext, #1808).
 //   PreToolUse        refuses an agent's own answer to that question, everywhere; and in every
 //                     folder refuses a merge the user has not typed "merge N" for (toolkit-merge-hold.cjs),
 //                     and a gate session off its pinned route or a wrong route stamp (toolkit-gate-route.cjs),
@@ -208,11 +208,12 @@ function waitingStarts(input, options) {
   } catch { return ''; }
 }
 
-// Which open owner question this message answers (toolkit-owner-questions.cjs promptContext): advice only, so the
-// message passes without it if it cannot be read. `taken` is the Toolkit card that read the message first.
+// Which open owner question this message answers (toolkit-claude-owner-questions.cjs promptContext): advice only,
+// so the message passes without it if it cannot be read. `taken` is the Toolkit card that read the message first.
 function openQuestions(input, options, taken) {
   try {
-    return require('./toolkit-owner-questions.cjs').promptContext(input, { taken, environment: options.environment || process.env,
+    return require('./toolkit-claude-owner-questions.cjs').promptContext(input, { taken, owedCheck: () => require('./toolkit-owed-check-hook.cjs'),
+      waitingStarts: () => require('./toolkit-claude-waiting-launches.cjs'), environment: options.environment || process.env,
       ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}), home: options.home, governanceState: options.governanceState });
   } catch { return ''; }
 }

@@ -13080,7 +13080,7 @@
                   "input": {
                     "initiation": "user_asked",
                     "title": "G1 fixture",
-                    "prompt": "Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-9-a1 (issue #9, round 2)\nBuild it."
+                    "prompt": "Gate: G1\nAssignment: g1-9-a1 (issue #9, round 2)\nBuild it."
                   }
                 }
               ]

@@ -15,7 +15,9 @@ const gate = require('../scripts/toolkit-governance-gate.cjs');
 const promptHook = require('../scripts/toolkit-governance-hook.cjs');
 const { ownerFormat } = require('../scripts/toolkit-owner-format.cjs');
 const { ownerFault } = require('../scripts/toolkit-claude-hook-route.cjs');
-const { KEEP_MS, OwnerQuestions, boxQuestion, questionsIn, replyContext } = require('../scripts/toolkit-owner-questions.cjs');
+const { KEEP_MS, OwnerQuestions, questionsIn, replyContext } = require('../scripts/toolkit-owner-questions.cjs');
+const { turnOpening } = require('../scripts/toolkit-claude-waiting-launches.cjs');
+const boxQuestion = rows => require('../scripts/toolkit-claude-owner-questions.cjs').boxQuestion(rows, turnOpening);
 const { SESSION, SELF, NOW, HOUR, iso, fixture } = require('./support/owed-check-fixture.cjs');
 
 const OTHER = '00000000-0000-4000-8000-0000000000b9';
