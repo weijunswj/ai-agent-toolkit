@@ -59,6 +59,15 @@ function github(ctx, head, { checks = [['validate', 'completed', 'success']], pi
 
 const land = (ctx, head, options = {}) => new RefreshLanding({ root: ctx.repo, registryOptions: ctx.registryOptions, github: options.github || github(ctx, head, options), proof: () => ctx.proof(), fetch: () => true }).decide();
 
+// The clock the hook's time limits read, standing still but for what a test lets pass: a busy computer's own
+// slowness then uses up none of the hook call's time.
+function stoppedClock(t) {
+  const start = globalThis.performance.now();
+  let passed = 0;
+  t.mock.method(globalThis.performance, 'now', () => start + passed);
+  return { pass: ms => { passed += ms; }, passed: () => passed };
+}
+
 test('commit line reader: exactly the refresh\'s two lines name the Toolkit commit; every other shape refuses', () => {
   const sha = 'a'.repeat(40);
   assert.equal(commitLine(message(sha), refresh.TITLE), sha);
@@ -324,10 +333,10 @@ test('the hook lets a proved refresh merge through within its own deadline on a 
   } };
   const hook = require('../scripts/toolkit-governance-hook.cjs');
   const scopeProofs = new Map();
-  const started = Date.now();
+  stoppedClock(t);
   const out = hook.respond('PreToolUse', { cwd: ctx.repo, session_id: session, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: `gh pr merge 7 --merge --match-head-commit ${head}` } },
     { registryOptions: ctx.registryOptions, environment: {}, transport, scopeProofs });
-  assert.deepEqual(out, refreshAllow(head), `allowed through both passes (${Date.now() - started} ms): ${JSON.stringify(out)}`);
+  assert.deepEqual(out, refreshAllow(head), `allowed through both passes: ${JSON.stringify(out)}`);
   assert.equal(scopeProofs.size, 1, 'one scope for both passes');
   assert.equal([...scopeProofs.values()][0].proved_refresh.toolkit_commit, named);
   // A proof with no time left and no stored proof stops at once, holds and names the step with no
@@ -367,6 +376,7 @@ test('a refresh --land-refresh proved passes the hold from its stored proof, tho
   const landed = landStored(ctx, ctx.head);
   assert.equal(landed.route, 'land', landed.line);
   const allow = { checkPullRequest: () => ({ status: 'allowed' }) };
+  stoppedClock(t);
   // Too little of the call is left for any render: the proof's own share of it is already over.
   const decide = (command, deadline) => hold.decide(ctx.input(command), { registryOptions: ctx.registryOptions, environment: {}, host: 'claude', closureGuard: allow, deadline });
   assert.equal(decide(landed.merge, globalThis.performance.now() + 2000), null, 'the land line\'s merge passes from the receipt');
@@ -386,6 +396,7 @@ test('a held copy proof names --land-refresh first and keeps the merge card and 
   const ctx = holdContext(t);
   const edited = ctx.refreshHead({ commit: ctx.toolkit.main, change: repo => fs.appendFileSync(path.join(repo, '.github', 'workflows', 'toolkit-programme-sweep.yml'), ' ') });
   const allow = { checkPullRequest: () => ({ status: 'allowed' }) };
+  stoppedClock(t);
   // 2 s left of the call: the proof's share (deadline - 2500 ms) is already over.
   const decide = () => hold.decide(ctx.input(`gh pr merge 7 --merge --match-head-commit ${edited}`), { registryOptions: ctx.registryOptions, environment: {}, host: 'claude', closureGuard: allow, deadline: globalThis.performance.now() + 2000 })?.deny || '';
   const check = refused => {
@@ -418,7 +429,8 @@ test('with a stored proof the hook lets a proved refresh through within its call
   const reads = [];
   const transport = { request(method, endpoint, body, { timeoutMs } = {}) {
     reads.push({ endpoint, timeoutMs });
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(900, timeoutMs));
+    // The first also counts ten seconds the busy computer itself took before it.
+    clock.pass(Math.min(900, timeoutMs) + (reads.length === 1 ? 10000 : 0));
     if (timeoutMs < 900) throw Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' });
     const pr = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(endpoint);
     if (pr) return { status: 200, json: { number: Number(pr[1]), title: refresh.TITLE, body: 'Refresh', commits: 0, head: { sha: ctx.head } } };
@@ -428,14 +440,13 @@ test('with a stored proof the hook lets a proved refresh through within its call
   const hook = require('../scripts/toolkit-governance-hook.cjs');
   // A copy proof that runs in full and holds always stores its receipt.
   const proofs = t.mock.method(require('../scripts/toolkit-copies-receipt.cjs').ProofReceipts.prototype, 'save');
-  const started = globalThis.performance.now();
+  const clock = stoppedClock(t);
   const out = hook.respond('PreToolUse', ctx.input(`gh pr merge 7 --merge --match-head-commit ${ctx.head}`), { registryOptions: ctx.registryOptions, environment: {}, transport });
-  const took = globalThis.performance.now() - started;
-  assert.deepEqual(out, refreshAllow(ctx.head), `allowed (${Math.round(took)} ms, ${reads.length} reads): ${JSON.stringify(out)}`);
+  assert.deepEqual(out, refreshAllow(ctx.head), `allowed (${clock.passed()} ms, ${reads.length} reads): ${JSON.stringify(out)}`);
   assert.equal(proofs.mock.callCount(), 0, 'the stored proof stands in for a second one');
   const pull = `repos/${SLUG}/pulls/7`;
   assert.deepEqual(reads.map(read => read.endpoint.replace(/\?.*$/, '')), [pull, `${pull}/commits`, pull], 'the pull request, its commits and the pull request again were read, and nothing else');
-  assert.ok(took < hook.PRE_TOOL_DEADLINE_MS, `${Math.round(took)} ms`);
+  assert.equal(clock.passed(), 12700, 'ten seconds of its own and three reads, inside the call');
 });
 
 test('the refresh body carries the UAT line the auto-merge check accepts and says who lands it', () => {
