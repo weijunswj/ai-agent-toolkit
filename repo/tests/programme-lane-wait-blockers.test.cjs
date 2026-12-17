@@ -87,7 +87,7 @@ function fixture(two, three = []) {
   const binding = { schema: state.SCHEMA.binding, repository: github.repository, parent_issue: 1, record_prefix: 'TEST-', writer_prefix: 'TEST-',
     store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'],
     min_toolkit: require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-readers.cjs')).NEW_READERS_SINCE };
-  const outcomes = [2, 3].map((issue, i) => ({ issue, label: `Task ${issue}`, class: 'COMMITTED', parent: 1, order: i + 1 }));
+  const outcomes = [2, 3].map((issue, i) => ({ issue, class: 'COMMITTED', parent: 1, order: i + 1 }));
   github.addIssue(1);
   for (const outcome of outcomes) github.addIssue(outcome.issue, { parent: 1, body: '## DONE WHEN\n\n- [x] First slice.\n- [ ] Last row.\n' });
   github.addIssue(1592, { title: 'Outside task' });

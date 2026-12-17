@@ -23,8 +23,9 @@ const LIST_ROW = /^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+\S/m;
 // GitHub's closing words before an issue reference. A task page closes nothing; only a PR does.
 const CLOSING = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \t]*:?[ \t]+(?:[\w.-]+\/[\w.-]+)?#\d+/i;
 
-// What a task page lacks, one plain line each (empty when it has the shape). `body` is the whole page;
-// generated blocks are read past. A page that cannot be split names why.
+// What a task page lacks, one plain line each (empty when it has the shape), a hand-written heading with
+// nothing under it included. `body` is the whole page; generated blocks are read past. A page that cannot
+// be split names why.
 function shapeProblems(body) {
   let split;
   try { split = layout.splitPage(String(body || '')); } catch (error) {
@@ -43,6 +44,7 @@ function shapeProblems(body) {
   const doneWhen = specs.get('DONE WHEN')?.text || '';
   if (!split.rows && doneWhen.trim() && !doneWhen.replace(NEAREST_NOT_WRITTEN, '').includes(NOT_WRITTEN) && !LIST_ROW.test(doneWhen)) problems.push('DONE WHEN has no rows');
   if (!hasNearest(body)) problems.push('no `Nearest child:` line');
+  for (const heading of ownHeadings(layout.withoutBlocks(body))) if (!heading.under.trim()) problems.push(`no text under the heading "${heading.name.slice(0, 80)}"`);
   return problems;
 }
 
@@ -84,11 +86,12 @@ function taskPage(spec, { screen = () => [] } = {}) {
 }
 
 // The clean-up pass's proof (the #1540 plan 5.7): a page's hand-written text brought to the fixed shape
-// keeps every word and adds none. Words are compared as a multiset: the words of each line, without its
+// keeps every word and adds none, but for a heading left with nothing under it (goneHeadings). Words are compared as a multiset: the words of each line, without its
 // list, checkbox, heading or quote marks and without bold marks, so an unticked checkbox list may become
 // bullets and a bold label a heading; a ticked line stays ticked and no line becomes ticked (`unticked`, `ticked`, below). Heading lines and label-only lines may differ (they are the fixed parts),
 // and the new text may add only `Not written yet.` lines (`Nearest child: Not written yet.` for that line). `before` and `after` are hand-written text
-// (the page with its generated blocks cut out). Returns { added, dropped }: the words in each.
+// (the page with its generated blocks cut out). Returns { added, dropped, gone, unticked, ticked }: the words
+// added and dropped, and the headings that went.
 // The names of the shape's parts, as a heading or a bold label writes them: the fixed parts, not words
 // of the task. Any other heading or label keeps its words.
 const PART_NAME = '(?:TASK|WHAT|WHY|(?:THE )?PROBLEM|(?:THE )?FIX|IF WE SKIP(?: IT)?|DONE WHEN|NOT IN SCOPE|ACCEPTED KNOWN LIMITS|PLAN|MORE)';
@@ -113,12 +116,58 @@ function tickedLines(text) {
   return String(text ?? '').replace(/\r\n?/g, '\n').split('\n').map(line => TICKED.exec(line)?.[1]).filter(line => line !== undefined)
     .map(line => line.replace(/\*\*/g, '').split(/\s+/).filter(Boolean).join(' '));
 }
+const count = list => list.reduce((map, word) => map.set(word, (map.get(word) || 0) + 1), new Map());
+const diff = (a, b) => [...a].flatMap(([word, n]) => Array(Math.max(0, n - (b.get(word) || 0))).fill(word));
+const within = (some, more) => !diff(count(some), count(more)).length;
+
+// The headings people wrote in a page's text, the fixed parts' own names left out: { start, end, name, words,
+// text, under }, `text` the lines up to the next heading and `under` every line of its section but the headings in it.
+const HEADING = /^ {0,3}(#{1,6})(?![^ \t])(.*)$/;
+function ownHeadings(source) {
+  const { lines } = layout.markdownLines(source);
+  const heads = lines.flatMap((line, at) => { const found = line.top && HEADING.exec(line.text); return found ? [{ ...line, at, level: found[1].length, name: found[2].trim().replace(/(?:^|[ \t])#+$/, '').trim() }] : []; });
+  const taken = new Set(heads.map(head => head.at));
+  const plain = (from, to) => lines.slice(from, to).filter((line, index) => !taken.has(from + index)).map(line => line.text).join('\n');
+  return heads.filter(head => !PART_HEADING.test(head.text)).map(head => {
+    const later = heads.filter(next => next.at > head.at);
+    return { start: head.start, end: head.end, name: head.name, words: words(head.text), text: plain(head.at + 1, later[0]?.at), under: plain(head.at + 1, later.find(next => next.level <= head.level)?.at) };
+  });
+}
+
+// The words each fixed part of `after` has beyond the same part of `before`, in one list, those under someone's own
+// heading in the part left out; none when either text cannot be split into parts.
+function movedIntoParts(before, after) {
+  try {
+    const [was, now] = [before, after].map(text => layout.splitPage(text).specs);
+    return [...now].flatMap(([name, { text }]) => diff(count(words(text.slice(0, ownHeadings(text)[0]?.start))), count(words(was.get(name)?.text))));
+  } catch (error) { if (error.code === 'PAGE_LAYOUT_HELD') return []; throw error; }
+}
+
+// The headings a shape may take away: gone from `after`, with nothing under them in `before` or with every word
+// under them moved into a fixed part. A heading says what its text is, so one whose text only falls into the part
+// above when the heading goes, or goes under someone's own heading, stays. `dropped` are the words `after` lacks.
+// Returns { gone, dropped }: those headings, and the dropped words that are in none of them.
+function goneHeadings(before, after, dropped) {
+  const key = head => head.words.join(' ');
+  const kept = count(ownHeadings(after).map(key));
+  const missing = ownHeadings(before).filter(head => { const left = kept.get(key(head)) || 0; kept.set(key(head), left - 1); return left <= 0; });
+  const moved = movedIntoParts([...missing].reverse().reduce((text, head) => text.slice(0, head.start) + text.slice(head.end), before), after);
+  let [left, free] = [dropped, moved];
+  const gone = [];
+  for (const head of missing) {
+    const text = words(head.text);
+    if (!head.words.length || !within(head.words, left) || !within(words(head.under), moved) || !within(text, free)) continue;
+    left = diff(count(left), count(head.words));
+    free = diff(count(free), count(text));
+    gone.push(head.name);
+  }
+  return { gone, dropped: left };
+}
+
 function wordProof(before, after) {
-  const count = list => list.reduce((map, word) => map.set(word, (map.get(word) || 0) + 1), new Map());
   const [old, now] = [count(words(before)), count(words(after))];
-  const diff = (a, b) => [...a].flatMap(([word, n]) => Array(Math.max(0, n - (b.get(word) || 0))).fill(word));
   const [wasTicked, isTicked] = [count(tickedLines(before)), count(tickedLines(after))];
-  return { added: diff(now, old), dropped: diff(old, now), unticked: diff(wasTicked, isTicked), ticked: diff(isTicked, wasTicked) };
+  return { added: diff(now, old), ...goneHeadings(String(before ?? ''), String(after ?? ''), diff(old, now)), unticked: diff(wasTicked, isTicked), ticked: diff(isTicked, wasTicked) };
 }
 
 module.exports = Object.freeze({ REQUIRED, NOT_WRITTEN, NOT_PLANNED, NEAREST_NOT_WRITTEN, shapeProblems, hasNearest, taskPage, wordProof });

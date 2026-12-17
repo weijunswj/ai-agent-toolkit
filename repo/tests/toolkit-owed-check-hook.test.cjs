@@ -2120,7 +2120,7 @@ test('O-48e with no lane cap the lanes-in-use check stays quiet, and a merge wai
 // review, so the pick order still comes back to it first. Red on 2145b07: the own-PR task left the list.
 test('O-48d a task waiting on its own pull request stays on the held list', () => {
   const task = (issue, pr, blockers = []) => {
-    const outcome = { issue, label: `Task ${issue}`, class: 'COMMITTED', parent: 1, order: issue };
+    const outcome = { issue, class: 'COMMITTED', parent: 1, order: issue };
     const doc = { ...state.newChild({ repository: 'example.test/app', outcome }), lifecycle: 'ACTIVE', blockers };
     doc.pr = { ...doc.pr, number: pr, state: 'OPEN', head: 'a'.repeat(40) };
     doc.private = { ...doc.private, done_when: { ticked: 2, total: 8 } };

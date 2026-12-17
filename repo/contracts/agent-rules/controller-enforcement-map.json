@@ -939,6 +939,11 @@
           "kind": "script",
           "path": "skills/github-program-reconciler/scripts/programme-row-write.cjs",
           "test": "repo/tests/programme-row-write.test.cjs"
+        },
+        {
+          "kind": "script",
+          "path": "skills/github-program-reconciler/scripts/programme-page-write.cjs",
+          "test": "repo/tests/programme-row-write.test.cjs"
         }
       ]
     },
