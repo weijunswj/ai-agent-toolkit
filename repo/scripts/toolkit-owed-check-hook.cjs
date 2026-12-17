@@ -1236,8 +1236,9 @@ const startsOwed = items => items.some(item => STARTS.includes(item.section) || 
 // prevents: on 12-13 Dec 2026 the same starts were asked for at every turn end and refused again.
 const ONCE = 'This turn was not opened by the owner\'s own message, so the app may refuse session starts in it (it allows one case: a side-sessions-event turn right after the owner\'s own turn, or after another such turn, for a step the owner asked for): call start_session once for each start named above; a refused one waits for the owner\'s next message (the prompt hook lists it at the top of that turn, and this check stops asking for it), so never call it again before then.';
 
-// `said`: the notes of the reads, the questions the owner has not answered, what the recorded waits hold back, the passed-over entries (`passed`, how many;
-// `refs`, those this pass did not read again) and whether the last check was cut off.
+// `said`: the notes of the reads, the questions the owner has not answered, what the recorded waits hold back, the
+// passed-over entries (`passed`, how many; `refs`, those this pass did not read again) and whether the last check
+// was cut off.
 function reasonText(items, command, { cacheAge = null, waiting = [], landing = new (require('./toolkit-landing-commands.cjs').LandingCommands)(), automated = false, notes = [], waits = [], passed = 0, refs = [], cutOff = false, questions = [] } = {}) {
   const turn = { automated };
   // The owner reads none of this (INT-TK421-1365). The reply after a stop is only a Needs-you list or a
