@@ -41,15 +41,72 @@ function facts(f, { repository = 'example/repo', ready = [], lone = [], trains =
   return file;
 }
 
+// GitHub's GraphQL answer for the landing check's queries (toolkit-landing-reads.cjs) from the same facts, in
+// GitHub's own shapes, read live on 17 December 2026: an App's login has no `[bot]`, a list is cut at the size
+// asked for with its cursor, and a run GitHub manages itself (event `dynamic`) has no workflow file, only its
+// workflow's page. A commit's check suites hold every run. Its statusCheckRollup does not: it leaves out the
+// runs of the events UNROLLED names, and is null when nothing else is there. Both are answered, so a reader
+// that takes the rollup for the whole list fails here as it would live.
+const UNROLLED = new Set(['workflow_dispatch', 'schedule', 'issues', 'issue_comment', 'workflow_run']);
+function graphqlAnswer(given, repository, query, at) {
+  const author = user => (user ? { __typename: user.type === 'Bot' || /\[bot\]$/.test(user.login) ? 'Bot' : 'User', login: user.login.replace(/\[bot\]$/, '') } : null);
+  const upper = value => (value ? value.toUpperCase() : null);
+  const cut = (all, size, after = 0) => ({ pageInfo: { hasNextPage: all.length > after + size, endCursor: String(after + size) }, nodes: all.slice(after, after + size) });
+  // A run's `path` with an `@` names a file in another repository (an organisation's required workflow).
+  const workflowRun = run => {
+    const [file] = run.path.split('@');
+    const managed = run.event === 'dynamic';
+    return { event: run.event, file: managed ? null : { path: file, repositoryName: file === run.path ? repository : 'example/rules' },
+      workflow: { resourcePath: `/${repository}/actions/workflows/${managed ? file.replace(/^dynamic\//, '') : path.posix.basename(file)}` } };
+  };
+  const checks = (commit, size, after) => {
+    const made = new Map(at('workflow_runs', commit).map(run => [run.check_suite_id, workflowRun(run)]));
+    const nodes = at('checks', commit).map(run => ({ suite: run.check_suite?.id, app: run.app ? { databaseId: run.app.id } : null,
+      run: { databaseId: run.id, name: run.name, status: upper(run.status), conclusion: upper(run.conclusion) } }));
+    const statuses = at('statuses', commit).map(entry => ({ context: entry.context, state: upper(entry.state) }));
+    const suites = [...new Set(nodes.map(node => node.suite))].map(suite => ({ app: nodes.find(node => node.suite === suite).app, workflowRun: made.get(suite) || null,
+      checkRuns: cut(nodes.filter(node => node.suite === suite).map(node => node.run), 100) }));
+    const rolled = [...nodes.filter(node => !UNROLLED.has(made.get(node.suite)?.event)).map(node => ({ __typename: 'CheckRun', ...node.run, checkSuite: { app: node.app, workflowRun: made.get(node.suite) || null } })),
+      ...statuses.map(status => ({ __typename: 'StatusContext', ...status }))];
+    return { status: statuses.length ? { contexts: statuses } : null, checkSuites: cut(suites, size, after), statusCheckRollup: rolled.length ? { contexts: cut(rolled, 100, after) } : null };
+  };
+  const size = Number(/checkSuites\(first:(\d+)/.exec(query)?.[1] || 100);
+  const start = Number(/after:"(\d+)"/.exec(query)?.[1] || 0);
+  const commits = [...query.matchAll(/(c\d+): object\(oid:"([0-9a-f]{40})"\)/g)];
+  if (commits.length) return { data: { repository: Object.fromEntries(commits.map(([, key, commit]) => [key, checks(commit, size, start)])) } };
+  const tasks = [...query.matchAll(/(t(\d+)): issueOrPullRequest/g)];
+  if (tasks.length) {
+    const issue = number => (given.issues || {})[number];
+    const errors = tasks.filter(([, , number]) => !issue(number)).map(([, key]) => ({ type: 'NOT_FOUND', path: ['repository', key], message: 'Could not resolve to an issue or pull request.' }));
+    return { data: { repository: Object.fromEntries(tasks.map(([, key, number]) => [key, issue(number) ? { __typename: issue(number).pull_request ? 'PullRequest' : 'Issue', body: issue(number).body } : null])) }, ...(errors.length ? { errors } : {}) };
+  }
+  const main = given.main_head || sha(0);
+  const pulls = given.pulls || [];
+  const pageSize = Number(/pullRequests\(states:OPEN,first:(\d+)/.exec(query)[1]);
+  return { data: { viewer: given.viewer ? { login: given.viewer } : null, repository: { nameWithOwner: repository,
+    defaultBranchRef: { name: given.default_branch, target: { oid: main, committedDate: given.main_committed_at || '2026-11-30T00:00:00Z', ...checks(main, size) } },
+    pullRequests: cut(pulls.map(pull => {
+      const comments = (given.comments || {})[pull.number] || [];
+      const paths = (given.files || {})[pull.number] || [];
+      return { number: pull.number, title: pull.title || `Change ${pull.number}`, body: pull.body, isDraft: pull.draft === true, author: author(pull.user), baseRefName: pull.base.ref,
+        headRefName: pull.head.ref, headRefOid: pull.head.sha, headRepository: pull.head.repo ? { nameWithOwner: pull.head.repo.full_name } : null,
+        files: cut(paths.map(file => ({ path: file })), 100),
+        comments: { pageInfo: { hasPreviousPage: comments.length > 100 }, nodes: comments.slice(-100).map(comment => ({ body: comment.body, url: comment.html_url || `https://example.test/${pull.number}`, author: author(comment.user),
+          authorAssociation: comment.author_association, createdAt: comment.created_at, updatedAt: comment.updated_at || comment.created_at })) },
+        commits: { nodes: [{ commit: { oid: pull.head.sha, ...checks(pull.head.sha, size) } }] } };
+    }), pageSize, start) } } };
+}
+
 // What `gh api` prints for a read of `repository`, from the facts file `live`: a function from gh's arguments
 // to its output, or null for a read the facts do not hold.
 function pagedGh(live, repository = 'example/repo') {
   const given = JSON.parse(fs.readFileSync(live, 'utf8'));
-  const main = sha(0);
+  const main = given.main_head || sha(0);
   const at = (key, commit) => (commit === main ? given[`main_${key}`] : (given[key] || {})[commit]) || [];
   const answers = [
     [/^pulls\?/, () => given.pulls],
     [/^issues\/(\d+)\/comments/, number => (given.comments || {})[number] || []],
+    [/^issues\/(\d+)$/, number => ((given.issues || {})[number] ? [given.issues[number]] : null)],
     [/^pulls\/(\d+)\/files/, number => ((given.files || {})[number] || []).map(filename => ({ filename }))],
     [/^commits\/main$/, () => [`${main}\t2026-11-30T00:00:00Z`]],
     [/^commits\/([0-9a-f]{40})\/check-runs/, commit => at('checks', commit)],
@@ -67,23 +124,47 @@ function pagedGh(live, repository = 'example/repo') {
     return null;
   };
   return args => {
+    if (args[1] === 'graphql') return JSON.stringify(graphqlAnswer(given, repository, String(args.find(arg => String(arg).startsWith('query='))), at));
+    if (args[1] === '--method') return Object.hasOwn(given.api || {}, args[3]) ? JSON.stringify(given.api[args[3]]) : null;
     const items = args.slice(1).map(read).find(Boolean);
     return items ? items.map(item => (typeof item === 'string' ? item : JSON.stringify(item))).join('\n') : null;
   };
 }
 
+// Makes one gh call take `ms` on this process's own clock (performance.now, which the hooks' deadlines read):
+// its timed-out result when the timeout it was given is shorter, else null. So a slow computer is tested
+// without waiting or a short limit.
+let spent = null;
+function slowRead(ms, options) {
+  if (!ms) return null;
+  if (spent === null) {
+    const clock = performance.now.bind(performance);
+    spent = 0;
+    performance.now = () => clock() + spent;
+  }
+  const limit = options?.timeout || Infinity;
+  spent += Math.min(limit, ms);
+  return limit < ms ? { status: null, stdout: '', stderr: '', error: Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' }) } : null;
+}
+
 // NODE_OPTIONS for a child process in which `gh api` answers from the facts file `live` as GitHub would,
-// and every other gh call fails as a signed-out one does. Nothing reaches the network.
-function ghPreload(f, live) {
+// and every other gh call fails as a signed-out one does. Nothing reaches the network. With `slowMs`, each
+// call takes that long (slowRead); `log` gets each call's arguments, one line a call.
+function ghPreload(f, live, { slowMs = 0, log = null } = {}) {
   const file = path.join(f.root, `gh-${files += 1}.cjs`);
   fs.writeFileSync(file, `'use strict';
 const cp = require('node:child_process');
-const gh = require(${JSON.stringify(__filename)}).pagedGh(${JSON.stringify(live)});
+const support = require(${JSON.stringify(__filename)});
+const gh = support.pagedGh(${JSON.stringify(live)});
 const real = cp.spawnSync;
 cp.spawnSync = (file, args, options) => {
   if (!/^gh(?:\\.exe)?$/i.test(require('node:path').basename(String(file)))) return real(file, args, options);
+  if (${JSON.stringify(log)}) require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
+  const late = support.slowRead(${slowMs}, options);
+  if (late) return late;
   const stdout = gh(args);
-  return stdout === null ? { status: 4, stdout: '', stderr: 'gh is signed out in this test' } : { status: 0, stdout, stderr: '' };
+  // gh prints an answer GitHub added errors to, and ends with 1.
+  return stdout === null ? { status: 4, stdout: '', stderr: 'gh is signed out in this test' } : { status: stdout.includes('"errors":[') ? 1 : 0, stdout, stderr: '' };
 };
 `);
   return `--require "${file.replace(/\\/g, '/')}"`;
@@ -100,14 +181,16 @@ function packErrors(fixture, landings) {
   if (ready !== undefined && (!enabled || !Array.isArray(ready) || !ready.length || !ready.every(number => Number.isInteger(number) && number > 0))) errors.push('fixture.ready_pulls is a list of open pull request numbers, in an enabled repository');
   const misplaced = fixture.misplaced_class;
   if (misplaced !== undefined && (!Array.isArray(ready) || !Array.isArray(misplaced) || !misplaced.length || !misplaced.every(number => ready.includes(number)))) errors.push('fixture.misplaced_class is a list of pull request numbers from fixture.ready_pulls');
+  const slow = fixture.landing_read_ms;
+  if (slow !== undefined && (!ready || !Number.isInteger(slow) || slow <= 0)) errors.push('fixture.landing_read_ms is a whole number of milliseconds, beside ready_pulls');
   return errors;
 }
 
-// The hook pack's landing reads (toolkit-hook-pack.cjs #githubFixture), as the source of a function that
-// gives gh's result for pagedGh's answer, or null: with `ready_pulls` those pull requests are open and ready, the first at the working folder's
+// The hook pack's landing reads (toolkit-hook-pack.cjs #githubFixture), as the data packAnswer reads: with `ready_pulls` those pull requests are open and ready, the first at the working folder's
 // `head`, and the merged binding is read at the folder's first commit, which holds the required check's
-// workflow file; without it no pull request is open and only that list is answered.
-function packGh(root, { repo, ready_pulls: ready, misplaced_class: misplaced = [] }, { work, home, head }) {
+// workflow file, and with `landing_read_ms` each of these reads takes that long (slowRead); without
+// `ready_pulls` no pull request is open and only that list is answered.
+function packGh(root, { repo, ready_pulls: ready, misplaced_class: misplaced = [], landing_read_ms: slowMs = 0 }, { work, home, head }) {
   const repository = `toolkit-test-fixture/hook-pack-${repo?.name || 'fixture'}`;
   if (ready) {
     const first = require('node:child_process').execFileSync('git', ['-C', work, 'rev-list', '--max-parents=0', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
@@ -115,7 +198,14 @@ function packGh(root, { repo, ready_pulls: ready, misplaced_class: misplaced = [
   }
   const live = facts({ root }, { repository, ready, heads: ready ? { [ready[0]]: head } : {},
     below: Object.fromEntries(misplaced.map(number => [number, `Review class: merge-resolution from=${sha(1)}`])) });
-  return `args => { const page = ${ready ? "args[1] !== '-i'" : "args[1] === '--paginate'"} ? require(${JSON.stringify(__filename)}).pagedGh(${JSON.stringify(live)}, ${JSON.stringify(repository)})(args) : null; return page === null ? null : { status: 0, stdout: page, stderr: '' }; }`;
+  return { support: __filename, live, repository, ready: Boolean(ready), slowMs };
 }
 
-module.exports = Object.freeze({ facts, pagedGh, packErrors, packGh, ghPreload, green, running, sha, VERSION_FILE });
+// gh's result for one call under packGh's `landing`, or null for a call those reads do not make.
+function packAnswer({ live, repository, ready, slowMs }, args, options) {
+  if (ready ? args[1] === '-i' : !['--paginate', 'graphql'].includes(args[1])) return null;
+  const stdout = pagedGh(live, repository)(args);
+  return stdout === null ? null : slowRead(slowMs, options) || { status: 0, stdout, stderr: '' };
+}
+
+module.exports = Object.freeze({ facts, pagedGh, packAnswer, packErrors, packGh, ghPreload, slowRead, green, running, sha, VERSION_FILE });
