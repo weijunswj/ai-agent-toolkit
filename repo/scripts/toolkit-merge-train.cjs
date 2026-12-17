@@ -178,13 +178,14 @@
 // read again, from --live's "pulls" when given). Then it names the pull
 // request and head to merge, with its route: `auto` when
 // the repository's task auto-merge switch is on, the train's scope and UAT line pass
-// toolkit-auto-merge-eligible.cjs at the train head and no member is RISKY; else `owner` (a merge
+// toolkit-auto-merge-eligible.cjs at the train head, no member is RISKY and the merge hold's own check of the
+// pull request (toolkit-standing-merge.cjs) finds nothing that waits; else `owner` (a merge
 // card), with the reasons. --live reads those pull request facts from a JSON file
 // ({"<number>": {"state": "OPEN", "head": "<sha>", "body": "<live body>", "base": "<branch>"}}, with "default_branch" and "pulls" in find's format) instead of `gh api`
 // (REST); a member entry with no body is refused, never read as NOT_REQUIRED. A ready land says the
 // merge step plainly (merge_step). Route owner, where the merge guard asks: the agent runs the named
 // merge after giving its external effects, and the guard refuses it and shows its card (with task
-// auto-merge on too for a RISKY member, toolkit-train-owner.cjs); with no guard known to run, the agent asks
+// auto-merge on too for RISKY work, toolkit-train-owner.cjs); with no guard known to run, the agent asks
 // first and runs it on the yes. The owner is never sent to click Merge on GitHub unless the guard cannot
 // record the answer. It also
 // lists the steps after the merge (merge_step itself starts the landed check, toolkit-landed-check.cjs: one
@@ -1509,7 +1510,7 @@ function land(cwd, manifest, options) {
     problems.push(...stowaways(cwd, open, checked.main, [...landing(manifest), ...boardedThenEjected(manifest).map(entry => ({ pr: entry.pr, head: entry.head, ejected: true }))],
       { listed: new Set([...aboard, ...boardedThenEjected(manifest).map(entry => entry.pr)]), aboard, ejected: before, rebuild: { manifest: options.manifest, ...rebuildOf({ pr: options.pr, branch }) } }));
   }
-  const route = problems.length ? {} : landRoute(cwd, manifest, checked.main, options);
+  const route = problems.length ? {} : landRoute(cwd, manifest, checked.main, options, { open, train });
   const merge = problems.length ? null : { repository: manifest.repository || '', pr: options.pr, head: options.head, method: 'merge commit', ...route };
   const noOk = landing(manifest).filter(member => member.tier === 'RISKY' && !member.owner_ok).map(member => member.pr);
   const card = noOk.length && manifest.repository ? require('./toolkit-merge-hold.cjs').mergeCard(manifest.repository, options.pr, options.head) : null;
@@ -1595,8 +1596,10 @@ function worktreeSteps(cwd, heads) {
 }
 
 // How the named head may merge: `auto` on the repository's task auto-merge switch, or `owner` (a
-// merge card), with every reason. RISKY members keep the owner gate even with an OK recorded.
-function landRoute(cwd, manifest, main, options) {
+// merge card), with every reason. RISKY members keep the owner gate even with an OK recorded. With the
+// switch on, the merge hold's own check of the pull request (toolkit-standing-merge.cjs) answers too, on
+// the same facts, so `auto` is never printed where the hold will ask.
+function landRoute(cwd, manifest, main, options, { open, train }) {
   const { waitsForOwner } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
   const answer = governance.taskAutoMerge(cwd, options.registryOptions || {});
   const scope = autoMerge.eligibilityOf(cwd, main, options.head);
@@ -1608,7 +1611,22 @@ function landRoute(cwd, manifest, main, options) {
     ...(scope ? [] : ['the train scope could not be read']),
     ...(uat.mergeable ? [] : [`the train UAT line is ${uat.state}${uat.problem ? ` (${uat.problem})` : ''}`]),
     ...waitsForOwner({ autoMerge: 'after-gates', risky })];
+  if (answer.auto_merge === 'after-gates') {
+    const { StandingMerge } = require('./toolkit-standing-merge.cjs');
+    const { GitHubTransport } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+    const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
+    const transport = () => new GitHubTransport({ ghPath: resolveExecutable('gh', { cwd }) });
+    reasons.push(...new StandingMerge({ standing: { repository: open.repository, root: cwd, base: () => main }, account: open.viewer, transport, uatVerdict: autoMerge.uatVerdict, facts: options.live ? liveTrainFacts(options.live, main, open.pulls) : null })
+      .reasons({ repository: open.repository, pr: options.pr, sha: options.head }, { number: options.pr, user: open.pulls.find(pull => pull?.number === options.pr)?.user, body: train.body }).map(entry => entry.why));
+  }
   return { route: reasons.length ? 'owner' : 'auto', route_reasons: reasons };
+}
+
+// A --live file's answers to what the train check asks GitHub (toolkit-train-owner.cjs GitHubTrainFacts).
+function liveTrainFacts(file, main, pulls) {
+  const live = new finder.LiveFacts(file);
+  const comments = numbers => new Map(numbers.map(number => [number, live.comments(number)]));
+  return { comments, read: numbers => ({ main, open: pulls.map(pull => ({ number: pull.number, head: pull.head?.sha })), comments: comments(numbers) }) };
 }
 
 // Refuses a command that starts, grows or lands a train unless merge trains are on here.

@@ -17,14 +17,14 @@ const writer = { session: 'controller-1', prefix: 'INT-TK421-' };
 const green = name => ({ __typename: 'CheckRun', databaseId: 1, name, status: 'COMPLETED', conclusion: 'SUCCESS', isRequired: false, checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } } });
 
 const CATALOGUE = [
-  { issue: 423, label: 'C2', class: 'COMMITTED', parent: 421, order: 1, lane: 'integration' },
-  { issue: 467, label: 'Shared H', class: 'COMMITTED', parent: 421, order: 2, lane: 'integration' },
-  { issue: 469, label: 'H1 Codex', class: 'COMMITTED', parent: 467, order: 3, lane: 'codex', owner_prefix: 'CDX-TK469-' },
-  { issue: 470, label: 'H2 Claude', class: 'COMMITTED', parent: 467, order: 4, lane: 'claude' },
-  { issue: 459, label: 'S1-A', class: 'COMPLETED', parent: 421, order: 3 },
-  { issue: 422, label: 'C1 predecessor', class: 'RETIRED', parent: 421, order: 4 },
-  { issue: 425, label: 'Q', class: 'OPTIONAL', parent: null, order: 0 },
-  { issue: 499, label: 'R1', class: 'COMMITTED', parent: null, order: 5 },
+  { issue: 423, class: 'COMMITTED', parent: 421, order: 1, lane: 'integration' },
+  { issue: 467, class: 'COMMITTED', parent: 421, order: 2, lane: 'integration' },
+  { issue: 469, class: 'COMMITTED', parent: 467, order: 3, lane: 'codex', owner_prefix: 'CDX-TK469-' },
+  { issue: 470, class: 'COMMITTED', parent: 467, order: 4, lane: 'claude' },
+  { issue: 459, class: 'COMPLETED', parent: 421, order: 3 },
+  { issue: 422, class: 'RETIRED', parent: 421, order: 4 },
+  { issue: 425, class: 'OPTIONAL', parent: null, order: 0 },
+  { issue: 499, class: 'COMMITTED', parent: null, order: 5 },
 ];
 
 function setup({ repository = 'acme/app', parentIssue = 421, outcomes = CATALOGUE, issues = null, version = '3.9.1', controller = writer, initialiseParent = true, numbers = true } = {}) {
@@ -48,7 +48,7 @@ function setup({ repository = 'acme/app', parentIssue = 421, outcomes = CATALOGU
   if (initialiseParent) store.write('parent', parentIssue, numbers ? placed(parent) : parent, { sha: null, previous: null });
   const reconciler = (who = controller) => new state.Reconciler({
     store, reader: new state.ProgrammeGraphReader({ transport: github, repository }),
-    mutator: new state.GitHubMutator({ transport: github, repository }), binding, writer: who, toolkitVersion: version,
+    mutator: Object.assign(new state.GitHubMutator({ transport: github, repository }), { pause: () => {} }), binding, writer: who, toolkitVersion: version,
   });
   return { github, store, binding, reconciler, repository, parentIssue };
 }
@@ -817,9 +817,9 @@ test('a detached closed task with open work under it is attached again and the p
   for (const shape of ['native grandchild', 'catalogued grandchild']) {
     const f = completionFixture({
       outcomes: [
-        { issue: 600, label: 'Closed with open work', class: 'COMPLETED', parent: 421, order: 1 },
-        { issue: 601, label: 'Open grandchild', class: 'COMMITTED', parent: 600, order: 2 },
-        { issue: 602, label: 'Closed', class: 'COMPLETED', parent: 421, order: 3 },
+        { issue: 600, class: 'COMPLETED', parent: 421, order: 1 },
+        { issue: 601, class: 'COMMITTED', parent: 600, order: 2 },
+        { issue: 602, class: 'COMPLETED', parent: 421, order: 3 },
       ],
       issues: github => {
         github.addIssue(600, { state: 'closed' });
@@ -839,8 +839,8 @@ test('a detached closed task with open work under it is attached again and the p
 test('an open catalogued task that cannot attach blocks parent completion', () => {
   const f = completionFixture({
     outcomes: [
-      { issue: 610, label: 'Closed', class: 'COMPLETED', parent: 421, order: 1 },
-      { issue: 611, label: 'Open, not attached', class: 'COMMITTED', parent: 421, order: 2 },
+      { issue: 610, class: 'COMPLETED', parent: 421, order: 1 },
+      { issue: 611, class: 'COMMITTED', parent: 421, order: 2 },
     ],
     issues: github => {
       github.addIssue(610, { state: 'closed', parent: 421 });
@@ -866,11 +866,11 @@ test('an open catalogued task that cannot attach blocks parent completion', () =
 function detachFixture({ binding = 'enabled, no keys' } = {}) {
   const f = setup({
     outcomes: [
-      { issue: 620, label: 'Finished', class: 'COMPLETED', parent: 421, order: 1 },
-      { issue: 621, label: 'Finished, open sub-issue', class: 'COMPLETED', parent: 421, order: 2 },
-      { issue: 622, label: 'Finished, open PR', class: 'COMPLETED', parent: 421, order: 3 },
-      { issue: 623, label: 'Open', class: 'COMMITTED', parent: 421, order: 4 },
-      { issue: 624, label: 'Retired', class: 'RETIRED', parent: 421, order: 5 },
+      { issue: 620, class: 'COMPLETED', parent: 421, order: 1 },
+      { issue: 621, class: 'COMPLETED', parent: 421, order: 2 },
+      { issue: 622, class: 'COMPLETED', parent: 421, order: 3 },
+      { issue: 623, class: 'COMMITTED', parent: 421, order: 4 },
+      { issue: 624, class: 'RETIRED', parent: 421, order: 5 },
     ],
     issues: github => {
       github.addIssue(620, { state: 'closed', parent: 421 });
@@ -947,7 +947,7 @@ test('a detach whose task reopened after planning is not written', () => {
 // than complete the parent first.
 function finishedTasks(count, extra = () => {}, { open = true } = {}) {
   const outcomes = [];
-  for (let i = 0; i < count; i += 1) outcomes.push({ issue: 600 + i, label: `F${i}`, class: 'COMPLETED', parent: 421, order: i + 1 });
+  for (let i = 0; i < count; i += 1) outcomes.push({ issue: 600 + i, class: 'COMPLETED', parent: 421, order: i + 1 });
   const f = setup({ outcomes, issues: github => { for (const outcome of outcomes) github.addIssue(outcome.issue, { state: 'closed', parent: 421 }); if (open) github.addIssue(700, { state: 'open', parent: 421 }); extra(github); } });
   TIDY_UP_BINDINGS['enabled, no keys'].apply(f.binding);
   return f;
@@ -1107,9 +1107,9 @@ test('a nested reorder keeps the NOW task time unchanged with parent-owned inten
 });
 
 test('an issue-scoped pass keeps every NOW task comment time and skips queued task comments', () => {
-  const outcomes = [423, 424, 425].map((issue, order) => ({ issue, name: `Task ${issue}`, class: 'COMMITTED', parent: 421, order }));
+  const outcomes = [423, 424, 425].map((issue, order) => ({ issue, class: 'COMMITTED', parent: 421, order }));
   const { github, store, reconciler } = setup({ outcomes, issues: github => {
-    for (const outcome of outcomes) github.addIssue(outcome.issue, { parent: 421 });
+    for (const outcome of outcomes) github.addIssue(outcome.issue, { title: `Task ${outcome.issue}`, parent: 421 });
   } });
   store.now = () => '2026-11-01T06:13:00Z';
   reconciler().run({ apply: true });
@@ -1156,10 +1156,10 @@ test('recovering a parent-owned PR link intent preserves the NOW task time', () 
 
   github.prs.get(540).body = 'Updated pull request details.';
   const prPatches = patchCount(github, 540);
-  let failReadback = true;
+  let failReadback = 5; // every read of one write
   github.intercept(call => {
-    if (failReadback && call.method === 'GET' && call.path.endsWith('/issues/540') && patchCount(github, 540) > prPatches) {
-      failReadback = false;
+    if (failReadback && call.body?.query?.includes('pageHistory') && call.body.variables.number === 540 && patchCount(github, 540) > prPatches) {
+      failReadback -= 1;
       return { status: 502, json: { message: 'Bad gateway' } };
     }
     return undefined;
@@ -1347,9 +1347,9 @@ test('reclassifying an outcome keeps its identity, document and native link', ()
 });
 
 // A parent written by 3.12.0: `order` was Toolkit's own automatic order, never a number the controller gave, so
-// the same pass that converts the classes takes it away.
+// the same pass that converts the classes takes it away, and the titles it saved beside a task with it.
 const LEGACY_OUTCOMES = Object.freeze([
-  { issue: 12, class: 'CORE', parent: 7, order: 0 },
+  { issue: 12, class: 'CORE', parent: 7, order: 0, name: 'The name it once had', label: 'X1' },
   { issue: 9, class: 'CORE', parent: 7, order: 1 },
   { issue: 8, class: 'HARDENING', parent: 7, order: 0 },
   { issue: 11, class: 'LATER', parent: 7, order: 0 },
@@ -1369,11 +1369,12 @@ test('older classes are converted by the sweep itself, once, recorded, and a lat
   assert.equal(codes(first).includes('CLASS_LEGACY #7'), false, 'nothing is left for the controller to save by hand');
   const update = first.effects.find(effect => effect.kind === 'release_update');
   assert.equal(first.results.find(result => result.kind === 'release_update').outcome, 'DONE');
-  assert.match(update.text, /^Run the release data updates legacy-task-classes, queue-numbers on #7's state document, once, and record it$/);
+  assert.match(update.text, /^Run the release data updates legacy-task-classes, queue-numbers, saved-names on #7's state document, once, and record it$/);
   const stored = store.read('parent', 7).doc;
   assert.deepEqual(stored.outcomes.map(entry => [entry.issue, entry.class, entry.order]),
     [[12, 'COMMITTED', 0], [9, 'COMMITTED', 0], [8, 'COMMITTED', 0], [11, 'COMMITTED', 0], [10, 'COMPLETED', 0]]);
-  assert.deepEqual(Object.keys(stored.private.release_updates).sort(), ['legacy-task-classes', 'queue-numbers']);
+  assert.equal(stored.outcomes.some(entry => 'name' in entry || 'label' in entry), false, 'the saved titles are gone');
+  assert.deepEqual(Object.keys(stored.private.release_updates).sort(), ['legacy-task-classes', 'queue-numbers', 'saved-names']);
   assert.deepEqual({ ...stored.private.release_updates['legacy-task-classes'], first: 'set', last: 'set' }, { first: 'set', last: 'set', count: 1, toolkit: '3.9.1' });
 
   // Nothing is numbered for the controller: with no numbers the native order is by child number, finished last.
@@ -1394,7 +1395,7 @@ test('a dry run, a task-scoped pass and a parent file run no release update; the
   const { store, reconciler } = legacySetup();
   const before = store.read('parent', 7).doc;
   const dry = reconciler().run({ apply: false });
-  assert.deepEqual(dry.effects.filter(effect => effect.kind === 'release_update').map(effect => effect.text), ["Run the release data updates legacy-task-classes, queue-numbers on #7's state document, once, and record it"]);
+  assert.deepEqual(dry.effects.filter(effect => effect.kind === 'release_update').map(effect => effect.text), ["Run the release data updates legacy-task-classes, queue-numbers, saved-names on #7's state document, once, and record it"]);
   const scoped = reconciler().run({ issue: 12, apply: true });
   assert.equal(scoped.effects.some(effect => effect.kind === 'release_update'), false);
   assert.match(codes(scoped).join(' '), /CLASS_LEGACY #7/, 'a scoped pass still reports the old classes');
@@ -1488,7 +1489,7 @@ test('a failed body write is not replayed blindly; an interrupted pass is resolv
   assert.ok(state.findStateBlock(github.issues.get(423).body).block);
 
   // Interrupt after the mutation and before the resolution write: the intent stays IN_FLIGHT.
-  store.mutate('parent', 421, { writer, change: doc => state.applyPatch('parent', doc, { outcomes: doc.outcomes.map(entry => (entry.issue === 469 ? { ...entry, label: 'H1 Codex lane' } : entry)) }) });
+  github.issues.get(469).title = 'H1 Codex lane';
   let crash = true;
   const startPatches = patchCount(github, 421);
   github.intercept(call => {
@@ -2008,7 +2009,8 @@ test('a stale body with no planned index pages reads the issue and its comments 
   const before = github.calls.length;
   assert.deepEqual(reconciler().run({ apply: true }).holds, []);
   const calls = github.calls.slice(before);
-  assert.equal(calls.filter(call => call.method === 'GET' && /\/issues\/421$/.test(call.path)).length, 4);
+  assert.equal(calls.filter(call => call.method === 'GET' && /\/issues\/421$/.test(call.path)).length, 3);
+  assert.equal(calls.filter(call => call.body?.query?.includes('pageHistory')).length, 2, 'the one page write reads the page and its edits before and after');
   assert.equal(calls.filter(call => call.method === 'GET' && /\/issues\/421\/comments/.test(call.path)).length, 2);
 });
 
@@ -2031,7 +2033,7 @@ function refreshFixture() {
   const github = new FakeGitHub({ repository: 'example.test/app', store: 'example.test/store' });
   const binding = { schema: state.SCHEMA.binding, repository: github.repository, parent_issue: 1, record_prefix: 'TEST-', writer_prefix: 'TEST-',
     store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'] };
-  const outcomes = [{ issue: 2, label: 'Task 2', class: 'COMMITTED', parent: 1, order: 1 }];
+  const outcomes = [{ issue: 2, class: 'COMMITTED', parent: 1, order: 1 }];
   github.addIssue(1); github.addIssue(2, { parent: 1, body: '## DONE WHEN\n\n- [ ] Done.\n' });
   let now = Date.parse('2026-11-29T10:00:00Z');
   const clock = () => new Date(now).toISOString();
