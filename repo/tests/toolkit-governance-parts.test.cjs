@@ -307,13 +307,16 @@ test('P-11 settings drift from the daily read gives one line with what drifted a
   // nothing (held for the controller's fix, or a step of the owner's) promises none.
   fx.save({ settings: [finding('RULESET_NO_FORCE_PUSH_MISSING')], settingsFix: true });
   assert.deepEqual(entry().settings, { drift: ['RULESET_NO_FORCE_PUSH_MISSING'], unread: false, fix: true });
-  assert.equal(fx.lines()[0], "Toolkit governance: acme/app's settings have drifted from what governance needs: no ruleset blocks force pushes. In your first reply, tell the user once, in one line, what drifted and that refresh governance shows it, with one question for what Toolkit can fix: their yes to that question fixes it (you run refresh governance and send their yes as its answer; they run no command). Never change these settings without that yes; nothing waits on it.");
+  const ask = /Once you have done what the user asked, run node "[^"]+toolkit-governance\.cjs" setup in this repository and end your first reply with its output as its Agents line says: it asks one question for what Toolkit can fix, and their yes to that question fixes it \(they run no command\)\. Never ask about this in your own words first, since only a reply to that question counts, and never change these settings without that yes\. In a chat another session started, only say in one line what drifted\. Nothing waits on it\.$/;
+  assert.match(fx.lines()[0], /^Toolkit governance: acme\/app's settings have drifted from what governance needs: no ruleset blocks force pushes\. /);
+  assert.match(fx.lines()[0], ask);
   fx.save({ settings: [finding('SECURITY_AUTO_MERGE')], settingsFix: false });
   assert.equal(fx.lines()[0], `Toolkit governance: acme/app's settings have drifted from what governance needs: Dependabot auto-merge is not fully set up. ${askNothing}`);
   // One kind of step only.
   fx.save({ settings: [finding('PROTECTION_CHECKS_MISMATCH')], settingsFix: true });
   // Never a command for the owner's own terminal (SQAG, 28 Nov): refresh governance asks, the agent runs it.
-  assert.match(fx.lines()[0], /: the required checks differ from the programme file\. [^]*that refresh governance shows it, with one question [^]*\. Never change/);
+  assert.match(fx.lines()[0], /: the required checks differ from the programme file\. Once you have done/);
+  assert.match(fx.lines()[0], ask);
   assert.doesNotMatch(fx.lines()[0], /migrate|own terminal/);
   // Drift is read again after an hour, so a fix made on GitHub ends the line.
   assert.equal(fx.started.length, 0);

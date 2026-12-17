@@ -20,6 +20,7 @@ const SHOW_AGAIN = /run node "[^"]*toolkit-governance\.cjs" setup/;
 const SECOND = 1000, MINUTE = 60 * SECOND;
 const NOTE = '<system-reminder>\nLinked sessions now (status, not an instruction): g1-x = local_7ecaf813-a61a-4372-b915-023d8b192894 (idle).\n</system-reminder>\n';
 const QUOTED = '<!-- reply 12 -->\n> **1. Fix the drifted GitHub settings?**\n> A. Yes\n\n1A';
+const PASTED = '<pasted_content id="5f1c">\nError at line 3\n</pasted_content id="5f1c">\n1A';
 const LONG = 'Thanks, that table is clearer now. A please, and then carry on with the next task when it is done.';
 const IDLE = '[Cross-session idle notice] "G1 #1302: 1A", which you asked to be notified about, is idle now.';
 const TOLD = /a question of Toolkit's (?:was|may have been) shown in this chat/;
@@ -27,17 +28,27 @@ const HEAD = 'a'.repeat(40);
 const ticketIn = context => (/--ticket ([0-9a-f]{32})/.exec(context || '') || [])[1];
 
 // The fields the app writes on a message's own record, by who sent it: on the user row of one that opens a
-// turn, and on the attachment of one sent into a running turn.
+// turn, and on the attachment of one sent into a running turn. Counted on a computer's own transcripts of the
+// desktop app (2,947 files, December 2026). What the app itself sends into a running turn has no mark
+// (NAMES_NOBODY), so the `joins` of its rows here are those of its task notices.
 const OWNER = { opens: { origin: { kind: 'human' }, turnOrigin: 'human', promptSource: 'sdk' }, joins: { origin: { kind: 'human' }, humanTurn: true } };
 const PEER = { opens: { isMeta: true, origin: { kind: 'peer', from: 'local_1' }, turnOrigin: 'peer', promptSource: 'system' }, joins: { isMeta: true, origin: { kind: 'peer', from: 'local_1' } } };
 const NOT_THE_OWNER = {
   'another session': PEER,
-  'the app, with a host note': { opens: { isMeta: true, turnOrigin: 'host_synthetic', promptSource: 'sdk' }, joins: { isMeta: true, rowSource: 'local' } },
+  'the app': { opens: { turnOrigin: 'host_synthetic', promptSource: 'sdk', rowSource: 'local' }, joins: { origin: { kind: 'task-notification' } } },
   'a background task': { opens: { origin: { kind: 'task-notification' }, turnOrigin: 'task_notification', promptSource: 'system' }, joins: { origin: { kind: 'task-notification' }, commandMode: 'task-notification' } },
   'a schedule': { opens: { isMeta: true, turnOrigin: 'scheduled', promptSource: 'system' }, joins: { origin: { kind: 'task-notification', subkind: 'scheduled-trigger' } } },
-  'the app carrying on by itself': { opens: { origin: { kind: 'auto-continuation' }, turnOrigin: 'auto_continuation' }, joins: { origin: { kind: 'auto-continuation' } } },
+  'the app carrying on by itself': { opens: { turnOrigin: 'auto_continuation' }, joins: { origin: { kind: 'auto-continuation' } } },
   'the app\'s system': { opens: { isMeta: true, turnOrigin: 'system', promptSource: 'system' }, joins: { isMeta: true } },
 };
+// Records that name nobody: what the app sends into a running turn has no mark at all, and every message of a
+// chat a program runs through the Agent SDK says only that.
+const NAMES_NOBODY = {
+  'the app, with no mark': { opens: { promptSource: 'sdk' }, joins: {} },
+  'a program, through the Agent SDK': { opens: { turnOrigin: 'sdk', promptSource: 'sdk' }, joins: {} },
+};
+// Some of the owner's own short replies carry the app's mark for text that was not typed.
+const OWNER_NOT_TYPED = { opens: { ...OWNER.opens, textNotTyped: true }, joins: { ...OWNER.joins, textNotTyped: true } };
 
 // A chat that was shown Toolkit's governance questions, in the Claude Code hook. `opens` and `joins` send one
 // message as `parts` (the app's blocks: its notes, then the words), by `sender`; `sender` null leaves its
@@ -75,11 +86,12 @@ function chat(t, { environment = {}, earlier = true, shown = true, decided = tru
     return output.hookSpecificOutput?.additionalContext || output.reason || '';
   };
   const late = sender => { if (!sender) clock += 10 * SECOND; };
-  const opens = (parts, sender = OWNER, extra) => {
+  // `recorded` is the text the app writes in the record where it is not the hook's own.
+  const opens = (parts, sender = OWNER, extra = {}) => {
     turn += 1;
     const context = hook([parts].flat(), extra);
-    if (sender) row([parts].flat(), sender.opens);
-    late(sender);
+    if (sender) row([extra.recorded ?? parts].flat(), sender.opens);
+    late(extra.recorded === undefined && sender);
     return context;
   };
   const joins = (parts, sender = OWNER, running = OWNER, extra) => {
@@ -174,6 +186,55 @@ test('with no record of its own, a bare reply counts by its text as before and o
   assert.equal(blind.waits(), true);
 });
 
+test('a bare message counts only when its own record names a person: one that names nobody, or the app\'s with other text than the hook had, is refused aloud and approves nothing', t => {
+  for (const [who, sender] of Object.entries(NAMES_NOBODY)) {
+    for (const route of ['opens', 'joins']) {
+      const own = chat(t);
+      for (const parts of [['1A'], [NOTE, '1A']]) {
+        own.show();
+        assertTold(own.use(own[route](parts, sender)), /could not find the app's record that the user sent that message/, `${who}, ${route}`);
+        assert.equal(own.waits(), true, `${who}: the question waits on`);
+        assert.equal(own.use(own.opens('1A')), 'used', `${who}: the owner's reply after it`);
+      }
+      own[route]('merge 12', sender);
+      assert.match(own.merge(), /could not find the app's record that the user sent the message/, `${who}, ${route}: a merge line`);
+    }
+  }
+  // The app adds lines of its own to the record the hook never saw: the row with the message's prompt id is its own.
+  const added = '1A\n\n[The app\'s own line]';
+  for (const [who, sender] of Object.entries(NOT_THE_OWNER)) {
+    const own = chat(t);
+    assert.match(own.use(own.opens('1A', sender, { recorded: added })), /the user did not send that message/, `${who}, with a line added`);
+    own.opens('merge 12', sender, { recorded: 'merge 12\n\n[The app\'s own line]' });
+    assert.match(own.merge(), /the app's own record shows the user did not send the message/, `${who}, a merge line with a line added`);
+  }
+  // Such a row never proves the owner, whose message may share the id with the app's; a bare one counts as with none.
+  const own = chat(t);
+  assert.match(own.use(own.opens([NOTE, '1A'], OWNER, { recorded: [NOTE, added] })), /could not find the app's record/);
+  own.show();
+  assert.equal(own.use(own.opens('1A', OWNER, { recorded: added })), 'used', 'the owner\'s own, with a line added');
+  // Two messages in one batch under one id, the app's first: each is read by its own record.
+  own.show();
+  const context = own.hook(['1A'], { input: { prompt_id: 'batch' } });
+  own.row(['Try again'], NOT_THE_OWNER['the app'].opens, 'batch');
+  own.row(['1A'], OWNER.opens, 'batch');
+  assert.equal(own.use(context), 'used', 'the owner\'s, beside the app\'s');
+  own.show();
+  const same = own.hook(['1A'], { input: { prompt_id: 'batch-2' } });
+  own.row(['1A'], OWNER.opens, 'batch-2');
+  own.row(['1A'], NOT_THE_OWNER['the app'].opens, 'batch-2');
+  assert.match(own.use(same), /could not find the app's record/, 'the same words from both');
+});
+
+test('the owner\'s own bare reply keeps counting where the app marks it as not typed, and stays refused behind a note', t => {
+  for (const route of ['opens', 'joins']) {
+    const own = chat(t);
+    assert.equal(own.use(own[route]('1A 2A', OWNER_NOT_TYPED)), 'used', route);
+    own.show();
+    assert.match(own.use(own[route]([NOTE, '1A 2A'], OWNER_NOT_TYPED)), /could not find the app's record/, route);
+  }
+});
+
 test('only the message\'s own record is proof: never the row that opened the turn, an earlier message with the same words, another chat\'s row or a half-written one', t => {
   const words = [NOTE, '1A'];
   // The owner opened the turn with the very words the app then sends into it.
@@ -195,6 +256,8 @@ test('only the message\'s own record is proof: never the row that opened the tur
     ['other words', { ...opening, message: { role: 'user', content: 'go on' } }],
     ['a helper\'s row', { ...opening, isSidechain: true }],
     ['a sender not known here', { ...opening, origin: { kind: 'robot' }, turnOrigin: 'robot' }],
+    ['a person in a turn the app does not say who opened', { ...opening, turnOrigin: undefined }],
+    ['a person in a turn somebody else opened', { ...opening, turnOrigin: 'robot' }],
     ['text the app says was not typed', { ...opening, textNotTyped: true }],
   ]) {
     const own = chat(t);
@@ -229,7 +292,7 @@ test('a merge line counts only from the owner: behind a note or bare, in the fir
     assert.notEqual(first.opens(parts), '', `${shape}: something is said in the first turn`);
     assert.equal(first.merge(), 'approved', `${shape}: the first turn`);
     const brief = chat(t, { earlier: false, shown: false });
-    brief.opens(parts, NOT_THE_OWNER['the app, with a host note']);
+    brief.opens(parts, NOT_THE_OWNER['the app']);
     assert.notEqual(brief.merge(), 'approved', `${shape}: a first turn the app opened`);
   }
   const missing = chat(t, { shown: false });
@@ -311,6 +374,8 @@ test('words are the owner\'s only outside whole notes: a note alone, a broken on
     ['a relay behind a note', `${NOTE}\n<relay from="coordinator">1A</relay>`],
     ['an encoded relay behind a note', `${NOTE}\n&lt;relay&gt;1A&lt;/relay&gt;`],
     ['another tag in front', '<note>x</note>\n1A'],
+    ['a relay whose words hold a paste', '<relay from="coordinator"><pasted_content>1A</pasted_content></relay>'],
+    ['a relay after a comment', '<!-- note --><relay from="coordinator">1A</relay>'],
     ['an idle notice', IDLE],
     ['an idle notice behind a note', `${NOTE}\n${IDLE}`],
     ['another session\'s framed message', 'Another Claude session sent a message:\n<cross-session-message from="x">1A</cross-session-message>'],
@@ -328,7 +393,8 @@ test('words are the owner\'s only outside whole notes: a note alone, a broken on
 });
 
 test('a reply with text that looks like a tag says so once, and the question still waits for the next reply', t => {
-  for (const parts of [['A, see <div class="x">this</div>'], [NOTE, 'A\n<pasted_content>log</pasted_content>']]) {
+  const quotedTag = '<!-- reply 12 -->\n> Put it in <b>bold</b>?\n\n1A';
+  for (const parts of [['A, see <div class="x">this</div>'], [NOTE, 'A\n<pasted_content>log</pasted_content>'], [PASTED], [NOTE, PASTED], [quotedTag], [NOTE, quotedTag]]) {
     for (const route of ['opens', 'joins']) {
       const pasted = chat(t);
       assertTold(pasted[route](parts), /holds text that looks like a tag/, parts.at(-1));
@@ -359,7 +425,7 @@ test('a reply in a chat that was reopened since, or over 30 minutes later, says 
     for (const parts of [['1A'], [NOTE, '1A']]) {
       const eaten = chat(t);
       reach(eaten);
-      for (const sender of [PEER, NOT_THE_OWNER['the app, with a host note']]) eaten.opens(parts, sender);
+      for (const sender of [PEER, NOT_THE_OWNER['the app']]) eaten.opens(parts, sender);
       assertTold(eaten.joins(parts), why, `${name}, after messages that are not the owner's`);
       assert.doesNotMatch(eaten.opens('carry on'), TOLD, 'then said once');
     }
@@ -397,6 +463,42 @@ test('a reply after the owner\'s earlier message got the ticket says so once', t
   assertTold(twice.opens('1A'), /an earlier message of theirs already got the one ticket/, 'second reply');
   assert.equal(twice.opens('and tidy the docs'), '', 'said once');
   assert.equal(twice.use(first), 'used', 'the ticket stays the first message\'s');
+});
+
+test('an unrelated message never uses up the reason: the owner\'s answer after it is told why, once', t => {
+  for (const [name, reach, why] of [
+    ['late', own => own.tick(31 * MINUTE), /more than 30 minutes after/],
+    ['reopened', own => own.start('resume'), /this chat was reopened/],
+    ['answered', own => assert.ok(ticketIn(own.opens('carry on with the docs'))), /an earlier message of theirs already got the one ticket/],
+  ]) {
+    const own = chat(t);
+    reach(own);
+    assertTold(own.opens('please tidy the docs first'), why, `${name}: the unrelated message`);
+    assert.doesNotMatch(own.opens('and then the tests'), TOLD, `${name}: said once`);
+    assertTold(own.opens('1A'), why, `${name}: the answer`);
+    for (const words of ['1A', 'yes', 'thanks']) assert.doesNotMatch(own.opens(words), TOLD, `${name}: said once to an answer`);
+  }
+});
+
+test('a second answer more than 30 minutes after the first says why, whether the first was used, left or came before the chat was reopened; other messages hear nothing', t => {
+  const used = chat(t);
+  assert.equal(used.use(used.opens('1A')), 'used');
+  used.show({ used: true });
+  const left = chat(t);
+  assert.ok(ticketIn(left.opens(LONG)));
+  const reopened = chat(t);
+  assert.ok(ticketIn(reopened.opens(LONG)));
+  reopened.start('resume');
+  for (const [name, own, why] of [['used', used, /more than 30 minutes/], ['left', left, /more than 30 minutes/], ['reopened', reopened, /this chat was reopened/]]) {
+    own.tick(45 * MINUTE);
+    assert.equal(own.opens('thanks, carry on with the docs'), '', `${name}: an unrelated message`);
+    assertTold(own.opens('1B'), why, `${name}: the second answer`);
+    assert.equal(own.opens('1B'), '', `${name}: said once`);
+  }
+  const days = chat(t);
+  assert.ok(ticketIn(days.opens(LONG)));
+  days.tick(25 * 60 * MINUTE);
+  assert.equal(days.opens('1B'), '', 'a question from over a day ago is no longer spoken of');
 });
 
 test('a reply in a chat a launcher started says it cannot answer', t => {
@@ -482,15 +584,14 @@ test('the session-start question is answered only by the owner\'s own message: a
   const answer = (own, context, word) => new gate.PromptHold({ registryOptions: own.ctx.options, environment: {}, now: () => new Date(Date.now() + 20 * MINUTE) }).answerTicket((/ (?:ANSWER|yes|no|later) ([0-9a-f]{32})/.exec(context || '') || [])[1], word);
   for (const words of ['no', 'toolkit governance disable']) {
     for (const parts of [[words], [NOTE, words]]) {
-      // A full phrase typed bare is recorded as it comes, as before (the accepted gap).
-      if (parts.length === 1 && words !== 'no') continue;
       const own = chat(t, { shown: false, decided: false });
       own.opens('first message');
-      for (const sender of Object.values(NOT_THE_OWNER)) {
+      for (const [who, sender] of [...Object.entries(NOT_THE_OWNER), ...Object.entries(NAMES_NOBODY)]) {
         const given = own.opens(parts, sender);
         const refused = answer(own, given, 'no');
-        assert.equal(refused.ok, false, words);
-        assert.match(refused.text, /the user did not send that message/, words);
+        assert.equal(refused.ok, false, `${words}, ${who}`);
+        assert.match(refused.text, Object.hasOwn(NAMES_NOBODY, who) ? /could not find the app's record/ : /the user did not send that message/, `${words}, ${who}`);
+        assert.equal(governance.governanceState(own.repo, own.ctx.options).state, 'UNDECIDED', `${words}, ${who}: nothing is recorded`);
       }
       const asked = answer(own, own.joins([NOTE, 'hmm, leave it maybe'], OWNER, PEER), 'confirm-no');
       assert.equal(asked.ok, true, 'the owner\'s own reply after them counts');
@@ -508,4 +609,46 @@ test('the session-start question is answered only by the owner\'s own message: a
   left.opens('first message');
   left.opens([NOTE, 'carry on with the review'], PEER);
   assert.equal(answer(left, left.opens([NOTE, 'no']), 'no').ok, true);
+});
+
+test('the session-start question answered in one batch with the app\'s message says why once and takes the next reply; after the owner\'s own message a later yes is ordinary work', t => {
+  const answer = (own, context, word) => new gate.PromptHold({ registryOptions: own.ctx.options, environment: {}, now: () => new Date(Date.now() + 20 * MINUTE) }).answerTicket((/ (?:ANSWER|yes|no|later) ([0-9a-f]{32})/.exec(context || '') || [])[1], word);
+  const asksAgain = (context, name) => {
+    assert.match(context, /it was not recorded: an earlier message of theirs already got the one ticket/, name);
+    assert.match(context, /has no GitHub governance decision yet/, `${name}: the question is put again`);
+    assert.doesNotMatch(context, / ANSWER [0-9a-f]{32}/, `${name}: no ticket`);
+  };
+  // Both hooks run before either record is written, so the first message's sender is not known yet.
+  const batch = chat(t, { shown: false, decided: false });
+  batch.opens('first message');
+  assert.match(batch.hook(['Carry on with the review'], { input: { prompt_id: 'batch' } }), / ANSWER [0-9a-f]{32}/);
+  asksAgain(batch.hook(['no'], { input: { prompt_id: 'batch' } }), 'one batch');
+  assert.match(batch.hook(['and the tests'], { input: { prompt_id: 'batch' } }), / ANSWER [0-9a-f]{32}/, 'the question was put again');
+  assert.equal(batch.hook(['no'], { input: { prompt_id: 'batch' } }), '', 'said once');
+  batch.row(['Carry on with the review'], NOT_THE_OWNER['the app'].opens, 'batch');
+  batch.row(['no'], OWNER.opens, 'batch');
+  assert.equal(answer(batch, batch.opens('no'), 'no').ok, true, 'the reply after it counts');
+
+  const unrelated = chat(t, { shown: false, decided: false });
+  unrelated.opens('first message');
+  assert.match(unrelated.opens('tidy the docs please'), / ANSWER [0-9a-f]{32}/);
+  assert.equal(unrelated.opens('yes'), '', 'it may answer something the agent asked');
+
+  // However late, a ticket the app's message took gives the question back.
+  const late = chat(t, { shown: false, decided: false });
+  late.opens('first message');
+  assert.match(late.opens('Carry on with the review', NOT_THE_OWNER['the app']), / ANSWER [0-9a-f]{32}/);
+  late.tick(45 * MINUTE);
+  assert.match(late.opens('no'), / ANSWER [0-9a-f]{32}/, 'the reply gets its own ticket');
+
+  // An answer already recorded leaves nothing to say.
+  const done = chat(t, { shown: false, decided: false });
+  done.opens('first message');
+  assert.equal(answer(done, done.opens('later'), 'later').ok, true);
+  assert.equal(done.opens('yes'), '', 'a recorded later');
+});
+
+test('the session-start question tells the agent what a reply with no Toolkit line means', t => {
+  const fixture = answerFixture(t);
+  assert.match(fixture.say('first message').context, /comes with no Toolkit line, Toolkit's check did not run for it: tell them in one line that it was not recorded/);
 });

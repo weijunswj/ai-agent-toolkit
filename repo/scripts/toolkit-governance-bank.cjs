@@ -44,7 +44,7 @@ const AFTER_MERGE = `After the merge, Toolkit also turns on, without asking agai
 const TICKETS_BASENAME = 'governance-bank-tickets.v1.json';
 const TICKETS_SCHEMA = 'toolkit.governance-bank-tickets.v1';
 const MAX_AGE_MS = 30 * 60 * 1000;
-// A note too old to answer is kept this long, only so a late reply is told why it did not count.
+// A note or ticket too old to use is kept this long, only so a late reply is told why it did not count.
 const LATE_MS = 24 * 60 * 60 * 1000;
 const MAX_SESSIONS = 32;
 const TICKET = /^[0-9a-f]{32}$/;
@@ -334,7 +334,7 @@ class BankTickets {
   #save(data) {
     const keep = (record, age) => Object.fromEntries(Object.entries(record).filter(([, entry]) => this.#fresh(entry, age))
       .sort((a, b) => String(b[1].at).localeCompare(String(a[1].at))).slice(0, MAX_SESSIONS));
-    const text = `${JSON.stringify({ schema: TICKETS_SCHEMA, shown: keep(data.shown, LATE_MS), tickets: keep(data.tickets), agreed: keep(data.agreed || {}) })}\n`;
+    const text = `${JSON.stringify({ schema: TICKETS_SCHEMA, shown: keep(data.shown, LATE_MS), tickets: keep(data.tickets, LATE_MS), agreed: keep(data.agreed || {}) })}\n`;
     fs.mkdirSync(path.dirname(this.#file), { recursive: true });
     const temp = `${this.#file}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
     try {
@@ -386,16 +386,18 @@ class BankTickets {
     return this.#fresh(entry) && entry.epoch === epoch ? entry : null;
   }
 
-  // What the owner's next reply in this session would meet: { state, entry }, state being 'waits' (it gets
+  // What the owner's next reply in this session would meet: { state, entry, done }, state being 'waits' (it gets
   // the ticket), 'reopened' (shown in an earlier run of the chat), 'late' (shown over half an hour ago),
-  // 'answered' (an earlier message got the ticket and it is not used yet) or 'none'. Read only; throws when
-  // the note cannot be read.
+  // 'answered' (an earlier message got the ticket and it is not used yet) or 'none'. `done` says an earlier
+  // message was already taken as the reply: its answer was used, or its ticket ended. Read only; throws when the
+  // note cannot be read.
   standing(sessionId, epoch) {
     const data = this.#read();
-    const of = record => (typeof sessionId === 'string' && Object.hasOwn(record, sessionId) ? record[sessionId] : null);
-    const shown = of(data.shown), ticket = of(data.tickets);
-    if (this.#fresh(shown, LATE_MS)) return { state: shown.epoch !== epoch ? 'reopened' : this.#fresh(shown) ? 'waits' : 'late', entry: shown };
-    return this.#fresh(ticket) && ticket.epoch === epoch ? { state: 'answered', entry: ticket } : { state: 'none', entry: null };
+    const of = record => (typeof sessionId === 'string' && Object.hasOwn(record, sessionId) && this.#fresh(record[sessionId], LATE_MS) ? record[sessionId] : null);
+    const shown = of(data.shown), entry = shown || of(data.tickets);
+    if (!entry) return { state: 'none', entry: null, done: false };
+    const state = entry.epoch !== epoch ? 'reopened' : !this.#fresh(entry) ? 'late' : shown ? 'waits' : 'answered';
+    return { state, entry, done: entry.used === true || (!shown && state !== 'answered') };
   }
 
   // Removes a note file whose content is damaged, so the questions can be shown and answered again: it holds
@@ -413,12 +415,12 @@ class BankTickets {
   }
 
   // Whether the agent is still to be told `why` the reply `sender` points at did not count: each reason is
-  // said once per question.
-  tell(sessionId, why, sender = null) {
+  // said once per question, and once more for the first message that reads like an answer (`answers`).
+  tell(sessionId, why, sender = null, answers = false) {
     const data = this.#read();
     const entry = [data.shown, data.tickets].filter(record => Object.hasOwn(record, sessionId)).map(record => record[sessionId])[0];
     if (!entry) return false;
-    const { first, told } = sayOnce(entry.told, why, sender, this.#now().getTime());
+    const { first, told } = sayOnce(entry.told, why, sender, this.#now().getTime(), answers);
     entry.told = told;
     this.#save(data);
     return first;
@@ -449,11 +451,11 @@ class BankTickets {
   }
 
   // Before the next message is read: a ticket an earlier message got and that is not the owner's own goes, so
-  // the owner's reply gets its own. Never waits for a record that may still be on its way.
-  settle(sessionId, epoch) {
+  // the owner's reply gets its own, or the reason it cannot. Never waits for a record that may still be on its way.
+  settle(sessionId) {
     const data = this.#read();
     const entry = typeof sessionId === 'string' && Object.hasOwn(data.tickets, sessionId) ? data.tickets[sessionId] : null;
-    if (!this.#fresh(entry) || entry.epoch !== epoch) return;
+    if (!this.#fresh(entry, LATE_MS)) return;
     if (notOwner(entry.sender, this.#now().getTime())) this.#putBack(sessionId);
   }
 

@@ -111,6 +111,9 @@ const COPIES_MERGED = (() => {
   return Object.fromEntries(files.map(file => [file, 'name: Toolkit copy\n']));
 })();
 const PLAIN_TEXT = 'name: plain-text\non: [pull_request]\njobs:\n  plain-text:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n';
+// A required job that a failed one it waits for skips, and the line that says so.
+const CI_SKIPPABLE = 'name: CI\non: [pull_request]\njobs:\n  secret-scan:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n  validate:\n    needs: [secret-scan]\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n';
+const CI_LINE = '"validate" (.github/workflows/ci.yml) waits for secret-scan without `if: always()`, so a failed one skips it and a skipped job reports success';
 const NO_FORCE_PUSH = Object.freeze({ id: 5, name: 'protect all branches', target: 'branch', enforcement: 'active', bypass_actors: [], conditions: { ref_name: { include: ['~ALL'], exclude: ['refs/heads/dependabot/**/*'] } }, rules: [{ type: 'non_fast_forward' }] });
 const DEPENDABOT = 'version: 2\nupdates:\n  - package-ecosystem: "github-actions"\n    directory: "/"\n    schedule:\n      interval: "weekly"\n';
 const SETTINGS_ON = Object.freeze({ visibility: 'public', allow_auto_merge: true, delete_branch_on_merge: 'enabled', alerts: 'enabled', security_updates: 'enabled', secret_scanning: 'enabled', push_protection: 'enabled', code_scanning: 'enabled', private_reporting: 'enabled', advanced_codeql: null });
@@ -148,11 +151,14 @@ function fakeGitHub(ctx, { squash = true, alerts = 'enabled', unreadable = null,
   };
   return github;
 }
+// The branch's rules require `contexts`, RULESET_CHECK being one of the repository's own.
+const RULESET_CHECK = 'Quote Basis click budget';
+const protectedBy = (...contexts) => () => ({ ok: true, default_branch: 'main', repository: {}, rules: [{ type: 'required_status_checks', parameters: { required_status_checks: contexts.map(context => ({ context, integration_id: 15368 })) } }], classic: null, toolkit_ruleset: null });
 const governedSince = t => fixture(t, { quiet: true, requiredChecks: ['plain-text'], commitFiles: { ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/dependabot.yml': DEPENDABOT } });
 
 // The controller takeover's read of the table (toolkit-governance-takeover.cjs).
-const takeoverCheck = async ctx => {
-  const done = await run(ctx, ['takeover-check']);
+const takeoverCheck = async (ctx, ...flags) => {
+  const done = await run(ctx, ['takeover-check', ...flags]);
   assert.equal(done.code, 0, done.err);
   assert.equal(done.out.trim().split('\n').length, 1, 'one line of JSON');
   return JSON.parse(done.out);
@@ -197,4 +203,4 @@ const CONFORMANT_BRANCH = { status: 'conformant', reason: null, toolkit_ruleset:
 const CONFORMANT_SECURITY = { status: 'conformant', fixes: {}, settings: { allow_auto_merge: true }, checks: { S7: { status: 'ok', details: [] } } };
 const settingsOf = branch => summary.settingsRows({ rulesetResult: { status: 'present' }, keepState: null, protectionResult: branch, securityResult: CONFORMANT_SECURITY, workflows: running(ALL_FILES) });
 
-module.exports = { healthy, takeoverCheck, ALL_FILES, CHECKS_OK, CONFORMANT_BRANCH, CONFORMANT_SECURITY, settingsOf, agentsLast, tableOf, cellsOf, rowOf, ownerText, lastLine, running, SESSION, SLUG, RUNNING, NEEDED, fixture, ALL_RUN, QUIET, NO_APP, run, COPIES_MERGED, PLAIN_TEXT, NO_FORCE_PUSH, DEPENDABOT, SETTINGS_ON, OWN_SQAG_RULES, tickets, epochOf, reply, fakeGitHub, governedSince };
+module.exports = { CI_SKIPPABLE, CI_LINE, RULESET_CHECK, protectedBy, healthy, takeoverCheck, ALL_FILES, CHECKS_OK, CONFORMANT_BRANCH, CONFORMANT_SECURITY, settingsOf, agentsLast, tableOf, cellsOf, rowOf, ownerText, lastLine, running, SESSION, SLUG, RUNNING, NEEDED, fixture, ALL_RUN, QUIET, NO_APP, run, COPIES_MERGED, PLAIN_TEXT, NO_FORCE_PUSH, DEPENDABOT, SETTINGS_ON, OWN_SQAG_RULES, tickets, epochOf, reply, fakeGitHub, governedSince };
