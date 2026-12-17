@@ -131,16 +131,19 @@ const blocksMeet = (a, b) => a.some(x => b.some(y => x.start <= y.end && y.start
 //   fixed by hand to exactly both sides' changes, each applied at its own place (INT-TK421-1647 and -1649:
 //   a fix that only keeps both sides' lines carries with no review). That is read from the file's text at
 //   the merge base, both parents and the merge (toolkit-review-carry.cjs mergeLines, inPlace): changes
-//   that only touch apply in place when one only removes lines or changes one line for one line, while two
-//   sides changing the same lines, or that may both hold a new line where they touch (whose order nobody
-//   wrote, however many lines each replaces), never carry. A fix that differs is a short resolution review: `resolution`
-//   lists, per file, the lines that differ from that in-place merge (or, with none, from main's text);
+//   that only touch apply in place when one changes a line for mostly the same line or both only remove lines, while two
+//   sides changing the same lines, or a new line on one side touching any other change (an unlike line swapped
+//   in counts as new, and a removal as a change), never carry. A fix that differs is a short resolution review: `resolution`
+//   lists, per file, the lines that differ from that in-place merge (or, with none, from main's text), each
+//   run of them with its line number in the merge and the line before and after it;
 // - the merge changes, against each parent, the lines the other side changed since the merge base: against
 //   its second parent the branch's lines, and against its first parent main's lines. Each is compared per
 //   file as the added and the removed lines, without their positions, so an edit after the merge that adds,
 //   drops or changes a line fails, and so does one that only moves the branch's lines (they then show
 //   against the first parent). Two edits that move lines yet leave both comparisons alike are not caught.
-//   A file fixed by hand is judged by its texts instead; any other file that differs is no short review.
+//   A file fixed by hand is judged by its texts instead; any other file that differs is no short review. So is
+//   a file GitHub lists with its count of changed lines but no patch (it leaves a large one out): the merge must hold
+//   exactly both sides' changes there, and where those meet it is a generated file or a fix by hand, as above.
 // A merge whose only meeting files are generated text CI checks also carries (else each main merge that
 // moves a synced block's version stamp asks for a delta review of one marker line): each such file is a
 // sync output (toolkit-review-carry.cjs OUTPUTS) both sides modified, its hand-written rest (its managed blocks each one placeholder line; a
@@ -148,7 +151,8 @@ const blocksMeet = (a, b) => a.some(x => b.some(y => x.start <= y.end && y.start
 // PR head's Validate workflow runs both syncs' `--check` and its sync code is this Toolkit's own (so the
 // generated text of every listed file is proved against its sources there; syncCheckProblem), and every
 // other file passes the two checks above.
-// Gives true or false, or 'unknown' when a read fails or GitHub cuts a list short or leaves a patch out.
+// Gives true or false, or 'unknown' when a read fails, GitHub cuts a list short or gives no patch and no count of
+// changed lines (a rename, a mode or a binary file), or a file is too large to read or compare here.
 // mergeHeld counts 'unknown' as held, since a reminder the controller checks beats a merge the owner never
 // hears of; a reader that would act on a carried verdict must read 'unknown' as not carried. GitHub reads
 // only, a few per held merge, and each pair is judged and each answer fetched once per reader (the failure it
@@ -157,7 +161,8 @@ const blocksMeet = (a, b) => a.some(x => b.some(y => x.start <= y.end && y.start
 // says GitHub gave no answer, as against one it cut short. `reader.resolution(from, to)` gives
 // the same answer as a class: { verdict: CARRY (true), SHORT (false, but every commit since is a main
 // merge or a bump and only hand-fixed files hold lines to check, listed in `files`: [{ file, lines }]),
-// FULL (false otherwise) or UNKNOWN ('unknown') }. A listing over MAX_SHORT_LINES is FULL.
+// FULL (false otherwise) or UNKNOWN ('unknown', with the files it could not judge in `cannot`: [{ file, why }]) }.
+// A listing of over MAX_SHORT_LINES changed lines is FULL.
 const MAX_CARRY_COMMITS = 20;
 const MAX_COMPARE_FILES = 300;
 const MAX_SHORT_LINES = 200;
@@ -180,92 +185,109 @@ function carryReader({ transport, repository }) {
     return response.json;
   };
   const shaOf = entry => String(entry?.sha || '').toLowerCase();
-  // Each file's added and removed lines, hunk headers and context aside; null when a file has no patch.
+  // Whether GitHub gave a whole list of changed files, each with its name.
+  const whole = files => Array.isArray(files) && files.length < MAX_COMPARE_FILES && files.every(file => typeof file?.filename === 'string');
+  const names = file => [file.filename, file.previous_filename].filter(name => typeof name === 'string');
+  // Each file's added and removed lines, hunk headers and context aside; a file with no patch is left to its texts.
   const changedLines = files => {
-    if (!Array.isArray(files) || files.length >= MAX_COMPARE_FILES) return null;
     const { patchChanges } = require('./issue-closure.cjs');
-    const out = new Map();
-    for (const file of files) {
-      if (typeof file?.filename !== 'string' || typeof file.patch !== 'string') return null;
+    return new Map(files.filter(file => typeof file.patch === 'string').map(file => {
       const { added, removed } = patchChanges(file.patch);
-      out.set(file.filename, JSON.stringify([[...added].sort(), [...removed].sort()]));
-    }
-    return out;
+      return [file.filename, JSON.stringify([[...added].sort(), [...removed].sort()])];
+    }));
   };
-  // Each map without the generated files, which the generated-text check judges instead.
+  // Each map without the files in `skip`, which their texts judge instead.
   const sameChanges = (a, b, skip) => {
     const kept = map => [...map].filter(([name]) => !skip.has(name));
     const [left, right] = [kept(a), new Map(kept(b))];
     return left.length === right.size && left.every(([name, lines]) => right.get(name) === lines);
   };
   // Where the branch's and the default branch's changes since their merge base meet, as a git conflict:
-  // 'hard' (a file added, removed or renamed on a side both changed), the set of modified files whose
-  // changed lines meet (empty: none), or 'unknown' when a list is cut short; `unread` when a patch is
-  // left out.
+  // 'hard' (a file added, removed or renamed on a side both changed), or the set of modified files whose
+  // changed lines meet by their patches (empty: none).
   const conflicts = (branchFiles, mainFiles) => {
-    if (![branchFiles, mainFiles].every(files => Array.isArray(files) && files.length < MAX_COMPARE_FILES)) return 'unknown';
-    const names = file => [file?.filename, file?.previous_filename].filter(name => typeof name === 'string');
     const branch = new Map(branchFiles.flatMap(file => names(file).map(name => [name, file])));
     const meet = new Set();
-    let unread = false;
     for (const file of mainFiles) {
-      if (!names(file).length) return 'unknown';
       const other = names(file).map(name => branch.get(name)).find(Boolean);
       if (!other) continue;
       if (file.status !== 'modified' || other.status !== 'modified') return 'hard';
-      if (typeof file.patch !== 'string' || typeof other.patch !== 'string') { unread = true; continue; }
-      if (blocksMeet(changedBlocks(file.patch), changedBlocks(other.patch))) meet.add(file.filename);
+      if (typeof file.patch === 'string' && typeof other.patch === 'string' && blocksMeet(changedBlocks(file.patch), changedBlocks(other.patch))) meet.add(file.filename);
     }
-    return { meet, unread };
+    return meet;
   };
-  // A file's text at a commit: its text, null when it is not there, or a throw ('unknown') when the read
-  // fails or GitHub sends no content.
+  // A file's text at a commit: its text, null when it is not there, or a throw naming the file ('unknown')
+  // when the read fails or GitHub sends no content (a file over 1 MB).
   const text = (ref, file) => {
-    const response = answerOf(`repos/${repository}/contents/${file.split('/').map(encodeURIComponent).join('/')}?ref=${ref}`);
+    let response;
+    try { response = answerOf(`repos/${repository}/contents/${file.split('/').map(encodeURIComponent).join('/')}?ref=${ref}`); } catch (error) { throw Object.assign(error, { cannot: { file, why: 'GitHub did not answer the read of its text' } }); }
     if (response.status === 404) return null;
     const { json } = response;
-    if (!json || json.encoding !== 'base64' || typeof json.content !== 'string') throw new Error('unreadable');
+    if (!json || json.encoding !== 'base64' || typeof json.content !== 'string') throw Object.assign(new Error('unreadable'), { cannot: { file, why: 'GitHub sends no text for it' } });
     return Buffer.from(json.content, 'base64').toString('utf8');
   };
-  // Whether the generated files where both sides met hold only generated conflicts: true, false or
-  // 'unknown' (a file listed as modified that cannot be read at a commit).
-  const generatedOnly = (files, { base, first, second, merge, head }) => {
+  // How a merge treats a file judged by its texts alone: 'clean' (the merge holds exactly both sides'
+  // changes, and they do not meet), 'meet' (they do, as git's merge would: proved as a generated file or a fix by hand next),
+  // 'other' (it holds anything else) or 'large' (too large to compare here).
+  const textMerge = (file, refs) => {
+    const { mergeLines } = require('../../../repo/scripts/toolkit-review-carry.cjs');
+    const [atBase, atFirst, atSecond, atMerge] = refs.map(ref => text(ref, file));
+    if (atFirst === atBase || atSecond === atBase || atFirst === atSecond) return atMerge === (atFirst === atBase ? atSecond : atFirst) ? 'clean' : 'other';
+    if ([atBase, atFirst, atSecond, atMerge].includes(null)) return 'other';
+    const merged = mergeLines(...[atBase, atFirst, atSecond].map(entry => entry.split('\n')));
+    if (merged === undefined) return 'large';
+    if (merged === null) return 'meet';
+    return merged.join('\n') === atMerge ? 'clean' : 'other';
+  };
+  const TOO_LARGE = 'too large to compare here', GONE = 'listed as changed on both sides, but not there at one of the merge\'s commits';
+  // Whether the generated files where both sides met hold only generated conflicts: true or false, with a
+  // file listed as modified that is not there at a commit, or too large to compare, added to `cannot`.
+  const generatedOnly = (files, { base, first, second, merge, head }, cannot) => {
     const carry = require('../../../repo/scripts/toolkit-review-carry.cjs');
     if (carry.syncCheckProblem(text, head)) return false;
-    let result = true;
     for (const file of files) {
       const texts = [base, first, second, merge].map(ref => text(ref, file));
-      if (texts.includes(null)) { result = 'unknown'; continue; }
+      if (texts.includes(null)) { cannot.set(file, GONE); continue; }
       const [atBase, atFirst, atSecond, atMerge] = texts.map(entry => carry.maskGenerated(file, entry));
       if ([atBase, atFirst, atSecond, atMerge].includes(null)) return false;
       const merged = carry.mergeLines(atBase, atFirst, atSecond);
+      if (merged === undefined) { cannot.set(file, TOO_LARGE); continue; }
       if (!merged || merged.join('\n') !== atMerge.join('\n')) return false;
     }
-    return result;
+    return true;
   };
   // The files where the two sides met that were fixed by hand: [] when each is exactly both sides' changes
-  // applied in place, else [{ file, lines }] for a short review, or 'unknown' when a text cannot be read or
-  // compared here. `lines` are the merge's differences (`- ` dropped, `+ ` added) from the in-place merge,
-  // or from main's text where the sides changed the same lines or may both add lines at one place.
-  const handFixes = (files, { base, first, second, merge }) => {
+  // applied in place, else [{ file, lines }] for a short review; one that cannot be compared here is added to
+  // `cannot`. `lines` are the merge's differences (`- ` dropped, `+ ` added) from the in-place merge, or from
+  // main's text where the sides changed the same lines or one adds a line beside the other's change. Each run
+  // of them comes after its line number in the merge and between the merge's lines around it (`  `), so the
+  // reviewer can judge its order.
+  const handFixes = (files, { base, first, second, merge }, cannot) => {
     const carry = require('../../../repo/scripts/toolkit-review-carry.cjs');
     const short = [];
     for (const file of [...files].sort()) {
       const texts = [base, first, second, merge].map(ref => text(ref, file));
-      if (texts.includes(null)) return 'unknown';
+      if (texts.includes(null)) { cannot.set(file, GONE); continue; }
       const [atBase, atFirst, atSecond, atMerge] = texts.map(entry => entry.split('\n'));
       const inPlace = carry.mergeLines(atBase, atFirst, atSecond, { inPlace: true });
       if (inPlace && inPlace.join('\n') === atMerge.join('\n')) continue;
       const against = inPlace || atSecond;
       const hunks = carry.lineHunks(against, atMerge);
-      if (!hunks) return 'unknown';
-      const lines = hunks.flatMap(hunk => [...against.slice(hunk.start, hunk.end).map(line => `- ${line}`), ...hunk.lines.map(line => `+ ${line}`)]);
+      if (!hunks) { cannot.set(file, TOO_LARGE); continue; }
+      let moved = 0; // how far a line of `against` has moved in the merge
+      const lines = hunks.flatMap(hunk => {
+        const at = hunk.start + moved, after = at + hunk.lines.length;
+        moved += hunk.lines.length - (hunk.end - hunk.start);
+        return [`@@ line ${at + 1} of the merge @@`, ...atMerge.slice(Math.max(0, at - 1), at).map(line => `  ${line}`),
+          ...against.slice(hunk.start, hunk.end).map(line => `- ${line}`), ...hunk.lines.map(line => `+ ${line}`), ...atMerge.slice(after, after + 1).map(line => `  ${line}`)];
+      });
       short.push({ file, lines: lines.length ? lines : ['(the merge keeps main\'s text here: the pull request\'s own change to this file is gone)'] });
     }
     return short;
   };
-  // One merge of the default branch: true (clean, generated-only or fixed in place), false, 'unknown', or
-  // { short } (only hand-fixed files hold lines to check).
+  // One merge of the default branch: true (clean, generated-only or fixed in place), false, 'unknown' (a list
+  // of changed files is cut short), { cannot } (files it could not judge) or { short } (only hand-fixed files
+  // hold lines to check).
   const cleanMainMerge = (merge, [first, second], head) => {
     defaultBranch ??= get(`repos/${repository}`).default_branch;
     if (typeof defaultBranch !== 'string' || !defaultBranch) throw new Error('unreadable');
@@ -274,37 +296,41 @@ function carryReader({ transport, repository }) {
     const branchCompare = get(`repos/${repository}/compare/${second}...${first}`);
     const branchFiles = branchCompare.files;
     const mainFiles = get(`repos/${repository}/compare/${first}...${second}`).files;
-    const conflict = conflicts(branchFiles, mainFiles);
-    if (conflict === 'hard') return false;
-    const meet = conflict === 'unknown' ? new Set() : conflict.meet;
+    if (!whole(branchFiles) || !whole(mainFiles)) return 'unknown';
+    const meet = conflicts(branchFiles, mainFiles);
+    if (meet === 'hard') return false;
+    // The files with no patch: judged by their texts where GitHub counts their changed lines.
+    const byText = new Set(), cannot = new Map();
+    const unpatched = files => files.filter(file => typeof file.patch !== 'string');
+    const sort = files => unpatched(files)
+      .forEach(file => names(file).forEach(name => (file.changes > 0 ? byText.add(name) : cannot.set(name, 'GitHub gives neither its patch nor a count of changed lines'))));
+    // The merge against each parent: the other side's changes, and nothing else, in every file both lists show
+    // (the files judged another way aside).
+    const same = (side, merged) => sameChanges(changedLines(side), changedLines(merged), new Set([...meet, ...byText, ...unpatched([...side, ...merged]).flatMap(names)]));
+    const againstMain = get(`repos/${repository}/compare/${second}...${merge}`).files;
+    if (!whole(againstMain)) return 'unknown';
+    [branchFiles, mainFiles, againstMain].forEach(sort);
+    if (!same(branchFiles, againstMain)) return false;
+    const againstBranch = get(`repos/${repository}/compare/${first}...${merge}`).files;
+    if (!whole(againstBranch)) return 'unknown';
+    sort(againstBranch);
+    if (!same(mainFiles, againstBranch)) return false;
+    const base = shaOf(branchCompare.merge_base_commit);
+    if ((meet.size || byText.size) && !SHA.test(base)) return 'unknown';
+    const commits = { base, first, second, merge, head };
+    for (const file of byText) {
+      const found = textMerge(file, [base, first, second, merge]);
+      if (found === 'other') return false;
+      if (found === 'large') cannot.set(file, TOO_LARGE);
+      meet[found === 'meet' ? 'add' : 'delete'](file);
+    }
     // A meeting file that is generated text is proved as such; any other is a fix by hand, read by its texts.
     const outputs = require('../../../repo/scripts/toolkit-review-carry.cjs').OUTPUTS;
-    const generated = new Set([...meet].filter(file => outputs.has(file)));
-    const hand = new Set([...meet].filter(file => !outputs.has(file)));
-    // The merge against each parent: the other side's changes, and nothing else (meeting files aside).
-    const branchLines = changedLines(branchFiles);
-    const againstMain = changedLines(get(`repos/${repository}/compare/${second}...${merge}`).files);
-    if (!branchLines || !againstMain) return 'unknown';
-    if (!sameChanges(branchLines, againstMain, meet)) return false;
-    const mainLines = changedLines(mainFiles);
-    const againstBranch = changedLines(get(`repos/${repository}/compare/${first}...${merge}`).files);
-    if (!mainLines || !againstBranch) return 'unknown';
-    if (!sameChanges(mainLines, againstBranch, meet)) return false;
-    if (conflict === 'unknown') return 'unknown';
-    let result = conflict.unread ? 'unknown' : true;
-    const base = shaOf(branchCompare.merge_base_commit);
-    if ((generated.size || hand.size) && !SHA.test(base)) return 'unknown';
-    if (generated.size) {
-      const proved = generatedOnly(generated, { base, first, second, merge, head });
-      if (proved === false) return false;
-      if (proved === 'unknown') result = 'unknown';
-    }
-    if (hand.size) {
-      const short = handFixes(hand, { base, first, second, merge });
-      if (short === 'unknown') return 'unknown';
-      if (short.length && result === true) result = { short };
-    }
-    return result;
+    const generated = [...meet].filter(file => outputs.has(file));
+    if (generated.length && !generatedOnly(generated, commits, cannot)) return false;
+    const short = handFixes([...meet].filter(file => !outputs.has(file)), commits, cannot);
+    if (cannot.size) return { cannot: [...cannot].map(([file, why]) => ({ file, why })) };
+    return short.length ? { short } : true;
   };
   const carried = (from, to) => {
     const compare = get(`repos/${repository}/compare/${from}...${to}`);
@@ -317,7 +343,7 @@ function carryReader({ transport, repository }) {
       path.push(at);
     }
     let unknown = false;
-    const files = [];
+    const cannot = [], files = [];
     for (const sha of path) {
       const parents = commits.get(sha);
       if (parents.length === 1) {
@@ -327,18 +353,20 @@ function carryReader({ transport, repository }) {
         const clean = cleanMainMerge(sha, parents, to);
         if (clean === false) return { verdict: 'FULL' };
         if (clean === 'unknown') unknown = true;
+        else if (clean.cannot) cannot.push(...clean.cannot);
         else if (clean !== true) files.push(...clean.short.map(entry => ({ merge: sha, ...entry })));
       } else return { verdict: 'FULL' };
     }
-    if (unknown) return { verdict: 'UNKNOWN' };
+    if (unknown || cannot.length) return { verdict: 'UNKNOWN', ...(cannot.length ? { cannot } : {}) };
     if (!files.length) return { verdict: 'CARRY' };
-    return files.reduce((sum, entry) => sum + entry.lines.length, 0) > MAX_SHORT_LINES ? { verdict: 'FULL' } : { verdict: 'SHORT', files };
+    // Only the lines to check count, not the line numbers and the lines around them.
+    return files.reduce((sum, entry) => sum + entry.lines.filter(line => !/^[ @]/.test(line)).length, 0) > MAX_SHORT_LINES ? { verdict: 'FULL' } : { verdict: 'SHORT', files };
   };
   const resolution = (from, to) => {
     const key = `${from}...${to}`;
     if (!memo.has(key)) {
       let result;
-      try { result = SHA.test(String(from)) && SHA.test(String(to)) ? carried(from, to) : { verdict: 'FULL' }; } catch (error) { result = { verdict: 'UNKNOWN', ...(error.unread ? { unread: true } : {}) }; }
+      try { result = SHA.test(String(from)) && SHA.test(String(to)) ? carried(from, to) : { verdict: 'FULL' }; } catch (error) { result = { verdict: 'UNKNOWN', ...(error.unread ? { unread: true } : {}), ...(error.cannot ? { cannot: [error.cannot] } : {}) }; }
       memo.set(key, Object.freeze(result));
     }
     return memo.get(key);

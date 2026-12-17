@@ -347,7 +347,10 @@ for (const [label, base, ours, theirs, merged] of MERGE_ROWS) {
 
 test('line merge: a part too large to compare is not merged', () => {
   const lines = n => Array.from({ length: n }, (_, index) => `line ${index}`);
-  assert.equal(carry.mergeLines(lines(3000), lines(3000).map(line => `${line}!`), lines(3000)), null);
+  const changed = n => carry.mergeLines(lines(n), lines(n).map(line => `${line}!`), lines(n));
+  assert.equal(changed(15000), undefined, 'told apart from a conflict (null)');
+  // As long as the largest scripts here, changed from end to end, still merges (it read as too large before).
+  assert.deepEqual(changed(3000), lines(3000).map(line => `${line}!`));
 });
 
 test('block mask: only the hand-written rest of a sync output is kept; a broken or missing block masks nothing', () => {
