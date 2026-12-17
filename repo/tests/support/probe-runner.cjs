@@ -24,8 +24,12 @@
 //     caller that is killed leaves the case's output folder (toolkit-probe-*) in the temp folder.
 //   - Linux: this file (guard) runs in a session of its own and reads /proc every 50 ms for the case's
 //     programs: those with its mark in their environment, in its session, or started by one of them.
-//     Accepted gap: a program that clears its environment, leaves the session and loses its parent
-//     between two reads is not seen. A fast starter can pass the limit a little before it is stopped.
+//     It stops a whole process group in one call, so a chain that starts its next program faster than
+//     /proc can be read cannot stay ahead.
+//     Accepted gaps: a program that clears its environment, leaves the session and loses its parent
+//     between two reads is not seen. A chain whose every program leaves for a session of its own is caught
+//     by reading only the new programs, again and again for STOP_MS; one faster than that fails
+//     the run. A fast starter can pass the limit a little before it is stopped.
 // The limits: programs counts those running at once, helpers included (Git for Windows runs two programs
 // per git command, and Windows adds one for each console). The time counts from when the guard hands the
 // case over, so leave room for a busy computer. Any other system is refused: nothing would hold the limits.
@@ -71,44 +75,82 @@ class CasePrograms {
   #session;
   // Programs already known to be the case's (pid and start time), for one whose parent has ended since.
   #known = new Set();
+  // Programs found ended, or not to be the case's (their pids), since the last full read.
+  #others = new Set();
+  // How many programs of the last read ended before they could be read: each may have started another.
+  #missed = 0;
+  // Ended programs already counted, since one that nobody collects stays listed.
+  #ended = new Set();
 
   constructor(mark, session = null) { this.#mark = `${markName(mark)}=1`; this.#session = session; }
 
-  #marked(pid) { try { return fs.readFileSync(`/proc/${pid}/environ`, 'latin1').split('\0').includes(this.#mark); } catch { return false; } }
+  // What /proc says of a running program, or null for one that ended.
+  #read(pid) {
+    let stat;
+    try { stat = fs.readFileSync(`/proc/${pid}/stat`, 'latin1'); } catch { this.#missed += 1; return null; }
+    // After the program's name in parentheses: state, parent, group, session, ... and start time.
+    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    const key = `${pid}:${fields[19]}`;
+    if (!/[ZXx]/.test(fields[0])) return { pid, parent: Number(fields[1]), group: Number(fields[2]), session: Number(fields[3]), key };
+    if (!this.#ended.has(key)) { this.#ended.add(key); this.#missed += 1; }
+    this.#others.add(pid);
+    return null;
+  }
 
-  // The pids running now, ended ones nobody has collected yet left out.
-  running() {
+  // Another user's program cannot be read (EACCES), and is not the case's. A program that has ended since
+  // reads as empty, as does one that was given no environment.
+  #marked(pid) {
+    let text = '';
+    try { text = fs.readFileSync(`/proc/${pid}/environ`, 'latin1'); } catch (error) { if (/^E(?:ACCES|PERM)$/.test(error.code)) return false; }
+    if (!text) this.#read(pid);
+    return text.split('\0').includes(this.#mark);
+  }
+
+  // The case's programs running now ({ pid, group, key }), ended ones nobody has collected yet left out. A
+  // quick read passes over the programs the read before it found not to be the case's. Newest first, so a
+  // program that ends soon is read while it runs.
+  running(quick = false) {
     const rows = [];
-    for (const name of fs.readdirSync('/proc')) {
-      if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
-      let stat;
-      try { stat = fs.readFileSync(`/proc/${name}/stat`, 'latin1'); } catch { continue; }
-      // After the program's name in parentheses: state, parent, group, session, ... and start time.
-      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-      if (/[ZXx]/.test(fields[0])) continue;
-      rows.push({ pid: Number(name), parent: Number(fields[1]), session: Number(fields[3]), key: `${name}:${fields[19]}` });
+    this.#missed = 0;
+    if (!quick) this.#others.clear();
+    for (const name of fs.readdirSync('/proc').reverse()) {
+      if (!/^\d+$/.test(name) || Number(name) === process.pid || this.#others.has(Number(name))) continue;
+      const row = this.#read(Number(name));
+      if (row) rows.push(row);
     }
     const ours = new Set(rows.filter(row => this.#known.has(row.key) || (this.#session && row.session === this.#session) || this.#marked(row.pid)).map(row => row.pid));
     for (let grew = true; grew;) {
       grew = false;
       for (const row of rows) if (!ours.has(row.pid) && ours.has(row.parent)) { ours.add(row.pid); grew = true; }
     }
-    this.#known = new Set(rows.filter(row => ours.has(row.pid)).map(row => row.key));
-    return [...ours];
+    const found = rows.filter(row => ours.has(row.pid));
+    this.#known = new Set(found.map(row => row.key));
+    for (const row of rows) if (!ours.has(row.pid)) this.#others.add(row.pid);
+    return found;
   }
 
-  // Stops them all; returns how many still run after STOP_MS. Read again until two reads in a row find
-  // none, since a program can start another between a read and its stop.
+  // Stops them all; returns how many still run after STOP_MS. The system stops a process group in one call,
+  // with no program of it left to start another, so the case's own group goes before anything is read. A
+  // group holds only the case's programs: the case leads a session of its own, and groups never span two.
+  // Then read again, only the new programs while a read finds some or misses one that ended first, until
+  // two full reads in a row find and miss none.
   stop() {
+    const stopGroup = group => { try { process.kill(-group, 'SIGKILL'); } catch { /* it ended by itself */ } };
     const until = Date.now() + STOP_MS;
-    for (let clear = 0; ;) {
-      const pids = this.running();
-      clear = pids.length ? 0 : clear + 1;
-      if (clear === 2) return 0;
-      for (const pid of pids) { try { process.kill(pid, 'SIGKILL'); } catch { /* it ended by itself */ } }
-      if (Date.now() > until) return pids.length;
-      rest(clear || pids.length ? 5 : 0);
+    const told = new Set();
+    if (this.#session) stopGroup(this.#session);
+    for (let clear = 0, quick = false; clear < 2;) {
+      const found = this.running(quick);
+      const fresh = found.filter(row => !told.has(row.key));
+      for (const group of new Set(found.map(row => row.group))) stopGroup(group);
+      for (const row of fresh) told.add(row.key);
+      const open = found.length + this.#missed;
+      if (open && Date.now() > until) return open;
+      clear = open || quick ? 0 : clear + 1;
+      quick = open > 0;
+      if (!fresh.length && !this.#missed) rest(5);
     }
+    return 0;
   }
 }
 
@@ -202,7 +244,7 @@ function runProbes(items, limits = {}) {
       const still = process.platform === 'linux' ? new CasePrograms(mark).stop() : left;
       throw new Error(`The probe guard failed${still ? ` and ${still} programs still run` : ', and nothing it started still runs'}: ${String(guard.error?.message || guard.stderr || `exit ${guard.status ?? guard.signal}`).trim()}`);
     }
-    if (left) throw new Error(`${left} programs a probe started still run after ${STOP_MS / 1000} seconds of stopping them.`);
+    if (left) throw new Error(`${left} programs a probe started still run, or ended too fast to be read, after ${STOP_MS / 1000} seconds of stopping them.`);
     return reports.map(([, index, ended]) => {
       const end = ended === 'ended' ? JSON.parse(fs.readFileSync(outputOf(folder, index, 'end'), 'utf8')) : {};
       return { status: end.status ?? null, signal: end.signal ?? null, error: end.error ?? null, stopped: ended === 'ended' ? null : ended, stdout: readOutput(outputOf(folder, index, 'out')), stderr: readOutput(outputOf(folder, index, 'err')) };

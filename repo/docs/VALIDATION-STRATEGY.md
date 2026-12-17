@@ -128,4 +128,4 @@ CI runs it, for every change. Do not run `npm run validate:all` locally, for a r
 
 ## Reporting
 
-Report targeted checks, any local full validation that was run, and the CI gate expectation. If a local full check is skipped, say why and identify the remaining risk.
+Report the targeted checks that ran, how many test files were left to CI, and what CI said.

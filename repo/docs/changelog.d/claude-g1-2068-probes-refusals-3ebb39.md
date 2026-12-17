@@ -7,7 +7,7 @@
 
 - **Refusals end with the command that works:** a raw push to an evidence store, pull request text Toolkit cannot read, a review comment it cannot read, a command in Toolkit's own folder and a command that feeds a hook script are refused as before, and each refusal now ends with the command to run instead. The gate rules, the evidence store section of `setup toolkit` and the pull request body steps lead with the same commands.
 - **A local test run no longer repeats CI:** `run-tests.cjs` and `npm run test:changed` now run only the changed test files and each changed file's own test, and say how many test files they leave to CI. A usual change picked 150 to 290 of 500 files before, because most test files name a README, a manifest or a version file. What CI runs is unchanged.
-- **The rules say the same for every change:** the global rules no longer ask for a full local run for broad, risky or security-sensitive changes. Only a repository with no CI gets one.
+- **The rules say the same for every change:** the global rules no longer ask for a full local run for broad, risky or security-sensitive changes. Only a repository whose CI does not run its tests gets one.
 
 ### Fixed
 

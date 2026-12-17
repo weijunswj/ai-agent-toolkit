@@ -268,7 +268,7 @@ const MAX_COMMAND_CHARS = 1024 * 1024;
 
 const { STORE_PUSH_MESSAGE, braceBudget, githubSlug, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, plainGitLine, runAt, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
-const { CLIMBS, CheckoutExit, realFolder, runInstead, within } = require('./toolkit-checkout-exit.cjs');
+const { CLIMBS, CheckoutExit, realFolder, within } = require('./toolkit-checkout-exit.cjs');
 // A connector's merge or auto-merge tool, whatever its server is called (a claude.ai connector's
 // server name is a UUID): the tool name ends in one of these after a _ or -.
 const AUTO_MERGE_NAME = 'enable[_-]?(?:pr[_-]?|pull[_-]?request[_-]?)?auto[_-]?merge';
@@ -386,6 +386,9 @@ class ToolkitFolders {
   // Whether `folder` is Toolkit's own folder or inside it.
   holds(folder) { return typeof folder === 'string' && within(realFolder(folder), this.#home); }
 
+  // What a refused command that started in `cwd` can run instead.
+  instead(cwd) { return this.#exit.instead(cwd); }
+
   #realOf(folder) {
     if (!this.#real.has(folder)) this.#real.set(folder, realFolder(folder));
     return this.#real.get(folder);
@@ -408,7 +411,7 @@ class ToolkitFolders {
     // another, so the parts read here may not be the ones that run.
     const oddBreaks = /\r(?!\n)|[\u0085\u2028\u2029]/.test(text);
     const kinds = shell === 'powershell' ? ['powershell'] : shell === 'posix' ? ['posix'] : ['posix', 'powershell'];
-    const readings = kinds.map(kind => { const parts = commandParts(text, kind); return { parts, ...this.#moves(parts, kind) }; });
+    const readings = kinds.map(kind => { const parts = commandParts(text, kind); return { parts, ...this.#moves(parts, kind, left) }; });
     // A move both readings read the same way counts once.
     const targets = [...new Map(readings.flatMap(reading => reading.targets).sort((a, b) => a.at - b.at).map(item => [`${item.at}\0${item.target}`, item.target])).values()];
     const start = this.#realOf(cwd || process.cwd());
@@ -432,7 +435,7 @@ class ToolkitFolders {
   // The moves (cd, pushd, Set-Location and their kin) in one reading, in text order, each with its
   // place in the text, and whether one goes to a folder the command does not spell out (`~-`,
   // `$OLDPWD`, a wildcard, a substitution, a bare pushd) or more moves than the reader follows.
-  #moves(parts, kind) {
+  #moves(parts, kind, left) {
     const targets = [];
     const variables = new Map();
     let unknown = false;
@@ -451,13 +454,15 @@ class ToolkitFolders {
       // `command -p`, `{` or any other prefix) is a move this reader does not follow.
       if (hiddenMoves(part) > (move === null ? 0 : 1)) hidden = true;
       if (move === null) continue;
+      // After an exit, a variable can be empty or hold `-`, and the part that set it may not have run.
+      if (left && part.words.some(word => word.vars)) unknown = true;
       if (move === MOVE_BACK) {
         // `cd -` goes back to a folder an earlier move in the same shell left, already counted; with
         // none (or only moves in a pipeline part, a background job or a subshell) it is the folder
         // before this command, which the reader cannot see. PowerShell's history steps further back
-        // on each repeat.
+        // on each repeat. After an exit it may be the checkout left, since a move after it may not run.
         backs += 1;
-        if (moves === 0 || (kind === 'powershell' && backs > moves)) unknown = true;
+        if (left || moves === 0 || (kind === 'powershell' && backs > moves)) unknown = true;
         continue;
       }
       if (!part.sub) moves += 1;
@@ -1952,7 +1957,7 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
   if (mayHoldUnreadLanding(text, { judged: [{ pattern: GH_PR_MERGE, keep: 2 }, ...(api ? [{ pattern: PULL_MERGE_PATH }] : [])], commands: shared || [], alwaysRefused, branchOf: () => defaultBranchOf(cwd) })) return refuse(UNREAD_LANDING);
   // The folders are read with carets dropped too, as cmd.exe reads them (stateWords).
   const folders = new ToolkitFolders(registryOptions);
-  return folders.reaches(text, cwd, shell) || (text.includes('^') && folders.reaches(withoutCarets(text), cwd, shell)) ? refuse(`${STATE_FOLDER_MESSAGE} ${runInstead(folders.holds(cwd || process.cwd()))}`) : '';
+  return folders.reaches(text, cwd, shell) || (text.includes('^') && folders.reaches(withoutCarets(text), cwd, shell)) ? refuse(`${STATE_FOLDER_MESSAGE} ${folders.instead(cwd)}`) : '';
 }
 
 // The text with no quotes, backticks or backslash escapes, which could hide the user-state words (stateWords).

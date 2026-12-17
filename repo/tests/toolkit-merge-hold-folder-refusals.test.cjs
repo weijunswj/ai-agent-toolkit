@@ -91,6 +91,10 @@ test('matrix: a move out of the managed checkout that may fail, or a word that m
     `ls; cd "${out}" && ls *`,
     // The move runs in the background, so what follows runs in the checkout.
     `cd "${out}" && true & ls *`,
+    `cd "${out}" && echo \\>& ls *`,
+    `cd "${out}" && echo \\&& ls *`,
+    // A strict shell reads the CR as part of the folder's name, so the move fails.
+    `cd "${out}"\r\nls *`,
     // Back again: the last folder, a move it does not spell out, and a second move.
     `cd "${out}" && cd - && ls *`,
     `cd "${out}" && cd "$OLDPWD" && ls *`,
@@ -119,13 +123,45 @@ test('matrix: a move out of the managed checkout that may fail, or a word that m
   for (const word of ['~/.ai*/*/x.json', '$HOME/.ai*/*/x.json', '"${HOME}"/*/x.json', '~/*']) assert.match(c.bash(c.checkout, `cd "${out}" && cat ${word}`), FOLDER_REFUSAL, word);
 });
 
-test('the folder refusal ends with what to run instead, and that runs', (t) => {
+// After the move out, `cd -` leads back to the checkout whenever no later move ran, and a later move may
+// always fail or be skipped. Each shape here listed the checkout's own files in real bash (17 Dec 2026).
+test('matrix: after the move out, every way back that a skipped or failed move leaves open stays refused', (t) => {
   const c = computer(t);
-  const inside = c.bash(c.checkout, 'ls *.md');
-  assert.match(inside, /Run this instead: first, as a call of its own, `cd <absolute path of your repository or scratch folder>`, and then the command from there\.$/);
-  assert.equal(c.bash(c.checkout, `cd "${slashed(c.work)}"`), '');
-  assert.equal(c.codex(c.checkout, `cd ${slashed(c.work)}`), '');
-  assert.equal(c.bash(c.work, 'ls *.md'), '');
+  const out = slashed(c.scratch);
+  const skipped = ['cd missing', 'false && cd sub', 'true || cd sub', 'pushd missing', 'pushd -n sub', 'true'];
+  const back = ['cd -', 'cd -P -', 'cd -- -', 'cd "-"', 'command cd -', 'builtin cd -', '\\cd -', 'pushd -', 'pushd -- -', 'eval cd -', 'cd ~-', 'cd "$OLDPWD"',
+    'X=-; cd $X', 'X=-; cd "$X"', 'X=-; false && X=sub; cd ${X}'];
+  for (const skip of skipped) {
+    for (const move of back) {
+      for (const command of [`cd "${out}" && ${skip}; ${move}; ls *.md`, `cd "${out}"; ${skip}; ${move} && ls *.md`, `cd "${out}"\n${skip}\n${move}\nls *.md`]) {
+        assert.match(c.bash(c.checkout, command), FOLDER_REFUSAL, command);
+      }
+    }
+    assert.match(c.bash(c.checkout, `cd "${out}"; bash -c '${skip}; cd -; ls *.md'`), FOLDER_REFUSAL, `nested: ${skip}`);
+  }
+  // An empty variable, one set to an option and one never set all move to the home folder.
+  for (const set of ['X=', 'X=-P', 'false && X=sub']) assert.match(c.bash(c.checkout, `cd "${out}"; ${set}; cd $X; ls .ai*/source/*/`), FOLDER_REFUSAL, set);
+  assert.match(c.bash(c.checkout, `cd "${out}"; cat ~someone/.ai*/*/x.json`), FOLDER_REFUSAL, 'another user\'s home');
+  // Ordinary work after the move: folders written out, and popd, which holds only folders left after it.
+  for (const command of [`cd "${out}"; cd sub && ls *.md`, `cd "${out}"; pushd sub; ls *.md; popd; ls *.md`, `cd "${out}" && ls *.md > list.txt 2>&1 && echo done >&2`]) assert.equal(c.bash(c.checkout, command), '', command);
+});
+
+// Claude Code puts the folder back after a lone `cd` out of the session's folders, so a chat whose folder is
+// the checkout starts its next call there again: the step named has to work from the same folder.
+test('the folder refusal ends with what to run instead, and that runs from the folder the call started in', (t) => {
+  const c = computer(t);
+  const filled = (refusal, command) => /`(cd "<[^>]+>" && <command>)`/.exec(refusal)?.[1].replace(/<absolute[^>]+>/, slashed(c.scratch)).replace('<command>', command);
+  for (const command of ['ls *.md', 'cd ../../.. && ls *.md', `cd "${slashed(c.scratch)}"; cd missing; cd -; ls *.md`]) {
+    const refusal = c.bash(c.checkout, command);
+    assert.match(refusal, /Run this instead, in one Bash call: `cd "<absolute path of your repository or scratch folder>" && <command>`, with nothing in the background and every later folder written out too \(no `cd -`, no variable\)\. On Codex, set the call's `workdir` to that folder instead\.$/, command);
+    assert.equal(c.bash(c.checkout, filled(refusal, 'ls *.md')), '', command);
+  }
+  assert.match(c.codex(c.checkout, 'ls *.md'), /On Codex, set the call's `workdir`/);
+  assert.equal(c.codex(c.scratch, 'ls *.md'), '');
+  // Toolkit's own folder and user-state have no way out by a move.
+  for (const cwd of [c.toolkit, c.env, c.state]) {
+    assert.match(c.bash(cwd, `cd "${slashed(c.scratch)}" && ls *.md`), /Run this instead: the command in a call that starts in your repository\. On Codex, set the call's `workdir` to it; in Claude Code, use a chat opened there\.$/, cwd);
+  }
 
   const outside = c.bash(c.work, `cd "${slashed(c.checkout)}" && git status && ls *.md`);
   assert.match(outside, /Run this instead: the same command without the move, naming the folder by its absolute path, such as `git -C "<absolute path of the folder>" status` or `node "<absolute path of the script>"`\.$/);

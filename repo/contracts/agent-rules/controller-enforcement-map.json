@@ -1077,7 +1077,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Commands that pass:**",
-      "rule_sha": "82bb3cb404c1",
+      "rule_sha": "d7fc5c1f60d9",
       "covers": "Each guard refuses the other form and its refusal ends with this one: a raw push to a bound evidence store, GitHub text the issue-closure check cannot read, and an unreadable word in Toolkit's own folder.",
       "enforced_by": [
         {

@@ -8,6 +8,10 @@ const path = require('node:path');
 
 const { absoluteShellPath, shellPath } = require('./toolkit-shell-call.cjs');
 
+// What holds a `&` that does not run anything in the background: an escaped character, `&&` and the
+// redirections `>&`, `<&` and `&>`.
+const JOINING = /\\[\s\S]|&&|[<>]&|&>/g;
+
 // A `..` part in a path word.
 const CLIMBS = /(?:^|[\\/=])\.\.(?:[\\/]|$)/;
 
@@ -39,11 +43,6 @@ function within(folder, base) {
   return relative === '' || !(relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative));
 }
 
-// What the folder refusal ends with: what to run instead, by where the command started.
-const runInstead = inside => `Run this instead: ${inside
-  ? 'first, as a call of its own, `cd <absolute path of your repository or scratch folder>`, and then the command from there'
-  : 'the same command without the move, naming the folder by its absolute path, such as `git -C "<absolute path of the folder>" status` or `node "<absolute path of the script>"`'}.`;
-
 // The one way out of the checkout. `home` is Toolkit's own folder by its real path; `realOf` is the
 // caller's reader of real paths, so one command reads each path once.
 class CheckoutExit {
@@ -55,23 +54,40 @@ class CheckoutExit {
     this.#realOf = realOf;
   }
 
+  // Where setup keeps the managed checkout (source/ai-agent-toolkit).
+  #inCheckout(folder) { return within(folder, path.join(this.#home, 'source')); }
+
+  // What the folder refusal ends with: what to run instead, by the folder the command started in. The move
+  // and the command are one call, since Claude Code puts its folder back after a lone `cd` out of the
+  // session's folders (seen 17 Dec 2026), so the next call would start in the checkout again.
+  instead(cwd) {
+    const start = this.#realOf(cwd || process.cwd());
+    if (this.#inCheckout(start)) {
+      return 'Run this instead, in one Bash call: `cd "<absolute path of your repository or scratch folder>" && <command>`, with nothing in the background and every later folder written out too (no `cd -`, no variable). On Codex, set the call\'s `workdir` to that folder instead.';
+    }
+    if (within(start, this.#home)) {
+      return 'Run this instead: the command in a call that starts in your repository. On Codex, set the call\'s `workdir` to it; in Claude Code, use a chat opened there.';
+    }
+    return 'Run this instead: the same command without the move, naming the folder by its absolute path, such as `git -C "<absolute path of the folder>" status` or `node "<absolute path of the script>"`.';
+  }
+
   // A bash command that starts in the managed checkout and whose first words move it out: { folder, rest },
   // the folder it is in from then on and the rest of the command, or null. Closed: `cd`, one absolute folder
-  // written out (plain or quoted, no `..`), then `&&`, `;` or a line break. The folder must be there, outside
-  // Toolkit's folder and not holding it, so the move cannot fail and leave the rest in the checkout. With
-  // `&&`, a later lone `&` would move in the background and run what follows in the checkout.
+  // written out (plain or quoted, no `..`), then `&&`, `;` or a line break (not CRLF: a strict shell reads the
+  // CR as part of the folder's name). The folder must be there, outside Toolkit's folder and not holding it,
+  // so the move cannot fail and leave the rest in the checkout. With `&&`, a later lone `&` would move in
+  // the background and run what follows in the checkout.
   leaving(text, cwd) {
-    const move = /^\s*cd[ \t]+(?:"((?:[^"$`\\\r\n]|\\(?![$`"\\\r\n]))+)"|'([^'\r\n]+)'|([A-Za-z0-9_./:+@-]+))[ \t]*(&&|;|\r?\n)([\s\S]*)$/.exec(text);
+    const move = /^\s*cd[ \t]+(?:"((?:[^"$`\\\r\n]|\\(?![$`"\\\r\n]))+)"|'([^'\r\n]+)'|([A-Za-z0-9_./:+@-]+))[ \t]*(&&|;|\n)([\s\S]*)$/.exec(text);
     if (!move) return null;
     const target = move[1] ?? move[2] ?? move[3];
     const rest = move[5];
     // A quoted `~` is a folder of that name, not the home folder.
-    if (!absoluteShellPath(target) || target.startsWith('~') || CLIMBS.test(target) || (move[4] === '&&' && /(?<![&>])&(?![&>])/.test(rest))) return null;
-    // The folder it left stays in reach by these names.
-    if (/OLDPWD|DIRSTACK|~[-+\d]/.test(rest)) return null;
+    if (!absoluteShellPath(target) || target.startsWith('~') || CLIMBS.test(target) || (move[4] === '&&' && rest.replace(JOINING, '').includes('&'))) return null;
+    // The folder it left stays in reach by these names, and another user's home (`~name`) is not read.
+    if (/OLDPWD|DIRSTACK|~[-+\w]/.test(rest)) return null;
     const start = this.#realOf(cwd || process.cwd());
-    // Where setup keeps the managed checkout (source/ai-agent-toolkit).
-    if (!within(start, path.join(this.#home, 'source'))) return null;
+    if (!this.#inCheckout(start)) return null;
     const folder = this.#realOf(shellPath(start, target));
     if (within(folder, this.#home) || within(this.#home, folder)) return null;
     try { if (!fs.statSync(folder).isDirectory()) return null; fs.accessSync(folder, fs.constants.X_OK); } catch { return null; }
@@ -97,4 +113,4 @@ class CheckoutExit {
   }
 }
 
-module.exports = { CLIMBS, CheckoutExit, realFolder, runInstead, within };
+module.exports = { CLIMBS, CheckoutExit, realFolder, within };
