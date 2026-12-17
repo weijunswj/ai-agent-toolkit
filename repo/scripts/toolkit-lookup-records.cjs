@@ -40,6 +40,8 @@ function isReceipt(body, tag) {
 
 // A task's rows: its DONE WHEN list where it has one, else every checkbox on the page.
 function rowsOf(body) {
+  // Half of a large repository's pages hold no checkbox, and reading a page for its rows takes the time.
+  if (!/\[[\sxX]\]/.test(body)) return [];
   const listed = doneWhenChecks(body);
   if (Array.isArray(listed) && listed.length) return listed.map(({ ticked, text }) => ({ ticked, text }));
   return [...String(body || '').matchAll(CHECKBOX)].map(([, mark, text]) => ({ ticked: mark !== ' ', text }));
