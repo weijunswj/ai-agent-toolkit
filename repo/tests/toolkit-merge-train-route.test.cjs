@@ -15,7 +15,7 @@ const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { fixture } = require('./support/merge-train-fixture.cjs');
 const { facts, green, running, sha } = require('./support/landing-facts.cjs');
-const { TRAIN_CAP, failedBoarding, landingRoute } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
+const { TRAIN_CAP, failedBoardings, landingRoute } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 
 const EJECTED_LINE = `Ejected: #7 at \`${sha(7).slice(0, 12)}\` (failed CI); its boarding is reverted by \`${sha(8).slice(0, 12)}\`, so it does not land with this train.`;
 const CONFLICT_TABLE = ['### Ejected', '', 'These did not board.', '', '| Pull request | Head | Reason | Next step |', '|---|---|---|---|',
@@ -76,9 +76,9 @@ test('S1.5 a front train with a conflict row under ### Ejected takes no joiners 
   assert.equal(manifest.join, undefined);
   assert.equal(manifest.onto.pr, 50);
   // A row for a member already on main is no failed boarding.
-  assert.equal(failedBoarding(CONFLICT_TABLE.replace('conflicts with the train', 'already on the train base')), false);
-  assert.equal(failedBoarding('## Merge train\n\nEjected lines live elsewhere.'), false);
-  assert.equal(failedBoarding(EJECTED_LINE), true);
+  assert.equal(failedBoardings(CONFLICT_TABLE.replace('conflicts with the train', 'already on the train base')).length > 0, false);
+  assert.equal(failedBoardings('## Merge train\n\nEjected lines live elsewhere.').length > 0, false);
+  assert.equal(failedBoardings(EJECTED_LINE).length > 0, true);
 });
 
 // S1.6: the closure matrix (G0 plan, S1 landing route: main state x train chain x ready count). Each row
@@ -106,7 +106,7 @@ const MATRIX = [
 test('S1.6 every row of the landing-route closure matrix routes as planned, in landingRoute and in find', t => {
   const f = fixture(t);
   for (const row of MATRIX) {
-    const trains = row.trains.map(entry => ({ pr: entry.pr, branch: entry.branch, base: entry.base || 'main', head: sha(entry.pr), aboard: entry.members.length, closed: failedBoarding(entry.tail) }));
+    const trains = row.trains.map(entry => ({ pr: entry.pr, branch: entry.branch, base: entry.base || 'main', head: sha(entry.pr), aboard: entry.members.length, closed: failedBoardings(entry.tail).length > 0 }));
     const lone = (row.lone || []).filter(([, checks]) => checks.some(run => run.status !== 'completed')).map(([number]) => number);
     const plan = landingRoute({ branch: 'main', mainRunning: row.main === running, lone, trains, ready: row.ready, maxMembers: TRAIN_CAP });
     assert.equal(plan.route, row.route, `${row.row}: landingRoute`);

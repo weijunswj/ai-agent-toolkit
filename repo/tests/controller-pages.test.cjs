@@ -333,6 +333,8 @@ test('the owner-post rule has one home: the principles page, read before every o
     // 106 of 116 owed-check stop replies reached the owner as status paragraphs (owner record 1525); an
     // owner step's own text and a task auto-merge notice stay (owner record 1528).
     'After a turn-end owed-check stop, reply with only a **Needs you:** list of the owner\'s steps (bold-title items), or "." when none is theirs; a step\'s needed text (the merge summary a merge OK needs, an exact line) stays in its item as given, and a landing under task auto-merge adds its one-line notice.',
+    // An unanswered question scrolled away, and a bare letter was taken for the wrong one (owner record 1747).
+    'A question keeps its label (`Q12`) and choices on that list until its answer is recorded and it is closed; with more than one open a bare letter answers none: ask in one line which.',
   ]) assert.ok(line.includes(phrase), phrase);
   // A merge held for the owner is a recorded owner wait, so the turn-end check reminds them of it.
   const finish = read('repo/controller/evidence-and-finish.md').split('\n').find(text => text.startsWith('- **Merge trains:** ')) || '';

@@ -56,7 +56,9 @@
 //   - with `UAT: OWNER_TEST_NEEDED`, its body also has its own one visible `Agent UAT: PASSED (<evidence>)`
 //     line (agentUatVerdict, as the pull request body check reads it), which the manifest carries as the
 //     member's `agent_uat`: the train body says an agent UAT passed only from these lines;
-//   - it carries no version bump of its own and no open train pull request holds it.
+//   - it carries no version bump of its own and no open train pull request holds it;
+//   - no open train of ours ejected it at this head (ejectedAt): it would fail there again, so it waits
+//     for its next commit.
 // The manifest takes at most the train's cap (landing-route.cjs TRAIN_CAP), oldest pull request first, with the head from
 // the verdict and the higher of the verdict's tier and the tier the repository's risk-tier list
 // (toolkit-risk-tier.cjs) gives the changed files, so a verdict can never lower a tier; then the
@@ -96,6 +98,7 @@
 //     "files": { "12": ["path/a.txt"] },
 //     "merge_bases": { "main...<sha>": "<sha>" }, "contents": { "<sha>:<path>": "<text>" },
 //     "main_checks": [ <check run> ], "main_workflow_runs": [ <workflow run> ], "main_statuses": [ <status> ],
+//     "branches": ["<branch on GitHub>"],
 //     "main_committed_at": "<ISO>", "issues": { "<n>": <issue, as issues/<n> answers it: a pull request carries pull_request> },
 //     "api": { "repos/<owner>/<repo>/compare/<a>...<b>": { ... } } }
 // ("api" holds GitHub's own REST answers by path, for the carry reader; a path not listed reads as
@@ -117,9 +120,10 @@ const { mergeTrainMembers, mainCheckMayStart } = require('../../skills/github-pr
 const { dependencyUpdate } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const requiredChecks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
 const protection = require('./toolkit-governance-protection.cjs');
-const { failedBoarding, landingRoute, stackTip, theirLandings } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
+const { ejectedAt, ejectedWhy, failedBoardings, landingRoute, stackTip, theirLandings } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const g2 = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
 const { prClaims } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
+const { nextBranch } = require('./toolkit-merge-train-steps.cjs');
 const reviewCap = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
 const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
 const resolutionCheck = require('./toolkit-merge-resolution.cjs');
@@ -172,6 +176,8 @@ class GitHubFacts {
   }
   pulls() { return this.#once('pulls', () => this.#batch?.open()?.pulls ?? this.#api(`repos/${this.repository}/pulls?state=open&per_page=100`)); }
   comments(number) { return this.#once(`comments:${number}`, () => this.#batch?.comments(number) ?? this.#api(`repos/${this.repository}/issues/${number}/comments?per_page=100`)); }
+  // The branches here whose names start with `prefix`.
+  branches(prefix) { return this.#api(`repos/${this.repository}/git/matching-refs/heads/${prefix.split('/').map(encodeURIComponent).join('/')}?per_page=100`).map(entry => entry.ref.slice('refs/heads/'.length)); }
   // The signed-in account (own-account.cjs), read once; unknown when `gh api user` does not answer.
   viewer() {
     return this.#once('viewer', () => {
@@ -200,7 +206,7 @@ class GitHubFacts {
   }
   files(number) { return this.#once(`files:${number}`, () => this.#batch?.files(number) ?? this.#api(`repos/${this.repository}/pulls/${number}/files?per_page=100`).map(file => file.filename)); }
   mergeBase(base, head) {
-    const result = this.#spawn('gh', ['api', `repos/${this.repository}/compare/${base}...${head}`, '--jq', '.merge_base_commit.sha'], { encoding: 'utf8', windowsHide: true });
+    const result = this.#spawn('gh', ['api', `repos/${this.repository}/compare/${encodeURIComponent(base)}...${head}`, '--jq', '.merge_base_commit.sha'], { encoding: 'utf8', windowsHide: true });
     if (result.error || result.status !== 0) throw new Error(`could not compare ${base}...${head}`);
     return result.stdout.trim();
   }
@@ -270,6 +276,7 @@ class LiveFacts {
   }
   pulls() { return this.facts.pulls || []; }
   comments(number) { return (this.facts.comments || {})[String(number)] || []; }
+  branches(prefix) { return (this.facts.branches || []).filter(name => name.startsWith(prefix)); }
   viewer() { return typeof this.facts.viewer === 'string' ? OwnAccount.of(this.facts.viewer, 'the --live file\'s viewer') : OwnAccount.unread('the --live file names no viewer'); }
   checks(sha) { return liveChecks(this.facts, sha); }
   mainChecks() { return { checks: liveChecks(this.facts, null), committedAt: this.facts.main_committed_at || null }; }
@@ -559,9 +566,9 @@ function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers, commen
   return { verdict: null, tier: byFiles, g2: `scripted carry (${isShard ? 'shard-timings' : 'generated-sync'}), no G2`, route: { scripted: true } };
 }
 
-// The open train pull requests: { pr, branch, base, head, aboard, closed }, oldest first, with
-// `aboard` the members its table holds and `closed` a failed boarding in its body or a writer's comment
-// on it (landing-route.cjs failedBoarding; `commentsOf(number)` reads a train's comments, none when not
+// The open train pull requests: { pr, branch, base, head, aboard, failed, closed }, oldest first, with
+// `aboard` the members its table holds, `failed` the failed boardings in its body or a writer's comment
+// on it, and `closed` whether there is one (landing-route.cjs failedBoardings; `commentsOf(number)` reads a train's comments, none when not
 // given). A train is a pull request from this repository (its head repository is `repository`) whose
 // body holds the merge-train member table; a fork's pull request with such a body is not a train here.
 // With `account` (own-account.cjs), only the trains that account (or a bot) opened, and only its `Ejected:`
@@ -571,16 +578,20 @@ function openTrains(pulls, repository, commentsOf = null, account = null) {
   const here = String(repository || '').toLowerCase();
   return pulls.filter(pull => here && String(pull.head && pull.head.repo && pull.head.repo.full_name || '').toLowerCase() === here && mergeTrainMembers(pull.body)
     && (!account || account.actsOn(pull)))
-    .map(pull => ({ pr: pull.number, branch: pull.head && pull.head.ref, base: pull.base && pull.base.ref, head: pull.head && pull.head.sha,
-      aboard: mergeTrainMembers(pull.body).length, closed: failedBoarding(pull.body, commentsOf ? commentsOf(pull.number) : [], account) }))
+    .map(pull => {
+      const failed = failedBoardings(pull.body, commentsOf ? commentsOf(pull.number) : [], account);
+      return { pr: pull.number, branch: pull.head && pull.head.ref, base: pull.base && pull.base.ref, head: pull.head && pull.head.sha,
+        aboard: mergeTrainMembers(pull.body).length, failed, closed: failed.length > 0 };
+    })
     .sort((a, b) => a.pr - b.pr);
 }
 
-// The failed boardings this computer saw, so `find` closes that train to joiners the moment it happens
+// The failed boardings this computer saw, so `find` closes that train to joiners and stops offering the
+// pull request that left it the moment it happens
 // (the owner's rule: a train whose boarding conflicted or went red takes no more joiners), before the
 // train body records it: `join` writes one when it drops a conflicting joiner, `eject` when it takes a
 // member off. Kept in Toolkit's user-state (merge-train/boarding-failures.json), one entry per
-// repository and train branch, { repository, branch, pr, reason, at }; `find` drops the entries for
+// repository and train branch, { repository, branch, pr, head, reason, at }; `find` drops the entries for
 // branches no open train holds, so a later train on a reused branch name starts open. Another computer
 // sees the failure once the train body carries it (`Ejected:` line or `### Ejected` row). A record that
 // cannot be read is none (find then reads the body only); one that cannot be saved is said in the step.
@@ -602,23 +613,23 @@ class BoardingFailures {
     fs.writeFileSync(temp, `${JSON.stringify({ entries }, null, 2)}\n`, { mode: 0o600 });
     fs.renameSync(temp, this.file);
   }
-  // Records a failed boarding on `branch`; false when it could not be saved.
-  record(repository, branch, pr, reason, now = new Date()) {
+  // Records that pull request `pr` at `head` failed to board `branch`; false when it could not be saved.
+  record(repository, branch, { pr, head, reason }, now = new Date()) {
     try {
       const repo = String(repository || '').toLowerCase();
       if (!repo || !plainRef(branch)) return false;
-      this.#write([...this.#read().filter(entry => !(entry.repository === repo && entry.branch === branch && entry.pr === pr)), { repository: repo, branch, pr, reason: String(reason).slice(0, 200), at: now.toISOString() }].slice(-200));
+      this.#write([...this.#read().filter(entry => !(entry.repository === repo && entry.branch === branch && entry.pr === pr)), { repository: repo, branch, pr, head, reason: String(reason).slice(0, 200), at: now.toISOString() }].slice(-200));
       return true;
     } catch { return false; }
   }
-  // The open train branches of `repository` that had a failed boarding here; entries for branches no
-  // open train holds are dropped.
-  closedBranches(repository, openBranches) {
+  // The failed boardings seen here on the open train branches of `repository`, as [{ branch, pr, head, reason }];
+  // entries for branches no open train holds are dropped.
+  seen(repository, openBranches) {
     const repo = String(repository || '').toLowerCase();
     const entries = this.#read();
     const kept = entries.filter(entry => entry.repository !== repo || openBranches.includes(entry.branch));
     if (kept.length !== entries.length) { try { this.#write(kept); } catch { /* pruned on a later run */ } }
-    return new Set(kept.filter(entry => entry.repository === repo).map(entry => entry.branch));
+    return kept.filter(entry => entry.repository === repo).map(({ branch, pr, head, reason }) => ({ branch, pr, head: SHA40.test(head || '') ? head : null, reason }));
   }
 }
 
@@ -627,6 +638,12 @@ class BoardingFailures {
 // CI never started holds nothing.
 function checksRunning(contexts, required) {
   return [...requiredChecks.checkResults(contexts, required.length ? required : null).values()].some(check => check.running);
+}
+
+// What `read` gives for pull request `number`; when it throws, the error's `pull` names that pull request, so a
+// refusal can say whose read GitHub keeps refusing.
+function readFor(number, read) {
+  try { return read(); } catch (error) { throw Object.assign(error, { pull: number }); }
 }
 
 // The pull requests landing alone right now: open, not a draft, based on the default branch, not a
@@ -639,7 +656,7 @@ function checksRunning(contexts, required) {
 function loneLandings(pulls, facts, { branch, required, held, trains, foreign = new Set() }) {
   const alone = pulls.filter(pull => !pull.draft && pull.base && pull.base.ref === branch && !held.has(pull.number)
     && !trains.some(entry => entry.pr === pull.number) && !mergeTrainMembers(pull.body) && !foreign.has(pull.number))
-    .filter(pull => facts.files(pull.number).includes(VERSION_FILE) && checksRunning(facts.checks(pull.head && pull.head.sha), required))
+    .filter(pull => readFor(pull.number, () => facts.files(pull.number).includes(VERSION_FILE) && checksRunning(facts.checks(pull.head && pull.head.sha), required)))
     .map(pull => pull.number);
   return [...foreign, ...alone];
 }
@@ -671,13 +688,22 @@ function stackedOn(trains, branch) {
 // them for open trains and for open pull requests a train holds but does not list, and build and join for
 // who opened each one that boards. `defaultBranch` is the repository's default branch as GitHub (or the
 // --live file) names it, never --main (which may be a SHA): only a pull request based on it is marked
-// merged when a train lands there. A read that fails throws.
+// merged when a train lands there. `branches(prefix)` names the branches on GitHub that start with `prefix`,
+// read only when called: build asks whether its new branch is free. A read that fails throws.
 function readOpenPulls(cwd, repository, liveFile) {
   const slug = repository || governance.remoteSlug(governance.readIdentity(cwd).remote);
   const facts = liveFile ? new LiveFacts(liveFile, slug) : new GitHubFacts(slug);
-  const defaultBranch = facts.defaultBranch();
-  if (!plainRef(defaultBranch)) throw new Error(`the default branch of ${slug} read as ${JSON.stringify(defaultBranch)}, which is no branch name`);
-  return { repository: slug, defaultBranch, pulls: facts.pulls(), viewer: () => facts.viewer() };
+  return { repository: slug, defaultBranch: defaultBranchOf(facts, slug), pulls: facts.pulls(), viewer: () => facts.viewer(), branches: prefix => facts.branches(prefix) };
+}
+
+// The default branch `facts` name for `repository`, for every train command and `find` alike: a name that is
+// not one a branch can have, or that Toolkit does not support (refProblem), throws, never read as a branch
+// that nothing is based on.
+function defaultBranchOf(facts, repository) {
+  const name = facts.defaultBranch();
+  const problem = refProblem(name);
+  if (problem) throw new Error(`the default branch of ${repository} read as ${JSON.stringify(name)}, which ${problem}`);
+  return name;
 }
 
 // The open pull requests (readOpenPulls) for build and join, and `problem` when one about to board
@@ -700,6 +726,25 @@ function openForBoarding(cwd, repository, liveFile, boarding = [], onto = null, 
     theirs.push(staleOnto(onto, replaces, { below: ours ? named : null, gone: ontoPr && !named ? ontoPr : null }));
   }
   return theirs.length ? { open, problem: theirs.join('; ') } : { open };
+}
+
+// Why a build's new branch `branch` cannot be used, or null: it is on GitHub already (a landed, closed or
+// unopened train's), where the push would be refused as no fast-forward. It names the next free one.
+function branchTaken({ branches }, branch) {
+  const on = new Set(branches(branch.replace(/-r\d+$/, '')));
+  if (!on.has(branch)) return null;
+  let free = nextBranch(branch);
+  while (on.has(free)) free = nextBranch(free);
+  return `${branch} is already a branch on GitHub, and a pushed train branch only moves forward (this build is no fast-forward of it, and a force push is refused): build again with --branch ${free}, which is free`;
+}
+
+// Why a build of pull requests `members` may not replace open train `replaced`, or null: another account
+// opened it, so it is not ours to close, or our own login is unread, or its body lists none of them (`listed`), so it is another train.
+function replaceProblem({ pulls, viewer }, replaced, listed, members) {
+  const [theirs] = aboardProblems(pulls, [replaced.pr], viewer, 'train');
+  if (theirs) return viewer().known ? `${theirs}, so it is not ours to replace either: drop --replaces` : theirs;
+  return members.some(pr => (listed || []).includes(pr)) ? null
+    : `train #${replaced.pr}'s body lists none of this manifest's pull requests, so this build would close a train it does not rebuild: name the train these pull requests are on with --replaces, or drop it`;
 }
 
 // Why a stacked build's `onto` is refused when it is no open train's current head, and the step that works.
@@ -745,8 +790,17 @@ function trainsBeside({ repository, pulls, viewer }, branch, replaced = null) {
   return [`train ${named} ${beside.length > 1 ? 'are' : 'is'} open, so this train would run beside it and take a bump, a CI run and an owner ask of its own: stack onto #${tip.pr} instead (run find again, which writes onto, or git fetch origin ${tip.branch} and build with --onto ${tip.head}), ${separate}`];
 }
 
-// A branch or ref name with no option, path or range trick in it (build, join and land check theirs with it too).
-const plainRef = ref => typeof ref === 'string' && /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(ref) && !ref.includes('..');
+// Why `ref` is not a branch or ref name a train may use, or null (build, join and land check theirs with it
+// too). It takes the names `git check-ref-format --branch` takes (`_main`, `release+1`, `dev@x`, `feat#1`,
+// letters of any script), and nothing with an option, path or range in it. A name Git allows with a character
+// a shell acts on (`;`, `$`, a quote) is not supported: the names go into the commands a train prints.
+function refProblem(ref) {
+  const parts = typeof ref === 'string' ? ref.split('/') : [];
+  if (!ref || typeof ref !== 'string' || ref === '@' || ref.startsWith('-') || ref.endsWith('.') || ref.includes('..') || ref.includes('@{')
+    || /[\x00-\x20\x7f~^:?*[\\]/.test(ref) || parts.some(part => !part || part.startsWith('.') || part.endsWith('.lock'))) return 'is no branch name';
+  return /^[\p{L}\p{N}_][\p{L}\p{N}\p{M}_./+@#=-]*$/u.test(ref) ? null : 'has a character Toolkit\'s merge trains do not support (letters, digits and _ . / + @ # = - are, starting with a letter, digit or _)';
+}
+const plainRef = ref => refProblem(ref) === null;
 const SHA40 = /^[0-9a-f]{40}$/;
 
 // One read of what is open and landing in the repository at `cwd`: its open pull requests, our open trains,
@@ -755,6 +809,8 @@ const SHA40 = /^[0-9a-f]{40}$/;
 // so the two never answer differently. Each pull request is judged once, and only when asked for.
 class LandingSurvey {
   #judged = new Map();
+  // The pull request whose judging first met a read GitHub did not answer (facts.failedRead), or null.
+  #failedAt = null;
   #main = null;
   #lone = null;
 
@@ -766,7 +822,7 @@ class LandingSurvey {
     this.producers = this.required.length ? protection.mergedProducers(cwd, this.required, registryOptions) : null;
     this.facts = facts;
     this.maxMembers = maxMembers;
-    this.branch = facts.defaultBranch();
+    this.branch = defaultBranchOf(facts, repository);
     this.pulls = facts.pulls().slice().sort((a, b) => a.number - b.number);
     // One controller per GitHub account (own-account.cjs): only the signed-in account's pull requests and
     // trains are ours; with the login unread nothing boards.
@@ -775,8 +831,11 @@ class LandingSurvey {
     // other computer the `Ejected:` comment posted on the train pull request does.
     const open = openTrains(this.pulls, repository, number => facts.comments(number), this.account);
     this.foreign = foreignLandings(this.pulls, repository, open);
-    const failed = new BoardingFailures(registryOptions).closedBranches(repository, open.map(entry => entry.branch));
-    this.trains = open.map(entry => (failed.has(entry.branch) ? { ...entry, closed: true } : entry));
+    const seen = new BoardingFailures(registryOptions).seen(repository, open.map(entry => entry.branch));
+    this.trains = open.map(entry => {
+      const failed = [...seen.filter(row => row.branch === entry.branch), ...entry.failed];
+      return { ...entry, failed, closed: failed.length > 0 };
+    });
     this.held = new Set(this.pulls.filter(pull => this.trains.some(entry => entry.pr === pull.number)).flatMap(pull => mergeTrainMembers(pull.body)));
     const { tip, others } = stackTip(this.trains);
     if (tip && (!plainRef(tip.branch) || !SHA40.test(tip.head || ''))) {
@@ -790,7 +849,9 @@ class LandingSurvey {
   // { member } for a pull request ready to land, else { skip, alone } (judge).
   judged(pull) {
     if (!this.#judged.has(pull.number)) {
+      const before = this.facts.failedRead;
       const judged = judge(pull, this.facts, this);
+      if (!before && this.facts.failedRead) this.#failedAt = pull.number;
       this.#judged.set(pull.number, judged.member ? withAgentUat(judged.member, String(pull.body || '')) : judged);
     }
     return this.#judged.get(pull.number);
@@ -806,6 +867,16 @@ class LandingSurvey {
   carrier(number) {
     const trains = this.account.known ? this.trains : openTrains(this.pulls, this.facts.repository);
     return trains.find(entry => mergeTrainMembers(this.pulls.find(pull => pull.number === entry.pr).body).includes(number)) || null;
+  }
+
+  // Why `pull` boards no train at its head, or null: an open train of ours ejected it there (ejectedAt).
+  // judged does not say so, since it is ready all the same, and that train still keeps it from landing alone.
+  ejection(pull) {
+    for (const entry of this.trains) {
+      const left = ejectedAt(entry.failed, pull.number, pull.head.sha);
+      if (left) return ejectedWhy(entry.pr, pull.head.sha, left.reason);
+    }
+    return null;
   }
 
   get mainRunning() {
@@ -825,17 +896,17 @@ class LandingSurvey {
   }
 
   // The first other pull request ready to land beside `number`, or null. Throws when none reads ready but
-  // whether one is could not be read.
+  // whether one is could not be read; the error's `pull` is the other pull request whose read failed.
   otherReady(number) {
     let unread = null;
     for (const pull of this.pulls) {
       if (pull.number === number || mergeTrainMembers(pull.body)) continue;
-      const outcome = this.judged(pull);
+      const outcome = readFor(pull.number, () => this.judged(pull));
       if (outcome.member) return pull.number;
       const why = this.unread(outcome);
-      if (why) unread ??= `whether #${pull.number} is ready too is not known: ${why}`;
+      if (why) unread ??= Object.assign(new Error(`whether #${pull.number} is ready too is not known: ${why}`), outcome.unread ? {} : { pull: this.#failedAt });
     }
-    if (unread) throw new Error(unread);
+    if (unread) throw unread;
     return null;
   }
 }
@@ -852,7 +923,8 @@ function find(cwd, options, maxMembers) {
   for (const pull of pulls) {
     if (named && !named.has(pull.number)) continue; // only the named pull requests are judged
     if (mergeTrainMembers(pull.body)) { if (named) skipped.push(`#${pull.number}: a train pull request, not a member`); continue; }
-    const outcome = survey.judged(pull);
+    const ejected = survey.ejection(pull);
+    const outcome = ejected ? { skip: ejected } : survey.judged(pull);
     if (outcome.member) ready.push(outcome.member);
     else skipped.push(`#${pull.number}: ${outcome.skip}`);
   }
@@ -903,4 +975,4 @@ function find(cwd, options, maxMembers) {
     ...(onto ? { onto } : {}), next };
 }
 
-module.exports = { VERDICT, BoardingFailures, GitHubFacts, LandingSurvey, LiveFacts, find, liveChecks, mainRunning, missingChecks, openForBoarding, openTrains, packChanges, plainRef, readCommitChecks, readOpenPulls, trainsBeside, reviewFor, stackTip, stackedOn, verdictFor };
+module.exports = { VERDICT, BoardingFailures, branchTaken, GitHubFacts, LandingSurvey, LiveFacts, find, liveChecks, mainRunning, missingChecks, openForBoarding, openTrains, packChanges, plainRef, refProblem, readCommitChecks, readOpenPulls, replaceProblem, trainsBeside, reviewFor, stackTip, stackedOn, verdictFor };

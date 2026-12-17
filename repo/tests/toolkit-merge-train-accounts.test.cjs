@@ -15,7 +15,7 @@ const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { fixture, built } = require('./support/merge-train-fixture.cjs');
 const checkFacts = require('./support/check-facts.cjs');
-const { failedBoarding } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
+const { failedBoardings } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
@@ -96,10 +96,10 @@ test('find: our pull request whose only PASS a teammate wrote is not ready; an E
   const body = trainBody(1);
   const ejected = by => ({ body: `Ejected: #1 at ${sha(1).slice(0, 12)} (red CI); this train takes no more joiners.`, user: { login: by }, author_association: by === ME ? 'OWNER' : 'COLLABORATOR' });
   const me = OwnAccount.of(ME);
-  assert.equal(failedBoarding(body, [ejected(MATE)], me), false, 'a teammate\'s comment decides nothing for our train');
-  assert.equal(failedBoarding(body, [ejected(ME)], me), true);
-  assert.equal(failedBoarding(body, [ejected(ME)], OwnAccount.unread('no login')), false, 'no comment counts while our login is unknown; the body still does');
-  assert.equal(failedBoarding(`${body}\nEjected: #1 at ${sha(1).slice(0, 12)} (red CI)\n`, [], OwnAccount.unread('no login')), true);
+  assert.equal(failedBoardings(body, [ejected(MATE)], me).length > 0, false, 'a teammate\'s comment decides nothing for our train');
+  assert.equal(failedBoardings(body, [ejected(ME)], me).length > 0, true);
+  assert.equal(failedBoardings(body, [ejected(ME)], OwnAccount.unread('no login')).length > 0, false, 'no comment counts while our login is unknown; the body still does');
+  assert.equal(failedBoardings(`${body}\nEjected: #1 at ${sha(1).slice(0, 12)} (red CI)\n`, [], OwnAccount.unread('no login')).length > 0, true);
 });
 
 test('find: a teammate\'s open train is a landing in flight until it lands or closes, whatever its checks say: never joined or stacked onto', t => {
