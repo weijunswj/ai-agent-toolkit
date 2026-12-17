@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { oneLine } = require('./toolkit-owed-landing-items.cjs');
 const { heldWhy } = require('./toolkit-owed-unread.cjs');
+const { LocalMainMerges } = require('./toolkit-local-main-merges.cjs');
 
 const SCRIPTS = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts');
 const BINDING_FILE = path.join('.github', 'toolkit-programme.json');
@@ -58,6 +59,9 @@ class LiveGate {
 // (`held_landings`), so the dispose quiets it here too until the head moves. It also hands back each
 // open pull request's verdict at its head (FIX_DUE).
 const LANDING_DEADLINE_MS = 8000;
+// The time git on this computer gets to judge moved heads at the round cap, the G2 rounds a pull request gets.
+const MERGES_DEADLINE_MS = 3000;
+const ROUND_CAP = 2;
 // The merged programme file, validated (throws when it cannot be read or is not valid).
 function validBinding(root, state) {
   return state.validateBinding(JSON.parse(fs.readFileSync(path.join(root, BINDING_FILE), 'utf8').replace(/^\uFEFF/, '')));
@@ -130,9 +134,16 @@ function landingRead({ root, repository, env, deps, gate = new LiveGate() }) {
     // Why a moved head's check got no answer, kept as it fails, since the reads after it may succeed: such a head
     // is said as unread, never as owing a review (movedHeads).
     const unchecked = new Map();
-    const carries = (from, to) => {
+    // At the round cap a head moved only by clean merges of main asks for no review: git here proves that without
+    // GitHub, and anything it does not prove is read as below. When git ran out of time and GitHub gave no whole
+    // answer either (cut short), nothing is known: the head is said as unread, never as owing a review.
+    const merges = deps.localMerges || new LocalMainMerges({ root, budgetMs: MERGES_DEADLINE_MS });
+    const carries = (from, to, { rounds, branch }) => {
+      if (rounds >= ROUND_CAP && merges.only(from, to, branch)) return true;
       const answer = reading(from, to);
-      if (reading.resolution(from, to).unread && !unchecked.has(to)) unchecked.set(to, gate.failed(live.failure()));
+      const { unread: unanswered, verdict } = reading.resolution(from, to);
+      if (unanswered && !unchecked.has(to)) unchecked.set(to, gate.failed(live.failure()));
+      else if (verdict === 'UNKNOWN' && rounds >= ROUND_CAP && merges.late) unchecked.set(to, { cause: 'slow', why: `git here ran out of its ${MERGES_DEADLINE_MS / 1000} seconds and GitHub cut its comparison short` });
       return answer;
     };
     // The open list once, for the landing rule and the free build slot count (slotsHere) alike.
@@ -151,7 +162,7 @@ function landingRead({ root, repository, env, deps, gate = new LiveGate() }) {
     const red = due.main_red && !due.main_red.unread && typeof due.main_red.head === 'string' ? due.main_red.head.slice(0, 7) : null;
     // The landing in flight ('train #N', main's required checks or one landing alone), null with none: the
     // wind-down's quiet point waits for none (toolkit-owed-check-wind-down.cjs).
-    return { read: true, notes: [], open, account, inflight: typeof due.inflight === 'string' ? due.inflight : null, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], ownerWait: Array.isArray(due.owner_wait) ? due.owner_wait.map(entry => entry.number) : [],
+    return { read: true, notes: [], open, account, inflight: typeof due.inflight === 'string' ? due.inflight : null, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], ejected: due.ejected || [], ownerWait: Array.isArray(due.owner_wait) ? due.owner_wait.map(entry => entry.number) : [],
       moved: (Array.isArray(due.moved) ? due.moved : []).map(entry => (unchecked.has(entry.head) ? { ...entry, unread: unchecked.get(entry.head) } : entry)), items: due.ready.map(entry => ({ key: `landing:${entry.code}:${entry.number}:${entry.head}`, section: 'landing', live: true, fact: `${entry.code}:${entry.number}`,
         restates: `${entry.code}:${entry.number}`, pr: entry.number, head: entry.head, ...(red ? { red } : {}), text: `${entry.code} on PR #${entry.number}: ${oneLine(entry.detail, 200)}` })) };
   } catch (error) {
@@ -255,7 +266,8 @@ function parentRecheck({ root, env, deps, gate = new LiveGate() }) {
 // The gh deadlines one turn end spends on live reads, each started once: the landing read's, and the one
 // the unblock read and the parent re-check share (G2 L3 on PR 1733: each had its own, so a turn end could
 // spend 24 seconds of the hook's 30 on live reads). A test pins their total under the hook's timeout.
-const LIVE_READ_DEADLINES_MS = Object.freeze({ landing: LANDING_DEADLINE_MS, recheck: PARENT_DEADLINE_MS });
+// `merges` is git on this computer, inside the landing read.
+const LIVE_READ_DEADLINES_MS = Object.freeze({ landing: LANDING_DEADLINE_MS, merges: MERGES_DEADLINE_MS, recheck: PARENT_DEADLINE_MS });
 const recheckTransports = new WeakMap();
 // The gh transport the unblock read and the parent re-check share for this turn end (`deps` is one per
 // run): one deadline for both. A given transport (a test) is used as it is.

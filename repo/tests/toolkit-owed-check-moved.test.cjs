@@ -197,3 +197,117 @@ test('#1808 PR 2130 L6: the limit passing on the open list is still a whole fail
   assert.match(output.reason, /- Not checked live: the open pull requests \([^)]+\)\. This computer ran out of time \(timed out: its gh calls share 8 seconds\)/);
   assert.deepEqual(whole.asked, []);
 });
+
+// #1808 "Round-cap PRs are not sent for a delta review after a clean main merge" (14 Dec 2026): two pull requests
+// with two G2 verdicts each were said to have moved past their PASS although the only new commit was GitHub's own
+// merge of main. The GitHub comparisons that judge it took 7 to 19 seconds there, against the read's 8. At the round
+// cap git on this computer proves the merge instead. Each case is a real scratch repository whose GitHub comparison
+// is cut short. `build(git, write)` makes the commits after the PASS.
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const { LocalMainMerges } = require('../scripts/toolkit-local-main-merges.cjs');
+function capCase(t, build, { verdicts = 2, fetched = true, budgetMs = 120000, comparison = { status: 'ahead', total_commits: 300, commits: [] }, read = movedOf } = {}) {
+  const fx = fixture(t).controller().writeTranscript().desktop().net([]);
+  // A busy computer running these tests never decides them: each says the time git gets.
+  fx.deps.localMerges = new LocalMainMerges({ root: fx.work, budgetMs });
+  const git = (...args) => execFileSync('git', ['-C', fx.work, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const write = (file, text) => fs.writeFileSync(path.join(fx.work, file), text);
+  const commit = (file, text) => { write(file, text); git('add', file); git('commit', '--quiet', '-m', `Change ${file}`); return git('rev-parse', 'HEAD'); };
+  git('checkout', '--quiet', '-B', 'main');
+  commit('shared.txt', 'one\ntwo\nthree\nfour\nfive\nsix\nseven\n');
+  git('checkout', '--quiet', '-b', 'task');
+  const from = commit('own.txt', 'the pull request\n');
+  git('checkout', '--quiet', 'main');
+  commit('other.txt', 'main moved on\n');
+  if (fetched) git('update-ref', 'refs/remotes/origin/main', 'main');
+  git('checkout', '--quiet', 'task');
+  build({ git, write, commit });
+  const head = git('rev-parse', 'HEAD');
+  fx.github.mainContexts = GREEN_RUN;
+  fx.github.addPr(21, { head, contexts: GREEN_RUN, createdAt: iso(NOW - 8 * HOUR), body: 'Refs #11' });
+  if (verdicts > 1) fx.github.addComment(21, { body: `Toolkit-G2: FAIL ${PASSED_AT} tier=RISKY\n${ROUTE}\nLows: 0\nMediums: 1`, association: 'OWNER', createdAt: iso(NOW - 7 * HOUR) });
+  fx.github.addComment(21, { body: `Toolkit-G2: PASS ${from} tier=RISKY\n${ROUTE}\nLows: 0\nMediums: 0`, association: 'OWNER', createdAt: iso(NOW - 6 * HOUR) });
+  fx.github.intercept(call => (call.method === 'GET' && call.path.includes('/compare/') ? { status: 200, json: comparison } : undefined));
+  return read(fx.run());
+}
+const mergeMain = ({ git }) => git('merge', '--quiet', '--no-ff', '-m', 'Merge branch main', 'main');
+
+test('red-first (#1808): at the round cap a head moved only by clean merges of main is never named', t => {
+  assert.equal(capCase(t, mergeMain), '');
+  assert.equal(capCase(t, ({ git, commit }) => {
+    mergeMain({ git });
+    git('checkout', '--quiet', 'main');
+    commit('third.txt', 'main again\n');
+    git('update-ref', 'refs/remotes/origin/main', 'main');
+    git('checkout', '--quiet', 'task');
+    mergeMain({ git });
+  }), '', 'two merges of main');
+});
+
+test('#1808: at the round cap a code commit is still named, and below it the finder\'s own rule stands', t => {
+  const NAMED = /- PR #21 moved from its G2 PASS at [0-9a-f]{7} to [0-9a-f]{7}/;
+  assert.match(capCase(t, fx => { mergeMain(fx); fx.commit('own.txt', 'changed after the review'); }), NAMED, 'a clean merge, then a code commit');
+  assert.match(capCase(t, mergeMain, { verdicts: 1 }), NAMED, 'one verdict');
+});
+
+// Found testing this change on a full computer: git ran out of its time and the head was said to need a review.
+test('red-first (#1808): at the round cap a git out of time is said as not checked, never as a review owed', t => {
+  const { output } = capCase(t, mergeMain, { budgetMs: 0, read: result => result });
+  assert.equal(movedOf({ output }), '');
+  assert.match(output.reason, /- Not checked live: [^\n]*#21[^\n]*This computer ran out of time \(git here ran out of its 3 seconds and GitHub cut its comparison short\)/);
+  // Control: GitHub's answer is whole and says the head was rewritten, so the review is owed whatever git did.
+  assert.match(capCase(t, ({ commit }) => commit('own.txt', 'changed after the review'), { budgetMs: 0, comparison: { status: 'diverged', total_commits: 1, commits: [] } }), /- PR #21 moved from its G2 PASS at /);
+});
+
+test('#1808: git proves only unbroken clean merges of main as last fetched, and nothing when it cannot tell', t => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'main-merges-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const write = (file, lines) => fs.writeFileSync(path.join(dir, file), lines.map(line => line + '\n').join(''));
+  const commit = (file, lines) => { write(file, lines); git('add', file); git('commit', '--quiet', '-m', 'Change ' + file); return git('rev-parse', 'HEAD'); };
+  git('init', '--quiet', '-b', 'main');
+  commit('shared.txt', ['one', 'two', 'three']);
+  git('checkout', '--quiet', '-b', 'task');
+  const from = commit('own.txt', ['the pull request']);
+  git('checkout', '--quiet', 'main');
+  const main = commit('other.txt', ['main moved on']);
+  // Each case starts at the reviewed head; `make` leaves the branch at its new head.
+  const headOf = make => { git('checkout', '--quiet', '--force', '--detach', from); make(); return git('rev-parse', 'HEAD'); };
+  const merge = (what, extra = []) => git('merge', '--quiet', '--no-ff', ...extra, '-m', 'Merge branch main', what);
+  const clean = headOf(() => merge(main));
+  const side = headOf(() => { git('checkout', '--quiet', '--detach', main); commit('side.txt', ['never on main']); });
+  const slipped = file => headOf(() => { merge(main, ['--no-commit']); write(file, ['slipped into the merge']); git('add', file); git('commit', '--quiet', '-m', 'Merge branch main'); });
+  const cases = [
+    ['a code commit', headOf(() => commit('own.txt', ['changed']))],
+    ['a code commit, then a clean merge', headOf(() => { commit('own.txt', ['changed']); merge(main); })],
+    ['a change of an existing file inside the merge', slipped('own.txt')],
+    ['a new file inside the merge', slipped('new.txt')],
+    ['main\'s change dropped in the merge', headOf(() => merge(main, ['-s', 'ours']))],
+    ['a merge of a branch that is not on main', headOf(() => merge(side))],
+    ['a main that swallowed the branch', headOf(() => { git('checkout', '--quiet', '--detach', main); merge(from); })],
+  ];
+  const conflicted = headOf(() => {
+    commit('shared.txt', ['one', 'the branch', 'three']);
+  });
+  const only = (a, b, options = {}) => new LocalMainMerges({ root: dir, budgetMs: 60000, ...options }).only(a, b, 'main');
+  assert.equal(only(from, clean), false, 'main not fetched here');
+  git('update-ref', 'refs/remotes/origin/main', main);
+  assert.equal(only(from, clean), true, 'a clean merge');
+  for (const [why, head] of cases) assert.equal(only(from, head), false, why);
+  // A conflict fixed by hand, from a reviewed head that meets main.
+  git('checkout', '--quiet', '--force', '--detach', main);
+  const later = commit('shared.txt', ['one', 'main too', 'three']);
+  git('update-ref', 'refs/remotes/origin/main', later);
+  git('checkout', '--quiet', '--detach', conflicted);
+  assert.throws(() => merge(later));
+  write('shared.txt', ['one', 'the branch', 'main too', 'three']);
+  git('add', 'shared.txt');
+  git('commit', '--quiet', '-m', 'Merge branch main');
+  assert.equal(only(conflicted, git('rev-parse', 'HEAD')), false, 'a conflict fixed by hand');
+  // Nothing to prove with: no such commit, the same head, a short or hostile name, no git, no time left.
+  for (const [a, b] of [[from, 'f'.repeat(40)], ['f'.repeat(40), clean], [from, from], [from.slice(0, 7), clean], ['--all', clean], [from, null]]) assert.equal(only(a, b), false, a + ' ' + b);
+  assert.equal(new LocalMainMerges({ root: dir, budgetMs: 60000 }).only(from, clean, ''), false, 'no branch name');
+  assert.equal(only(from, clean, { run: () => ({ error: new Error('no git'), status: null }) }), false, 'no git');
+  let now = 0;
+  assert.equal(only(from, clean, { budgetMs: 10, clock: () => (now += 20) }), false, 'no time left');
+});

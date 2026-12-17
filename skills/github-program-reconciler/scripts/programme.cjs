@@ -1771,14 +1771,14 @@ const commands = {
       refuseUnstartedAgentUat(context, parentDoc, args.role);
       const successor = Boolean(args.supersede) && current?.gate?.role === 'G1' && SUCCESSOR_STATES.includes(current.gate.state) && !state.isFinished(outcome, current);
       lane = refuseStart(context, parentDoc, { issue: args.issue, role: args.role, forPr: args['for-pr'] ?? null, successor,
-        next: doc => state.assignGate(doc || state.newChild({ repository: context.repository, outcome }), { assignment: args.assignment, role: args.role, supersede: Boolean(args.supersede), reason: args.reason || null, now: nowText(deps) }) }, deps);
+        next: doc => state.assignGate(doc || state.newChild({ repository: context.repository, outcome }), { assignment: args.assignment, role: args.role, supersede: Boolean(args.supersede), reason: args.reason || null, now: nowText(deps), forPr: args['for-pr'] ?? null }) }, deps);
     }
     const files = context.store.listJournals(args.issue);
     let sessionsDropped = [];
     const result = context.store.mutate('child', args.issue, {
       writer, parentDoc, create: () => state.newChild({ repository: context.repository, outcome }),
       change: doc => {
-        const next = state.assignGate(doc, { assignment: args.assignment, role: args.role, supersede: Boolean(args.supersede), reason: args.reason || null, now: nowText(deps) });
+        const next = state.assignGate(doc, { assignment: args.assignment, role: args.role, supersede: Boolean(args.supersede), reason: args.reason || null, now: nowText(deps), forPr: args['for-pr'] ?? null });
         sessionsDropped = gateSessionDrops(doc, next);
         return next && markJournalsSeen(laneHome.applyStart(next, lane, nowText(deps)), files);
       },
@@ -1798,12 +1798,12 @@ const commands = {
     if (gate?.state === 'RETIRED') {
       refuseUnstartedAgentUat(context, parentDoc, args.role || gate.role);
       lane = refuseStart(context, parentDoc, { issue: args.issue, role: args.role || gate.role, forPr: args['for-pr'] ?? null,
-        next: doc => doc && state.reopenGate(doc, { reason: args.reason, assignment: args.assignment || null, role: args.role || null, now: nowText(deps) }) }, deps);
+        next: doc => doc && state.reopenGate(doc, { reason: args.reason, assignment: args.assignment || null, role: args.role || null, now: nowText(deps), forPr: args['for-pr'] ?? null }) }, deps);
     }
     const files = context.store.listJournals(args.issue);
     let sessionsDropped = [];
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => {
-      const next = state.reopenGate(doc, { reason: args.reason, assignment: args.assignment || null, role: args.role || null, now: nowText(deps) });
+      const next = state.reopenGate(doc, { reason: args.reason, assignment: args.assignment || null, role: args.role || null, now: nowText(deps), forPr: args['for-pr'] ?? null });
       sessionsDropped = gateSessionDrops(doc, next);
       return markJournalsSeen(laneHome.applyStart(next, lane, nowText(deps)), files);
     } });

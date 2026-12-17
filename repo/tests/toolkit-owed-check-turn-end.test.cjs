@@ -564,3 +564,88 @@ test('the list comes out of the real process with every CPU core busy', t => {
     assert.match(sectionOf(host(chat).end(), SIDES), new RegExp(CHILD(100)));
   } finally { for (const child of busy) child.kill(); }
 });
+
+// ---- a session still at work (#1808, SQAG 14 Dec 2026) ----------------------------------------------
+
+// A builder this chat started, with one more finished turn at each call: `calls` is what the turn did and `text` its
+// last reply. The wait of PR 2139 held one turn's result, so each later turn of a working builder was listed again.
+class Builder {
+  #chat; #rows = [];
+  constructor(chat) { this.#chat = chat; }
+  turn({ calls = [PUSH], text = 'Still on it.', from = 'message' } = {}) {
+    const endedAt = this.#chat.ms - MINUTE;
+    const rows = turnRows({ from, calls, endedAt, tag: `b${endedAt}` });
+    rows.at(-1).message.content[0].text = text;
+    this.#rows.push(...rows);
+    writeSide(this.#chat.fx, this.#rows);
+    this.#chat.desktop([{ sessionId: CHILD(1), isArchived: false, prs: [], completedTurns: 1, cliSessionId: SIDE_CLI, lastTurnEdgeAt: endedAt, latestUserFrameAt: endedAt - 10 * MINUTE }]);
+    return this.#chat;
+  }
+}
+const RESULTS = 'Session results not acted on';
+const listed = result => sectionOf(result, RESULTS) !== '';
+function marked(t, args = ['--check', '6h']) {
+  const chat = Chat.make(t);
+  const builder = new Builder(chat);
+  builder.turn().open();
+  const [ref] = refs(chat.end());
+  assert.ok(ref, 'the first result is listed with its ref');
+  return { chat, builder, ref, said: chat.record([ref, '--because', 'its tests run', ...args]) };
+}
+
+test('red-first (#1808): a builder marked still at work stays off the list over its later turns, until its next check', t => {
+  const { chat, builder, ref, said } = marked(t);
+  assert.deepEqual(said, { code: 0, text: `Saved: 1 session is still at work (its tests run). This check lists it again at ${iso(chat.ms + 6 * HOUR).slice(0, 16)}Z, or sooner once it returns its work or asks something.\n` });
+  for (const hours of [1, 2, 2]) {
+    chat.wait(hours * HOUR);
+    builder.turn({ from: 'task' }).open();
+    assert.equal(listed(chat.net([]).end()), false, 'a working builder');
+  }
+  chat.wait(2 * HOUR).open();
+  const due = chat.net([]).end();
+  assert.equal(listed(due), true, 'its next check time came');
+  assert.match(due.output.reason, /mark it with `wait <ref> --because "<reason>" --check <hours>h`/);
+  // A mark made again holds it again.
+  assert.equal(chat.record([refs(due)[0], '--because', 'CI', '--check', '2h']).code, 0);
+  assert.equal(listed(chat.wait(HOUR).open().net([]).end()), false);
+  assert.notEqual(refs(due)[0], ref);
+});
+
+test('red-first (#1808): a builder parked on purpose comes back at its check time, though its turn is over a day old', t => {
+  const { chat } = marked(t, ['--check', '24h']);
+  assert.equal(listed(chat.wait(23 * HOUR).open().net([]).end()), false, 'parked');
+  assert.equal(listed(chat.wait(2 * HOUR).open().net([]).end()), true, 'due');
+});
+
+test('red-first (#1808): a builder that reports is listed at once, though it was marked', t => {
+  for (const [why, turn, shown] of [
+    ['a return that is not ready', { text: returnText({ verdict: 'BLOCKED' }) }, true],
+    ['a question', { calls: [PUSH, { name: 'mcp__ccd_turn__wrap_up', input: { recap: 'x', ask: 'Which one?', actions: [{ label: 'A' }] } }] }, true],
+    ['another working turn', {}, false],
+  ]) {
+    const { chat, builder } = marked(t);
+    chat.wait(HOUR);
+    builder.turn(turn).open();
+    assert.equal(listed(chat.net([]).end()), shown, why);
+  }
+  // A later quiet turn does not hide the report.
+  const { chat, builder } = marked(t);
+  chat.wait(HOUR);
+  builder.turn({ text: returnText({ verdict: 'BLOCKED' }) });
+  chat.wait(HOUR);
+  builder.turn({ calls: [], from: 'task' }).open();
+  assert.equal(listed(chat.net([]).end()), true);
+});
+
+test('#1808: a next check is refused, with nothing saved, for a bad time or an entry that is no session result', t => {
+  for (const hours of ['0h', '25h', 'soon', '']) {
+    const { said } = marked(t, ['--check', hours]);
+    assert.equal(said.code, 1, hours);
+    assert.match(said.text, /^Not saved: --check takes the hours until the next check, 1h to 24h\./);
+  }
+  const chat = Chat.make(t).open().sides(1);
+  const [ref] = refs(chat.end());
+  const said = chat.record([ref, '--because', 'x', '--check', '6h']);
+  assert.equal(said.code, 1);
+  assert.match(said.text, /^Not saved: --check marks a session still at work, so it takes refs of session results only\./);
+});
