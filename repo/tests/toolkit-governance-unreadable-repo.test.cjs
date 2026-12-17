@@ -380,8 +380,8 @@ function pushFixture(ctx) {
   fs.writeFileSync(path.join(remotes, 'HEAD'), 'ref: refs/remotes/origin/main\n');
   require('./toolkit-governed-fixture-support.cjs').recordAbsent(repo, { home: ctx.options.home });
   const config = path.join(repo, '.git', 'config');
-  const decide = (words = ['origin', 'main']) => hold.decide({ cwd: repo, tool_name: 'Bash', tool_input: { command: ['git', 'push', ...words].join(' ') } }, { closureGuard: { checkPullRequest: () => ({ status: 'allowed' }) }, registryOptions: ctx.options, environment: {} });
-  return { repo, config, decide, write: text => fs.writeFileSync(config, text), denied: (words) => decide(words)?.deny || '' };
+  const decide = (words = ['origin', 'main'], cwd = repo) => hold.decide({ cwd, tool_name: 'Bash', tool_input: { command: ['git', 'push', ...words].join(' ') } }, { closureGuard: { checkPullRequest: () => ({ status: 'allowed' }) }, registryOptions: ctx.options, environment: {} });
+  return { hold, repo, config, decide, write: text => fs.writeFileSync(config, text), denied: (words) => decide(words)?.deny || '' };
 }
 const origin = (...lines) => `[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n${lines.map(line => `\t${line}\n`).join('')}`;
 // With no git to be found, whatever still passes was decided with no git started.
@@ -445,9 +445,61 @@ test('the default-branch push refusal lifts only when every address git pushes t
   // A linked worktree's own settings count too: git reads config.worktree after the shared file.
   write(`${origin(`url = ${STORE}`)}[extensions]\n\tworktreeConfig = true\n`);
   assert.equal(decide(), null, 'worktree settings on, none set');
-  fs.writeFileSync(path.join(path.dirname(config), 'config.worktree'), `[remote "origin"]\n\tpushurl = ${REAL}\n`);
+  // Each linked worktree has its own config.worktree, and neither checkout reads the other's.
+  const linked = path.join(ctx.root, 'linked');
+  for (const args of [['commit', '--quiet', '--allow-empty', '-m', 'base'], ['worktree', 'add', '--quiet', '-b', 'lane', linked]]) assert.equal(gitIn(repo, args).status, 0);
+  const own = path.join(path.dirname(config), 'config.worktree');
+  const inLinked = () => decide(['origin', 'HEAD:main'], linked);
+  fs.writeFileSync(own, `[remote "origin"]\n\tpushurl = ${REAL}\n`);
   assert.deepEqual(pushList(), [REAL]);
   assert.match(denied(), /default branch `main`/, 'the real push URL in config.worktree');
+  assert.equal(inLinked(), null, 'the main checkout\'s own setting is not the linked worktree\'s');
+  fs.renameSync(own, path.join(path.dirname(config), 'worktrees', 'linked', 'config.worktree'));
+  assert.match(inLinked()?.deny || '', /default branch `main`/, 'the linked worktree\'s own real push URL');
+  assert.equal(decide(), null, 'the linked worktree\'s own setting is not the main checkout\'s');
+});
+
+test('one hook call asks git once for where its pushes go, and its time limit is the whole command\'s', (t) => {
+  const ctx = scratch(t);
+  const { hold, repo, write } = pushFixture(ctx);
+  const trace = path.join(ctx.root, 'git-starts.txt');
+  // Every git start of a run that reads where a push goes, from git's own trace.
+  const starts = (run) => {
+    fs.writeFileSync(trace, '');
+    const before = process.env.GIT_TRACE;
+    process.env.GIT_TRACE = trace;
+    try { run(); } finally { if (before === undefined) delete process.env.GIT_TRACE; else process.env.GIT_TRACE = before; }
+    return (fs.readFileSync(trace, 'utf8').match(/built-in: git (?:config --list -z|remote get-url --push)/g) || []).length;
+  };
+  fs.writeFileSync(path.join(ctx.root, 'plain.inc'), '[core]\n\tbare = false\n');
+  // An include, so git lists the settings, and a rewrite, so git gives the addresses: two starts.
+  write(`${origin(`url = ${STORE}`)}[include]\n\tpath = ../../plain.inc\n[url "git@github.com:"]\n\tpushInsteadOf = https://github.com/\n`);
+  const closureGuard = { checkPullRequest: () => ({ status: 'allowed' }) };
+  const input = { cwd: repo, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push origin \\\n  main' } };
+  const claude = () => assert.equal(claudeHook.respond('PreToolUse', input, { registryOptions: ctx.options, environment: {}, closureGuard })?.hookSpecificOutput?.permissionDecision, undefined);
+  assert.equal(starts(claude), 2, 'both passes of the Claude hook');
+  // Both passes as the Codex hook runs them: one shared record, no shell named.
+  const codex = () => { const scopeProofs = new Map(); for (const consume of [false, true]) assert.equal(hold.decide(input, { host: 'codex', consume, scopeProofs, closureGuard, registryOptions: ctx.options, environment: {} }), null); };
+  assert.equal(starts(codex), 2, 'both passes of the Codex hook');
+
+  // Three reads are needed here: the settings and two remotes. At 6 s each the third gets no time.
+  write(`${origin(`url = ${STORE}`)}[remote "second"]\n\turl = ${STORE_B}\n[include]\n\tpath = ../../plain.inc\n[url "git@github.com:"]\n\tpushInsteadOf = https://github.com/\n`);
+  const second = path.join(repo, '.git', 'refs', 'remotes', 'second');
+  fs.mkdirSync(second, { recursive: true });
+  fs.writeFileSync(path.join(second, 'main'), `${'6'.repeat(40)}\n`);
+  const both = { ...input, tool_input: { command: 'git push origin main && git push second main' } };
+  const timed = (step) => {
+    let clock = 0;
+    t.mock.method(globalThis.performance, 'now', () => (clock += step));
+    let answer;
+    const count = starts(() => { answer = hold.decide(both, { deadline: Infinity, closureGuard, registryOptions: ctx.options, environment: {} }); });
+    t.mock.restoreAll();
+    return { answer, count };
+  };
+  assert.deepEqual(timed(1000), { answer: null, count: 3 });
+  const slow = timed(6000);
+  assert.equal(slow.count, 2, 'no third start once the time is spent');
+  assert.match(slow.answer.deny, /default branch `main`.*git did not answer in time, or could not be started/);
 });
 
 test('the default-branch push refusal follows the remote git picks: its push default, --repo, a remote group or a URL that names a remote', (t) => {
@@ -462,6 +514,14 @@ test('the default-branch push refusal follows the remote git picks: its push def
     ['--repo', both, ['--repo', 'real', '--all']],
     ['a group named like the store remote', both + '[remotes]\n\torigin = real\n', ['origin', 'main']],
     ['a store URL that names a remote with the real URL', `${both}[remote "${STORE}"]\n\turl = ${REAL}\n`, [STORE, 'main']],
+    ['pushRemote before pushDefault', both + '[remote]\n\tpushDefault = origin\n[branch "main"]\n\tpushRemote = real\n', []],
+    ['the last of two push defaults', both + '[remote]\n\tpushDefault = origin\n\tpushDefault = real\n', []],
+    ['a group written with a subsection', both + `[remote "team.all"]\n\turl = ${STORE}\n[remotes "team"]\n\tall = real\n[remote]\n\tpushDefault = team.all\n`, []],
+    ['a group in another letter case', both + '[remotes]\n\tORIGIN = real\n', ['origin', 'main']],
+    ['a typed remote before --repo', `${origin(`url = ${REAL}`)}[remote "store"]\n\turl = ${STORE}\n`, ['--repo=store', 'origin', 'main']],
+    ['a store under the remote\'s name in another letter case', `${origin(`url = ${REAL}`)}[remote "Origin"]\n\tpushurl = ${STORE}\n`, ['origin', 'main']],
+    // Stricter than git, which would push only to the store: Toolkit reads the default branch from origin.
+    ['a store push default beside a real origin', `${origin(`url = ${REAL}`)}[remote "store"]\n\turl = ${STORE}\n[remote]\n\tpushDefault = store\n`, []],
     ['a store URL rewritten to the real one', `${both}[url "${REAL}"]\n\tpushInsteadOf = ${STORE}\n`, [STORE, 'main']],
   ];
   for (const [name, text, words] of refused) {
@@ -473,6 +533,9 @@ test('the default-branch push refusal follows the remote git picks: its push def
     ['a branch that follows origin', both + '[branch "main"]\n\tremote = origin\n', []],
     ['another branch that follows the real remote', both + '[branch "work"]\n\tremote = real\n', []],
     ['--repo=origin', both, ['--repo=origin', '--all']],
+    ['a typed remote before --repo', both, ['--repo=real', 'origin', 'main']],
+    ['pushRemote before pushDefault', both + '[remote]\n\tpushDefault = real\n[branch "main"]\n\tpushRemote = origin\n', []],
+    ['the last of two push defaults', both + '[remote]\n\tpushDefault = real\n\tpushDefault = origin\n', []],
     ['a store URL', both, [STORE, 'main']],
   ];
   for (const [name, text, words] of allowed) {
@@ -517,6 +580,15 @@ test('a store only the governance binding names passes by its own address, spell
   assert.equal(decide(), null, 'the store itself');
   write(origin(`url = ${evidence}`, 'pushurl = git@github.com:owner/evidence.git'));
   assert.equal(decide(), null, 'the same store over SSH');
+  // The cached bindings are read only for a push about to be refused, and once for the command.
+  const governance = require(path.join(scripts, 'toolkit-governance-state.cjs'));
+  const { PushDestinations } = require(path.join(scripts, 'toolkit-push-destinations.cjs'));
+  let reads = 0;
+  const pushes = new PushDestinations({ ...governance, evidenceStoreRepositories: (options) => { reads += 1; return governance.evidenceStoreRepositories(options); } }, ctx.options);
+  write(`${origin(`url = ${STORE}`)}[remote "a"]\n\turl = ${evidence}\n[remote "b"]\n\turl = ${evidence}\n`);
+  const target = pushes.target(ctx.root + '/a', 'origin');
+  assert.deepEqual([pushes.stores(target, 'origin'), reads], [{ store: true, bound: false }, 0]);
+  assert.deepEqual([pushes.stores(target, 'a'), pushes.stores(target, 'b'), reads], [{ store: false, bound: true }, { store: false, bound: true }, 1]);
   for (const extra of [`pushurl = ${REAL}`, `pushurl = ${evidence}`, `url = ${REAL}`]) {
     write(origin(`url = ${evidence}`, extra, ...(extra.includes('evidence') ? [`pushurl = ${REAL}`] : [])));
     assert.match(denied(), /default branch `main`/, extra);

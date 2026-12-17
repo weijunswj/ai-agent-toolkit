@@ -67,7 +67,7 @@ function repositoryIdOf(url) {
   return remote.valid ? repositoryIdForCanonicalRemote(remote.canonical) : null;
 }
 
-// Where the pushes of one shell command go. Each repository's settings and each remote's addresses are
+// Where the pushes of one tool call go. Each repository's settings and each remote's addresses are
 // read once, so many pushes cost little more than one, and only for a push about to be refused.
 //
 // git pushes to every `pushurl` of a remote, else to every `url` (an empty value clears the ones before
@@ -86,6 +86,7 @@ class PushDestinations {
   #settings = new Map();
   #addresses = new Map();
   #stores = new Map();
+  #bound = null;
   #gitTime = PUSH_GIT_MS;
   // Whether git was needed and gave no answer (stopped at the time limit, or not started).
   unanswered = false;
@@ -150,14 +151,15 @@ class PushDestinations {
 
   // { store, bound } for a push to `remote` (null when the command names none): whether every address
   // git pushes to is an evidence store, by its name (TRANSPORT-*) or, for origin, as the repository the
-  // governance state names one (rule S1), and whether every one is a store bound on this computer.
+  // governance state names one (rule S1), and, when not, whether every one is a store bound on this computer.
   stores(target, remote) {
     const names = remote ? [remote] : [...new Set(['origin', this.#unnamed(target)])];
     const own = () => this.#once(this.#stores, target.root, () => this.#evidenceStoreId(target.root));
     const isStore = (name, url) => /TRANSPORT-[^/\s]*?(?:\.git)?\/?$/i.test(url) || (name === 'origin' && target.root !== null && own() !== null && repositoryIdOf(url) === own());
     const found = names.map(name => ({ name, urls: this.#addressesOf(target, name) }));
     const every = test => found.every(({ name, urls }) => urls.length > 0 && urls.every(url => test(name, url)));
-    return { store: every(isStore), bound: every((name, url) => this.#boundStore(url)) };
+    const store = every(isStore);
+    return { store, bound: !store && every((name, url) => this.#boundStore(url)) };
   }
 
   // The repository ID of the checkout at `root` when the governance state names it an evidence store
@@ -171,7 +173,8 @@ class PushDestinations {
   #boundStore(url) {
     const slug = githubSlug(url);
     if (!slug) return false;
-    try { return this.#governance.evidenceStoreRepositories(this.#registryOptions).stores.has(slug); } catch { return false; }
+    if (!this.#bound) try { this.#bound = this.#governance.evidenceStoreRepositories(this.#registryOptions).stores; } catch { this.#bound = new Set(); }
+    return this.#bound.has(slug);
   }
 }
 

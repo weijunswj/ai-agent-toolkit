@@ -1381,7 +1381,8 @@ const UNKNOWN_GIT_DIR_PUSH = `this command pushes after more GIT_DIR settings th
 
 // The refusal for push arguments `args` run from folder `root`, or in the git folder `repository`
 // when one is named, or ''.
-function defaultPushRefusal(args, root, repository, destinations) {
+function defaultPushRefusal(args, root, repository, destinationsOf) {
+  const destinations = destinationsOf();
   const positional = [];
   let named = null;
   let mirror = false;
@@ -1849,7 +1850,7 @@ const LAUNCH_REFUSAL = 'a session an agent starts must not approve a merge, so s
 
 // A refusal for a shell command that could make an approval without the user, or merges outside
 // what an approval can allow; '' when there is none.
-function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
+function shellRefusal(text, cwd, registryOptions, shell, destinations) {
   if (stateWords(text) || stateWords(unescaped(text))) return refuse('Toolkit\'s user-state files (merge approvals, GitHub observations and pending proposals) and its session variable must be read and changed only by Toolkit itself. Never act as the user.');
   if (clearedHostEnvironment(text)) return refuse('starting another coding-agent session with an empty environment hides the running session, so this launch is refused.');
   // Search arguments and test files are not hook invocations. Read the common command wrappers
@@ -1877,7 +1878,6 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
   const api = /\bgh(?:\.exe)?\s+api\b/i.test(text);
   const alwaysRefused = alwaysRefusedApi(() => defaultBranchOf(cwd));
   if (api && alwaysRefused(text)) return refuse('this API call merges or moves a branch in a way an approval cannot cover (GraphQL merges, the merge queue, branch merges or a ref write to the default branch), so it is refused. Use `gh pr merge <number> --match-head-commit <sha>` after the user approves, or ask the user to do it.');
-  const destinations = new PushDestinations(governance, registryOptions);
   const reasons = [...new Set([...pushReasons(segments(text), cwd, { destinations, shell, read: readPushes(text, { folder: cwd, shell }).readings.flat().filter(({ sub, stored }) => sub === 'push' && !stored) }), ...pushReasons(sharedParts, cwd, { destinations, shell })])];
   if (reasons.length) return refuse(reasons.join(' Also: '));
   // Any landing left once those judged as approvals (shellMerges) are out; only unjudgedMerge compares targets.
@@ -2539,8 +2539,11 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     // shared reader), so a quoted program path such as `C:\Program Files\GitHub CLI\gh.exe` cannot
     // hide a merge. A merge both readings find counts once.
     const joined = call.joinedWords && call.joinedWords !== call.text ? call.joinedWords.replace(/[\\`^]\r?\n/g, ' ').replace(STOP_PARSING, '$1') : '';
+    // One reader of where pushes go for the whole hook call (`scopeProofs`, shared by both passes), so
+    // git is asked once and its time limit covers every reading.
+    const destinations = () => scopeProofs.get(PushDestinations) || scopeProofs.set(PushDestinations, new PushDestinations(governance, registryOptions)).get(PushDestinations);
     // An unknown shell is judged under each reading (shellReadings); the first refusal stands.
-    const refusal = shellReadings(shellOf(input, host)).flatMap(shell => [...new Set(shell === 'powershell' ? [text] : [text, tight])].map(reading => shellRefusal(joined ? `${reading}\n${joined}` : reading, cwd, registryOptions, shell))).find(Boolean);
+    const refusal = shellReadings(shellOf(input, host)).flatMap(shell => [...new Set(shell === 'powershell' ? [text] : [text, tight])].map(reading => shellRefusal(joined ? `${reading}\n${joined}` : reading, cwd, registryOptions, shell, destinations))).find(Boolean);
     if (refusal) return refusal;
     if (isCheckCommand(text, cwd)) return { deny: checkText(input, cwd, { environment, registryOptions, now, host, continuation, startedBySession }) };
     // The merges are read from every reading the refusal check reads: joined at a line continuation
