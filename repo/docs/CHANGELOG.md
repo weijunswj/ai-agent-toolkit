@@ -1,5 +1,86 @@
 # Toolkit Changelog
 
+## 3.328.0
+
+### Added
+
+- **Build and review probes stop everything they start:** `repo/tests/support/probe-runner.cjs` runs a real program with a time limit and a program limit for each case. When the case ends, fails, passes a limit or is cancelled, every program it started is stopped too, so a program that keeps starting itself can no longer fill a computer. The gate rules send every probe through it.
+- **The wider local test set is one flag away:** `run-tests.cjs --affected` (`npm run test:affected`) runs every test file that names a changed file, as the default run did before.
+
+### Changed
+
+- **Refusals end with the command that works:** a raw push to an evidence store, pull request text Toolkit cannot read, a review comment it cannot read, a command in Toolkit's own folder and a command that feeds a hook script are refused as before, and each refusal now ends with the command to run instead. The gate rules, the evidence store section of `setup toolkit` and the pull request body steps lead with the same commands.
+- **A local test run no longer repeats CI:** `run-tests.cjs` and `npm run test:changed` now run only the changed test files and each changed file's own test, and say how many test files they leave to CI. A usual change picked 150 to 290 of 500 files before, because most test files name a README, a manifest or a version file. What CI runs is unchanged.
+- **The rules say the same for every change:** the global rules no longer ask for a full local run for broad, risky or security-sensitive changes. Only a repository whose CI does not run its tests gets one.
+
+### Fixed
+
+- **An audit moved into Toolkit's checkout can go on:** when an app moves a Claude Code chat's working folder into the managed Toolkit checkout, a Bash command that first moves to a folder outside Toolkit's folder is judged from there, so a wildcard or a variable no longer stops it. A move back, or a word that leads to Toolkit's folder, is still refused.
+- **A go-ahead sent while a parked gate chat is working counts:** the route check no longer tells that chat to reply READY and wait once its go-ahead has arrived.
+
+## 3.327.3
+
+### Fixed
+
+- **Generated files no longer hold up a join or a catch-up:** `toolkit-merge-train.cjs join` and `catchup` now rebuild the files Toolkit generates when those are the only conflicts, as `build` already does. Before, the joiner was dropped or the catch-up refused over a marker line nobody writes by hand. The manifest records what was rebuilt (a catch-up under `catchups`), the train body lists it, and `verify` replays it. When a rebuild fails, the next step says why. A conflict in any other file is handled as before.
+- **The page hashes in `repo/CONTROLLER.md` are rebuilt too:** two members that change different controller pages, or different lines of one, board together. The same page changed in the same place, or other words changed on that line, still conflicts.
+- **A large file no longer costs a clean merge a full review:** when GitHub leaves a file's patch out, the check that decides whether a review still stands after a merge of main reads the file itself at each of the merge's commits. It also compares files thousands of lines long, where it gave up before. When it still cannot tell, it names the file and the reason.
+- **A new line beside one main removed or replaced gets a short review:** where one side adds lines right beside a line the other side removed, or swapped for a mostly different one, the earlier review no longer stands by itself. Before, a pull request's email could land just above a guard main had swapped in, with no review. A line changed for mostly the same line still needs no review.
+
+### Changed
+
+- **The list for a short review shows where each line sits:** `toolkit-merge-resolution.cjs` gives each run of lines its line number in the merge and the line before and after it, so the reviewer can judge the order. Only the lines to check count towards the limit of 200.
+
+### Older copies must update
+
+- **Copies before this release refuse a train whose catch-up with main rebuilt files, or whose member boarded with rebuilt page hashes:** their `verify` and `land` read that merge as a conflict fixed by hand and do not read the manifest's `catchups`.
+
+## 3.327.2
+
+### Fixed
+
+- **Long commands on a broken hook:** when the Codex hook cannot start, or a shell call or merge check cannot be read, the fallback screens now read a command in time that grows with its length. A very long command of `git` or `gh` words used to outlast the hook's time limit, and Codex then ran it.
+- **Braces inside quoted `$(...)`:** Codex's quick screen now counts brace expansions inside a double-quoted `$(...)` or backtick span, so a command too costly to read is refused when a check never finishes loading.
+- **One gate chat per job:** saving evidence under another plan is refused also when the path uses backslashes or names the plan's folder with no last slash.
+- **`gh pr new` in the turn-end check:** a session that opens its pull request with `gh pr new` now counts as having done work, as with `gh pr create`.
+- **Windows hook tests:** three families of the hook pack that passed 80% of their time budget are split: the merge rows with two or three steps join the merge sequences, and the PowerShell closure rows and the governance rows for a session start or a message are families of their own, in one new Windows job.
+
+## 3.327.1
+
+### Fixed
+
+- **A task with many pull requests is saved only when something changed:** past 20 kept pull request heads, every pass used to swap heads and save the record again, for finished tasks too. The same heads now stay, and an open pull request's head goes last.
+- **Every page shows a task's real title:** the programme page kept a name saved long ago after its issue was renamed. The saved `name` and `label` are gone from the task list, and the next cloud pass clears old ones. To rename a task, rename its issue.
+- **A pass never loses an edit made while it draws a page:** the programme page, task pages, frozen pages and pull request descriptions are now drawn the way row edits are written. An edit that lands between the read and the write is put back with the new blocks, or the pass names it. Where GitHub does not let the account read the edit list, the pass draws the page as before and says it could not check. A failed read after a write is tried again, and then named.
+- **Row edits tell the truth about other edits:** `row-write` says an edit was put back only when nothing of it was lost. It keeps a newer wording of its own row and reports it (a new row that may have been reworded stays beside the other text), keeps added and removed blank lines, and no longer brings back a row that another edit moved and the next one took out.
+- **Page clean-up leaves no empty headings:** `shape` lets a heading with nothing under it go and lists it under `headings_gone`; every other word is still kept. The page check names an empty hand-written heading.
+- **A failed agent test is seen however it is written:** an `Agent UAT` line with an emoji, picture or link, in a bullet with a count, `ERROR` or `INCOMPLETE`, with no colon or with a name before it, now stops a passed line beside it. A passed line that is struck out or linked over several lines no longer counts.
+- **A task box in raw HTML or written with character codes is an open row:** GitHub draws a box in a raw HTML list item and for `&#91; ] row`, which no check counted.
+- **Task auto-merge follows the whole eligibility check:** with task auto-merge on, the merge hold now also reads the pull request's `UAT:` line as GitHub has it and shows the owner's card when the line is missing or invalid, and when the default branch already holds the head. It read only the changed files before, so a merge could go through just after the eligibility check had said no.
+- **A merge train's own RISKY work waits for the owner:** a train that holds a hand commit on a RISKY path, a merge edited there, or a pull request merged into it by hand and then closed now shows the owner's card, naming the commit. Its version bump still lands with no card.
+- **Train refusals say more:** the refusal names every RISKY member, or says there may be more when it could not read them all; it gives every reason at once, also why a merge line already on record did not count.
+- **No false ask from an old copy of the default branch:** the train check counts from the default branch as GitHub has it now, and where this folder does not have that commit the refusal says to run `git fetch origin` first.
+- **The merge train's `land` and the merge hold agree:** `land` asks the hold's own check before it says a merge needs no ask, so a train with a RISKY member ejected after boarding, or a member with no review verdict, is named as the owner's merge.
+
+## 3.327.0 (The governance table is numbered and reads what is really on)
+
+### Added
+
+- **Every row of the governance table has a number:** in `toolkit governance`, setup's last step and the setup pull request alike. Say `change 1.7`, or `1.7 B`, to change a row; a row keeps its number when another is hidden, and a wrong number is refused in plain words.
+- **A controller takeover reads the governance table:** once it has claimed, it reads every row live, owes the rows the controller fixes, and asks anything that needs your yes at the end of its message. With governance off it checks only that off is real, and asks you once where GitHub disagrees. A takeover cut off during that read loses nothing: the same command without `--apply` shows the table and what is owed again.
+
+### Changed
+
+- **Live lanes counts gate chats:** it is the most planning, building and review chats working at once, with no cap by default. Chats that are parked or waiting for you, and the controller, do not count. A cap you set stays. At the cap a finished build's review goes before a new build, and nothing running is stopped.
+- **Recommended says what to do:** CURRENT where a row is fine, UPDATE, SET UP or CHECK AGAIN where it is not.
+- **Your own steps come below the governance table,** each with its command: the status line, the table, then everything you have to do as the last thing shown. The last line, in bold, says what to do next, on every setup and governance screen. The note on holding a repository on one Toolkit commit is in the docs now.
+
+### Fixed
+
+- **A row says ON only when it was read as working now:** Auto-merge checks that GitHub allows it and runs its workflow, Cloud workflows and Guards check that GitHub has them switched on, and GitHub App goes by the last finished cloud sweep, with its date. Where your choice and GitHub differ the row says so, and a row that could not be read says NOT READ.
+- **Setup's last screen no longer says it is finished while something is outdated:** it lists each item with who fixes it, and asks its question there. Step 5 now turns on allow auto-merge whatever the checkout holds.
+- **Live lanes can be changed from the table straight away:** it no longer needs a controller takeover first.
+
 ## 3.326.1
 
 ### Fixed

@@ -79,8 +79,8 @@ function reviewCapItems(landing) {
 // end's live landing read, plus the builds with no PR yet from the attention cache's lanes part (its
 // `builds`, programme-state.cjs buildTasks); G0 and fix rounds on an open PR take no slot. Each free slot
 // gets one pick: the lowest queue numbers that can start, as the cache holds them (leaving out a task the sweep
-// names to start stacked or whose own pull request waits for the owner's merge card). Where a lane cap is set, a
-// task that holds its own lane goes on in it and any other needs a free one (programme-queue-numbers.cjs startPicks). A ready pull request holds only its own task's next build
+// names to start stacked or whose own pull request waits for the owner's merge card). Where a lane cap is set, each
+// start needs a free lane, and a lent one goes back to its own task (programme-queue-numbers.cjs startPicks). A ready pull request holds only its own task's next build
 // (INT-TK1467-1, landing-route.cjs loadReport `held`), so a task it holds is left out of the picks and the rest
 // are named beside it. With no free slot nothing is listed. The failure it prevents: on 11 Dec 2026 the check
 // named one task while 3 of the then 8 slots sat free, the free count shown only in the landing finder's load
@@ -111,14 +111,16 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover })
   const waits = landing.ownerWait || [];
   let live = null;
   try { live = liveLanes(); } catch { live = null; }
-  const lanesFree = Number.isInteger(live) ? Math.max(0, live - cache.lanes.in_use) : Infinity;
+  // A finished build's review takes a free lane before a new build does (programme-state.cjs reviewsDue).
+  const reviews = cache.lanes.reviews || [];
+  const lanesFree = Number.isInteger(live) ? Math.max(0, live - cache.lanes.in_use - reviews.length) : Infinity;
   const startable = cache.lanes.picks.filter(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr) && !held.has(entry.issue));
-  const chosen = startPicks(startable, { held: cache.lanes.held || [], lanesFree, limit: free }).map(entry => entry.issue);
+  const chosen = startPicks(startable, { returning: cache.lanes.returning || [], lanesFree, limit: free }).map(entry => entry.issue);
   const waiting = chosen.filter(issue => cover?.build(issue));
   const picks = chosen.filter(issue => !waiting.includes(issue));
   if (!picks.length) return out;
   const already = waiting.length ? `; ${waiting.map(issue => `#${issue}`).join(', ')} already wait${waiting.length === 1 ? 's' : ''} to start at the owner's next message` : '';
-  const short = chosen.length < free ? `; ${lanesFree < free ? `only ${plural(lanesFree, 'lane')} free (${cache.lanes.in_use} of ${live} in use)` : 'no more tasks can start'}` : '';
+  const short = chosen.length < free ? `; ${lanesFree < free ? `only ${plural(lanesFree, 'lane')} free (${cache.lanes.in_use} of ${live} in use${reviews.length ? `, and the review of ${reviews.map(issue => `#${issue}`).join(', ')} goes first` : ''})` : 'no more tasks can start'}` : '';
   out.items.push({ key: `slots:${picks.join(',')}:${report.count}`, section: 'slots', daily: true, live: true,
     text: `${report.line}. ${plural(free, 'build slot')} free, one start each: the lowest queue ${picks.length === 1 ? 'number that can start is' : 'numbers that can start are'} ${picks.map(issue => `#${issue}`).join(', ')} (a task that waits, is at work or is a controller chore is skipped${held.size ? `, and so is one whose own ready PR waits to land` : ''})${already}${short}` });
   out.picked = true;

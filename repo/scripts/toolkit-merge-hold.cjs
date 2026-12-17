@@ -84,9 +84,10 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 // --delete-branch, the API endpoint, connector auto-merge and any other repository still need a typed
 // approval. So does a pull request another GitHub account opened, or any while the signed-in login
 // cannot be read (one controller per GitHub account, own-account.cjs): the final pass reads the login
-// once and judges the pull request the closure check reads (otherAccountMerge). So does a merge train that
-// lands a RISKY pull request, or whose members or tiers cannot be read (toolkit-train-owner.cjs). The other
-// gate conditions (review, CI, testing) are the controller's to check before it merges; this hold cannot read them.
+// once and judges the pull request the closure check reads (toolkit-standing-merge.cjs). So does one whose
+// description has no valid UAT: line, which the eligibility check says no to, and a merge train that lands
+// RISKY work or cannot be read in full (toolkit-train-owner.cjs). The other gate conditions (review, CI, the
+// testing itself) are the controller's to check before it merges; this hold cannot read them.
 // `node repo/scripts/toolkit-merge-hold.cjs check` reports the standing checks through the hook's
 // native session context. The hook stops that shell call after reporting; it writes nothing and
 // consumes no approval. Outside a hook, the command has no native session context.
@@ -257,7 +258,7 @@ const { UNREAD_LANDING, alwaysRefusedApi, landingWords, mayHoldUnreadLanding, pr
 const { validateRemoteIdentity, repositoryIdForCanonicalRemote } = require('./toolkit-repository-identity.cjs');
 const { GitHubTransport, IssueClosureGuard, closureRows } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
-const { OwnAccount, openerOf, signedInThrough } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
+const { OwnAccount, signedInThrough } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 
 const APPROVALS_BASENAME = 'merge-approvals.v1.json';
 const APPROVALS_SCHEMA = 'toolkit.merge-approvals.v1';
@@ -266,8 +267,9 @@ const MAX_APPROVALS = 100;
 const MAX_PROMPT_CHARS = 8000;
 const MAX_COMMAND_CHARS = 1024 * 1024;
 
-const { STORE_PUSH_MESSAGE, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, plainGitLine, runAt, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
+const { STORE_PUSH_MESSAGE, WordsInOrder, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, plainGitLine, runAt, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
+const { CLIMBS, CheckoutExit, realFolder, within } = require('./toolkit-checkout-exit.cjs');
 const { PushDestinations, gitDirs } = require('./toolkit-push-destinations.cjs');
 // A connector's merge or auto-merge tool, whatever its server is called (a claude.ai connector's
 // server name is a UUID): the tool name ends in one of these after a _ or -.
@@ -341,7 +343,7 @@ function stateWords(text) { return namesState(text) || (String(text).includes('^
 function namesState(text) { return STATE_WORDS.test(text) || (/\.ai-agent-toolkit\b/i.test(text) && /\buser-state\b/i.test(text)); }
 const withoutCarets = text => String(text).replace(/\^/g, '');
 
-const STATE_FOLDER_MESSAGE = 'this command runs in Toolkit\'s own folder or its user-state folder (or may end up there) and could reach Toolkit\'s user-state files (merge approvals, GitHub observations and pending proposals), which only Toolkit itself reads and changes. Every folder the command may be in is judged, its starting folder included, and a folder it does not spell out (`cd -`, `~-`, a variable or a wildcard) counts as Toolkit\'s own, and so does a move it does not follow (a move word behind a prefix such as `X=1`, `!` or `if`, a CDPATH, HOME or OLDPWD setting, an alias set in the command, a shell such as `bash -ce` or `| bash` whose script it cannot find) where the command starts in or names Toolkit\'s folder. In Toolkit\'s own folder only listing, reading, changing folder, read-only git (no `git diff` with paths) and running a script file with node are allowed, with no wildcards, variables, substitutions, quotes, escapes, redirections or `..`; deeper in it, no wildcards, variables or substitutions, no path back up to it and no code the shell runs in itself from a file (`source`, `.`, a PowerShell script); from a start in it, a folder the command reaches outside it is judged the same way, every path word read, and one that holds Toolkit\'s folder as Toolkit\'s own; nothing runs in the user-state folder. Run the command from another folder, and never act as the user.';
+const STATE_FOLDER_MESSAGE = 'this command runs in Toolkit\'s own folder or its user-state folder (or may end up there) and could reach Toolkit\'s user-state files (merge approvals, GitHub observations and pending proposals), which only Toolkit itself reads and changes. Every folder the command may be in is judged, its starting folder included, and a folder it does not spell out (`cd -`, `~-`, a variable or a wildcard) counts as Toolkit\'s own, and so does a move it does not follow (a move word behind a prefix such as `X=1`, `!` or `if`, a CDPATH, HOME or OLDPWD setting, an alias set in the command, a shell such as `bash -ce` or `| bash` whose script it cannot find) where the command starts in or names Toolkit\'s folder. In Toolkit\'s own folder only listing, reading, changing folder, read-only git (no `git diff` with paths) and running a script file with node are allowed, with no wildcards, variables, substitutions, quotes, escapes, redirections or `..`; deeper in it, no wildcards, variables or substitutions, no path back up to it and no code the shell runs in itself from a file (`source`, `.`, a PowerShell script); from a start in it, a folder the command reaches outside it is judged the same way, every path word read, and one that holds Toolkit\'s folder as Toolkit\'s own; nothing runs in the user-state folder. Never act as the user.';
 // What may run with Toolkit's own folder (the one that holds user-state) as its working folder.
 const HOME_PROGRAMS = /^(?:ls|dir|gci|get-childitem|pwd|get-location|gl|echo|write-output|write-host|cat|type|get-content|gc|head|tail|test-path|stat|wc|cd|chdir|pushd|popd|set-location|sl|push-location|pop-location)$/i;
 const HOME_GIT = /^(?:status|log|diff|show|rev-parse|remote|branch|describe|ls-files)$/;
@@ -353,35 +355,6 @@ const recursive = word => /^-[A-Za-z]*R[A-Za-z]*$/.test(word) || /^--recursive$|
 const NODE_CODE = /^(?:-e|--eval|-p|--print|-r|--require|--import|--loader|--experimental-loader|--input-type)(?:=|$)/;
 // Shell text the reader cannot follow safely: wildcards, braces, variables, substitutions, `..`.
 const UNREADABLE_PATH = /[*?[\]{}$`%]|(?:^|[\\/=])\.\.(?:[\\/]|$)/;
-const CLIMBS = /(?:^|[\\/=])\.\.(?:[\\/]|$)/;
-
-// `folder` through its links (symlinks, junctions, 8.3 short names) as far as it exists, with the
-// rest appended; the plain resolved path when no part of it can be read.
-function realFolder(folder) {
-  const full = path.resolve(folder);
-  const { root } = path.parse(full);
-  const names = full.slice(root.length).split(path.sep).filter(Boolean);
-  const real = count => { try { return fs.realpathSync.native(path.join(root, ...names.slice(0, count))); } catch { return null; } };
-  // The deepest part that exists, found by halving (a folder exists only when its parent does), so a
-  // long path costs a few lookups, not one per name.
-  let base = real(0);
-  if (base === null) return full;
-  let low = 0;
-  let high = names.length;
-  while (low < high) {
-    const middle = (low + high + 1) >> 1;
-    const value = real(middle);
-    if (value === null) high = middle - 1;
-    else { low = middle; base = value; }
-  }
-  return path.join(base, ...names.slice(low));
-}
-
-// Whether `folder` is `base` or inside it (case-insensitively on Windows, as path.relative compares).
-function within(folder, base) {
-  const relative = path.relative(base, folder);
-  return relative === '' || !(relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative));
-}
 
 // Toolkit's own folder and its user-state folder, resolved once from the same place the user-state
 // module reads (so a test home works), each by its real path. It judges whether a shell command
@@ -392,11 +365,16 @@ function within(folder, base) {
 // user-state nothing runs; in Toolkit's own folder, or one that holds it reached from a start inside
 // it, only a closed set of plain commands does; deeper in it, or outside it reached from a start
 // inside it, a word naming user-state, a word the reader cannot read plainly (a wildcard, a brace, a
-// variable, a substitution), or a path to Toolkit's folder or above is refused. This is a tripwire
-// for agent mistakes, not a lock: code inside other programs is not read.
+// variable, a substitution), or a path to Toolkit's folder or above is refused. One start is let go: a
+// bash command that starts in Toolkit's managed checkout and first moves, plainly, to a folder outside
+// Toolkit's folder (CheckoutExit) is judged from there, where an unreadable word is ordinary work unless what
+// it spells out leads back. A cloud app had moved an audit into the checkout, and a command that began by
+// moving to its scratch folder was refused (2 Dec 2026). This is a tripwire for agent mistakes, not a
+// lock: code inside other programs is not read.
 class ToolkitFolders {
   #home;
   #state;
+  #exit;
   // Real paths already read for this command, by path.
   #real = new Map();
 
@@ -404,10 +382,14 @@ class ToolkitFolders {
     const state = governance.userStateDirectory(registryOptions);
     this.#state = realFolder(state);
     this.#home = realFolder(path.dirname(state));
+    this.#exit = new CheckoutExit({ home: this.#home, realOf: folder => this.#realOf(folder) });
   }
 
   // Whether `folder` is Toolkit's own folder or inside it.
   holds(folder) { return typeof folder === 'string' && within(realFolder(folder), this.#home); }
+
+  // What a refused command that started in `cwd` can run instead.
+  instead(cwd) { return this.#exit.instead(cwd); }
 
   #realOf(folder) {
     if (!this.#real.has(folder)) this.#real.set(folder, realFolder(folder));
@@ -419,22 +401,31 @@ class ToolkitFolders {
   // from the moves of both readings together, so a move one shell reads and a move the other reads
   // can follow each other; every part of each reading is judged in all of them.
   reaches(text, cwd, shell = null) {
+    const left = shell === 'posix' ? this.#exit.leaving(text, cwd) : null;
+    return !(left && !this.#reached(left.rest, left.folder, shell, true)) && this.#reached(text, cwd, shell);
+  }
+
+  // `left`: the command moved out of Toolkit's checkout first (CheckoutExit). It is judged as strictly as from a
+  // start inside, but for an unreadable word that cannot lead back; a move it does not spell
+  // out, or Toolkit's folder named, counts as reaching.
+  #reached(text, cwd, shell, left = false) {
     // A line break other than LF (a lone CR, NEL, LS or PS) may end a command in one shell and not in
     // another, so the parts read here may not be the ones that run.
     const oddBreaks = /\r(?!\n)|[\u0085\u2028\u2029]/.test(text);
     const kinds = shell === 'powershell' ? ['powershell'] : shell === 'posix' ? ['posix'] : ['posix', 'powershell'];
-    const readings = kinds.map(kind => { const parts = commandParts(text, kind); return { parts, ...this.#moves(parts, kind) }; });
+    const readings = kinds.map(kind => { const parts = commandParts(text, kind); return { parts, ...this.#moves(parts, kind, left) }; });
     // A move both readings read the same way counts once.
     const targets = [...new Map(readings.flatMap(reading => reading.targets).sort((a, b) => a.at - b.at).map(item => [`${item.at}\0${item.target}`, item.target])).values()];
     const start = this.#realOf(cwd || process.cwd());
-    const inside = within(start, this.#home);
+    if (left && (oddBreaks || readings.some(reading => reading.unknown || reading.hidden) || this.#names(text, readings))) return true;
+    const inside = left || within(start, this.#home);
     const folders = this.#folders(targets, start, LOOPS.test(text), readings.some(reading => reading.unknown), inside);
     // A word that may steer or hide a move counts only near Toolkit's folder: where the command starts
     // in it, reaches it by a folder it spells out, or names it. Elsewhere it is ordinary work.
     if (!folders.includes(this.#home) && readings.some(reading => reading.hidden) && (folders.some(folder => within(folder, this.#home)) || this.#names(text, readings))) folders.push(this.#home);
     if ((oddBreaks || (shell !== 'posix' && CALL_OPERATOR.test(text))) && folders.some(folder => within(folder, this.#home))) return true;
     const budget = { paths: MOST_PATHS }; const near = folders.filter(folder => inside || within(folder, this.#home) || within(folder, this.#state));
-    return near.length > 0 && readings.some(({ parts }) => parts.some(part => near.some(folder => this.#reachesFrom(part, folder, shell, budget, inside))));
+    return near.length > 0 && readings.some(({ parts }) => parts.some(part => near.some(folder => this.#reachesFrom(part, folder, shell, budget, inside, left))));
   }
 
   // Whether the command names Toolkit's folder, as written or as a word reads once unquoted.
@@ -446,7 +437,7 @@ class ToolkitFolders {
   // The moves (cd, pushd, Set-Location and their kin) in one reading, in text order, each with its
   // place in the text, and whether one goes to a folder the command does not spell out (`~-`,
   // `$OLDPWD`, a wildcard, a substitution, a bare pushd) or more moves than the reader follows.
-  #moves(parts, kind) {
+  #moves(parts, kind, left) {
     const targets = [];
     const variables = new Map();
     let unknown = false;
@@ -465,13 +456,15 @@ class ToolkitFolders {
       // `command -p`, `{` or any other prefix) is a move this reader does not follow.
       if (hiddenMoves(part) > (move === null ? 0 : 1)) hidden = true;
       if (move === null) continue;
+      // After an exit, a variable can be empty or hold `-`, and the part that set it may not have run.
+      if (left && part.words.some(word => word.vars)) unknown = true;
       if (move === MOVE_BACK) {
         // `cd -` goes back to a folder an earlier move in the same shell left, already counted; with
         // none (or only moves in a pipeline part, a background job or a subshell) it is the folder
         // before this command, which the reader cannot see. PowerShell's history steps further back
-        // on each repeat.
+        // on each repeat. After an exit it may be the checkout left, since a move after it may not run.
         backs += 1;
-        if (moves === 0 || (kind === 'powershell' && backs > moves)) unknown = true;
+        if (left || moves === 0 || (kind === 'powershell' && backs > moves)) unknown = true;
         continue;
       }
       if (!part.sub) moves += 1;
@@ -527,12 +520,13 @@ class ToolkitFolders {
   // Whether one command part, run in `folder` (one `reaches` counts), could reach them. From a start inside
   // Toolkit's folder, a folder outside it is judged as one deeper in it (and one that holds it as
   // Toolkit's own folder), with every path word read, since a plain name there can lead back in.
-  #reachesFrom(part, folder, shell, budget, inside) {
+  #reachesFrom(part, folder, shell, budget, inside, left) {
     if (within(folder, this.#state)) return true;
     const outside = !within(folder, this.#home);
     const texts = part.words.map(word => word.text);
     if (texts.some(item => /\buser-state\b/i.test(item))) return true;
-    if (part.words.some(word => word.open || word.vars)) return true;
+    const away = left && outside && !within(this.#home, folder);
+    if (part.words.some(word => (word.open || word.vars) && !(away && this.#exit.staysAway(word.text, folder, budget)))) return true;
     if (inPlaceCode(part, shell)) return true;
     // In Toolkit's own folder quotes, escapes and redirections are unreadable too: they can spell a
     // name the words do not show, or write a file. A backslash is an escape only where the shell makes
@@ -1555,20 +1549,6 @@ function standingProblem(merge, standing) {
   return '';
 }
 
-// The refusal for a merge on the standing answer of pull request `pr` (REST, as the closure check read
-// it) that `account` (own-account.cjs) does not act on: one another GitHub account opened, or any while
-// the signed-in login is unread. Task auto-merge lands only this account's own work (and a bot's, as
-// before), so the user's own approval lands another account's, and the refusal names that account for
-// the merge summary. The failure it prevents: a teammate's eligible pull request landing with no card.
-// null when the account acts on it.
-function otherAccountMerge(merge, pr, account, repository) {
-  const name = `${merge.repository}#${merge.pr}`;
-  if (!account.known) return deny(`task auto-merge is on for ${repository}, but Toolkit could not read which GitHub account is signed in here (${account.reason}), so it cannot tell whether ${name} is this account's own pull request. Task auto-merge lands only pull requests this account opened, so this merge needs the user's typed approval.`);
-  if (account.actsOn(pr)) return null;
-  const opener = openerOf(pr) || 'an account GitHub did not name';
-  return deny(`task auto-merge is on for ${repository}, but ${name} was opened by ${opener}, not ${account.login}. Task auto-merge lands only pull requests this account opened (one controller per GitHub account), so this merge of another account's pull request needs the user's typed approval. Say in the merge summary that ${opener} opened it.`);
-}
-
 // ---- merge card -------------------------------------------------------------------------------
 
 const CARD_TOOL = 'AskUserQuestion';
@@ -1799,6 +1779,9 @@ function withCardFirst(refusal, offer) {
   return { deny: `Toolkit: ${refusal.first ? `${refusal.first} ` : ''}${offer} Why the merge was refused: ${reason} If the user would rather type: ${ASK_TEXT}` };
 }
 
+// deny for a merge on the standing answer: it also says why the newest approval noted for it does not count.
+const denyNoting = (approvals, merge) => reason => deny(`${reason}${approvals.uncounted(merge.repository, merge.pr)}`);
+
 // The refusal for one requested merge, or the approval it uses. `standing` is the owner's standing
 // answer evaluation for this folder's repository, including a safe reason when unavailable.
 function judge(merge, approvals, standing = null, evidence = null) {
@@ -1820,19 +1803,20 @@ function judge(merge, approvals, standing = null, evidence = null) {
       return { refusal: refuse(`no unused approval is recorded for ${name} from the last day, so this merge is refused, and this chat cannot record one: ${why}.${evidenceReason}${why.includes(MERGE_ROUTES) ? '' : ` Approve it ${MERGE_ROUTES}.`} Do not ask the user to type it again in this chat. ${NEVER_TYPE}`) };
     }
     if (!standing?.eligible) return { refusal: { deny: `Toolkit has no unused approval recorded for ${name} from the last day, so this merge is refused. Standing task auto-merge is unavailable: ${standingReason(standing?.reason)}.${evidenceReason} ${ASK_TEXT}` } };
+    const ask = denyNoting(approvals, merge);
     const problem = standingProblem(merge, standing);
-    if (problem) return { refusal: deny(`task auto-merge is on for ${standing.repository}, but this merge of ${name} ${problem}, so it needs the user's typed approval. A merge without one must be exactly \`gh pr merge ${merge.pr} --merge --match-head-commit <full head sha>\` from this repository's folder, or the connector's merge tool with merge_method "merge" and its head SHA field, once the gate rules' task auto-merge conditions hold.`) };
+    if (problem) return { refusal: ask(`task auto-merge is on for ${standing.repository}, but this merge of ${name} ${problem}, so it needs the user's typed approval. A merge without one must be exactly \`gh pr merge ${merge.pr} --merge --match-head-commit <full head sha>\` from this repository's folder, or the connector's merge tool with merge_method "merge" and its head SHA field, once the gate rules' task auto-merge conditions hold.`) };
     const scope = standing.scope(merge.sha);
-    if (!scope) return { refusal: deny(`task auto-merge is on for ${standing.repository}, but Toolkit cannot read the changes of ${name} at ${merge.sha} on this computer (fetch the pull request's head and the default branch first), so its merge scope is unknown and it waits for the user's typed merge.`) };
+    if (!scope) return { refusal: ask(`task auto-merge is on for ${standing.repository}, but Toolkit cannot read the changes of ${name} at ${merge.sha} on this computer (fetch the pull request's head and the default branch first; a head the default branch already holds shows none), so its merge scope is unknown and it waits for the user's typed merge.`) };
     const rules = scope.eligible ? '' : scope.reasons.map(entry => `${entry.path}: ${entry.why}`).join('; ');
     // A refresh whose proof may still pass (it ran out of time, or something is not fetched yet) gets
     // the step that finishes it, not the user's merge.
     // The user's approval (the card, then the typed line) stays the fallback after that step, so a
     // refresh that will never prove (an edited copy, a removal) on a machine too slow to prove it in
     // the hook's time still reaches the user (G2 M1).
-    if (!scope.eligible && scope.proof_hold) return { refusal: { ...deny(`task auto-merge is on for ${standing.repository}, and ${name} is a Toolkit refresh, but its copy proof is not done here: ${scope.proof}. Until it is proved it changes the merge rules (${rules}), so this merge is refused for now. If that step says the refresh is not proved, or this merge is refused again, the user's approval lands it.`),
+    if (!scope.eligible && scope.proof_hold) return { refusal: { ...ask(`task auto-merge is on for ${standing.repository}, and ${name} is a Toolkit refresh, but its copy proof is not done here: ${scope.proof}. Until it is proved it changes the merge rules (${rules}), so this merge is refused for now. If that step says the refresh is not proved, or this merge is refused again, the user's approval lands it.`),
       first: `${name} is a Toolkit refresh whose copy proof is not done here (${scope.proof}); do that first. Only if that step says the refresh is not proved, or this merge is refused again:` } };
-    if (!scope.eligible) return { refusal: deny(`${name} changes the merge rules (${rules})${scope.proof ? ` and is not a proved Toolkit refresh (${scope.proof})` : ''}, so it waits for the user's typed merge whatever the task auto-merge answer says.`) };
+    if (!scope.eligible) return { refusal: ask(`${name} changes the merge rules (${rules})${scope.proof ? ` and is not a proved Toolkit refresh (${scope.proof})` : ''}, so it waits for the user's typed merge whatever the task auto-merge answer says.`) };
     return { standing: true };
   }
   // Connector auto-merge cannot name a head commit, so it is refused; gh can.
@@ -1855,6 +1839,8 @@ function judge(merge, approvals, standing = null, evidence = null) {
   return { approval };
 }
 
+// How to see what a hook decides without feeding it: the repository's own tests and its hook pack.
+const HOOK_TESTS = 'To see what a hook decides, run its tests from the Toolkit repository instead: `node --test repo/tests/<the hook\'s test file>`, or its hook pack rows: `node repo/scripts/toolkit-hook-pack.cjs run --rows <row id>`.';
 const LAUNCH_REFUSAL = 'a session an agent starts must not approve a merge, so starting another coding-agent session with a command that holds the letters "merge" anywhere, branch upkeep such as git merge included, is refused. Put the prompt in a file and pass its path, start the session through the app, or ask the user.';
 
 // A refusal for a shell command that could make an approval without the user, or merges outside
@@ -1865,8 +1851,8 @@ function shellRefusal(text, cwd, registryOptions, shell, destinations) {
   // Search arguments and test files are not hook invocations. Read the common command wrappers
   // and Node's harmless warning flag; Codex's start script writes a mark without any event flag.
   const sessionStartFeed = hookStartFeed(text);
-  if (HOOK_FEED.test(text) && clearedEnvironment(text)) return refuse('merge authority must come from the user, so a command that names Toolkit\'s hook scripts and starts with an empty environment is refused.');
-  if (HOOK_FEED.test(text) && ((PROMPT_HOOK_FEED.test(text) && (FEED_WORDS.test(text) || (TOOL_FEED_WORDS.test(text) && runsScript(text)))) || sessionStartFeed)) return refuse('merge authority must come from the user, so commands that load Toolkit\'s hook scripts or feed them a prompt, tool or session-start event are refused.');
+  if (HOOK_FEED.test(text) && clearedEnvironment(text)) return refuse('merge authority must come from the user, so a command that names Toolkit\'s hook scripts and starts with an empty environment is refused. ' + HOOK_TESTS);
+  if (HOOK_FEED.test(text) && ((PROMPT_HOOK_FEED.test(text) && (FEED_WORDS.test(text) || (TOOL_FEED_WORDS.test(text) && runsScript(text)))) || sessionStartFeed)) return refuse('merge authority must come from the user, so commands that load Toolkit\'s hook scripts or feed them a prompt, tool or session-start event are refused. ' + HOOK_TESTS);
   // Pushes are judged on two readings, and a refusal under either stands: the split reading
   // (segments) and the shared shell reader's (sharedCommands), which reads quotes and escapes as the
   // shell does (O\'Brien, "g"it, "HEAD:ma"in) and unwraps wrappers and nested scripts.
@@ -1893,7 +1879,7 @@ function shellRefusal(text, cwd, registryOptions, shell, destinations) {
   if (mayHoldUnreadLanding(text, { judged: [{ pattern: GH_PR_MERGE, keep: 2 }, ...(api ? [{ pattern: PULL_MERGE_PATH }] : [])], commands: shared || [], alwaysRefused, branchOf: () => defaultBranchOf(cwd) })) return refuse(UNREAD_LANDING);
   // The folders are read with carets dropped too, as cmd.exe reads them (stateWords).
   const folders = new ToolkitFolders(registryOptions);
-  return folders.reaches(text, cwd, shell) || (text.includes('^') && folders.reaches(withoutCarets(text), cwd, shell)) ? refuse(STATE_FOLDER_MESSAGE) : '';
+  return folders.reaches(text, cwd, shell) || (text.includes('^') && folders.reaches(withoutCarets(text), cwd, shell)) ? refuse(`${STATE_FOLDER_MESSAGE} ${folders.instead(cwd)}`) : '';
 }
 
 // The text with no quotes, backticks or backslash escapes, which could hide the user-state words (stateWords).
@@ -2677,12 +2663,11 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
       read = guard.checkPullRequest(merge.pr, { head: merge.sha, mergeTexts });
       if (read.status !== 'allowed') return refuse(read.reason);
     } catch { return refuse('gh is unavailable for issue closure safety. Run setup toolkit and gh auth login, then retry.'); }
-    // Task auto-merge lands only this account's own pull requests (one controller per GitHub account), as
-    // the closure check just read them: another account's, or any while the signed-in login is unread, waits
-    // for the user's own approval, and so does a merge train with a RISKY member or one not read in full. A
-    // proved Toolkit refresh is exempt: its content is Toolkit's own render, whoever opened it.
+    // What the pull request the closure check just read still makes wait (toolkit-standing-merge.cjs). A proved
+    // Toolkit refresh is exempt: its content is Toolkit's own render, whoever opened it.
     if (byStanding && !standing.scope(merge.sha)?.proved_refresh) {
-      const other = otherAccountMerge(merge, read.pr, ownAccount(), standing.repository) || require('./toolkit-train-owner.cjs').riskyTrain(merge, read.pr, standing, { transport: github, deadline, deny });
+      const { StandingMerge } = require('./toolkit-standing-merge.cjs');
+      const other = new StandingMerge({ standing, account: ownAccount, transport: github, uatVerdict: mergeScope.uatVerdict, deadline }).refusal(merge, read.pr, denyNoting(approvals, merge));
       if (other) {
         const cloud = cloudCard(other, merge, environment);
         return cloud !== other ? cloud : withCardFirst(other, cardOffer(merge, input, { environment: environment || {}, registryOptions, now, host, continuation }));
@@ -2765,7 +2750,7 @@ function mayMerge(input) {
   let json, raw;
   try { json = JSON.stringify(args); raw = stringValues(args); } catch { json = raw = String(args); }
   for (const text of [json, raw]) {
-    if (landingWords(text) || mentions(/\bgit\b[\s\S]*\bpush\b/i, text) || stateWords(text) || stateWords(unescaped(text)) || mentions(HOOK_FEED, text) || mentions(HOST_NAMED, text)) return true;
+    if (landingWords(text) || mentions(new WordsInOrder('git', 'push'), text) || stateWords(text) || stateWords(unescaped(text)) || mentions(HOOK_FEED, text) || mentions(HOST_NAMED, text)) return true;
   }
   // A command in Toolkit's own folder is guarded too (ToolkitFolders); a folder that cannot be read
   // here is not, as before.

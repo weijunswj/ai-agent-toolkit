@@ -1245,6 +1245,9 @@ const SIDE_TURNS = [
   ['a held session\'s READY at its first turn, no tool call', { from: 'brief' }, false],
   ['a background-task wake that only read (CI still running)', { from: 'task', calls: [READ_CI, READ_CI] }, false],
   ['a background-task wake that pushed', { from: 'task', calls: [READ_CI, PUSH] }, true],
+  // PR 2114 G2 L3 (#1005): gh pr new is gh's alias of gh pr create; it was read as no write, so this turn was dropped.
+  ['a background-task wake that opened its pull request', { from: 'task', calls: [READ_CI, { name: 'Bash', input: { command: 'gh pr create --fill' } }] }, true],
+  ['a background-task wake that opened its pull request by the alias', { from: 'task', calls: [READ_CI, { name: 'Bash', input: { command: 'gh pr new --fill' } }] }, true],
   ['a background-task wake that sent a message', { from: 'task', calls: [READ_CI, SEND] }, true],
   ['a background-task wake that edited a file', { from: 'task', calls: [{ name: 'Edit', input: { file_path: 'a', old_string: 'b', new_string: 'c' } }] }, true],
   ['a verdict turn: tool calls, a store save and a message', { from: 'message', calls: [READ_CI, SAVE, SEND] }, true],
@@ -2012,10 +2015,14 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
   fx.github.addPr(60, { head: 'c'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR), files: ['repo/scripts/a.cjs'] });
   fx.github.addComment(60, { body: `Toolkit-G2: PASS ${'c'.repeat(40)} tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
   lanesCache(2);
-  // No settings file on this computer yet: said so, never a guess at the lane count.
+  // A settings file that cannot be read: said so, never a guess at the lanes.
+  const broken = settings.localFile('repo-id-owed', registryOptions);
+  fs.mkdirSync(path.dirname(broken), { recursive: true });
+  fs.writeFileSync(broken, '{ damaged');
   const none = fx.run();
   assert.doesNotMatch(none.output?.reason || '', /Free lanes/);
-  assert.match(reads(none), /this computer has no readable controller settings for this repository \(a controller takeover makes them\), so free lanes while a merge waits for the owner were not checked\. Count the lanes in use by hand with node "[^"]*programme\.cjs" show --queue/);
+  assert.match(reads(none), /this computer's controller settings file for this repository cannot be used, so free lanes while a merge waits for the owner were not checked \(toolkit-controller-settings\.cjs show --here says what is wrong with it\)\. Count the lanes in use by hand with node "[^"]*programme\.cjs" show --queue/);
+  fs.rmSync(broken);
   const made = settings.localSettings({ repositoryId: 'repo-id-owed', repository: fx.repository, registryOptions });
   assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', '3', '--owner-said', 'three lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
   const first = fx.run();
@@ -2023,6 +2030,11 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
   assert.match(first.output.reason, /Free lanes while a merge waits for the owner \(1\):\n- 1 of 3 lanes free \(2 in use\) while PR #60 waits only for the owner's merge card: start #9, the lowest queue number that can start \(a task that waits, is at work or is a controller chore is skipped\), in a free lane; the controller's to-do now, never a lane's: #3 returned gate to act on, #4 quiet gate to confirm, and 9 more\n/);
   assert.match(first.output.reason, /A lane is free while a merge waits for the owner: start the named task's gate this turn \(.*show --queue.*\)/);
   assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'the same lane and pick stop once');
+  // A finished build's review takes a free lane before a new build, so two free lanes with one review due
+  // leave one and a full cap leaves none (INT-TK421-1738 point 3).
+  cache.writeCache(fx.repository, { complete: true, ownerSteps: [], agentUats: [], builders: [], net: [],
+    lanes: { in_use: 2, reviews: [6], picks: [{ issue: 9, pr: null }], chores: { items: [], count: 0 } } }, { home: fx.home, now: () => iso(NOW) });
+  assert.doesNotMatch(JSON.stringify(fx.run().output), /Free lanes while a merge waits/);
   // A task the sweep names to start stacked is left to its finding: the next pick is named instead.
   lanesCache(2, [{ code: 'MERGE_WAIT_IDLE', issue: 9, state: 'new', changed_at: iso(NOW - HOUR) }]);
   assert.match(fx.run().output.reason, /start #11, the lowest queue number that can start/);
@@ -2031,7 +2043,7 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
   const full = fx.run();
   assert.equal(full.outcome, 'BLOCK');
   assert.doesNotMatch(full.output.reason, /Free lanes/);
-  assert.match(full.output.reason, /- MERGE_WAIT_IDLE on #10 \(aaaaaaaaaaaa\), new for 5 h; every lane is in use \(3 of 3\), so start it stacked when a lane frees/);
+  assert.match(full.output.reason, /- MERGE_WAIT_IDLE on #10 \(aaaaaaaaaaaa\), new for 5 h; every lane is in use \(3 of 3 gate chats working\), so start it stacked when a lane frees/);
   // A cache an older Toolkit wrote holds no lanes: said so.
   const file = cache.cacheFile(fx.repository, { home: fx.home });
   const { lanes, lanes_unknown: unknown, lanes_as_of: asOf, ...older } = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -2055,13 +2067,15 @@ test('O-48b the cache lanes part holds numbers only and is refused whole when ma
   const none = { items: [], count: 0 };
   const good = { in_use: 2, picks: [{ issue: 9, pr: null }, { issue: 6, pr: 60 }], chores: { items: [{ issue: 3, kind: 'merge' }], count: 4 } };
   // A lanes part with no held list, builds or working chats (an older writer) reads them as unknown, never as none.
-  assert.deepEqual(write(good), [{ ...good, held: null, builds: null, working: null }, null]);
+  assert.deepEqual(write(good), [{ ...good, reviews: null, returning: null, held: null, builds: null, working: null }, null]);
   const held = { ...good, held: [3, 9] };
-  assert.deepEqual(write(held), [{ ...held, builds: null, working: null }, null]);
-  assert.deepEqual(write({ ...good, held: null }), [{ ...good, held: null, builds: null, working: null }, null]);
+  assert.deepEqual(write(held), [{ ...held, reviews: null, returning: null, builds: null, working: null }, null]);
+  assert.deepEqual(write({ ...good, held: null }), [{ ...good, reviews: null, returning: null, held: null, builds: null, working: null }, null]);
+  assert.deepEqual(write({ ...good, reviews: [6] }), [{ ...good, reviews: [6], returning: null, held: null, builds: null, working: null }, null]);
+  assert.deepEqual(write({ ...good, returning: [9] }), [{ ...good, reviews: null, returning: [9], held: null, builds: null, working: null }, null]);
   // The chats at work: a task and a session hash each, once, never a session's own ID.
   const chat = { issue: 3, session: cache.gateSessionHash('a') };
-  assert.deepEqual(write({ ...good, working: [chat] }), [{ ...good, held: null, builds: null, working: [chat] }, null]);
+  assert.deepEqual(write({ ...good, working: [chat] }), [{ ...good, reviews: null, returning: null, held: null, builds: null, working: [chat] }, null]);
   for (const bad of [chat, [chat, chat], [{ ...chat, session: CHILD(1) }], [{ session: chat.session }]]) assert.deepEqual(write({ ...good, working: bad }), [null, 'MALFORMED'], JSON.stringify(bad));
   // The held list is issue numbers only, lowest first, each once, at most LANES_HELD_LIMIT.
   for (const bad of [[9, 3], [3, 3], ['3'], [0], 3, Array.from({ length: cache.LANES_HELD_LIMIT + 1 }, (_, i) => i + 1)]) {
@@ -2076,44 +2090,11 @@ test('O-48b the cache lanes part holds numbers only and is refused whole when ma
   }
 });
 
-// INT-TK421-1603, -1604: a lane stays on its task until every row is done. The attention cache lists the
-// tasks their lanes hold; while as many are held as this computer has live lanes, a gate launched for a task
-// not on that list is a lane-hop, as is a count of held tasks above the live lanes. Red on 6fb81c3: no check
-// read the held tasks, so a new task started in a held lane went unflagged.
-test('O-48c a gate launched for a new task while every lane holds a task is a lane-hop; a launch on a held task is not', t => {
-  const settings = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-controller-settings.cjs'));
-  const quiet = { write: () => true };
-  const run = ({ held, launchOn, live = 2 }) => {
-    const fx = fixture(t).controller();
-    if (launchOn) fx.launch(launchOn, { brief: `Assignment: g1-${launchOn}-build (issue #${launchOn}, toolkit-test-fixture/owed)` });
-    fx.writeTranscript().desktop();
-    fx.deps.repositoryId = 'repo-id-owed';
-    const made = settings.localSettings({ repositoryId: 'repo-id-owed', repository: fx.repository, registryOptions: { userHome: fx.home, testOnly: true } });
-    assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', String(live), '--owner-said', 'lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
-    cache.writeCache(fx.repository, { complete: true, ownerSteps: [], agentUats: [], builders: [], net: [],
-      lanes: { in_use: 2, picks: [], chores: { items: [], count: 0 }, ...(held === undefined ? {} : { held }) } }, { home: fx.home, now: () => iso(NOW) });
-    return fx.run();
-  };
-  const hop = run({ held: [3, 5], launchOn: 7 });
-  assert.equal(hop.outcome, 'BLOCK');
-  assert.match(hop.output.reason, /Lane-hops: a new task started while every lane holds a task \(1\):\n- G1 "Gate 7" started #7 while every lane holds a task with open rows \(2 of 2: #3, #5\)\n/);
-  assert.match(hop.output.reason, /A lane stays on its task until every row is done: CI, a review, a merge or the owner never free it, only a prerequisite on another task does\./);
-  // A launch on a held task is its lane's own work; a free lane leaves room for a new task.
-  assert.doesNotMatch(run({ held: [3, 5], launchOn: 3 }).output?.reason || '', /Lane-hops/);
-  assert.doesNotMatch(run({ held: [3], launchOn: 7 }).output?.reason || '', /Lane-hops/);
-  // More held tasks than lanes: a lane already left a task with open rows, with no launch this turn.
-  assert.match(run({ held: [3, 5, 8] }).output.reason, /- 3 tasks are held for 2 lanes \(#3, #5, #8\): a lane left a task with open rows\n/);
-  // A cache an older Toolkit wrote has no held list: said so while a launch needs it, never a guess.
-  const older = run({ launchOn: 7 });
-  assert.doesNotMatch(older.output?.reason || '', /Lane-hops/);
-  assert.match(reads(older), /this chat's gate launches were not checked for lane-hops: the attention cache does not list the tasks their lanes hold \(an older Toolkit wrote it\)/);
-});
-
-// INT-TK421-1673: there is no lane cap. With the settings saying `uncapped`, any number of held tasks and a
-// launch on a new task are no lane-hop, with no note either; a merge waiting for the owner still names the
+// INT-TK421-1673: there is no lane cap. With the settings saying `uncapped`, any number of gates at work gives
+// no note; a merge waiting for the owner still names the
 // next pick for a free lane, as every lane is free. Red on cac1ca1: the settings could not say uncapped
 // (the set was refused), so the checks read 9 at most and flagged 12 held tasks.
-test('O-48e with no lane cap the lane-hop and lanes-in-use checks stay quiet, and a merge waiting for the owner still names the next pick', t => {
+test('O-48e with no lane cap the lanes-in-use check stays quiet, and a merge waiting for the owner still names the next pick', t => {
   const settings = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-controller-settings.cjs'));
   const quiet = { write: () => true };
   const held = [3, 5, 8, 11, 13, 17, 19, 23, 29, 31, 37, 41];
@@ -2127,7 +2108,7 @@ test('O-48e with no lane cap the lane-hop and lanes-in-use checks stay quiet, an
     lanes: { in_use: 12, picks: [{ issue: 6, pr: 60 }, { issue: 9, pr: null }], chores: { items: [], count: 0 }, held } }, { home: fx.home, now: () => iso(NOW) });
   lanesCache();
   const quietRun = fx.run();
-  assert.doesNotMatch(JSON.stringify(quietRun.output), /Lane-hops|lane-hop|held for|controller settings/, 'no item and no note');
+  assert.doesNotMatch(JSON.stringify(quietRun.output), /every lane is in use|controller settings/, 'no item and no note');
   // A ready RISKY pull request waits only for the owner's merge card: a free lane is named.
   fx.github.mainContexts = GREEN_RUN;
   fx.github.addPr(60, { head: 'c'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR), files: ['repo/scripts/a.cjs'] });
@@ -2135,17 +2116,14 @@ test('O-48e with no lane cap the lane-hop and lanes-in-use checks stay quiet, an
   const free = fx.run();
   assert.equal(free.outcome, 'BLOCK', JSON.stringify(free));
   assert.match(free.output.reason, /Free lanes while a merge waits for the owner \(1\):\n- no lane cap \(12 in use\) while PR #60 waits only for the owner's merge card: start #9, the lowest queue number that can start/);
-  assert.doesNotMatch(free.output.reason, /Lane-hops|every lane is in use/);
+  assert.doesNotMatch(free.output.reason, /every lane is in use/);
 });
 
 // G2 M1 on PR 1823 (round 1): the held list the sweep writes keeps a task whose only blocker is its own PR's
-// review, so a G1 started for a new task while both lanes hold one is still a lane-hop. Red on 2145b07: the
-// own-PR task left the held list and the launch went unflagged.
-test('O-48d a task waiting on its own pull request stays held, so a new task started beside it is a lane-hop', t => {
-  const settings = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-controller-settings.cjs'));
-  const quiet = { write: () => true };
+// review, so the pick order still comes back to it first. Red on 2145b07: the own-PR task left the list.
+test('O-48d a task waiting on its own pull request stays on the held list', () => {
   const task = (issue, pr, blockers = []) => {
-    const outcome = { issue, label: `Task ${issue}`, class: 'COMMITTED', parent: 1, order: issue };
+    const outcome = { issue, class: 'COMMITTED', parent: 1, order: issue };
     const doc = { ...state.newChild({ repository: 'example.test/app', outcome }), lifecycle: 'ACTIVE', blockers };
     doc.pr = { ...doc.pr, number: pr, state: 'OPEN', head: 'a'.repeat(40) };
     doc.private = { ...doc.private, done_when: { ticked: 2, total: 8 } };
@@ -2156,14 +2134,6 @@ test('O-48d a task waiting on its own pull request stays held, so a new task sta
   const held = state.heldTasks({ outcomes: tasks.map(entry => entry.outcome) }, new Map(tasks.map(entry => [entry.outcome.issue, entry.doc])),
     { now: NOW, journals: new Map(), unblocked: new Set(), finished: new Set(), fixOwed: null, owedMerged: new Map(), reviewHeld: new Map() });
   assert.deepEqual(held, [3, 61]);
-  const fx = fixture(t).controller();
-  fx.launch(7, { brief: 'Assignment: g1-7-build (issue #7, toolkit-test-fixture/owed)' });
-  fx.writeTranscript().desktop();
-  fx.deps.repositoryId = 'repo-id-owed';
-  const made = settings.localSettings({ repositoryId: 'repo-id-owed', repository: fx.repository, registryOptions: { userHome: fx.home, testOnly: true } });
-  assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', '2', '--owner-said', 'lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
-  cache.writeCache(fx.repository, { complete: true, ownerSteps: [], agentUats: [], builders: [], net: [], lanes: { in_use: 2, picks: [], chores: { items: [], count: 0 }, held } }, { home: fx.home, now: () => iso(NOW) });
-  assert.match(fx.run().output.reason, /- G1 "Gate 7" started #7 while every lane holds a task with open rows \(2 of 2: #3, #61\)\n/);
 });
 
 // #1467 S4 (INT-TK421-1492, -1525 1A): the 24-hour net. A finding (or gate close) unanswered for 24 hours
@@ -2611,10 +2581,10 @@ test('#1467 R2 guard: a launched, recorded, closed or older record is never list
   for (const [name, build, record] of rows) {
     const fx = build(fixture(t).controller()).writeTranscript().desktop().net([]);
     assert.equal(cache.writeGateSession(fx.repository, record, { home: fx.home, ...at }), true, name);
-    // A launch in this chat adds the lanes this cache does not hold as a read to repair, and nothing else.
+    // A launch in this chat raises no item either.
     const reason = fx.run().output?.reason || '';
     assert.doesNotMatch(reason, /no launch recorded|gate-session record/, name);
-    assert.equal((reason.match(/ \(\d+\):$/gm) || []).length, name === 'launched and recorded' ? 1 : 0, `${name}: ${reason}`);
+    assert.equal((reason.match(/ \(\d+\):$/gm) || []).length, 0, `${name}: ${reason}`);
   }
 });
 

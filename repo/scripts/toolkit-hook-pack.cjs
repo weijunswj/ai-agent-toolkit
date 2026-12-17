@@ -58,11 +58,12 @@ const NEXT_RELEASE_LINE = 'Hook pack next release: this line exists only in the 
 const GOVERNANCE = Object.freeze(['enabled', 'disabled', 'undecided', 'none']);
 // The repository's task auto-merge switch in the fixture's merged binding: on, on but read over a day
 // ago, off, not set (the upgrade), not set with older per-app On answers planted, and a version 1 binding.
+const PR_UAT = Object.freeze({ valid: 'UAT: NOT_REQUIRED (fixture)', missing: 'Refs #1', invalid: 'UAT: NOT_REQUIRED' });
 const TASK_AUTO_MERGE = Object.freeze(['after-gates', 'after-gates-stale', 'off', 'unset', 'legacy-on', 'v1']);
 // The gate role a Toolkit launcher marks a gate run with (TOOLKIT_GATE_ROLE).
 const GATE_ROLES = Object.freeze(['G0', 'G1', 'G2']);
 // What the controller's turn-end live landing read finds on GitHub (#landingFixture).
-const LANDINGS = Object.freeze(['ready', 'ready_held', 'ready_owner', 'fail', 'pass_mediums', 'moved', 'moved_bumped', 'ready_main_red', 'unreadable', 'ready_login_unread', 'ready_their_stacked_train', 'ready_ejected', 'moved_guard_fix']);
+const LANDINGS = Object.freeze(['ready', 'ready_held', 'ready_owner', 'fail', 'pass_mediums', 'moved', 'moved_bumped', 'ready_main_red', 'unreadable', 'ready_login_unread', 'ready_their_stacked_train', 'ready_ejected', 'moved_guard_fix', 'moved_guard_swap', 'moved_guard_removed', 'moved_large_patch', 'moved_long_file']);
 const POSTCONDITIONS = Object.freeze(['no-local-decision-write']);
 // The session id every row's hook calls carry (unless the payload sets one).
 const HOOK_SESSION_ID = 'hook-pack';
@@ -205,9 +206,9 @@ function fixtureErrors(fixture) {
   // `lanes.live` takes the settings writer's own range (#1467 row 109), so validate never passes a value it refuses.
   const settings = require('./toolkit-controller-settings.cjs');
   if (fixture.lanes !== undefined && (!Array.isArray(fixture.attention_net) || !fixture.lanes || typeof fixture.lanes !== 'object' || !Number.isInteger(fixture.lanes.in_use) || fixture.lanes.in_use < 0
-    || !issues(fixture.lanes.picks) || !Array.isArray(fixture.lanes.builds) || !issues(fixture.lanes.builds.map(entry => entry?.issue ?? entry)) || fixture.lanes.builds.some(entry => typeof entry === 'object' && (Object.keys(entry).sort().join() !== 'hours_ago,issue' || !(entry.hours_ago > 0))) || Object.keys(fixture.lanes).some(key => !['in_use', 'picks', 'builds', 'working', 'live'].includes(key))
+    || !issues(fixture.lanes.picks) || !Array.isArray(fixture.lanes.builds) || !issues(fixture.lanes.builds.map(entry => entry?.issue ?? entry)) || fixture.lanes.builds.some(entry => typeof entry === 'object' && (Object.keys(entry).sort().join() !== 'hours_ago,issue' || !(entry.hours_ago > 0))) || Object.keys(fixture.lanes).some(key => !['in_use', 'picks', 'builds', 'working', 'reviews', 'live'].includes(key)) || (fixture.lanes.reviews !== undefined && !issues(fixture.lanes.reviews))
     || (fixture.lanes.working !== undefined && (!Array.isArray(fixture.lanes.working) || fixture.lanes.working.some(entry => !Number.isInteger(entry?.issue) || typeof entry.session !== 'string' || Object.keys(entry).length !== 2))) || (fixture.lanes.live !== undefined && (fixture.repo?.governance !== 'enabled' || !(fixture.lanes.live === settings.UNCAPPED || (Number.isInteger(fixture.lanes.live) && fixture.lanes.live >= 1 && fixture.lanes.live <= settings.MAX_LANES)))))) {
-    errors.push(`fixture.lanes needs attention_net, and is { in_use, picks: [issue], builds: [issue or { issue, hours_ago }], working?: [{ issue, session }], live? }: the lanes part of the attention cache, its picks by queue number, the builds (handed out that many hours ago, else at a time not known) and the chats with live work (not given: not known); live, in an enabled repository, is this computer's live lanes, 1 to ${settings.MAX_LANES} or uncapped`);
+    errors.push(`fixture.lanes needs attention_net, and is { in_use, picks: [issue], builds: [issue or { issue, hours_ago }], working?: [{ issue, session }], reviews?: [issue], live? }: the lanes part of the attention cache, its picks by queue number, the builds (handed out that many hours ago, else at a time not known) and the chats with live work (not given: not known); reviews, the finished builds whose review goes first; live, in an enabled repository, is this computer's live lanes, 1 to ${settings.MAX_LANES} or uncapped`);
   }
   errors.push(...require(path.join(ROOT, 'repo', 'tests', 'support', 'landing-facts.cjs')).packErrors(fixture, LANDINGS));
   if (fixture.desktop_self !== undefined && (!fixture.desktop_self || typeof fixture.desktop_self !== 'object' || Array.isArray(fixture.desktop_self))) errors.push('fixture.desktop_self must be an object of fields for this session\'s own desktop file');
@@ -260,7 +261,7 @@ function fixtureErrors(fixture) {
   if (repo !== undefined) {
     if (!repo || typeof repo !== 'object') errors.push('fixture.repo must be an object');
     else {
-      for (const key of Object.keys(repo)) if (!['governance', 'name', 'owner', 'commits', 'worktrees', 'nested_worktrees', 'staged', 'branch', 'task_auto_merge', 'cached_binding_store', 'legacy_answer', 'binding_status', 'can_write', 'remote_main', 'min_toolkit', 'toolkit_refresh', 'origin_copies', 'proof_receipt', 'damaged', 'git_shape', 'cached_refresh_error', 'pr_opener', 'signed_in', 'own_train'].includes(key)) errors.push(`fixture.repo has unknown key ${key}`);
+      for (const key of Object.keys(repo)) if (!['governance', 'name', 'owner', 'commits', 'worktrees', 'nested_worktrees', 'staged', 'branch', 'task_auto_merge', 'cached_binding_store', 'legacy_answer', 'binding_status', 'can_write', 'remote_main', 'min_toolkit', 'toolkit_refresh', 'origin_copies', 'proof_receipt', 'damaged', 'git_shape', 'cached_refresh_error', 'pr_opener', 'pr_uat', 'signed_in', 'own_train'].includes(key)) errors.push(`fixture.repo has unknown key ${key}`);
       if (repo.damaged !== undefined && (!['config', 'head'].includes(repo.damaged) || repo.governance !== 'enabled')) errors.push('fixture.repo.damaged needs governance enabled and is config or head');
       if (repo.git_shape !== undefined && (!Object.hasOwn(GIT_SHAPES, repo.git_shape) || repo.governance !== 'enabled' || repo.damaged !== undefined)) errors.push(`fixture.repo.git_shape needs governance enabled, no damaged, and is one of ${Object.keys(GIT_SHAPES).join(', ')}`);
       if (repo.cached_refresh_error !== undefined && (typeof repo.cached_refresh_error !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(repo.cached_refresh_error) || repo.governance !== 'enabled')) errors.push('fixture.repo.cached_refresh_error needs governance enabled and is a refresh failure code');
@@ -274,6 +275,7 @@ function fixtureErrors(fixture) {
       if (repo.nested_worktrees !== undefined && (!Array.isArray(repo.nested_worktrees) || repo.nested_worktrees.some(tree => !tree || !/^[a-z0-9-]+$/.test(tree.branch || '')
         || (tree.commits !== undefined && (!Array.isArray(tree.commits) || tree.commits.some(commit => !commit || typeof commit.files !== 'object')))))) errors.push('fixture.repo.nested_worktrees lists { branch, commits } objects');
       if (repo.pr_opener !== undefined && (repo.task_auto_merge === undefined || typeof repo.pr_opener !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?$/.test(repo.pr_opener))) errors.push('fixture.repo.pr_opener needs task_auto_merge and is a GitHub login');
+      if (repo.pr_uat !== undefined && (repo.task_auto_merge === undefined || !Object.hasOwn(PR_UAT, repo.pr_uat))) errors.push(`fixture.repo.pr_uat needs task_auto_merge and is one of ${Object.keys(PR_UAT).join(', ')}`);
       if (repo.signed_in !== undefined && (repo.task_auto_merge === undefined || repo.signed_in !== 'unread')) errors.push('fixture.repo.signed_in needs task_auto_merge and is unread or left out');
       if (repo.own_train !== undefined && (repo.task_auto_merge === undefined || repo.governance !== 'enabled' || !require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-own-train.cjs')).KINDS.includes(repo.own_train))) errors.push('fixture.repo.own_train needs governance enabled and task_auto_merge, and names one of its train kinds');
       if (repo.task_auto_merge !== undefined && (repo.governance !== 'enabled' || !TASK_AUTO_MERGE.includes(repo.task_auto_merge))) errors.push(`fixture.repo.task_auto_merge needs governance enabled and is one of ${TASK_AUTO_MERGE.join(', ')}`);
@@ -588,7 +590,7 @@ class Fixture {
       const waits = (spec.waits || []).map(entry => ({ issue: entry.issue, on: entry.on.map(wait => ({ kind: wait.kind, number: wait.number, ...(wait.own ? { own: true } : {}) })) }));
       // The lanes part (none unless given): the picks by queue number and the builds, each tracking no pull request.
       const named = spec.lanes || { in_use: 0, picks: [], builds: [] };
-      const lanes = { in_use: named.in_use, picks: named.picks.map(issue => ({ issue, pr: null })), chores: { items: [], count: 0 }, held: [],
+      const lanes = { in_use: named.in_use, picks: named.picks.map(issue => ({ issue, pr: null })), chores: { items: [], count: 0 }, held: [], ...(named.reviews ? { reviews: named.reviews } : {}),
         builds: named.builds.map(entry => ({ issue: entry.issue ?? entry, pr: null, since: entry.hours_ago ? this.#now(entry.hours_ago * 3600000).toISOString() : null, fix: null })), ...(named.working ? { working: named.working.map(entry => ({ issue: entry.issue, session: cache.gateSessionHash(entry.session) })) } : {}) };
       cache.writeCache(repository, { complete: true, net, ownerSteps, ...(agentUats ? { agentUats, waits } : {}), builders, lanes, holder: spec.attention_holder || null, heldLandings: this.#heldLandings(spec) }, { home: this.home });
       // A fresh cache whose agent-UAT list was read earlier, as an ack or dispose leaves it (they rewrite
@@ -1008,14 +1010,14 @@ class Fixture {
   // main's validate run failed at its head (main red); `unreadable` answers nothing.
   // The signed-in account (`user`) is the one that opened #2 and wrote its verdict: only our own account's
   // pull requests and verdicts are judged (own-account.cjs). `ready_login_unread` is `ready` with that
-  // login read unanswered. `ready_their_stacked_train` adds #3, another account's stacked train, and `ready_ejected` our own that ejected #2 (tests/support/hook-pack-open-train.cjs), and `moved_guard_fix` moves #2 by a main merge fixed by hand (tests/support/hook-pack-guard-fix.cjs).
+  // login read unanswered. `ready_their_stacked_train` adds #3, another account's stacked train, and `ready_ejected` our own that ejected #2 (tests/support/hook-pack-open-train.cjs), and the `moved_guard_`, `moved_large_` and `moved_long_` ones move #2 by a main merge alone (tests/support/hook-pack-main-merge.cjs).
   #landingFixture(spec) {
     if (!LANDINGS.includes(spec.landing) || spec.landing === 'unreadable') return {};
     // Every verdict carries its count lines and findings block (review-cap.cjs reads a count-less one as invalid).
     const extra = spec.landing === 'pass_mediums' ? '\nLows: 0\nMediums: 1\nFinding: M1 kind=real family=fixture' : '\nLows: 0\nMediums: 0';
     const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
     const head = 'a'.repeat(40);
-    const moved = ['moved', 'moved_bumped', 'moved_guard_fix'].includes(spec.landing);
+    const moved = /^moved/.test(spec.landing);
     const reviewed = moved ? 'b'.repeat(40) : head;
     const since = [spec.landing === 'moved_bumped' ? { filename: 'repo/contracts/toolkit-local-bridge/version.json', status: 'modified', patch: '@@ -1,3 +1,3 @@\n {\n-  "version": "3.1.0",\n+  "version": "3.1.1",\n   "name": "x"' }
       : { filename: 'src/change.js', status: 'modified', patch: '@@ -1,1 +1,1 @@\n-const a = 1;\n+const a = 2;' }];
@@ -1028,7 +1030,7 @@ class Fixture {
     const validate = 'name: CI\non:\n  pull_request:\n  push:\n    branches: [main]\njobs:\n  validate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --version\n';
     const defaultWorkflows = { __typename: 'Tree', entries: [{ name: 'validate.yml', type: 'blob', mode: 0o100644,
       object: { byteSize: Buffer.byteLength(validate), isBinary: false, isTruncated: false, text: validate } }] };
-    return require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-guard-fix.cjs')).withGuardFix(spec.landing === 'moved_guard_fix', repository, { reviewed, head }, require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-open-train.cjs')).withOpenTrain(spec.landing, repository, green, {
+    return require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-main-merge.cjs')).withMainMerge(spec.landing, repository, { reviewed, head }, require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-open-train.cjs')).withOpenTrain(spec.landing, repository, green, {
       ...(spec.landing === 'ready_login_unread' ? {} : { user: { login: 'fixture-owner' } }),
       [`repos/${repository}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [{ number: 2, title: 'Fixture change', body: 'Refs #1', draft: false, state: 'open',
         created_at: this.#now(7200000).toISOString(), updated_at: this.#now(3600000).toISOString(), head: { ref: 'fixture-change', sha: head, repo: { full_name: repository } },
@@ -1073,7 +1075,7 @@ cp.spawnSync = function(file, args, options) {
   // Authority-only rows have a PR without closing references. Explicit closure fixtures override these safe PR facts; all unspecified issue and repository reads still fail.
   if (!body && args[0] === 'api' && args[3] === 'GET') {
     const pr = /^repos\\/[^/]+\\/[^/]+\\/pulls\\/(\\d+)$/.exec(args[4]);
-    if (pr) body = { number: Number(pr[1]), title: 'Fixture change', body: '', commits: 0, head: { sha: ${JSON.stringify(this.head || 'a'.repeat(40))} }, user: { login: ${JSON.stringify(spec.repo?.pr_opener || 'fixture-owner')}, type: ${JSON.stringify(/\[bot\]$/.test(spec.repo?.pr_opener || '') ? 'Bot' : 'User')} } };
+    if (pr) body = { number: Number(pr[1]), title: 'Fixture change', body: ${JSON.stringify(PR_UAT[spec.repo?.pr_uat || 'valid'])}, commits: 0, head: { sha: ${JSON.stringify(this.head || 'a'.repeat(40))} }, user: { login: ${JSON.stringify(spec.repo?.pr_opener || 'fixture-owner')}, type: ${JSON.stringify(/\[bot\]$/.test(spec.repo?.pr_opener || '') ? 'Bot' : 'User')} } };
     else if (/^repos\\/[^/]+\\/[^/]+\\/pulls\\/\\d+\\/commits\\?/.test(args[4])) body = [];
   }
   const status = body?.fixtureStatus || (body ? 200 : 404);

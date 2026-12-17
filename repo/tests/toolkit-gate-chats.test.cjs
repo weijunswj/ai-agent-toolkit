@@ -275,6 +275,14 @@ for (const governance of ['enabled', 'disabled', 'none']) {
       assert.equal(route.preToolUse({ session_id: 'plain', transcript_path: plain, cwd: work, ...payload }, { environment: {}, registry, notes: [], gateChats: new chats.GateChats({ directory: home, now: () => NOW }) }), null, 'R-8 a chat that is no gate');
     }
 
+    // A comment Toolkit cannot read before it runs is refused with the command that can be read, and that runs.
+    const unreadable = String(run('G2').call(bash('gh pr comment 1790 --body "$VERDICT"')).deny);
+    const STEP = 'gh pr comment <number> --body-file "<absolute path of the file you wrote>"';
+    assert.ok(unreadable.endsWith(`Write the text to a file in a call of its own, then run: ${STEP}`), unreadable);
+    const written = path.join(dir, 'verdict.md');
+    fs.writeFileSync(written, comment(A).tool_input.body);
+    assert.equal(run('G2').call(bash(STEP.replace('<number>', '1790').replace('<absolute path of the file you wrote>', written.replaceAll('\\', '/')))).deny, null);
+
     // R-9: an unreadable record refuses only a G2's possible second verdict.
     const broken = run('G2');
     fs.writeFileSync(broken.store.fileOf(chats.chatHash(broken.id)), '{');
@@ -442,6 +450,39 @@ test('a G0 call that spells bind, save or their options as the shell joins them 
   ]) assert.match(String(g0.call(bash(command)).deny), /plans g0-1790-plan/, command);
   // Its own plan spelled the same way still passes.
   assert.equal(g0.call(bash('node repo/scripts/toolkit-store.cjs sa\\ve --store ../t --pa\\th evidence/g0-1790-plan/PLAN.md --message plan')).deny, null);
+});
+
+// PR 2114 G2 L2 (#1005): the evidence store saves a path written with backslashes, and a folder with no
+// last slash, but the check read a plan only from evidence/<plan>/..., so either saved under another plan.
+// Red before: each of the first group but evidence/other/ passed.
+test('a G0 evidence save names its plan with backslashes or as a folder too', t => {
+  const dir = scratch(t);
+  const work = checkout(dir);
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(home);
+  const g0 = session(t, { gate: 'G0', folder: work, home });
+  const save = (file, tool_name = 'PowerShell') => g0.call({ tool_name, tool_input: { command: `node repo/scripts/toolkit-store.cjs save --store ../t --path ${file} --message plan` } }).deny;
+  const { storePath } = require('../scripts/toolkit-store.cjs');
+  for (const [file, saved] of [['evidence\\other\\PLAN.md', 'evidence/other/PLAN.md'], ['evidence/other', 'evidence/other'], ['evidence\\other', 'evidence/other'], ['evidence/other/', 'evidence/other'], ['evidence\\other\\', 'evidence/other'], ['evidence/other-v1.2', 'evidence/other-v1.2']]) {
+    assert.equal(storePath(file), saved, 'the store takes it');
+    for (const [tool, written] of [['PowerShell', file], ['PowerShell', `'${file}'`], ['Bash', `'${file}'`], ['mcp__terminal__run_in_terminal', file]]) {
+      assert.match(String(save(written, tool)), /brief is for plan g0-1790-plan, but this call is for plan other/, `${tool}: ${written}`);
+    }
+  }
+  // Its own plan passes in every form, and so does a file that stands in no plan's folder.
+  for (const file of ['evidence\\g0-1790-plan\\PLAN.md', 'evidence/g0-1790-plan', 'evidence\\g0-1790-plan\\', 'evidence/notes.md', 'archives\\other\\PLAN.md']) assert.equal(save(file), null, file);
+});
+
+// PR 2114 G2 L4 (#1005): no test held these branches. A value spelled as bash joins it, given after a
+// space, names the plan bash saves under; PowerShell keeps the backslash, so there the words stay as
+// written and name no subcommand or option.
+test('a spelled plan value counts in bash, and PowerShell keeps a backslash in a word', t => {
+  const read = (command, tool_name = 'Bash') => route.chatEffects({ tool_name, cwd: os.tmpdir(), tool_input: { command } }, null).map(effect => effect.plan);
+  assert.ok(read('node repo/scripts/toolkit-store.cjs save --store ../t --path evid\\ence/other/PLAN.md --message plan').includes('other'));
+  assert.ok(read('node skills/github-program-reconciler/scripts/programme.cjs bind --issue 5 --assignment g0-oth\\er').includes('g0-other'));
+  for (const command of ['node skills/github-program-reconciler/scripts/programme.cjs bi\\nd --issue 5 --assignment other', 'node skills/github-program-reconciler/scripts/programme.cjs bind --issue 5 --assign\\ment other', 'node repo/scripts/toolkit-store.cjs sa\\ve --store ../t --path evidence/other/PLAN.md']) {
+    assert.deepEqual(read(command, 'PowerShell'), [], command);
+  }
 });
 
 // PR 2055 G2 L3 (#1005): the script names were matched in lower case only, so an upper-case name,

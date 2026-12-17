@@ -48,7 +48,7 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         const source = fs.readFileSync(full, 'utf8');
         const loads = [...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim());
         // Repository identity already loads through governance state; its direct import normalises the target identity.
-        assert.deepEqual(loads.sort(), ["'../../skills/github-program-reconciler/scripts/own-account.cjs'", "'../../skills/github-program-reconciler/scripts/programme-state.cjs'", "'../../skills/github-program-reconciler/scripts/resolve-executable.cjs'", "'./toolkit-auto-merge-eligible.cjs'", "'./toolkit-copies-proof.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-governance-gate.cjs'", "'./toolkit-governance-ready.cjs'", "'./toolkit-governance-state.cjs'", "'./toolkit-landing-reader.cjs'", "'./toolkit-message-sender.cjs'", "'./toolkit-projects-cloud.cjs'", "'./toolkit-projects-delivery.cjs'", "'./toolkit-push-destinations.cjs'", "'./toolkit-push-reader.cjs'", "'./toolkit-repository-identity.cjs'", "'./toolkit-shell-call.cjs'", "'./toolkit-train-owner.cjs'", "'node:crypto'", "'node:fs'", "'node:path'"]);
+        assert.deepEqual(loads.sort(), ["'../../skills/github-program-reconciler/scripts/own-account.cjs'", "'../../skills/github-program-reconciler/scripts/programme-state.cjs'", "'../../skills/github-program-reconciler/scripts/resolve-executable.cjs'", "'./toolkit-auto-merge-eligible.cjs'", "'./toolkit-checkout-exit.cjs'", "'./toolkit-copies-proof.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-governance-gate.cjs'", "'./toolkit-governance-ready.cjs'", "'./toolkit-governance-state.cjs'", "'./toolkit-landing-reader.cjs'", "'./toolkit-message-sender.cjs'", "'./toolkit-projects-cloud.cjs'", "'./toolkit-projects-delivery.cjs'", "'./toolkit-push-destinations.cjs'", "'./toolkit-push-reader.cjs'", "'./toolkit-repository-identity.cjs'", "'./toolkit-shell-call.cjs'", "'./toolkit-standing-merge.cjs'", "'node:crypto'", "'node:fs'", "'node:path'"]);
         // The push reader it loads reads only the command's text: its one module is the shared shell reader.
         const pushes = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-push-reader.cjs'), 'utf8');
         assert.deepEqual([...pushes.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'./toolkit-shell-call.cjs'"]);
@@ -57,6 +57,11 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         assert.doesNotMatch(destinations, /\bimport\s*\(|child_process|(?<![.\w])(?:spawn|exec|execFile|fork)(?:Sync)?\s*\(|\bfetch\s*\(|node:https?\b|node:net\b|\.request\(/);
         assert.deepEqual([...destinations.matchAll(/this\.#git\(dirs, \[([^\]]*)\]/g)].map(match => match[1]), ["'config', '--list', '-z'", "'remote', 'get-url', '--push', '--all', remote"]);
         assert.equal(destinations.split('defaultRunGit(').length, 2);
+        // The checkout exit it loads only looks folders up: it starts, asks for and writes nothing.
+        const exit = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-checkout-exit.cjs'), 'utf8');
+        assert.deepEqual([...exit.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'./toolkit-shell-call.cjs'"]);
+        assert.deepEqual([...new Set([...exit.matchAll(/\bfs\.(\w+)/g)].map((match) => match[1]))].sort(), ['accessSync', 'constants', 'realpathSync', 'statSync']);
+        assert.doesNotMatch(exit, /\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b|\.request\(/);
         // The readiness hold it reads for standing task auto-merge only reads local files: it runs no
         // process and no GitHub request of its own.
         const ready = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-governance-ready.cjs'), 'utf8');
@@ -85,12 +90,18 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         assert.deepEqual([...new Set([...sender.matchAll(/\bfs\.(\w+)/g)].map((match) => match[1]))], ['statSync']);
         assert.doesNotMatch(sender, /\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b/);
         assert.doesNotMatch(head, /\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b/);
+        // The check of the pull request a standing answer merges starts nothing and sends nothing itself.
+        const standing = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-standing-merge.cjs'), 'utf8');
+        assert.deepEqual([...standing.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'./toolkit-train-owner.cjs'", "'../../skills/github-program-reconciler/scripts/own-account.cjs'"]);
+        assert.doesNotMatch(standing, /\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b|\.request\(/);
         // The train check it loads only reads: it starts only git, with read-only subcommands, and its one
         // GitHub request is a GraphQL query, never a mutation.
         const train = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-train-owner.cjs'), 'utf8');
         assert.deepEqual([...train.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:child_process'", "'./toolkit-risk-tier.cjs'", "'../../skills/github-program-reconciler/scripts/issue-closure.cjs'", "'../../skills/github-program-reconciler/scripts/g2-verdict.cjs'"]);
         assert.deepEqual([...train.matchAll(/this\.#run\(([^,]*)/g)].map((match) => match[1].trim()), ["'git'"]);
         assert.deepEqual([...new Set([...train.matchAll(/this\.#git\(\['([\w-]+)'/g)].map((match) => match[1]))].sort(), ['cat-file', 'diff-tree', 'log', 'ls-tree', 'rev-list']);
+        // The tier tool's diff runs through the same git call, whatever program it names.
+        assert.deepEqual([...train.matchAll(/new riskTier\.(\w+)\(([^;]*?)\)\.changes/g)].map((match) => [match[1], match[2]]), [['GitChange', 'this.#cwd, (command, args) => this.#spawn(args)']]);
         assert.equal([...train.matchAll(/this\.#git\(/g)].length, [...train.matchAll(/this\.#git\(\['[\w-]+'/g)].length, 'every git call names its subcommand');
         assert.deepEqual([...train.matchAll(/\.request\(('[A-Z]+', '[^']*'), \{ query: `(\w+)/g)].map((match) => [match[1], match[2]]), [["'POST', 'graphql'", 'query']]);
         assert.equal([...train.matchAll(/\.request\(/g)].length, 1);

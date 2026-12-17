@@ -35,6 +35,8 @@ When a change touches CI or adds a package, language or test folder, run the `se
 
 ## PR Body Pre-flight
 
+The body goes to GitHub with `gh pr create --title "<title>" --body-file "<absolute path>"` or `gh pr edit <number> --body-file "<absolute path>"`, the file written in an earlier call. Text from a variable, a pipe, `--fill`, a path after a `cd` or a file the same call writes is refused, because the hook cannot read it first.
+
 Before opening a pull request and before every body edit, the builder saves the body it means to write and runs:
 
 ```bash

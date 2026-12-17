@@ -59,6 +59,8 @@ Write each allowed command exactly as its line shows, one command per call: `nod
 
 ## Evidence store
 
+To save evidence from the governed repository, run `node "<Toolkit>/repo/scripts/toolkit-store.cjs" save --store <store checkout> --path <path in the store> --message <text>`; a raw `git push` to the store is refused.
+
 A store is needed only while GitHub governance is on, and then it must be a separate private GitHub repository you can write to; with governance off nothing needs one. Turning governance on uses this repository's own `TRANSPORT-<repository name>`, found or created, unless the owner answers the guided setup's store question with another repository (owner/name: same owner, private, writable); never another repository's store on its own. An answer of No store keeps governance off. [How To Use](../../repo/docs/HOW-TO-USE.md#evidence-store) has the table of store kinds.
 
 Agent note, only when the owner asks for a store that is not a GitHub repository: the GitHub store is the built-in default and Toolkit has no flow for any other. Set the other store up yourself at the time with the host's own tools and keep it private; read back after each save, never delete the sole copy of any evidence, and keep one writer at a time. It can hold evidence (plans, reviews, archives); programme records stay in the GitHub store, because the merged binding accepts only a GitHub store for them. Never offer such a store in a question.
@@ -71,7 +73,7 @@ For `toolkit store`, run `node "<Toolkit>/repo/scripts/toolkit-store.cjs" <statu
 - **delete-merged-branch:** `--branch <name>` deletes a remote store branch only when GitHub shows its tip already in the bound branch.
 - **status** and **sync:** read the state, or fast-forward only.
 
-Use it for every evidence store step on a computer, so one permission line covers them all. Raw `git` in the store still works but asks. It never force-pushes, rebases or pushes another branch, and deletes no file.
+Use it for every evidence store step on a computer, so one permission line covers them all. It never force-pushes, rebases or pushes another branch, and deletes no file.
 
 ## Cleanup
 
@@ -228,4 +230,4 @@ node --test repo/tests/toolkit-local-bridge-hook-light.test.cjs
 node repo/scripts/validate-toolkit.cjs
 ```
 
-Run `node --test repo/tests/toolkit-local-bridge.test.cjs repo/tests/toolkit-local-bridge-codex.test.cjs repo/tests/toolkit-local-bridge-claude.test.cjs repo/tests/toolkit-local-bridge-repo-update.test.cjs repo/tests/toolkit-local-bridge-hook-update.test.cjs` when the change affects bridge behavior, hooks, repo auto-update behavior, report cleanup, host-native cache behavior, or before PR/release validation. Run `npm run validate:all` only when broad validation is specifically warranted by the repo rules.
+Run `node --test repo/tests/toolkit-local-bridge.test.cjs repo/tests/toolkit-local-bridge-codex.test.cjs repo/tests/toolkit-local-bridge-claude.test.cjs repo/tests/toolkit-local-bridge-repo-update.test.cjs repo/tests/toolkit-local-bridge-hook-update.test.cjs` when the change affects bridge behavior, hooks, repo auto-update behavior, report cleanup or host-native cache behavior. CI runs the full gate (`npm run validate:all`) on every pull request and on `main`.

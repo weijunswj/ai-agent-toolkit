@@ -9,6 +9,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
+const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 const shards = require('../scripts/ci-test-shards.cjs');
 const testsWorkflow = require('../scripts/toolkit-tests-workflow.cjs');
@@ -392,7 +393,7 @@ test('the hook pack groups of each system cover every corpus host case exactly o
   const bySystem = { linux: packGroups(WORKFLOW, 'linux'), windows: packGroups(WORKFLOW, 'windows') };
   assert.deepEqual(bySystem, { linux: [...shards.HOOK_PACK_LINUX_GROUPS], windows: [...shards.HOOK_PACK_WINDOWS_GROUPS] }, 'the workflow runs the groups the shard script names');
   assert.equal(bySystem.linux.length, 4, 'four Linux jobs');
-  assert.equal(bySystem.windows.length, 10, 'ten Windows jobs');
+  assert.equal(bySystem.windows.length, 11, 'eleven Windows jobs');
   const families = [...new Set(corpus.rows.map(row => row.family))].sort();
   assert.deepEqual(packGroupProblems(bySystem, families, hookPackTexts()), []);
   const cases = rows => rows.flatMap(row => row.hosts.map(host => `${row.id}:${host}`)).sort();
@@ -777,7 +778,7 @@ test('the runner refuses unknown shards, a shard for another system, mixed modes
   for (const args of [['--repo-root', ROOT, '--check'], ['--repo-root', ROOT, '--shard', `${system}-1`, '--os', system]]) {
     result = run(args);
     assert.equal(result.code, 2, args.join(' '));
-    assert.match(result.text, /^Unknown option --repo-root\.\nUsage: node repo\/scripts\/run-tests\.cjs \[--changed \| --all \| --shard <id> --os <linux\|windows> /, args.join(' '));
+    assert.match(result.text, /^Unknown option --repo-root\.\nUsage: node repo\/scripts\/run-tests\.cjs \[--changed \| --affected \| --all \| --shard <id> --os <linux\|windows> /, args.join(' '));
   }
   const fsRoot = path.parse(os.homedir()).root;
   assert.match(runner.tempRootError(fsRoot), /drive root/);
@@ -1023,7 +1024,61 @@ test('a run folder, and a stale one, with a file another process holds open are 
   assert.doesNotMatch(err.text(), /Could not remove/);
 });
 
-test('local runs pick the test files a change affects', () => {
+test('a default local run holds only the tests for what the change touched', () => {
+  const tests = ['tool', 'tool-part2', 'tool-extra', 'toolbox', 'guide', 'other'].map((name) => `repo/tests/${name}.test.cjs`);
+  const picked = (changed, found = tests) => shards.touchedTestFiles(changed, found).map((item) => `${item.file.replace(/.*\//, '')}: ${item.reason}`);
+  // A changed file brings its own test, split parts included, and no test that only shares the start of its name.
+  assert.deepEqual(picked(['repo/scripts/tool.cjs']), ['tool.test.cjs: tests repo/scripts/tool.cjs', 'tool-part2.test.cjs: tests repo/scripts/tool.cjs']);
+  assert.deepEqual(picked(['repo/tests/other.test.cjs', 'docs/guide.md']), ['guide.test.cjs: tests docs/guide.md', 'other.test.cjs: changed']);
+  // Files nearly every test names, and dotfiles, bring none.
+  assert.deepEqual(picked(['README.md', '.claude-plugin/plugin.json', 'repo/contracts/version.json', '.gitignore']), []);
+  assert.deepEqual(picked(['app/views.py'], ['tests/test_views.py', 'tests/views_test.py', 'tests/test_models.py']), ['test_views.py: tests app/views.py', 'views_test.py: tests app/views.py']);
+});
+
+test('the runner says what a local run leaves to CI, and one flag takes the wider set', (t) => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-local-run-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const write = (rel, text) => { const file = path.join(work, ...rel.split('/')); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
+  const git = (...args) => {
+    const result = spawnSync('git', ['-c', 'user.email=runner@example.com', '-c', 'user.name=runner', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd: work, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const body = (text = '') => `${text}require('node:test')('ok', () => {});\n`;
+  write('.github/toolkit-tests.json', fs.readFileSync(path.join(ROOT, '.github', 'toolkit-tests.json'), 'utf8'));
+  write('repo/scripts/tool.cjs', 'module.exports = 1;\n');
+  write('README.md', 'one\n');
+  write('repo/tests/tool.test.cjs', body("require('../scripts/tool.cjs');\n"));
+  write('repo/tests/user.test.cjs', body("require('../scripts/tool.cjs');\n"));
+  write('repo/tests/reader.test.cjs', body('// README.md\n'));
+  write('repo/tests/plain.test.cjs', body());
+  // The inner node --test is a fresh run, not a file of this one.
+  const context = process.env.NODE_TEST_CONTEXT;
+  delete process.env.NODE_TEST_CONTEXT;
+  t.after(() => { if (context !== undefined) process.env.NODE_TEST_CONTEXT = context; });
+  git('init', '-q');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'base');
+  const base = git('rev-parse', 'HEAD');
+  write('repo/scripts/tool.cjs', 'module.exports = 2;\n');
+  write('README.md', 'two\n');
+  const run = (...args) => {
+    const out = sink();
+    const err = sink();
+    const summary = path.join(work, '.git', 'summary.json');
+    const code = runner.main([...args, '--base', base, '--temp-root', path.join(work, 'temp'), '--summary', summary], { root: work, out, err });
+    assert.equal(code, 0, out.text() + err.text());
+    return { text: out.text(), files: JSON.parse(fs.readFileSync(summary, 'utf8')).files.map((entry) => entry.file).sort() };
+  };
+  const usual = run();
+  assert.deepEqual(usual.files, ['repo/tests/tool.test.cjs']);
+  assert.match(usual.text, /Left to CI: 3 other test file\(s\), 2 of which name a changed file \(--affected runs those here too\)\./);
+  const wide = run('--affected');
+  assert.deepEqual(wide.files, ['repo/tests/reader.test.cjs', 'repo/tests/tool.test.cjs', 'repo/tests/user.test.cjs']);
+  assert.match(wide.text, /Left to CI: 1 other test file\(s\)\./);
+});
+
+test('the wider local set holds every test file that names a changed file', () => {
   const discovered = ['repo/tests/a.test.cjs', 'repo/tests/b.test.cjs', 'repo/tests/c.test.cjs'];
   const texts = { 'repo/tests/a.test.cjs': "require('../scripts/tool.cjs')", 'repo/tests/b.test.cjs': '', 'repo/tests/c.test.cjs': 'reads docs/GUIDE.md' };
   const picked = shards.affectedTestFiles(['repo/scripts/tool.cjs', 'repo/tests/b.test.cjs', 'docs/GUIDE.md', 'README.md'], discovered, (file) => texts[file]);

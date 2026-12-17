@@ -622,7 +622,7 @@
       "file": "repo/controller/roles-and-routes.md",
       "rule": "G2 begins after builder readiness",
       "rule_sha": "b6749396ba8b",
-      "covers": "Stack selection resolves the full reviewer set from the same selection. The free-lane count (the turn-end check, from the attention cache) counts a G1 builder and its G2 reviewer on one task as one lane and every other live gate session as its own. After a gate start below its pin, the gate launch hook prints the parked reviewer's steps: a READY-only first turn (saying whether the brief holds it, with the exact held line when it does not), the raise to its pinned effort, then the go-ahead (host contract). Until that go-ahead, the gate route check tells a held gate below its pin to reply only READY and wait, still refusing its tools. Parking each round's spare ahead of time (the first in the turn that starts its builder) for that round only, and fresh contexts and independence when G2 starts, are instruction-only.",
+      "covers": "Stack selection resolves the full reviewer set from the same selection. The free-lane count (the turn-end check, from the attention cache) counts one lane for each gate chat working now, a builder and a reviewer on one task included; a parked reviewer is not working yet. After a gate start below its pin, the gate launch hook prints the parked reviewer's steps: a READY-only first turn (saying whether the brief holds it, with the exact held line when it does not), the raise to its pinned effort, then the go-ahead (host contract). Until that go-ahead, the gate route check tells a held gate below its pin to reply only READY and wait, still refusing its tools. Parking each round's spare ahead of time (the first in the turn that starts its builder) for that round only, and fresh contexts and independence when G2 starts, are instruction-only.",
       "enforced_by": [
         {
           "kind": "hook",
@@ -835,7 +835,7 @@
       "file": "repo/controller/evidence-and-finish.md",
       "rule": "**Merge trains:**",
       "rule_sha": "655d8eaf7db0",
-      "covers": "The merge-train script refuses a train that holds anything but member merges at their reviewed heads, clean main catch-up merges and one reproducible bump, and its land check refuses a moved main, a moved member head, a RISKY member with no owner OK, or a member whose live UAT line is missing, invalid or stricter than the manifest's. Its eject command takes a boarded member off a pushed train with recorded reverts only, which verify accepts exactly, and land refuses while an ejected pull request still points into the train. Verify, catchup and eject also refuse a train whose tree differs from a fresh build of its members on main, so no train merged onto the main land checked undoes merged work; governance's up-to-date check (P6) makes GitHub refuse a merge onto any other main. Find follows the landing rule from one shared function (landing-route.cjs): main free and one ready writes nothing (merge it alone), two or more ready make one train, main's checks running start or join a train, a lone landing still in CI writes nothing so no train is built on the old main, and a train whose body records a failed boarding takes no joiners, so the next ready ones stack behind it. The merge hold and the merge-time bump ask that same reading for one pull request (toolkit-lone-landing.cjs) and refuse, naming the train command, while it would train. Under task auto-merge the merge hold still asks for the owner's approval of a train with a RISKY member, or one whose members or tiers it cannot read (toolkit-train-owner.cjs), reading the members from the train's commits and their tiers from their files and verdicts, never from the body alone. Stacking is the script's default: find writes onto while a train pull request is closed to joiners, and build on main refuses beside an open train unless --separate gives a reason; a ready land lists the closing stories, sessions and worktrees owed after the merge. Every landing step the train, the finder, the owed check and the landing route print comes from toolkit-landing-commands.cjs: the installed copy by its absolute path, a find with its --out file, land and --land-refresh in the exact form of the permission rows' own allow lines, and a lone merge under task auto-merge only after the eligibility check for its exact head; programme-update brings an update behind main up to date before naming it. When auto mode refuses a merge, a train land or a refresh land, the governance hook notes it (PermissionDenied) and answers the identical retry with the exact allowed command (for a merge the exact shape, the merge card as fallback; a refused exact command names the missing allow line) (hook pack MERGE.auto-mode-refused-*). Find, build, join and the sweep act only on pull requests the signed-in GitHub account opened and verdicts it wrote (own-account.cjs): another account's pull request never boards, joins or lands, its open train is waited on only as a lone landing, and an unread login boards nothing. Choosing which PRs ride together, posting those stories and running the merge stay instruction-only.",
+      "covers": "The merge-train script refuses a train that holds anything but member merges at their reviewed heads, clean main catch-up merges and one reproducible bump, and its land check refuses a moved main, a moved member head, a RISKY member with no owner OK, or a member whose live UAT line is missing, invalid or stricter than the manifest's. Its eject command takes a boarded member off a pushed train with recorded reverts only, which verify accepts exactly, and land refuses while an ejected pull request still points into the train. Verify, catchup and eject also refuse a train whose tree differs from a fresh build of its members on main, so no train merged onto the main land checked undoes merged work; governance's up-to-date check (P6) makes GitHub refuse a merge onto any other main. Find follows the landing rule from one shared function (landing-route.cjs): main free and one ready writes nothing (merge it alone), two or more ready make one train, main's checks running start or join a train, a lone landing still in CI writes nothing so no train is built on the old main, and a train whose body records a failed boarding takes no joiners, so the next ready ones stack behind it. The merge hold and the merge-time bump ask that same reading for one pull request (toolkit-lone-landing.cjs) and refuse, naming the train command, while it would train. Under task auto-merge the merge hold still asks for the owner's approval of a pull request whose UAT line is missing or invalid (toolkit-standing-merge.cjs) and of a train that lands RISKY work, a member's or a commit of its own, or that it cannot read in full (toolkit-train-owner.cjs), reading the members from the train's commits and their tiers from their files and verdicts, never from the body alone; land asks the same check before it names the route with no ask. Stacking is the script's default: find writes onto while a train pull request is closed to joiners, and build on main refuses beside an open train unless --separate gives a reason; a ready land lists the closing stories, sessions and worktrees owed after the merge. Every landing step the train, the finder, the owed check and the landing route print comes from toolkit-landing-commands.cjs: the installed copy by its absolute path, a find with its --out file, land and --land-refresh in the exact form of the permission rows' own allow lines, and a lone merge under task auto-merge only after the eligibility check for its exact head; programme-update brings an update behind main up to date before naming it. When auto mode refuses a merge, a train land or a refresh land, the governance hook notes it (PermissionDenied) and answers the identical retry with the exact allowed command (for a merge the exact shape, the merge card as fallback; a refused exact command names the missing allow line) (hook pack MERGE.auto-mode-refused-*). Find, build, join and the sweep act only on pull requests the signed-in GitHub account opened and verdicts it wrote (own-account.cjs): another account's pull request never boards, joins or lands, its open train is waited on only as a lone landing, and an unread login boards nothing. Choosing which PRs ride together, posting those stories and running the merge stay instruction-only.",
       "enforced_by": [
         {
           "kind": "script",
@@ -939,6 +939,11 @@
           "kind": "script",
           "path": "skills/github-program-reconciler/scripts/programme-row-write.cjs",
           "test": "repo/tests/programme-row-write.test.cjs"
+        },
+        {
+          "kind": "script",
+          "path": "skills/github-program-reconciler/scripts/programme-page-write.cjs",
+          "test": "repo/tests/programme-row-write.test.cjs"
         }
       ]
     },
@@ -977,10 +982,10 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**G1 Builder** starts in a fresh session",
-      "rule_sha": "3cdf29c725e4",
+      "rule_sha": "5b262c9ed457",
       "instruction_only": {
         "basis": "judgement",
-        "why": "Whether a fix is in scope and the builder's own diff self-check happen inside the builder's session; the one-chat-per-pull-request part is mapped on the fresh-contexts rule."
+        "why": "Whether a fix is in scope and the builder's own diff self-check happen inside the builder's session; the test runner's default set is the touched tests, but which command a session types is its own; the one-chat-per-pull-request part is mapped on the fresh-contexts rule."
       }
     },
     {
@@ -1013,7 +1018,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "One gate chat per job:",
-      "rule_sha": "631f872f2b91",
+      "rule_sha": "6d25a1085bf7",
       "instruction_only": {
         "basis": "planned",
         "why": "A hook keeps this computer's record tying each gate chat to one job and refuses a second job's verdict, branch or plan in a recorded chat, and `lost` records a chat the controller marks lost; the brief sender's check, the governed records and the train finder's chat checks are not built, so a second job begun from a brief the record never saw is not caught. Whether the controller can reuse or find a chat stays its judgement.",
@@ -1023,7 +1028,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "There are no handover packets.",
-      "rule_sha": "3e74e1e20dd0",
+      "rule_sha": "29271baa329a",
       "instruction_only": {
         "basis": "judgement",
         "why": "Keeping work recoverable (pushed branches, current pull requests, posted decisions) is a habit checked by reading; the programme handover command records it but cannot judge it."
@@ -1067,8 +1072,40 @@
     },
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
+      "rule": "**Probes** start",
+      "rule_sha": "41c68ec1e207",
+      "instruction_only": {
+        "basis": "judgement",
+        "why": "Which ad hoc command is a probe of a real program is the builder's or reviewer's reading; the runner itself is tested (repo/tests/probe-runner.test.cjs)."
+      }
+    },
+    {
+      "file": "repo/contracts/agent-rules/gate-rules.md",
+      "rule": "**Commands that pass:**",
+      "rule_sha": "d7fc5c1f60d9",
+      "covers": "Each guard refuses the other form and its refusal ends with this one: a raw push to a bound evidence store, GitHub text the issue-closure check cannot read, and an unreadable word in Toolkit's own folder.",
+      "enforced_by": [
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-attribution-guard.cjs",
+          "test": "repo/tests/toolkit-store-push-guard.test.cjs"
+        },
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-issue-closure.cjs",
+          "test": "repo/tests/toolkit-issue-closure.test.cjs"
+        },
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-merge-hold.cjs",
+          "test": "repo/tests/toolkit-merge-hold-folder-refusals.test.cjs"
+        }
+      ]
+    },
+    {
+      "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Deployment branches:**",
-      "rule_sha": "23e8f20e1bba",
+      "rule_sha": "401ae425ef03",
       "instruction_only": {
         "basis": "judgement",
         "why": "Whether a repository has its own convention is read from that repository, and a branch name grants nothing, so a wrong name costs only a rename."
@@ -1297,8 +1334,8 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "A hook change follows",
-      "rule_sha": "21aff6248095",
-      "covers": "CI runs the hook pack on Linux and Windows on the exact head, and its expectation check needs a Pack changes reason for each removed, lowered or changed row; the revert proof is the builder's and the real-host smoke the controller's.",
+      "rule_sha": "ea5cc131e74f",
+      "covers": "CI runs the hook pack on Linux and Windows on the exact head, and its expectation check needs a Pack changes reason for each removed, lowered or changed row; the merge hold refuses feeding a hook script and names its tests and the pack; the revert proof is the builder's and the real-host smoke the controller's.",
       "enforced_by": [
         {
           "kind": "script",

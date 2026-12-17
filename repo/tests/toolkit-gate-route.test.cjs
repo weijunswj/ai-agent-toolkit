@@ -358,6 +358,9 @@ test('verdicts and G1 bodies carry the session\'s own stamp; an off-pin gate can
     ['G1 PR body with its stamp', g1, 'mcp__github__create_pull_request', { title: 't', head: 'b', base: 'main', body: `Builds it.\n\n${stamp1}\nBump: patch` }, null],
     ['G1 PR body without a stamp', g1, 'mcp__github__update_pull_request', { pullNumber: 5, body: 'Builds it.\n\nBump: patch' }, /exactly one route stamp line/],
     ['G1 PR body file with its stamp', g1, 'Bash', { command: `gh pr create --title t --body-file ${body}` }, null],
+    // PR 2114 G2 L4 (#1005): no test held the stamp check's reading of gh pr new.
+    ['G1 gh pr new with no stamp', g1, 'Bash', { command: 'gh pr new --title t --body "Builds it.\\n\\nBump: patch"' }, /exactly one route stamp line/],
+    ['G1 gh pr new with its stamp', g1, 'Bash', { command: `gh pr new --title t --body "Builds it.\\n\\n${stamp1}\\nBump: patch"` }, null],
     ['G1 PR edit of labels only', g1, 'Bash', { command: 'gh pr edit 5 --add-label x' }, null],
     ['G1 body with two stamps', g1, 'mcp__github__update_pull_request', { pullNumber: 5, body: `${stamp1}\nRoute: UNVERIFIED` }, /exactly one route stamp line/],
     ['coordinator edits a G1 body', none, 'mcp__github__update_pull_request', { pullNumber: 5, body: `Builds it.\n\n${stamp1}` }, null],
@@ -457,13 +460,15 @@ test('a held gate parked below its pin is told to reply READY and wait, until it
   let id = 0;
   // A desktop side session's transcript as the app writes it (session logs, 9-13 Dec 2026): the brief is the
   // first prompt, every entry has a uuid, and a go-ahead from the controller arrives as a later meta prompt.
-  const session = (text, { model = reviewer.model, effort = 'high', goAhead = false, uuid = true } = {}) => {
+  const session = (text, { model = reviewer.model, effort = 'high', goAhead = false, queued = null, uuid = true } = {}) => {
     const file = path.join(dir, `held-${id += 1}.jsonl`);
     const entries = [
       { type: 'user', ...(uuid ? { uuid: `u-${id}-1` } : {}), promptSource: 'sdk', message: { role: 'user', content: `<system-reminder>\nLinked sessions now.\n</system-reminder>\n${text}` } },
       { type: 'assistant', uuid: `u-${id}-2`, message: { model, content: [{ type: 'tool_use', id: 't1', name: 'mcp__ccd_turn__update_plan', input: {} }] }, effort },
       { type: 'user', uuid: `u-${id}-3`, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'refused' }] } },
       ...(goAhead ? [{ type: 'user', uuid: `u-${id}-4`, isMeta: true, origin: { kind: 'peer', name: 'TOOLKIT CONTROLLER' }, message: { role: 'user', content: 'Another Claude session sent a message: <cross-session-message>Go-ahead. Job: PR 5 at ' + HEAD + '</cross-session-message>' } }] : []),
+      // What arrives while the session works is kept as an attachment, not as a prompt (session log, 17 Dec 2026).
+      ...(queued ? [{ type: 'attachment', uuid: `u-${id}-6`, isSidechain: false, attachment: { type: 'queued_command', commandMode: 'prompt', isMeta: true, ...queued } }] : []),
       { type: 'assistant', uuid: `u-${id}-5`, message: { model, content: [{ type: 'text', text: 'READY' }] }, effort },
     ];
     fs.writeFileSync(file, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n');
@@ -477,9 +482,12 @@ test('a held gate parked below its pin is told to reply READY and wait, until it
   assert.match(decide(session(G2_HELD), 'high', 'Bash'), QUIET, 'every state-changing tool gets the same text');
   assert.match(decide(session(G2_HELD.replace(FIRST_TURN_LINE, '- **First turn:** reply READY, then stop.')), 'high'), QUIET, 'a bulleted, bold held line');
   assert.ok(decide(session(G1_HELD, { model: builder.model, effort: 'medium' }), 'medium').includes(`this G1 is parked below its ${builder.model}/${builder.effort} pin (owner-claude/BUILDER), at effort medium: reply only READY`));
+  const TASK_NOTICE = { commandMode: 'task-notification', prompt: '<task-notification>\n<status>completed</status>\n</task-notification>' };
+  assert.match(decide(session(G2_HELD, { queued: TASK_NOTICE }), 'high'), QUIET, 'a background task that ended is no go-ahead');
   // Every other case keeps the fresh-launch text, and none is let through.
   const loud = [
     ['after the go-ahead', session(G2_HELD, { goAhead: true }), 'high'],
+    ['after a go-ahead that arrived while the session worked', session(G2_HELD, { queued: { origin: { kind: 'peer', from: 'local_1' }, prompt: `<cross-session-message from="local_1">Go-ahead. Job: PR 5 at ${HEAD}</cross-session-message>` } }), 'high'],
     ['a wrong model as well', session(G2_HELD, { model: OTHER }), 'high'],
     ['a wrong model on the pinned effort', session(G2_HELD, { model: OTHER, effort: reviewer.effort }), reviewer.effort],
     ['no held line', session(G2_HELD.replace(FIRST_TURN_LINE, '')), 'high'],
