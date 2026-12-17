@@ -37,15 +37,16 @@ const bodyOf = (github, issue = 30) => github.issues.get(issue).body;
 const writes = github => github.calls.filter(call => call.method === 'PATCH');
 
 // The command end to end, as the controller runs it.
-function programme() {
+function programme({ min = null } = {}) {
   const github = pages();
   github.addIssue(421, { body: '## CURRENT\n' });
   github.addIssue(32, { parent: 421, body: PAGE, state: 'closed' });
   github.addIssue(40, { body: PAGE });
   const binding = state.validateBinding({ schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
-    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'] });
+    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'], ...(min ? { min_toolkit: min } : {}) });
+  const toolkitVersion = min || '3.9.0';
   const now = () => new Date(github.clock).toISOString();
-  const store = new state.StateStore({ transport: github, store: binding.store, now, toolkitVersion: '3.9.0' });
+  const store = new state.StateStore({ transport: github, store: binding.store, now, toolkitVersion });
   const outcomes = [30, 31, 32].map((issue, at) => ({ issue, class: 'COMMITTED', parent: 421, order: at + 1 }));
   store.write('parent', 421, state.claimDocument(state.newParent({ repository, parentIssue: 421, outcomes }), controller, {}), { sha: null, previous: null });
   for (const outcome of outcomes) store.write('child', outcome.issue, state.newChild({ repository, outcome }), { sha: null, previous: null });
@@ -57,7 +58,7 @@ function programme() {
     const before = writes(github).length;
     try {
       cli.main([...argv, ...(text === null ? [] : ['--file', file]), ...(argv[0] === 'row-write' ? ['--controller'] : []), '--session', session, '--json'], { transport: github, binding, originUrl: 'https://github.com/acme/app.git',
-        repoRoot: tmp(), toolkitVersion: '3.9.0', lockFile: path.join(tmp(), 'pass.lock'), attentionDir: tmp(), environment: {}, now, nowMs: () => github.clock, pause: () => {},
+        repoRoot: tmp(), toolkitVersion, lockFile: path.join(tmp(), 'pass.lock'), attentionDir: tmp(), environment: {}, now, nowMs: () => github.clock, pause: () => {},
         stdout: { write: chunk => { output += chunk; } }, stderr: { write: () => {} } });
       return { result: JSON.parse(output.split(/\n(?=\{)/).at(-1)), error: null, sent: writes(github).length - before };
     } catch (error) { return { result: null, error, sent: writes(github).length - before }; }
@@ -644,4 +645,135 @@ test('a reword or a move that finds its text taken by another row does not say i
   const moved = fx.run(['row-write', '--issue', '30', '--move', 'second row', '--to', '31']);
   assert.match(moved.error?.message || JSON.stringify(moved.result), /#31 already has this row, ticked/);
   assert.equal(moved.sent, 0);
+});
+
+// ---- Fixed row numbers (INT-TK421-1755) ----
+
+// A page whose rows have numbers: row 3 left it, so 3 is never given again.
+const NUMBERED = '# TASK\n\n## WHY\n\nRows get lost.\n\n## DONE WHEN\n<!-- programme-rows last=5 -->\n\n- [x] **1.** Alpha row\n- [ ] **2.** Bravo row\n- [ ] **4.** Charlie row\n- [ ] **5.** Delta row\n\n## LATER\n\n- [ ] a note\n';
+const SINCE = require(path.join(SCRIPTS, 'programme-readers.cjs')).ROW_NUMBERS_READERS_SINCE;
+const numbers = body => rows.doneWhenChecks(body).map(row => `${row.id} ${row.ticked ? 'x' : ' '} ${row.text}`);
+const lastOf = body => Number(/<!-- programme-rows last=(\d+) -->/.exec(body)?.[1]);
+
+test('the first row command gives every row its place as its number for good, once every Toolkit here reads numbers', () => {
+  const older = programme();
+  assert.equal(older.run(['row-write', '--issue', '30', '--tick', 'second row']).error, null);
+  assert.equal(lastOf(bodyOf(older.github)) || null, null, 'an older Toolkit may still read this page by its places');
+  assert.match(older.run(['row-write', '--issue', '30', '--number']).error?.message || '', /raise min_toolkit first/);
+  const fx = programme({ min: SINCE });
+  // A command the page refuses gives no numbers either.
+  const refused = fx.run(['row-write', '--issue', '30', '--tick', 'no such row']);
+  assert.match(refused.error?.message || '', /No DONE WHEN row holds/); assert.equal(refused.sent, 0);
+  const dry = fx.run(['row-write', '--issue', '30', '--add', '--dry-run'], { text: 'A fourth row' });
+  assert.deepEqual([dry.sent, dry.result?.numbered, dry.result?.rows], [0, true, [{ row: 4, from: null, to: '[ ] A fourth row' }]]);
+  const added = fx.run(['row-write', '--issue', '30', '--add'], { text: 'A fourth row\nA fifth row' });
+  assert.deepEqual([added.error, added.result?.numbers], [null, [4, 5]]);
+  assert.deepEqual(numbers(bodyOf(fx.github)), ['1 x The first row holds', '2   The second row holds', '3   **PR 7 G2 L1 (real):** the third row', '4   A fourth row', '5   A fifth row']);
+  assert.match(bodyOf(fx.github), /## DONE WHEN\n<!-- programme-rows last=5 -->\n\n- \[x\] \*\*1\.\*\* The first row holds\n/);
+  // A row is named by its number, and keeps it through every change.
+  assert.equal(fx.run(['row-write', '--issue', '30', '--tick', '4']).error, null);
+  assert.equal(fx.run(['row-write', '--issue', '30', '--reword', '2'], { text: 'The second row, said better' }).error, null);
+  const moved = fx.run(['row-write', '--issue', '30', '--move', '5', '--to', '31']);
+  assert.deepEqual([moved.error, moved.result?.row], [null, 'A fifth row']);
+  assert.deepEqual(numbers(bodyOf(fx.github)).slice(1), ['2   The second row, said better', '3   **PR 7 G2 L1 (real):** the third row', '4 x A fourth row', '5 x A fifth row: moved to #31, which owns it']);
+  assert.equal(numbers(bodyOf(fx.github, 31)).at(-1), '4   A fifth row', 'the other page gives it a number of its own');
+  assert.match(fx.run(['row-write', '--issue', '30', '--tick', '9']).error?.message || '', /No DONE WHEN row has the number 9/);
+  assert.match(fx.run(['row-write', '--issue', '30', '--add'], { text: '**9.** A row that names its number' }).error?.message || '', /gets its number by itself/);
+  // --number alone, through a holder order, and again with nothing to do.
+  const epoch = fx.store.read('parent', 421).doc.fence.epoch, file = path.join(tmp(), 'order.json');
+  const make = op => ({ schema: order.SCHEMA, order_id: 'order-number', parent_issue: 421, holder_session: controller.session, epoch, expires_at: new Date(Date.now() + 3600000).toISOString(), record: 'INT-TK421-1', ops: [{ command: 'row-write', issue: 30, ...op }] });
+  assert.throws(() => order.validateOrder(make({ number: false })), error => error.code === 'ORDER_INVALID');
+  fx.github.issues.get(30).body = PAGE;
+  fs.writeFileSync(file, JSON.stringify(make({ number: true })));
+  const run = fx.run(['run-order', '--order', file], { session: 'runner-1' });
+  assert.deepEqual([run.error, run.result?.outcome], [null, 'DONE'], JSON.stringify(run.result));
+  assert.equal(lastOf(bodyOf(fx.github)), 3);
+  const again = fx.run(['row-write', '--issue', '30', '--number']);
+  assert.deepEqual([again.error, again.result?.outcome, again.sent], [null, 'NOOP', 0]);
+});
+
+test('a row number is never given twice, and a row added by hand or sharing a number gets its own from the next row command', () => {
+  const add = text => change('add')([text]);
+  // The last row leaves the page: the next one does not take its number, and the rows below a removed one keep theirs.
+  const fewer = NUMBERED.replace('- [ ] **5.** Delta row\n', '');
+  assert.deepEqual(numbers(add('Echo row')(fewer)).slice(2), ['4   Charlie row', '6   Echo row']);
+  assert.equal(lastOf(add('Echo row')(fewer)), 6);
+  // Even with every row gone, the line remembers.
+  const none = NUMBERED.replace(/- \[.\] \*\*.*\n/g, '');
+  assert.deepEqual(numbers(add('Echo row')(none)), ['6   Echo row']);
+  // Added by hand, above the others: no id until a row command, and then one of its own.
+  const hand = NUMBERED.replace('- [x] **1.**', '- [ ] Hand row\n- [x] **1.**');
+  assert.deepEqual(rows.doneWhenChecks(hand).map(row => row.id), [null, 1, 2, 4, 5]);
+  assert.deepEqual(numbers(change('tick')(['Bravo'])(hand)), ['6   Hand row', '1 x Alpha row', '2 x Bravo row', '4   Charlie row', '5   Delta row']);
+  // Copied by hand with its number: neither row has an id, and nothing is ticked by that number.
+  const copied = NUMBERED.replace('- [ ] **5.** Delta row', '- [ ] **5.** Delta row\n- [ ] **5.** Another row');
+  assert.deepEqual(rows.doneWhenChecks(copied).map(row => row.id), [1, 2, 4, null, null]);
+  assert.throws(() => change('tick')(['5'])(copied), /More than one DONE WHEN row has the number 5/);
+  // CRLF pages keep their line endings, and a page laid out again keeps its numbers.
+  const crlf = add('Echo row')(NUMBERED.replace(/\n/g, '\r\n'));
+  assert.equal(crlf.replace(/\r\n/g, ''), crlf.replace(/[\r\n]/g, '')); assert.equal(lastOf(crlf), 6);
+  const layout = require(path.join(SCRIPTS, 'programme-page-layout.cjs'));
+  const laid = layout.buildPage(layout.splitPage(NUMBERED.split('## LATER')[0]), [], null);
+  assert.deepEqual([numbers(laid), rows.doneWhenNumbers(laid).last], [numbers(NUMBERED), 5]);
+  // All of a page's rows get a first number, or none does: here GitHub draws no plain task box for one, or the page is full.
+  const { firstNumbers } = require(path.join(SCRIPTS, 'programme-row-write.cjs'));
+  const room = 60000 - PAGE.length;
+  for (const full of [PAGE.replace('Rows get lost.', 'x'.repeat(room)), '# TASK\n\nNo rows.\n']) assert.equal(firstNumbers(full), full);
+  assert.equal(lastOf(firstNumbers(PAGE)), 3);
+  assert.equal(lastOf(firstNumbers(PAGE.replace(/\n/g, '\r\n'))), 3);
+});
+
+test('two row commands at once never leave two rows with one number, and every number a command gave stays', () => {
+  const { runRowWrite } = require(path.join(SCRIPTS, 'programme-row-write.cjs'));
+  const command = args => writer => runRowWrite({ args: { issue: 30, ...args }, tasks: [30], writer, numbersRead: true });
+  const jobs = [['add and add', { add: ['Row from A', 'Second from A'] }, { add: ['Row from B'] }], ['add and tick', { add: ['Row from A'] }, { tick: ['2'] }], ['reword and tick', { reword: '4', text: 'Charlie row, better' }, { tick: ['4'] }]];
+  // The same commands on a page that has no numbers yet, where each may be the one that gives them.
+  const first = [['add and add, first numbers', { add: ['Row from A', 'Second from A'] }, { add: ['Row from B'] }], ['add and tick, first numbers', { add: ['Row from A'] }, { tick: ['Bravo'] }]];
+  let unsure = 0, ran = 0;
+  for (const [page, list] of [[NUMBERED, jobs], [RACE, first]]) for (const [name, ...works] of list) for (let seed = 0; seed < 40; seed += 1) {
+    const github = pages({ 30: page }), roll = dice(seed * 7919 + 1), both = works.map(args => stepped(github, command(args)));
+    for (let at = 0; at < 400 && both.some(writer => !writer.done); at += 1) { const pick = seed ? (roll() < 0.5 ? 0 : 1) : at % 2; both[both[pick].done ? 1 - pick : pick].step(); }
+    const label = `${name}, order ${seed}`, now = rows.doneWhenChecks(bodyOf(github)), ids = now.map(row => row.id);
+    ran += 1;
+    for (const { error } of both) if (error) { unsure += 1; assert.match(error.message, /not proved/, label); }
+    assert.ok(!ids.includes(null) && new Set(ids).size === ids.length, `${label}: ${JSON.stringify(numbers(bodyOf(github)))}`);
+    const was = page === RACE ? ['1', '2', '3'] : ['1', '2', '4', '5'];
+    assert.deepEqual(now.slice(0, was.length).map(row => String(row.id)), was, `${label}: a number moved`);
+    works.forEach((args, at) => (args.add || []).forEach((text, place) => {
+      const found = now.filter(row => row.text === text);
+      assert.equal(found.length, 1, `${label}: "${text}"`);
+      if (both[at].result) assert.equal(both[at].result.numbers[place], found[0].id, `${label}: the number the command gave`);
+    }));
+    for (const row of now) assert.equal(row.ticked, row.text.startsWith('Alpha') || works.some(args => args.tick && (String(row.id) === args.tick[0] || row.text.startsWith(args.tick[0]))), `${label}: ${row.text}`);
+  }
+  assert.ok(unsure < ran / 50, `${unsure} writes of ${ran} runs were not proved`);
+});
+
+// PR 2167 G2 L5: what a command says about a row that reads like its own is checked against the page it ends on.
+test('PR 2167 G2 L5: a like row that left the page is not named, and a newer wording the command brought its row back beside is', () => {
+  const { PageWriter } = require(path.join(SCRIPTS, 'programme-row-write.cjs'));
+  const mine = 'The reader misses a tick in a table', other = 'The reader misses a tick in a quote';
+  const run = edits => {
+    const github = pages({ 30: RACE });
+    const put = edit => github.request('PATCH', `repos/${repository}/issues/30`, { body: edit(bodyOf(github)) });
+    const during = new Map(edits.filter(edit => edit.at).map(edit => [edit.at, edit.edit])), waits = edits.filter(edit => !edit.at).map(edit => edit.edit);
+    let said = null, busy = false, sends = 0;
+    github.intercept(call => {
+      if (call.method !== 'PATCH' || busy) return null;
+      sends += 1;
+      if (during.has(sends)) { busy = true; put(during.get(sends)); busy = false; }
+      return null;
+    });
+    const pause = () => { const edit = waits.shift(); if (edit) { busy = true; put(edit); busy = false; } };
+    try { said = new PageWriter({ transport: github, repository, pause }).write(30, change('add')([mine])).outcome; } catch (error) { said = error.message; }
+    return { said, now: ticks(bodyOf(github)).slice(3) };
+  };
+  // Another edit, from the page before this command, put a like row in its place; a later one took that like row off again.
+  const still = page => page;
+  const gone = run([{ edit: () => change('add')([other])(RACE) }, ...Array(5).fill({ edit: still }), { edit: swap(`- [ ] ${other}\n`, '') }]);
+  assert.deepEqual(gone, { said: 'DONE', now: [`  ${mine}`] });
+  // The command puts another edit back, and that write lands on a person's new wording of its row.
+  const twice = run([{ at: 1, edit: swap('- [ ] Charlie row', '- [ ] Zulu row\n- [ ] Charlie row') }, { at: 2, edit: swap(mine, `${mine}, said better`) }]);
+  assert.deepEqual(twice.now.slice(-2).map(row => row.slice(2)).sort(), [mine, `${mine}, said better`].sort());
+  assert.match(twice.said, /took this command's row off and put "The reader misses a tick in a table, said better" on the page, and both are on it now/);
 });

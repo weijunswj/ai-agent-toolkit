@@ -42,28 +42,35 @@ const waitMs = ms => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0,
 const DIFF_WORK = 4e6;
 const HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
 
-// A page's lines: { text, ending, under }, `under` the heading line they stand below.
+// A row's number stands after its box (programme-child-rows.cjs ROW_NUMBER). Two writers that add rows at once may each give
+// a new row a number before one of them settles it, so a line is the same line whatever number it has.
+const NUMBER = /^(\s*[-*+] \[[ xX]\] +)(\*\*[1-9]\d{0,3}\.\*\* +)/;
+const numberless = text => (text.includes('**') ? text.replace(NUMBER, '$1') : text);
+
+// A page's lines: { text, key, ending, under }, `key` the text without a row number and `under` the heading line they stand below.
 function linesOf(body) {
   const lines = [];
   let under = '';
   for (const [, text, ending] of String(body).matchAll(/([^\n]*?)(\r?\n|$)/g)) if (text || ending) {
     if (HEADING.test(text)) under = text.trim();
-    lines.push({ text, ending, under });
+    lines.push({ text, key: numberless(text), ending, under });
   }
   return lines;
 }
+
+const sameLines = (was, now) => was.length === now.length && was.every((line, at) => line.key === now[at].key);
 
 // Which line of `now` each line of `was` is (-1: none), by the longest run of lines the two share in order. Null when
 // there is too much to compare.
 function pairsOf(was, now) {
   const pairs = new Array(was.length).fill(-1);
   let start = 0, end = 0;
-  while (start < was.length && start < now.length && was[start].text === now[start].text) { pairs[start] = start; start += 1; }
-  while (end < was.length - start && end < now.length - start && was.at(-1 - end).text === now.at(-1 - end).text) { pairs[was.length - 1 - end] = now.length - 1 - end; end += 1; }
+  while (start < was.length && start < now.length && was[start].key === now[start].key) { pairs[start] = start; start += 1; }
+  while (end < was.length - start && end < now.length - start && was.at(-1 - end).key === now.at(-1 - end).key) { pairs[was.length - 1 - end] = now.length - 1 - end; end += 1; }
   const high = was.length - start - end, wide = now.length - start - end + 1;
   if (high * wide > DIFF_WORK) return null;
   const best = new Int32Array((high + 1) * wide);
-  const same = (row, at) => was[start + row].text === now[start + at].text;
+  const same = (row, at) => was[start + row].key === now[start + at].key;
   for (let row = high - 1; row >= 0; row -= 1) for (let at = wide - 2; at >= 0; at -= 1) {
     best[row * wide + at] = same(row, at) ? best[(row + 1) * wide + at + 1] + 1 : Math.max(best[(row + 1) * wide + at], best[row * wide + at + 1]);
   }
@@ -85,6 +92,8 @@ function gapAt(lines, at, end = at) {
 }
 
 const boxless = text => text.replace(/^\s*[-*+] \[[ xX]\] +/, '');
+// The words of a row's line, as a row reader gives them.
+const wordsOf = line => boxless(line.key).replace(/\s+/g, ' ').trim();
 const tally = list => list.reduce((counts, item) => counts.set(item, (counts.get(item) || 0) + 1), new Map());
 // Whether `more` holds every item of `some`, as often.
 const within = (some, more) => { const counts = tally(more); return [...tally(some)].every(([item, times]) => (counts.get(item) || 0) >= times); };
@@ -103,11 +112,11 @@ class PageEdit {
       let end = at;
       while (end < this.from.length && this.pairs[end] === -1) end += 1;
       const stop = end < this.from.length ? this.pairs[end] : this.to.length;
-      for (; at < end && next < stop && this.from[at].text.trim() && boxless(this.from[at].text) === boxless(this.to[next].text); at += 1, next += 1) this.pieces.push({ start: at, end: at + 1, lines: [this.to[next]] });
+      for (; at < end && next < stop && this.from[at].text.trim() && boxless(this.from[at].key) === boxless(this.to[next].key); at += 1, next += 1) this.pieces.push({ start: at, end: at + 1, lines: [this.to[next]] });
       if (at < end || next < stop) this.pieces.push({ start: at, end, lines: this.to.slice(next, stop), next });
       [at, next] = [end, stop];
     }
-    const named = (mark, lines) => lines.filter(line => line.text.trim()).map(line => `${mark}${line.text}`);
+    const named = (mark, lines) => lines.filter(line => line.text.trim()).map(line => `${mark}${line.key}`);
     this.gone = this.pieces.flatMap(piece => named('-', this.from.slice(piece.start, piece.end)));
     this.came = this.pieces.flatMap(piece => named('+', piece.lines));
     this.changed = [...this.gone, ...this.came];
@@ -125,7 +134,7 @@ class PageEdit {
     return this.gone.map(line => boxless(line.slice(1))).filter(text => { const more = left.get(text) || 0; left.set(text, more - 1); return more < 1; });
   }
 
-  get standsOn() { return [...this.came.map(line => boxless(line.slice(1))), ...this.gaps.flatMap(gap => [gap.before, gap.after]).filter(at => this.to[at]).map(at => boxless(this.to[at].text))]; }
+  get standsOn() { return [...this.came.map(line => boxless(line.slice(1))), ...this.gaps.flatMap(gap => [gap.before, gap.after]).filter(at => this.to[at]).map(at => boxless(this.to[at].key))]; }
 
   // `body` with this edit's blank lines as it left them: null when the words they stood between are not there to tell by.
   #spaced(body) {
@@ -172,14 +181,17 @@ class PageEdit {
       // A line the page has of its own under the same heading is there already, whatever its place among new ones.
       const missing = [];
       for (const line of news) {
-        const there = [...own].filter(place => page[place].text === line.text);
+        const there = [...own].filter(place => page[place].key === line.key);
         const same = there.find(place => page[place].under === line.under);
         if (same !== undefined) own.delete(same); else if (there.length) return null; else missing.push(line);
+        // A row this edit changed keeps the number the page has for it.
+        const number = NUMBER.exec(line.text)?.[2], old = number && olds.find(place => at[place] !== -1 && NUMBER.exec(this.from[place].text)?.[2] === number);
+        if (old !== undefined && missing.at(-1) === line) missing[missing.length - 1] = { ...line, text: line.text.replace(NUMBER, (all, box) => box + (NUMBER.exec(page[at[old]].text)?.[2] ?? '')) };
       }
       const stand = olds.filter(line => at[line] !== -1), taken = out.size;
       // A line it took out may stand elsewhere under its heading, where the page that holds it has it in another place.
       if (!news.length) for (const line of olds) if (at[line] === -1) {
-        const moved = [...own].find(place => page[place].text === this.from[line].text && page[place].under === this.from[line].under);
+        const moved = [...own].find(place => page[place].key === this.from[line].key && page[place].under === this.from[line].under);
         if (moved !== undefined) { own.delete(moved); out.add(moved); }
       }
       const before = start ? at[start - 1] : -1, after = end < at.length ? at[end] : page.length;
@@ -200,7 +212,7 @@ class PageEdit {
         place = heading === -1 || HEADING.test(missing[0].text) ? after : heading;
       } else if (known.before || known.after) place = known.after ? after : before + 1;
       else return null;
-      put.set(place, [...(put.get(place) || []), ...(missing.length === news.length ? lines : missing)]);
+      put.set(place, [...(put.get(place) || []), ...(missing.length === news.length ? lines.map(line => (line.text.trim() ? missing.shift() : line)) : missing)]);
     }
     if (!out.size && !put.size) return body;
     const made = [];
@@ -218,7 +230,7 @@ class PageEdit {
 // change on a page, `first` is the page as this run found it and `mine` the pages this run wrote.
 class ReplacedEdit {
   constructor({ at, over, text, olders }, { through, first, withoutBlocks, mine = [] }) {
-    Object.assign(this, { at, over, text, seen: false, doubt: null });
+    Object.assign(this, { at, over, text, olders, seen: false, doubt: null });
     const after = through(text), edit = (older, newer) => new PageEdit(older, newer, withoutBlocks), raw = edit(olders[0], text);
     // This writer's own change stands on both sides, so it is no part of the edit; where it touches nothing the edit changed, the
     // edit is read from the pages as they are, which keeps its place among newer rows.
@@ -233,9 +245,9 @@ class ReplacedEdit {
     // The edit may have been made from any older page. When it took a line of the page under it off, or brought back one that page had
     // lost, and another page explains it with something less, it may be a stale page that undid a newer edit.
     const older = [...new Set(olders.slice(1))];
-    const back = !mine.includes(olders[0]) && newest.pairs && newest.came.some(line => !newest.gone.includes(`-${line.slice(1)}`) && older.some(page => linesOf(page).some(({ text: held }) => held === line.slice(1))));
+    const back = !mine.includes(olders[0]) && newest.pairs && newest.came.some(line => !newest.gone.includes(`-${line.slice(1)}`) && older.some(page => linesOf(page).some(({ key }) => key === line.slice(1))));
     // A line new since this run began that only changed places was put in by two writers in two orders: nothing is off.
-    const began = new Set(linesOf(first).map(line => `-${line.text}`));
+    const began = new Set(linesOf(first).map(line => `-${line.key}`));
     const off = (newest.gone || []).some(line => began.has(line) || !newest.came.includes(`+${line.slice(1)}`));
     if (newest.pairs && (off || back)) for (const page of older) {
       const ways = from(page), [other] = ways;
@@ -255,7 +267,7 @@ class ReplacedEdit {
   // Whether this writer's own change leaves nothing of a line the edit changed. A line as this run found it is no change:
   // an edit that shows it is one made before this run's own.
   #writtenOver(raw, edit, after, first) {
-    const [now, then, text] = [after, first, linesOf(this.text)].map(lines => tally(lines.map(line => line.text)));
+    const [now, then, text] = [after, first, linesOf(this.text)].map(lines => tally(lines.map(line => line.key)));
     const lost = raw.came.filter(line => !now.has(line.slice(1)) && !then.has(line.slice(1)));
     const instead = edit.came.filter(line => !raw.came.includes(line));
     return lost.length > instead.length || raw.gone.some(line => then.has(line.slice(1)) && (now.get(line.slice(1)) || 0) > (text.get(line.slice(1)) || 0));
@@ -362,7 +374,8 @@ class PageWriter {
     const first = page.body;
     let from = page.body, sent = 0, waits = 0, looks = 0, settled = false, failed = null, like = null;
     const replaced = [], mine = []; // oldest first
-    const through = text => { try { return change(text); } catch { return text; } };
+    // What others changed is read with this change made, but not the numbers it gives rows: another row before it would move them.
+    const through = text => { try { return (change.plain ?? change)(text); } catch { return text; } };
     const lost = () => replaced.filter(edit => !edit.on(page.body));
     const times = list => [...new Set(list.map(edit => edit.at))].join(', ');
     // The page to write from while ours is the newest: the page under ours when that holds every
@@ -374,6 +387,13 @@ class PageWriter {
       const under = latest.at(-1)?.text;
       if (latest.length && replaced.every(edit => !edit.doubt && edit.on(through(under)))) return under;
       return off.reduce((body, edit) => (edit.seen ? body : edit.onto(body)), page.body);
+    };
+    // The row another edit put in the place of this command's own, which a write of this command then brought back beside it. One
+    // that stood beside this command's row on a page another writer made is a row of its own.
+    const doubled = () => {
+      const texts = page.edits.map(edit => edit.text).filter(text => typeof text === 'string');
+      const found = replaced.filter(edit => edit.olders.some(text => mine.includes(text))).map(edit => change.changedIn?.([first, ...edit.olders], edit.text, texts, mine)?.row);
+      return [like, ...found].find(row => row && linesOf(page.body).some(line => wordsOf(line) === row));
     };
     const look = next => {
       page = next;
@@ -393,6 +413,8 @@ class PageWriter {
         let next = from;
         // A replaced page this change no longer fits goes back as it was, and the change is refused.
         if (!failed) try { next = change(from); } catch (error) { if (from === page.body) throw error; failed = error; }
+        // A page put together again that differs from the page now in its rows' numbers alone puts nothing back.
+        if (next !== page.body && from !== page.body && through(page.body) === page.body && sameLines(...[next, page.body].map(text => linesOf(this.withoutBlocks(text))))) next = page.body;
         if (next === page.body) {
           if (failed) throw failed;
           // A dropped edit's own writer may be putting it back: wait for it, then put it back here.
@@ -403,7 +425,8 @@ class PageWriter {
           if (settled || !sent) {
             const doubts = replaced.filter(edit => edit.doubt);
             if (doubts.length) throw new ProgrammeError('BODY_MOVED', `#${issue} took another edit while this one ran: ${doubts.map(edit => `the edit of ${edit.at} ${edit.doubt}`).join('; ')}. ${COMPARE}`);
-            if (like) throw new ProgrammeError('BODY_MOVED', `another edit took this command's row off and put "${like.slice(0, 160)}" on the page, and both are on it now. If that is a newer wording of the same row, take this command's row out`, { settled: true });
+            const beside = doubled();
+            if (beside) throw new ProgrammeError('BODY_MOVED', `another edit took this command's row off and put "${beside.slice(0, 160)}" on the page, and both are on it now. If that is a newer wording of the same row, take this command's row out`, { settled: true });
             return sent ? { outcome: 'DONE', kept: replaced.length, page } : { outcome: 'NOOP', kept: 0, page };
           }
           this.pause(SETTLE_MS);
@@ -455,7 +478,7 @@ class PageWriter {
       const back = !late.length && !why;
       throw new ProgrammeError('BODY_MOVED', `#${issue} took another edit at the moment of this write. ${back ? 'That edit was put back; run the write again.' : `Read the page's edit list: the edit of ${[...new Set([...replaced, ...late])].map(edit => edit.at).join(', ')} may no longer be on it${why}.`}`, { lost: !back });
     }
-    if (after.body !== next) throw new ProgrammeError('BODY_READBACK_MISMATCH', `#${issue} did not read back as written.`);
+    if (after.body !== next) throw new ProgrammeError('BODY_READBACK_MISMATCH', `#${issue} did not read back as written.`, { later: true });
     return after;
   }
 }

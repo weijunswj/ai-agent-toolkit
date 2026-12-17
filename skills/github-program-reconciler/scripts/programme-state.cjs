@@ -9406,7 +9406,10 @@ class Reconciler {
       if (!rows || !seen?.complete || !Array.isArray(seen.prs) || !Array.isArray(said) || said.some(comment => !comment.author_association)) continue;
       const prs = seen.prs.map(pr => ({ ...pr, body: this.prBody(pr) }));
       if (prs.some(pr => pr.body === null)) continue;
-      ready.set(outcome.issue, { rows, comments: said, prs: prs.map(pr => ({ ...pr, claim: prClaims(pr.body, { parent: parent.parent_issue, repository: this.binding.repository }).claims.get(outcome.issue) || null })) });
+      ready.set(outcome.issue, { rows, comments: said, prs: prs.map(pr => {
+        const { tasks, claims } = prClaims(pr.body, { parent: parent.parent_issue, repository: this.binding.repository });
+        return { ...pr, claim: claims.get(outcome.issue) || null, alone: tasks.length === 1 };
+      }) });
     }
     const merged = [...new Set([...ready.values()].flatMap(task => task.prs.filter(pr => pr.state === 'MERGED' && pr.claim && !pr.claim.none).map(pr => pr.number)))];
     let verdicts = new Map();
@@ -9419,10 +9422,11 @@ class Reconciler {
       if (task.prs.some(pr => pr.state === 'MERGED' && pr.claim && !pr.claim.none && !verdicts.has(pr.number))) continue;
       const records = rowRecords(entriesFromComments(issue, writerComments(task.comments), { repo: this.binding.repository, prefix: this.binding.record_prefix }).entries, issue);
       const states = {};
+      const verdictOf = pr => newestVerdict(verdicts.get(pr.number), { carryFloor, task: issue, alone: pr.alone });
       for (const item of task.rows.items) {
         const prs = task.prs.map(pr => ({ number: pr.number, state: pr.state, merged_at: pr.merged_at,
           kind: pr.claim && !pr.claim.none ? pr.claim.items.find(entry => entry.id === item.id)?.kind || null : null,
-          verdict: pr.state === 'MERGED' ? newestVerdict(verdicts.get(pr.number), { carryFloor }) : null, reverts: revertsOf(pr.body, this.binding.repository) }));
+          verdict: pr.state === 'MERGED' ? verdictOf(pr) : null, reverts: revertsOf(pr.body, this.binding.repository) }));
         const claiming = prs.filter(pr => pr.kind).map(pr => pr.number).slice(0, 20);
         let found = rowState(item.id, { owner: item.slice === 'You', prs, records: records.get(item.id) || [] });
         // A test row also ticks on its recorded result: a `You` row when the owner's UAT PASSED, a `UAT`
@@ -9443,7 +9447,7 @@ class Reconciler {
         const unknown = pr.claim.items.map(entry => entry.id).filter(id => !ids.has(id) || states[id]?.state === 'dropped');
         if (unknown.length) problems.push(`PR #${pr.number} claims row${unknown.length === 1 ? '' : 's'} ${unknown.join(', ')}, which the task does not have or dropped`);
         if (pr.state !== 'MERGED') continue;
-        const verdict = newestVerdict(verdicts.get(pr.number), { carryFloor });
+        const verdict = verdictOf(pr);
         const unagreed = pr.claim.items.filter(entry => entry.kind === 'done' && ids.has(entry.id) && !settled(entry.id) && !rowsReader().verdictAgrees(verdict, entry.id)).map(entry => entry.id);
         if (unagreed.length) problems.push(`PR #${pr.number} merged claiming row${unagreed.length === 1 ? '' : 's'} ${unagreed.join(', ')}, which ${verdict ? 'its newest G2 verdict does not list' : 'no G2 verdict agrees to'}`);
       }
@@ -9538,13 +9542,13 @@ class Reconciler {
   //     it, as does an edited body;
   //   - (#1808 S2, INT-TK421-1631) whose rows line settles a DONE WHEN row whole, with no later merged PR
   //     taking it back `(undo)`, that the page (`page`: the task's body as this pass read it, null for a
-  //     task with rows set, which tick themselves) still shows unticked. Row ids are DONE WHEN checkbox rows
-  //     in page order (doneWhenChecks); an id past the last row claims nothing here (ROWS_CLAIM and the PR
-  //     body check own bad claims). Ticking the rows resolves it.
+  //     task with rows set, which tick themselves) still shows unticked. An id is the number of a DONE WHEN
+  //     checkbox row (doneWhenChecks); one no row has claims nothing here (ROWS_CLAIM and the PR
+  //     body check own bad claims), and one that two rows share is named. Ticking the rows resolves it.
   // A record comment that names a PR alone, made at or after its merge (recordedClaims), stands in for its
-  // body's line on both counts, the newest such record winning: an id is the row's place when the PR
-  // merged, so once a row is added above it the controller records the PR's rows as the page numbers them
-  // now (G2 M1 on PR 1888).
+  // body's line on both counts, the newest such record winning. On a page with no row numbers yet an id is the
+  // row's place when the PR merged, so once a row is added above it the controller records the PR's rows as the
+  // page numbers them now (G2 M1 on PR 1888).
   // One finding per task, its detail naming each PR; its `fact_at` is the newest merge it names, so a dispose
   // answers the merges it saw and a later one opens it again. Train carriers are left out (their members
   // answer). A pass that did not read the task's PRs or comments decides nothing: its open finding is carried
@@ -9569,12 +9573,16 @@ class Reconciler {
     const open = unlined.filter(entry => !recorded(entry));
     if (open.length) { parts.push(`merged PR ${open.map(entry => `#${entry.pr.number}`).join(', ')} names this task with no rows line`); named.push(...open); }
     if (page !== null) {
-      const checks = childRows().doneWhenChecks(page);
+      const checks = childRows().doneWhenChecks(page), open = new Set(checks.filter(row => !row.ticked).map(row => row.id));
+      const shared = new Set(checks.filter(row => row.id === null).map(row => row.number));
       const items = entry => (recorded(entry) || entry.claims.get(outcome.issue))?.items || [];
       const undone = (id, at) => read.some(entry => Date.parse(entry.pr.merged_at) > at && items(entry).some(item => item.id === id && item.kind === 'undo'));
       for (const entry of [...read].sort((a, b) => Date.parse(a.pr.merged_at) - Date.parse(b.pr.merged_at) || a.pr.number - b.pr.number)) {
-        const ids = items(entry).filter(item => item.kind === 'done' && checks[item.id - 1] && !checks[item.id - 1].ticked && !undone(item.id, Date.parse(entry.pr.merged_at))).map(item => item.id);
-        if (ids.length) { parts.push(`merged PR #${entry.pr.number} settled row${ids.length === 1 ? '' : 's'} ${ids.join(', ')} still unticked on the page`); named.push(entry); }
+        const settled = items(entry).filter(item => item.kind === 'done' && !undone(item.id, Date.parse(entry.pr.merged_at))).map(item => item.id);
+        const ids = settled.filter(id => open.has(id)), unclear = settled.filter(id => shared.has(id));
+        if (ids.length) parts.push(`merged PR #${entry.pr.number} settled row${ids.length === 1 ? '' : 's'} ${ids.join(', ')} still unticked on the page`);
+        if (unclear.length) parts.push(`merged PR #${entry.pr.number} settled row ${unclear.join(', ')}, a number more than one row on the page has: take it off the newer one, and the next row-write gives that row its own`);
+        if (ids.length || unclear.length) named.push(entry);
       }
     }
     if (parts.length) findings.push({ code: 'ROWS_UNTICKED', issue: outcome.issue, detail: parts.join('; '), fact_at: new Date(Math.max(...named.map(entry => Date.parse(entry.pr.merged_at)))).toISOString() });

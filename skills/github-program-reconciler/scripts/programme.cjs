@@ -73,10 +73,12 @@
 //                                                      uses, after saving a copy of the page; the next
 //                                                      complete sweep moves the marked notes
 //   row-write --issue <n> (--add --file <rows> | --tick <words> ... | --untick <words> ... | --reword <words> --file <row>
-//                          | --move <words> --to <m>) [--dry-run]
+//                          | --move <words> --to <m> | --number) [--dry-run]
 //                                                      the DONE WHEN rows of an open task page: the only way a
 //                                                      row is added, ticked, reworded or moved, so an edit made at
-//                                                      the same moment is never lost; <words> name one row
+//                                                      the same moment is never lost; <words> name one row, by its
+//                                                      number or by words only it holds; --number gives each row
+//                                                      that has none its fixed number
 //   done-when-rows [--issue <n>] --apply                turn the plain or numbered DONE WHEN rows of the
 //                                                      open task pages (or the one named) into unticked
 //                                                      checkboxes; without --apply, a dry run anyone may
@@ -106,6 +108,7 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const state = require('./programme-state.cjs');
 const rowWrite = require('./programme-row-write.cjs');
+const readers = require('./programme-readers.cjs');
 const laneHome = require('./programme-lane-home.cjs');
 const { GateChatClose } = require('./gate-chat-close.cjs');
 const { RowPainter } = require('./programme-row-paint.cjs');
@@ -130,7 +133,7 @@ const { ProgrammeError } = state;
 const VERSION_FILE = path.resolve(__dirname, '..', '..', '..', 'repo', 'contracts', 'toolkit-local-bridge', 'version.json');
 const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent', 'number', 'takeover', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'bind', 'checkpoint',
   'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows', 'shape', 'row-write'];
-const FLAGS = new Set(['--owner', '--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--seen', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild', '--full', '--shift', '--check', '--add']);
+const FLAGS = new Set(['--owner', '--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--seen', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild', '--full', '--shift', '--check', '--add', '--number']);
 const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
   '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr', '--set', '--tick', '--untick', '--reword', '--move', '--to']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
@@ -566,6 +569,9 @@ function localCheckpoint(repository, deps = {}) {
 
 // A writer whose prefix is not the binding's writer prefix is a lane controller.
 const isLane = (context, writer) => writer.prefix !== context.binding.writer_prefix;
+
+// Whether every Toolkit copy that may run here knows a row by its fixed number (programme-readers.cjs).
+const rowNumbersRead = context => readers.readersReady(context.binding, readers.ROW_NUMBERS_READERS_SINCE);
 
 // Every controller write except creating the parent and a takeover needs the
 // writing session to hold the parent document.
@@ -1653,7 +1659,7 @@ const commands = {
   'row-write'(args, context, deps = {}) {
     const parentDoc = readParent(context);
     if (!args['dry-run']) requireParentHolder(context, parentDoc);
-    return rowWrite.runRowWrite({ args, tasks: (parentDoc.outcomes || []).map(outcome => outcome.issue), writer: rowWrite.pageWriter(context, deps), rehearsal: Boolean(deps.rehearsal) });
+    return rowWrite.runRowWrite({ args, tasks: (parentDoc.outcomes || []).map(outcome => outcome.issue), writer: rowWrite.pageWriter(context, deps), rehearsal: Boolean(deps.rehearsal), numbersRead: rowNumbersRead(context) });
   },
 
   // The DONE WHEN backfill (programme-done-when-backfill.cjs): a dry run anyone may make, listing the
@@ -1676,6 +1682,7 @@ const commands = {
     if (!title || title.length > 200) throw usage('--title must be 1 to 200 characters.');
     const page = shape.taskPage(fs.readFileSync(args.file, 'utf8'), { screen: text => rowWrite.screenText(`${title}\n${text}`, 'the task') });
     if (page.refused) throw new ProgrammeError('TASK_SHAPE', `The task was not filed: ${page.refused.join('; ')}.`);
+    if (rowNumbersRead(context)) page.body = rowWrite.firstNumbers(page.body);
     const parent = args.under ? Number(args.under) : context.binding.parent_issue;
     if (args.out) { fs.writeFileSync(args.out, page.body); return { mode: 'out', out: args.out, title, parent }; }
     const request = (method, endpoint, body) => context.transport.request(method, `repos/${context.repository}/${endpoint}`, body);
@@ -1835,7 +1842,7 @@ const commands = {
     try {
       result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => state.recordGateSession(doc, {
         assignment: args.assignment, host: args.host || null, session: args['host-session'] || null, closed: Boolean(args.closed), seen: Boolean(args.seen),
-        readersReady: require('./programme-readers.cjs').readersReady(context.binding), replace: Boolean(args.replace), reason: args.reason || null, now: nowText(deps), controllerSessions,
+        readersReady: readers.readersReady(context.binding), replace: Boolean(args.replace), reason: args.reason || null, now: nowText(deps), controllerSessions,
         computer: takeoverWork.launchComputer(context, args.host, deps) }) });
     } catch (error) {
       // A close the task's state can no longer take (#1467 row 73): this computer's own open record of it
