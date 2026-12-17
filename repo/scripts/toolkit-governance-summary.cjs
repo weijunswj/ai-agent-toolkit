@@ -717,7 +717,7 @@ function summaryRows(facts) {
     step({ part: 'Programme file', text: `An update waits in ${update.open.url}, but Toolkit's refresh pull request ${update.refresh.url} adds the ${listed(checks)} ${checks.length === 1 ? 'check' : 'checks'}, which that update does not list. The refresh pull request comes first (${CARD_HERE}); then tell your agent to close the update and say toolkit governance, so one update covers ${checks.length === 1 ? 'it' : 'them'} too.` }, null);
   } else if (update?.open?.lands) {
     updateWho = 'your controller, which lands the open update';
-    controllerItems.push(`For your controller: the update in ${update.open.url} only raises min_toolkit, so with task auto-merge on your controller ${update.open.behind > 0 ? `first brings it up to date with ${update.open.base || 'main'} (it is ${update.open.behind} commit${update.open.behind === 1 ? '' : 's'} behind), then ` : ''}lands it once its checks pass, with one notice to you after. Nothing waits for you.`);
+    controllerItems.push(`For your controller: the update in ${update.open.url} only raises min_toolkit, so with task auto-merge on your controller ${update.open.behind > 0 ? `first brings it up to date with ${update.open.base || 'main'} (it is ${update.open.behind} commit${update.open.behind === 1 ? '' : 's'} behind), then ` : update.open.behind === null ? `first checks again whether it is behind ${update.open.base || 'main'} (GitHub's compare could not be read just now), then ` : ''}lands it once its checks pass, with one notice to you after. Nothing waits for you.`);
   } else if (update?.open) {
     updateWho = 'you, on Toolkit\'s merge card';
     step({ part: 'Programme file', text: `An update waits in ${update.open.url}: ${CARD_HERE}.` }, null);

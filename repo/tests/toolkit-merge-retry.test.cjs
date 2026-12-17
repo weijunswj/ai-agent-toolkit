@@ -1,0 +1,272 @@
+'use strict';
+
+// A merge GitHub refused with no reason is tried once more at the same head before the owner is asked. The
+// failure (17 Dec 2026): GitHub refused a merge although every check had passed, the owner was sent to
+// look, and their own click worked about 15 minutes later. No test merges anything: the command only names
+// the merge, and the merge hold judges it as it judges any other.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const { spawnSync } = require('node:child_process');
+const checkFacts = require('./support/check-facts.cjs');
+const { allowedFor } = require('./support/own-account-github.cjs');
+const { fixture } = require('./support/merge-train-fixture.cjs');
+
+const SCRIPT = path.join(__dirname, '..', 'scripts', 'toolkit-merge-retry.cjs');
+const retry = require(SCRIPT);
+const hold = require('../scripts/toolkit-merge-hold.cjs');
+const { LandingCommands } = require('../scripts/toolkit-landing-commands.cjs');
+
+const HEAD = 'a1'.repeat(20);
+const NEXT = 'b2'.repeat(20);
+const SLUG = 'example/repo';
+const MERGE = LandingCommands.merge(12, HEAD);
+const READY = { state: 'OPEN', isDraft: false, headRefOid: HEAD, baseRefName: 'main', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: '' };
+
+// What `gh` prints when GitHub says no and names nothing.
+const UNEXPLAINED = {
+  'the base branch policy': `X Pull request ${SLUG}#12 is not mergeable: the base branch policy prohibits the merge.\nTo have the pull request merged after all the requirements have been met, add the \`--auto\` flag.\nTo use administrator privileges to immediately merge the pull request, add the \`--admin\` flag.`,
+  'not mergeable': 'GraphQL: Pull Request is not mergeable (mergePullRequest)',
+  'the base moved': 'failed to merge: GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)',
+  'an error on GitHub\'s side': 'HTTP 502: 502 Bad Gateway (https://api.github.com/graphql)',
+  'a rate limit': 'HTTP 403: You have exceeded a secondary rate limit. (https://api.github.com/graphql)',
+  'a repository named like a reason': 'X Pull request example/draft-conflict#12 is not mergeable: the base branch policy prohibits the merge.',
+};
+const NAMED = {
+  'a check': 'GraphQL: Repository rule violations found\n\nRequired status check "validate" is expected.\n (mergePullRequest)',
+  'a conflict': `X Pull request ${SLUG}#12 is not mergeable: the merge commit cannot be cleanly created.`,
+  'a moved head': 'GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)',
+  'a missing approval': 'GraphQL: At least 1 approving review is required by reviewers with write access. (mergePullRequest)',
+  'a branch behind its base': `X Pull request ${SLUG}#12 is not mergeable: the head branch is not up to date with the base branch.`,
+  'a draft': 'GraphQL: Pull Request is still a draft (mergePullRequest)',
+  'an unresolved conversation': 'GraphQL: A conversation must be resolved before this pull request can be merged. (mergePullRequest)',
+  'the sign-in\'s rights': 'HTTP 403: Resource not accessible by personal access token (https://api.github.com/graphql)',
+};
+// Refusals GitHub never saw, some quoting the command or GitHub's own forms.
+const NOT_GITHUB = {
+  'the merge hold': `PreToolUse:Bash hook error: Toolkit: no unused approval is recorded for ${SLUG}#12 from the last day, so this merge is refused.`,
+  'the merge hold, quoting GitHub': 'Toolkit: Why the merge was refused: GraphQL: Pull Request is not mergeable (mergePullRequest)',
+  'another hook': 'Bash hook blocked the call: HTTP 403: policy (https://api.github.com/graphql)',
+  'the app\'s auto mode': `Permission for this action was denied by the Claude Code auto mode classifier. Pull request ${SLUG}#12 is not mergeable`,
+  'the person': `The user doesn't want to proceed with this tool use: ${MERGE}`,
+  'a command that never reached GitHub': 'error connecting to api.github.com\ncheck your internet connection',
+  'other words': 'the merge did not work',
+};
+
+// One computer: the fixture's clone, a words file, and a reader that answers each read from a list (the last
+// answer stays). `waits` are the sleeps asked for; no test waits.
+function computer(t, { pulls = [READY], runs = [{ id: 1 }] } = {}) {
+  const f = fixture(t);
+  const file = path.join(f.root, 'refusal.txt');
+  const waits = [];
+  let reads = 0;
+  const reader = {
+    pull() { const next = pulls[Math.min(reads, pulls.length - 1)]; reads += 1; if (next instanceof Error) throw next; return next; },
+    checks() { if (runs instanceof Error) throw runs; const now = typeof runs === 'function' ? runs(reads) : runs; return require('../scripts/toolkit-merge-train-finder.cjs').liveChecks(checkFacts.live(HEAD, now), HEAD); },
+  };
+  const run = (words, { head = HEAD } = {}) => {
+    fs.writeFileSync(file, words);
+    return retry.run(['--pr', '12', '--head', head, '--refusal', file], f.repo, { registryOptions: f.opts.registryOptions, reader, clock: { sleep: async ms => { waits.push(ms); } } });
+  };
+  return { f, file, waits, run, reads: () => reads };
+}
+
+test('a refusal that names no reason is read again, waited on, read once more, and tried once at the same head', async t => {
+  for (const [name, words] of Object.entries(UNEXPLAINED)) {
+    await t.test(name, async t => {
+      const pc = computer(t);
+      const first = await pc.run(words);
+      assert.deepEqual([first.state, first.exit], ['retry', 0], first.summary);
+      assert.ok(first.summary.includes(`Run exactly this once more, alone, in this repository's folder: ${MERGE}.`), first.summary);
+      assert.deepEqual(pc.waits, [5 * 60 * 1000]);
+      assert.equal(pc.reads(), 2, 'read before the wait and after it');
+      // GitHub refuses the retry too: the owner hears it now, in GitHub's own words, and nothing is tried again.
+      const second = await pc.run(words);
+      assert.deepEqual([second.state, second.exit], ['owner', 1], second.summary);
+      assert.ok(second.summary.includes(`Tell the owner now, with GitHub's own words: "${words.replace(/\s+/g, ' ').slice(0, 500)}"`), second.summary);
+      assert.doesNotMatch(second.summary, /gh pr merge \d/);
+      assert.equal(pc.waits.length, 1, 'no second wait');
+    });
+  }
+});
+
+test('a refusal whose words name the reason is never tried again, and nothing is read or waited for', async t => {
+  for (const [reason, words] of Object.entries(NAMED)) {
+    await t.test(reason, async t => {
+      const pc = computer(t);
+      const result = await pc.run(words);
+      assert.deepEqual([result.state, result.exit], ['named', 1], result.summary);
+      assert.ok(result.summary.includes(`GitHub named the reason for refusing #12, ${reason},`), result.summary);
+      assert.deepEqual([pc.reads(), pc.waits.length], [0, 0]);
+    });
+  }
+});
+
+test('a refusal by the merge hold, a hook, the app or the person is never tried again', async t => {
+  for (const [who, words] of Object.entries(NOT_GITHUB)) {
+    await t.test(who, async t => {
+      const pc = computer(t);
+      const result = await pc.run(words);
+      assert.deepEqual([result.state, result.exit], ['not-github', 1], result.summary);
+      assert.match(result.summary, /not tried again/);
+      assert.deepEqual([pc.reads(), pc.waits.length], [0, 0]);
+    });
+  }
+});
+
+// What the pull request itself shows, before the wait and after it.
+const FOUND = [
+  ['it merged after all', { state: 'MERGED' }, 'merged', /has merged after all/],
+  ['it was closed', { state: 'CLOSED' }, 'closed', /is closed/],
+  ['its head moved', { headRefOid: NEXT }, 'moved', /is at b2b2b2b2b2b2 now, not a1a1a1a1a1a1.*the new head needs its own review/],
+  ['a draft', { isDraft: true }, 'named', /is a draft/],
+  ['a conflict', { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' }, 'named', /conflicts with main/],
+  ['behind main', { mergeStateStatus: 'BEHIND' }, 'named', /is behind main/],
+  ['a missing approval', { mergeStateStatus: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED' }, 'named', /waits for an approving review/],
+  ['changes asked for', { mergeStateStatus: 'BLOCKED', reviewDecision: 'CHANGES_REQUESTED' }, 'named', /waits for a reviewer who asked for changes/],
+];
+
+test('a reason found on the pull request, before the wait or after it, stops the retry and names it', async t => {
+  for (const [name, change, state, text] of FOUND) {
+    for (const when of ['before', 'after']) {
+      await t.test(`${name}, ${when} the wait`, async t => {
+        const found = { ...READY, ...change };
+        const pc = computer(t, { pulls: when === 'before' ? [found] : [READY, found] });
+        const result = await pc.run(UNEXPLAINED['not mergeable']);
+        assert.deepEqual([result.state, result.exit], [state, 1], result.summary);
+        assert.match(result.summary, text);
+        assert.equal(pc.waits.length, when === 'before' ? 0 : 1);
+        // The one try is still there for when the reason is gone.
+        assert.equal(new hold.MergeApprovals({ registryOptions: pc.f.opts.registryOptions }).triedAgain(SLUG, 12, HEAD), false);
+      });
+    }
+  }
+  for (const [name, runs, text] of [
+    ['a failed check', [{ id: 1, conclusion: 'failure' }], /has a failed check at a1a1a1a1a1a1 \(validate\)/],
+    ['a running check', [{ id: 1, status: 'in_progress', conclusion: null }], /has a check still running at a1a1a1a1a1a1 \(validate\)/],
+    ['a required check with no run', [{ name: 'other', id: 1 }], /has a required check with no run at a1a1a1a1a1a1 \(validate\)/],
+  ]) {
+    await t.test(name, async t => {
+      const pc = computer(t, { runs });
+      const result = await pc.run(UNEXPLAINED['not mergeable']);
+      assert.deepEqual([result.state, result.exit], ['named', 1], result.summary);
+      assert.match(result.summary, text);
+    });
+  }
+});
+
+test('a read that fails, runs out of time or gives no answer decides nothing and never reads as a pass', async t => {
+  const late = new Error('the read ran out of time after 3 minutes');
+  for (const [name, setup, text] of [
+    ['the pull request, before the wait', { pulls: [late] }, /ran out of time after 3 minutes/],
+    ['the pull request, after the wait', { pulls: [READY, late] }, /ran out of time after 3 minutes/],
+    ['its checks', { runs: late }, /ran out of time after 3 minutes/],
+    ['an answer with no head', { pulls: [{ state: 'OPEN' }] }, /names no state or head/],
+    ['GitHub still working out a conflict after the wait', { pulls: [{ ...READY, mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }] }, /has not worked out yet whether it conflicts/],
+  ]) {
+    await t.test(name, async t => {
+      const pc = computer(t, setup);
+      const result = await pc.run(UNEXPLAINED['not mergeable']);
+      assert.deepEqual([result.state, result.exit], ['unread', 2], result.summary);
+      assert.match(result.summary, text);
+      assert.match(result.summary, /nothing was decided: run this command again before any merge/);
+      assert.doesNotMatch(result.summary, /gh pr merge \d/);
+      assert.equal(new hold.MergeApprovals({ registryOptions: pc.f.opts.registryOptions }).triedAgain(SLUG, 12, HEAD), false);
+    });
+  }
+  // Once the retry is used, the owner is told whatever can be read.
+  const pulls = [READY];
+  const pc = computer(t, { pulls });
+  assert.equal((await pc.run(UNEXPLAINED['not mergeable'])).state, 'retry');
+  pulls.splice(0, 1, late);
+  const told = await pc.run(UNEXPLAINED['not mergeable']);
+  assert.equal(told.state, 'owner', told.summary);
+  assert.match(told.summary, /could not be read just now, so its state is not known/);
+});
+
+test('a gh that never answers is stopped and said to have run out of time', () => {
+  const seen = [];
+  const reader = new retry.GitHubReader(SLUG, { spawn: (program, args) => { seen.push([program, ...args].join(' ')); return { status: 0, stdout: JSON.stringify(READY), stderr: '' }; } });
+  assert.deepEqual(reader.pull(12), READY);
+  assert.deepEqual(seen, [`gh pr view 12 --repo ${SLUG} --json state,isDraft,headRefOid,baseRefName,mergeable,mergeStateStatus,reviewDecision`]);
+  const failing = new retry.GitHubReader(SLUG, { spawn: () => ({ status: 1, stdout: '', stderr: 'HTTP 502' }) });
+  assert.throws(() => failing.pull(12), /HTTP 502/);
+  assert.throws(() => retry.boundedSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { limitMs: 200 }), /the read ran out of time/);
+});
+
+// Through the real merge hold: the owner's approval is used by the refused merge, so the retry needs it back,
+// once, for that head only. Red before: the hold refused the second run and asked the owner again.
+test('the owner\'s approval counts for the one retry at its head, never for another head, a third try or after Not now', async t => {
+  const start = t => {
+    const pc = computer(t);
+    const options = { registryOptions: pc.f.opts.registryOptions, closureGuard: allowedFor(), environment: {} };
+    const approvals = () => new hold.MergeApprovals({ registryOptions: options.registryOptions });
+    const merge = (head = HEAD) => hold.decide({ cwd: pc.f.repo, session_id: 's', tool_name: 'Bash', tool_input: { command: LandingCommands.merge(12, head) } }, options);
+    // Typed without a head, as "merge 12" is: the merge itself names the head.
+    approvals().add([{ repository: 'Example/Repo', pr: 12, sha: null, session: 's' }]);
+    assert.equal(merge()?.deny, undefined, 'the approved merge passes the hold');
+    assert.match(merge().deny, /no unused approval/, 'and used the approval');
+    return { pc, approvals, merge };
+  };
+  await t.test('one retry, at that head', async t => {
+    const { pc, merge } = start(t);
+    const result = await pc.run(UNEXPLAINED['not mergeable']);
+    assert.match(result.summary, /the approval the refused merge used counts once more, for this head only/);
+    assert.match(merge(NEXT).deny, /approved .* at a1a1.*but this merge names b2b2/);
+    assert.equal(merge()?.deny, undefined, 'the retry passes the hold');
+    assert.match(merge().deny, /no unused approval/);
+    assert.equal((await pc.run(UNEXPLAINED['not mergeable'])).state, 'owner');
+    assert.match(merge().deny, /no unused approval/, 'a second refusal gives nothing back');
+  });
+  await t.test('a named reason gives nothing back', async t => {
+    const { pc, merge } = start(t);
+    assert.equal((await pc.run(NAMED['a check'])).state, 'named');
+    assert.equal((await pc.run(NOT_GITHUB['the merge hold'])).state, 'not-github');
+    assert.match(merge().deny, /no unused approval/);
+  });
+  await t.test('a head the owner did not approve gets nothing back', async t => {
+    const { approvals, merge } = start(t);
+    assert.deepEqual(approvals().tryAgain(SLUG, 12, NEXT), { noted: true, approval: false });
+    assert.deepEqual(approvals().tryAgain(SLUG, 13, HEAD), { noted: true, approval: false });
+    assert.match(merge(NEXT).deny, /no unused approval/);
+  });
+  await t.test('Not now takes the used approval away too', async t => {
+    const { pc, approvals, merge } = start(t);
+    approvals().drop(SLUG, 12);
+    assert.equal((await pc.run(UNEXPLAINED['not mergeable'])).state, 'retry');
+    assert.match(merge().deny, /no unused approval/);
+  });
+  await t.test('a day later nothing comes back', async t => {
+    const { pc, merge } = start(t);
+    const later = new hold.MergeApprovals({ registryOptions: pc.f.opts.registryOptions, now: () => new Date(Date.now() + 25 * 60 * 60 * 1000) });
+    assert.equal(later.tryAgain(SLUG, 12, HEAD).approval, false);
+    assert.match(merge().deny, /no unused approval/);
+  });
+});
+
+test('the command line: exit 1 for a named reason, exit 2 for what it cannot read, each in plain words', t => {
+  const f = fixture(t);
+  const file = path.join(f.root, 'refusal.txt');
+  const live = path.join(f.root, 'live.json');
+  const cli = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { cwd: f.repo, encoding: 'utf8', windowsHide: true, env: { ...process.env, HOME: path.join(f.root, 'home'), USERPROFILE: path.join(f.root, 'home') } });
+  const base = ['--pr', '12', '--head', HEAD, '--refusal', file, '--repo', SLUG, '--live', live];
+  fs.writeFileSync(file, UNEXPLAINED['not mergeable']);
+  fs.writeFileSync(live, JSON.stringify({ 12: { ...READY, mergeStateStatus: 'BEHIND' }, ...checkFacts.live(HEAD, checkFacts.GREEN) }));
+  const named = cli(...base);
+  assert.deepEqual([named.status, named.stdout], [1, '#12 is behind main: bring main into it and wait for its checks\n'], named.stderr);
+  fs.writeFileSync(live, '{');
+  const unread = cli(...base, '--json');
+  assert.equal(unread.status, 2, unread.stderr);
+  assert.equal(JSON.parse(unread.stdout).state, 'unread');
+  for (const [args, words] of [
+    [['--pr', '12', '--head', HEAD.slice(0, 12), '--refusal', file], /full 40-character commit/],
+    [['--pr', '12', '--head', HEAD], /--refusal must be a file/],
+    [['--pr', '12', '--head', HEAD, '--refusal', path.join(f.root, 'none.txt')], /could not be read \(ENOENT\)/],
+  ]) {
+    const bad = cli(...args);
+    assert.equal(bad.status, 2, bad.stdout);
+    assert.match(bad.stderr, words);
+  }
+});

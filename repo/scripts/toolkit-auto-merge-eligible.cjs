@@ -113,6 +113,7 @@ const TOOLKIT = Object.freeze([
   [/^repo\/scripts\/toolkit-merge-train\.cjs$/, 'the merge train, which names the auto-merge route'],
   [/^repo\/scripts\/toolkit-lone-landing\.cjs$/, 'the lone landing check the merge hold and the version bump read'],
   [/^repo\/scripts\/toolkit-standing-merge\.cjs$/, 'the merge hold\'s check of the pull request a standing answer merges'],
+  [/^repo\/scripts\/toolkit-merge-retry\.cjs$/, 'the one retry after GitHub refuses a merge, which gives its used approval back'],
   [/^repo\/scripts\/toolkit-train-owner\.cjs$/, 'the check that tells the merge hold which merge trains wait for the owner'],
   [/^repo\/scripts\/toolkit-merge-train-finder\.cjs$/, 'the merge train finder, which sets the member tiers the auto-merge route reads'],
   [/^skills\/github-program-reconciler\/scripts\/own-account\.cjs$/, 'the own-account check, which decides whose pull requests the merge train boards and lands'],
@@ -583,8 +584,9 @@ function uatVerdict(body) {
 // its word. Code, a comment's text and a quote's `>` lines do not count; a plain line GitHub draws inside the quote above
 // it counts once another line shows.
 // `count` is how many lines count, `state` the one line's state, `evidence` its trimmed bracket text, `line` the
-// line rebuilt as `Agent UAT: <state> (<evidence>)` and `has` what a refusal says the body holds ("none", a count,
-// the one line's state, or why the body cannot be read). The merge check itself does not read this line.
+// line rebuilt as `Agent UAT: <state> (<evidence>)` and `has` what a refusal says the body holds ("none", a count
+// with each line that counts only because it stands inside a quote, the one line's state, or why the body cannot be
+// read). The merge check itself does not read this line.
 const AGENT_UAT = /^Agent UAT:[ \t]*(\S+)(?:[ \t]+\((.*)\))?[ \t]*$/;
 const STATE_WORD = /^(?:pass|fail|pend|owed|block|not\b|requir|partial|red\b|stop|held|skip|unfinished|incomplete|error|broke|crash|abort|time[ds]?[ -]?out)/i;
 const FAILING = '(?:fail(?:s|ed|ure|ures|ing)?|err(?:or|ors|ored)|incomplete|unfinished|broken?|blocked|crash(?:es|ed)?|abort(?:s|ed)?|time[ds]?[ -]?out|red)(?![\\p{L}\\p{N}])';
@@ -625,15 +627,23 @@ function agentState(piece, dressed) {
 // closing tag as CommonMark reads one (an `<img>` with a source draws a picture, so it stays), a
 // processing instruction, a declaration and CDATA. An autolink (`<https://...>`, an email address) or
 // `<1>` is no tag and draws as text. Character references for spaces and invisible characters
-// (`&nbsp;`, `&#8203;`) are read as what they draw, and what is left must hold a character that draws
-// something: not a space, a control, a format character (a zero-width space) or a mark alone. Accepted
-// gaps, each leaning to a refusal: a backslash-escaped `<` and a tag in inline code read as a hidden tag;
-// a quoted attribute value holding `<` is no tag here, so that tag reads as text.
+// (`&nbsp;`, `&#8203;`) are read as what they draw. A link draws only its words, so its address never counts
+// (`[](url)` and `[[]()]()` draw nothing), and a picture counts only with a source. What is left must hold a
+// character that draws something: not a space, a control, a format character (a zero-width space) or a mark
+// alone. Accepted gaps, each leaning to a refusal: a backslash-escaped `<` and a tag or a link in inline code read
+// as a hidden tag or a link; `[ ][name]` reads as a link though no such name may be defined; a quoted attribute
+// value holding `<` is no tag here, so that tag reads as text.
 const ATTRIBUTE = '[ \\t]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \\t]*=[ \\t]*(?:[^ \\t"\'=<>`]+|\'[^\'<]*\'|"[^"<]*"))?';
 const HIDDEN_HTML = new RegExp(`<(?![Ii][Mm][Gg](?:${ATTRIBUTE})*?[ \\t]+[Ss][Rr][Cc][ \\t]*=)[A-Za-z][A-Za-z0-9-]*(?:${ATTRIBUTE})*[ \\t]*\\/?>|<\\/[A-Za-z][A-Za-z0-9-]*[ \\t]*>|<\\?[^<]*?\\?>|<![A-Za-z][^<>]*>|<!\\[CDATA\\[[^<]*?\\]\\]>`, 'g');
 const DRAWN = /[^\s\p{Z}\p{C}\p{M}\u115f\u1160\u2800\u3164\uffa0]/u;
+// A link's target, `(address "title")` or `[name]`, as it stands after the link's closing bracket.
+const TARGET = '(?:\\(((?:[^()"\'\\\\<]|\\\\.|"[^"]*"|\'[^\']*\'|<[^<>]*>|\\((?:[^()\\\\]|\\\\.)*\\))*)\\)|\\[[^[\\]]*\\])';
+const PICTURE = new RegExp(`!\\[[^[\\]]*\\]${TARGET}`, 'g'), LINK_TARGET = new RegExp(`\\]${TARGET}`, 'g');
 function showsText(bracket) {
-  return DRAWN.test(asDrawn(bracket.replace(HIDDEN_HTML, '')));
+  const text = bracket.replace(HIDDEN_HTML, '');
+  const words = text.replace(PICTURE, (whole, source) => (/^[^\s"'(<]/.test((source || '').trim()) ? 'picture' : '')).replace(LINK_TARGET, ']');
+  // Once a link or picture is taken out, the brackets left are its own, not text.
+  return DRAWN.test(asDrawn(words === text ? text : words.replace(/!?\[|\]/g, '')));
 }
 
 function agentUatVerdict(body) {
@@ -656,7 +666,10 @@ function agentUatVerdict(body) {
   const count = found.length + (found.length ? quoted.length : 0);
   const refused = (has, state = null) => ({ passed: false, count, state, evidence: null, line: null, has });
   if (page.unsure) return refused(`a body GitHub may draw in another way, ${page.doubtFrom()}`);
-  if (count !== 1) return refused(count ? String(count) : 'none');
+  if (count !== 1) {
+    const inside = found.length ? quoted.map(line => page.lines.indexOf(line) + 1) : [];
+    return refused(!count ? 'none' : `${count}${inside.length ? `, as GitHub draws line${inside.length === 1 ? '' : 's'} ${inside.join(', ')} inside the quote above: start ${inside.length === 1 ? 'it' : 'each'} with > so it does not count, or remove it` : ''}`);
+  }
   const [{ line, state: dressed }] = found;
   // The line as written, less a comment that begins and ends on it.
   const written = AGENT_UAT.exec(withoutComments(line.text));

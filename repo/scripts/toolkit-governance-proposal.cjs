@@ -44,7 +44,11 @@ function missingFiles(files) { return REQUIRED_FILES.filter(name => typeof files
 // existing ones (if any) still travel and the warning names the reason and the fix. `notes` names a
 // workflow left out because a file Toolkit did not write is in its place, or because this repository
 // lacks what it needs, and `added` the workflows this repository did not have.
-const CLOUD_FIX = 'run node repo/scripts/toolkit-cloud-workflows.cjs --repo <this repository> from a Toolkit checkout on main, commit the copies to the governance pull request, then run the governance check (toolkit-governance.cjs check) in this repository';
+// The fix is shown on this computer only, so it names the installed commands (toolkit-landing-commands.cjs).
+function cloudFix(cwd) {
+  const commands = new (require('./toolkit-landing-commands.cjs').LandingCommands)();
+  return `with this computer's Toolkit checkout on the latest main, run ${commands.node('toolkit-cloud-workflows.cjs', `--repo "${String(cwd).replace(/\\/g, '/')}"`)}, commit the copies to the governance pull request, then run the governance check (${commands.node('toolkit-governance.cjs', 'check')}) in this repository`;
+}
 // `root` and `commit` (the Toolkit checkout and the commit to pin) are only for tests.
 // `source` is the Toolkit git checkout to render from (by default this copy, or the managed checkout
 // from a plugin copy).
@@ -65,7 +69,7 @@ function cloudWorkflowFiles(cwd, { root = null, commit = null, source: chosen = 
     };
   } catch (error) {
     if (!(error instanceof workflows.InstallError || error instanceof own.InstallError)) throw error;
-    return { files: {}, warning: `Toolkit: the cloud workflow copies were not refreshed in this pull request (${String(error.message).replace(/\.$/, '')}). To fix it, ${CLOUD_FIX}.` };
+    return { files: {}, warning: `Toolkit: the cloud workflow copies were not refreshed in this pull request (${String(error.message).replace(/\.$/, '')}). To fix it, ${cloudFix(cwd)}.` };
   }
 }
 

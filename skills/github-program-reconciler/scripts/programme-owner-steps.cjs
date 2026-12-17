@@ -141,9 +141,12 @@ const blocksMeet = (a, b) => a.some(x => b.some(y => x.start <= y.end && y.start
 //   file as the added and the removed lines, without their positions, so an edit after the merge that adds,
 //   drops or changes a line fails, and so does one that only moves the branch's lines (they then show
 //   against the first parent). Two edits that move lines yet leave both comparisons alike are not caught.
-//   A file fixed by hand is judged by its texts instead; any other file that differs is no short review. So is
-//   a file GitHub lists with its count of changed lines but no patch (it leaves a large one out): the merge must hold
-//   exactly both sides' changes there, and where those meet it is a generated file or a fix by hand, as above.
+//   A file fixed by hand is judged by its texts instead; any other file that differs is no short review;
+// - a file GitHub lists with no patch (it leaves out a large one, and every later one once a comparison is past its
+//   size limit, with a count of 0 changed lines) is judged by the blob each list gives for it: one that only one side
+//   changed, or both changed alike, must be that blob in the merge. Only where the sides changed it differently are its
+//   texts read: the merge must hold exactly both sides' changes there, and where those meet it is a generated
+//   file or a fix by hand, as above.
 // A merge whose only meeting files are generated text CI checks also carries (else each main merge that
 // moves a synced block's version stamp asks for a delta review of one marker line): each such file is a
 // sync output (toolkit-review-carry.cjs OUTPUTS) both sides modified, its hand-written rest (its managed blocks each one placeholder line; a
@@ -151,8 +154,9 @@ const blocksMeet = (a, b) => a.some(x => b.some(y => x.start <= y.end && y.start
 // PR head's Validate workflow runs both syncs' `--check` and its sync code is this Toolkit's own (so the
 // generated text of every listed file is proved against its sources there; syncCheckProblem), and every
 // other file passes the two checks above.
-// Gives true or false, or 'unknown' when a read fails, GitHub cuts a list short or gives no patch and no count of
-// changed lines (a rename, a mode or a binary file), or a file is too large to read or compare here.
+// Gives true or false, or 'unknown' when a read fails, GitHub cuts a list short or its lists do not agree on a file with
+// no patch (a file whose mode alone changed on one side can be one), or a file both sides changed is too large to read
+// or compare here, or not text.
 // mergeHeld counts 'unknown' as held, since a reminder the controller checks beats a merge the owner never
 // hears of; a reader that would act on a carried verdict must read 'unknown' as not carried. GitHub reads
 // only, a few per held merge, and each pair is judged and each answer fetched once per reader (the failure it
@@ -229,20 +233,37 @@ function carryReader({ transport, repository }) {
     if (!Buffer.from(read).equals(bytes)) throw Object.assign(new Error('unreadable'), { cannot: { file, why: 'its text is not UTF-8' } });
     return read;
   };
-  // How a merge treats a file judged by its texts alone: 'clean' (the merge holds exactly both sides'
-  // changes, and they do not meet), 'meet' (they do, as git's merge would: proved as a generated file or a fix by hand next),
-  // 'other' (it holds anything else) or 'large' (too large to compare here).
+  const TOO_LARGE = 'too large to compare here', GONE = 'listed as changed on both sides, but not there at one of the merge\'s commits';
+  const DISAGREE = 'GitHub\'s lists of changed files do not show the same file for it', MODE = 'only its mode changed on one side';
+  // How a merge treats a file judged by its texts: 'clean' (the merge holds exactly both sides' changes, and they
+  // do not meet), 'meet' (they do, as git's merge would: proved as a generated file or a fix by hand next), 'other'
+  // (it holds anything else) or { why } it cannot be judged.
   const textMerge = (file, refs) => {
     const { mergeLines } = require('../../../repo/scripts/toolkit-review-carry.cjs');
-    const [atBase, atFirst, atSecond, atMerge] = refs.map(ref => text(ref, file));
-    if (atFirst === atBase || atSecond === atBase || atFirst === atSecond) return atMerge === (atFirst === atBase ? atSecond : atFirst) ? 'clean' : 'other';
-    if ([atBase, atFirst, atSecond, atMerge].includes(null)) return 'other';
+    const texts = refs.map(ref => text(ref, file));
+    if (texts.includes(null)) return { why: GONE };
+    const [atBase, atFirst, atSecond, atMerge] = texts;
+    if (atFirst === atBase || atSecond === atBase) return { why: MODE };
     const merged = mergeLines(...[atBase, atFirst, atSecond].map(entry => entry.split('\n')));
-    if (merged === undefined) return 'large';
+    if (merged === undefined) return { why: TOO_LARGE };
     if (merged === null) return 'meet';
     return merged.join('\n') === atMerge ? 'clean' : 'other';
   };
-  const TOO_LARGE = 'too large to compare here', GONE = 'listed as changed on both sides, but not there at one of the merge\'s commits';
+  // The same answers for a file with no patch in one of the lists, from its entry in each (undefined: not listed, so
+  // not changed): `branch` and `main` against the merge base, `againstMain` and `againstBranch` the merge's against
+  // each parent. `read` judges its texts, asked only where the two sides changed it differently.
+  const blobMerge = ({ branch, main, againstMain, againstBranch }, read) => {
+    const same = (a, b) => SHA.test(shaOf(a)) && shaOf(a) === shaOf(b);
+    if (!branch && !main) return 'other';
+    if (!branch || !main) {
+      if (branch ? againstBranch : againstMain) return 'other';
+      return same(branch || main, branch ? againstMain : againstBranch) ? 'clean' : { why: DISAGREE };
+    }
+    if (![branch, main].every(entry => SHA.test(shaOf(entry)))) return { why: DISAGREE };
+    if (!same(branch, main)) return read();
+    const merged = againstMain || againstBranch;
+    return !merged ? 'clean' : same(branch, merged) ? { why: MODE } : 'other';
+  };
   // Whether the generated files where both sides met hold only generated conflicts: true or false, with a
   // file listed as modified that is not there at a commit, or too large to compare, added to `cannot`.
   const generatedOnly = (files, { base, first, second, merge, head }, cannot) => {
@@ -302,29 +323,27 @@ function carryReader({ transport, repository }) {
     if (!whole(branchFiles) || !whole(mainFiles)) return 'unknown';
     const meet = conflicts(branchFiles, mainFiles);
     if (meet === 'hard') return false;
-    // The files with no patch: judged by their texts where GitHub counts their changed lines.
-    const byText = new Set(), cannot = new Map();
-    const unpatched = files => files.filter(file => typeof file.patch !== 'string');
-    const sort = files => unpatched(files)
-      .forEach(file => names(file).forEach(name => (file.changes > 0 ? byText.add(name) : cannot.set(name, 'GitHub gives neither its patch nor a count of changed lines'))));
+    const cannot = new Map();
+    const unpatched = (...lists) => new Set(lists.flat().filter(file => typeof file.patch !== 'string').flatMap(names));
     // The merge against each parent: the other side's changes, and nothing else, in every file both lists show
     // (the files judged another way aside).
-    const same = (side, merged) => sameChanges(changedLines(side), changedLines(merged), new Set([...meet, ...byText, ...unpatched([...side, ...merged]).flatMap(names)]));
+    const same = (side, merged) => sameChanges(changedLines(side), changedLines(merged), new Set([...meet, ...unpatched(branchFiles, mainFiles, merged)]));
     const againstMain = get(`repos/${repository}/compare/${second}...${merge}`).files;
     if (!whole(againstMain)) return 'unknown';
-    [branchFiles, mainFiles, againstMain].forEach(sort);
     if (!same(branchFiles, againstMain)) return false;
     const againstBranch = get(`repos/${repository}/compare/${first}...${merge}`).files;
     if (!whole(againstBranch)) return 'unknown';
-    sort(againstBranch);
     if (!same(mainFiles, againstBranch)) return false;
     const base = shaOf(branchCompare.merge_base_commit);
-    if ((meet.size || byText.size) && !SHA.test(base)) return 'unknown';
+    const noPatch = unpatched(branchFiles, mainFiles, againstMain, againstBranch);
+    if ((meet.size || noPatch.size) && !SHA.test(base)) return 'unknown';
     const commits = { base, first, second, merge, head };
-    for (const file of byText) {
-      const found = textMerge(file, [base, first, second, merge]);
+    const listed = Object.entries({ branch: branchFiles, main: mainFiles, againstMain, againstBranch })
+      .map(([list, files]) => [list, new Map(files.flatMap(file => names(file).map(name => [name, file])))]);
+    for (const file of noPatch) {
+      const found = blobMerge(Object.fromEntries(listed.map(([list, files]) => [list, files.get(file)])), () => textMerge(file, [base, first, second, merge]));
       if (found === 'other') return false;
-      if (found === 'large') cannot.set(file, TOO_LARGE);
+      if (found.why) cannot.set(file, found.why);
       meet[found === 'meet' ? 'add' : 'delete'](file);
     }
     // A meeting file that is generated text is proved as such; any other is a fix by hand, read by its texts.
