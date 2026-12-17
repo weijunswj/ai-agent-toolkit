@@ -116,6 +116,17 @@ function runsProgram(word, program) {
   return pattern.test(text) || pattern.test(withoutSpellingMarks(text)) || pattern.test(shellSpelling(text));
 }
 
+// The readers take ordinary text a run at a time, not a character at a time: a command near the read
+// limit is a million characters, and a string grown by one for each costs more than reading them.
+// The run `pattern` (sticky: characters its reader gives no meaning) finds at `at`, or ''.
+function runAt(pattern, text, at) {
+  pattern.lastIndex = at;
+  return pattern.test(text) ? text.slice(at, pattern.lastIndex) : '';
+}
+const WORD_RUN = /[^\s"'`\\$#;|&(){<>]+/y;
+const QUOTED_RUNS = { "'": /[^']+/y, '"': /[^"`\\$]+/y };
+const SCRIPT_RUN = /[^$`\\"'()<#{}&;|\n]+/y;
+
 // A shell program at the start of an argument list, and the option that hands it a script.
 const POSIX_SHELL = /^(?:bash|sh|zsh|dash|ksh)$/;
 const POWERSHELL = /^(?:pwsh|powershell)$/;
@@ -145,7 +156,8 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
   // One brace budget for the whole text, shared by every braced word (braceWords). A caller that reads
   // parts of one command (nested scripts, segments) passes the command's own budget in `braces`.
   const finishWord = () => {
-    if (started) for (const piece of braced ? braceWords(word, braces) : [word]) { words.push(piece); offsets.push(offset); expanding.push(expands); }
+    if (!started) { expands = false; return; }
+    for (const piece of braced ? braceWords(word, braces) : [word]) { words.push(piece); offsets.push(offset); expanding.push(expands); }
     word = ''; started = false; expands = false; braced = false;
   };
   const finishCommand = (opensGroup = false) => { finishWord(); if (words.length) commands.push(opensGroup ? { words, offsets, expanding, opensGroup } : { words, offsets, expanding }); words = []; offsets = []; expanding = []; };
@@ -153,6 +165,8 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
     const char = text[index];
     const next = text[index + 1];
     if (!started) offset = index;
+    const run = quote || char !== ' ' ? runAt(quote ? QUOTED_RUNS[quote] : WORD_RUN, text, index) : '';
+    if (run) { word += run; started = true; index += run.length - 1; continue; }
     if (backtickSpans && quote !== "'" && char === '`') {
       let end = index + 1;
       while (end < text.length && text[end] !== '`') end += text[end] === '\\' ? 2 : 1;
@@ -385,7 +399,7 @@ function shellOf(input, host) {
 }
 
 function programName(word) {
-  return path.win32.basename(path.posix.basename(word)).replace(/\.exe$/i, '').toLowerCase();
+  return (/[\\/:]/.test(word) ? path.win32.basename(path.posix.basename(word)) : word).replace(/\.exe$/i, '').toLowerCase();
 }
 
 // An argument list as one command line that shellCommands reads back word for word:
@@ -578,11 +592,12 @@ function documentOpening(line, state) {
 function readScript(text, { powershell = false, interpolation = false, cmd = false, uncertainShell = false, codexBash = false, pipedOut = false, braces = braceBudget(text) } = {}) {
   const docs = new Map(); const nested = [];
   const lines = text.split(/\r?\n/); const lastExact = new Map(); const lastTabbed = new Map();
-  lines.forEach((line, i) => { lastExact.set(line, i); lastTabbed.set(line.replace(/^\t+/, ''), i); });
+  const mayOpen = !interpolation && !cmd && /<<|@['"]/.test(text);
+  if (mayOpen) lines.forEach((line, i) => { lastExact.set(line, i); lastTabbed.set(line.replace(/^\t+/, ''), i); });
   const parts = []; const documentState = { quote: '', frames: [], powershell };
   for (let n = 0; n < lines.length; n++) {
     let line = lines[n];
-    const { here, doc } = interpolation || cmd ? {} : documentOpening(line, documentState);
+    const { here, doc } = mayOpen ? documentOpening(line, documentState) : {};
     if (here || doc) {
       const marker = here ? here[1] + '@' : doc[3] ?? doc[5];
       if (((doc?.[1] ? lastTabbed : lastExact).get(marker) ?? -1) > n) {
@@ -703,6 +718,9 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
   for (let i = 0; i < source.length; i++) {
     const c = source[i];
     if (blanks.has(i)) { emit(' '); continue; }
+    // A blank may stand inside single quotes as this loop reads them, so a run stops at each `)` then.
+    const run = runAt(quote === "'" && !blanks.size ? QUOTED_RUNS["'"] : SCRIPT_RUN, source, i);
+    if (run) { emit(run); i += run.length - 1; continue; }
     if (quote !== "'" && c === '$' && source[i + 1] === '(') {
       const end = balanced(i + 1, '(', ')');
       if (end < 0) { emit(source.slice(i)); break; }
@@ -764,6 +782,8 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
   return { clean: chunks.join(''), docs, nested };
 }
 
+// The programs unwrap() reads through, with the options of each whose value is the next word.
+const WRAPPERS = { nohup: [], builtin: [], call: [], winpty: [], command: [], time: ['-f','-o'], sudo: ['-u','-g','-h','-p','-C','-T','-D','-R','-U'], doas: ['-u'], nice: ['-n'], timeout: ['-k','-s'], env: ['-u','--unset','-C','--chdir'], xargs: ['-I','-L','-n','-P','-d','-E','-s','-a','--replace','--max-lines','--max-args','--max-procs','--delimiter','--eof','--max-chars','--arg-file'], exec: ['-a'] };
 // Strip only the documented wrapper subset, keeping expansion flags aligned with words.
 function unwrap(command) {
   let at = 0; let tight = null; let movesTarget = false; let hidden = false; let script; let scriptExpanding = false;
@@ -783,9 +803,8 @@ function unwrap(command) {
     if (joined && tightReads++ < 8) { movesTarget ||= /GH_REPO$/i.test(joined[1]); hidden = true; if (joined[2]) tight = joined[2]; else drop(1); continue; }
     while (/^(?:[A-Za-z_]\w*=|\$env:GH_REPO\s*=)/i.test(word(0) || '')) { if (/^(?:GH_REPO=|\$env:GH_REPO)/i.test(word(0))) movesTarget = true; drop(1); }
     const name = programName(word(0) || '');
-    const valueFlags = { time: ['-f','-o'], sudo: ['-u','-g','-h','-p','-C','-T','-D','-R','-U'], doas: ['-u'], nice: ['-n'], timeout: ['-k','-s'], env: ['-u','--unset','-C','--chdir'], xargs: ['-I','-L','-n','-P','-d','-E','-s','-a','--replace','--max-lines','--max-args','--max-procs','--delimiter','--eof','--max-chars','--arg-file'], exec: ['-a'] };
     if (name === 'command') { let i = 1; while (word(i)?.startsWith('-')) { if (word(i) === '-v' || word(i) === '-V') break; i++; } if (word(i) === '-v' || word(i) === '-V') break; }
-    if (['nohup','builtin','call','winpty','command','exec','time','sudo','doas','nice','timeout','env','xargs'].includes(name)) {
+    if (Object.hasOwn(WRAPPERS, name)) {
       drop(1);
       while ((command.words.length - at)) {
         if (/^[A-Za-z_]\w*=/.test(word(0))) { if (/^GH_REPO=/.test(word(0))) movesTarget = true; drop(1); continue; }
@@ -795,7 +814,7 @@ function unwrap(command) {
         if (name === 'env' && /^(?:-C|--chdir)(?:=|$)/.test(word(0))) movesTarget = true;
         if (!word(0).startsWith('-')) break;
         const flag = word(0); drop(1);
-        if (valueFlags[name]?.includes(flag)) drop(1);
+        if (WRAPPERS[name].includes(flag)) drop(1);
       }
       if (name === 'timeout' && (command.words.length - at)) drop(1);
     }
@@ -830,7 +849,7 @@ const DATA_COMMAND = /^(?:echo|printf|write-output|write-host|write-warning|writ
 // Attached punctuation still runs gh; --name=gh is an option value.
 function attachedProgram(word) { return /^-[^{]*=/.test(word) ? word : word.slice(Math.max(word.lastIndexOf('{'), word.lastIndexOf('=')) + 1); }
 // POSIX gh refuses this word too. A quoted '--%' stays data.
-function dropStopParsing(command, raw) { const keep = command.words.map((word, i) => !(word === '--%' && raw.startsWith('--%', command.offsets[i]))); if (keep.every(Boolean)) return; for (const key of ['words', 'offsets', 'expanding']) command[key] = command[key].filter((_, i) => keep[i]); }
+function dropStopParsing(command, raw) { if (!command.words.includes('--%')) return; const keep = command.words.map((word, i) => !(word === '--%' && raw.startsWith('--%', command.offsets[i]))); if (keep.every(Boolean)) return; for (const key of ['words', 'offsets', 'expanding']) command[key] = command[key].filter((_, i) => keep[i]); }
 function guardedGh(gh) { return gh && (gh.variable || gh.noun === 'api' || gh.noun === 'pr' && ['create','new','edit'].includes(gh.verb) || gh.noun === 'issue' && gh.verb === 'close'); }
 function startProcess(words, expanding, raw, offsets) {
   let target; let argument; let argumentAt; let strict = true; let movesTarget = false;
@@ -1001,7 +1020,7 @@ function executableCommands(text, depth = 0, context = {}) {
   }
   for (const command of shellCommands(masked, context)) {
     dropStopParsing(command, masked);
-    command.words = command.words.map((word, i) => word.replace(/__subword_(\d+)__/g, (_, n) => { command.expanding[i] = true; return substitutions[n]; }));
+    if (substitutions.length) command.words = command.words.map((word, i) => word.replace(/__subword_(\d+)__/g, (_, n) => { command.expanding[i] = true; return substitutions[n]; }));
     if (context.outerExpansion) command.expanding = command.expanding.map((value,i) => value || /\$/.test(command.words[i]));
     const unwrapped = unwrap(command); let { words, expanding } = unwrapped;
     const hidden = Boolean(context.hidden || unwrapped.hidden);
@@ -1229,4 +1248,4 @@ function githubSlug(url) {
   return match ? match[1].toLowerCase() : null;
 }
 
-module.exports = Object.freeze({ GUARDED_SCREEN: GUARDED, braceBudget, commandWord, mentions, runsProgram, spellingReadings, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, shellCommands, shellOf, shellPath, shellReadings });
+module.exports = Object.freeze({ GUARDED_SCREEN: GUARDED, braceBudget, commandWord, mentions, runsProgram, spellingReadings, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, runAt, shellCommands, shellOf, shellPath, shellReadings });
