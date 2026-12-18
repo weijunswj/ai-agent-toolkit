@@ -63,7 +63,7 @@
 //   interrupt --issue <n> --reason <text>
 //   update --issue <n> --patch <file>
 //   return --issue <n> (--record <return-id> --assignment <id> [--at-head <sha>] | --consume <return-id> --verdict ACCEPT|REOPEN|WAITING_OWNER)
-//   ack --finding <id> --next <step> [--due <time>]   acknowledge an attention finding: the step you will take and when
+//   ack --finding <id> --next <step, at most 200 characters> [--due <time>]  acknowledge an attention finding: the step you will take and when
 //                                                      (24 hours ahead unless given, at most 72); past due it is new again and
 //                                                      waiting on the owner; never a work-queue one
 //   dispose --finding <id> --reason <text>             dispose of one; the reason stays in the private part
@@ -245,7 +245,7 @@ function parseArgs(argv) {
     needs(!args['route-read-back'] || (args.model && args.effort), '--route-read-back needs --model and --effort.');
   }
   if (command === 'checkpoint') needs(args.session, 'checkpoint needs --session <this session\'s own id>.');
-  if (command === 'ack') needs(args.finding && args.next && !args.reason, 'ack needs --finding <id> and --next <the step you will take> (and no --reason; dispose takes one); --due <time> is optional.');
+  if (command === 'ack') needs(args.finding && args.next && !args.reason, `ack needs --finding <id> and --next <the step you will take, at most ${state.ATTENTION_NOTE_LIMIT} characters> (and no --reason; dispose takes one); --due <time> is optional.`);
   needs(command === 'ack' || (args.due === undefined && (args.next === undefined || command === 'takeover')), '--next and --due go with ack (--next with takeover too).');
   needs(command === 'ack' || !args.owner, '--owner goes with ack (its next step is the owner\'s).');
   if (command === 'dispose') needs(args.finding && args.reason, 'dispose needs --finding <id> and --reason <text>.');
@@ -1604,7 +1604,7 @@ const commands = {
 
   // The clean-up pass's one write to a task page's hand-written text (the #1540 plan 5.7): --file holds
   // the page's hand-written text brought to the fixed shape, written from its own words. Refused when a
-  // word is added or dropped (a heading left with nothing under it may go) or a row's tick changes (programme-task-shape.cjs wordProof), when the result lacks a part not
+  // word is added or dropped (a heading left with nothing under it may go), a row's tick changes or a row number moves to another row (programme-task-shape.cjs wordProof), when the result lacks a part not
   // marked `Not written yet.`, for a page that is not an open task page of this programme, or when the
   // page changed since it was read. The page as it is is saved to the private store first, then written
   // with its blocks as they are, and read back. --dry-run checks everything and writes nothing.
@@ -1621,12 +1621,8 @@ const commands = {
     const layout = require('./programme-page-layout.cjs');
     const shape = require('./programme-task-shape.cjs');
     const proof = shape.wordProof(layout.withoutBlocks(page.body), text);
-    const listed = list => `${list.slice(0, 10).join(' ')}${list.length > 10 ? ` and ${list.length - 10} more` : ''}`;
-    if (proof.added.length || proof.dropped.length || proof.unticked.length || proof.ticked.length) {
-      throw refuse([proof.added.length ? `words added: ${listed(proof.added)}` : '', proof.dropped.length ? `words dropped: ${listed(proof.dropped)}` : '',
-        proof.unticked.length ? `ticked rows no longer ticked (keep each as \`- [x]\`): ${proof.unticked.slice(0, 5).map(line => `"${line}"`).join(', ')}${proof.unticked.length > 5 ? ` and ${proof.unticked.length - 5} more` : ''}` : '',
-        proof.ticked.length ? `rows ticked that were not (a shape never ticks a row): ${proof.ticked.slice(0, 5).map(line => `"${line}"`).join(', ')}${proof.ticked.length > 5 ? ` and ${proof.ticked.length - 5} more` : ''}` : ''].filter(Boolean).join('; '));
-    }
+    const refused = shape.proofRefusal(proof);
+    if (refused) throw refuse(refused);
     // The page's blocks as they are now, laid out around the new text.
     const generated = layout.TASK_PAGE_BLOCKS.map(name => [name, state.findStateBlock(page.body, name).block?.body]).filter(([, body]) => body);
     const rows = context.store.read('child', args.issue).doc?.private?.rows;

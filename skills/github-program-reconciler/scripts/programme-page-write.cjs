@@ -15,6 +15,7 @@
 // It needs nothing of the programme state: `withoutBlocks`, which cuts the drawn blocks out of a page, is given to it.
 
 const { ProgrammeError } = require('./resolve-executable.cjs');
+const { NUMBERS, keptNumbers } = require('./programme-row-numbers.cjs');
 
 const HISTORY = 20;
 const TRIES = 12;
@@ -290,8 +291,10 @@ class ReplacedEdit {
 }
 
 class PageWriter {
-  constructor({ transport, repository, withoutBlocks, pause = waitMs, history = HISTORY }) {
-    Object.assign(this, { transport, repository, withoutBlocks, pause, history });
+  // `keep(text, page)` gives `text`, a page put together again from other edits, with what only follows from the page now (its row
+  // numbers) as the page has it.
+  constructor({ transport, repository, withoutBlocks, keep = text => text, pause = waitMs, history = HISTORY }) {
+    Object.assign(this, { transport, repository, withoutBlocks, keep, pause, history });
   }
 
   // The page now: { state, body, edits: [{ id, at, text }] }, newest edit first (none on a page never edited).
@@ -387,14 +390,14 @@ class PageWriter {
       const off = lost();
       if (!off.length) return page.body;
       const under = latest.at(-1)?.text;
-      if (latest.length && replaced.every(edit => !edit.doubt && edit.on(through(under)))) return under;
-      return off.reduce((body, edit) => (edit.seen ? body : edit.onto(body)), page.body);
+      const made = latest.length && replaced.every(edit => !edit.doubt && edit.on(through(under))) ? under : off.reduce((body, edit) => (edit.seen ? body : edit.onto(body)), page.body);
+      return made === page.body ? made : this.keep(made, page.body);
     };
     // The row another edit put in the place of this command's own, which a write of this command then brought back beside it. One
     // that stood beside this command's row on a page another writer made is a row of its own.
     const doubled = () => {
       const texts = page.edits.map(edit => edit.text).filter(text => typeof text === 'string');
-      const found = replaced.filter(edit => edit.olders.some(text => mine.includes(text))).map(edit => change.changedIn?.([first, ...edit.olders], edit.text, texts, mine)?.row);
+      const found = replaced.filter(edit => edit.olders.some(text => mine.includes(text))).map(edit => change.changedIn?.([first, ...edit.olders], edit.text, texts, mine, { named: true })?.row);
       return [like, ...found].find(row => row && linesOf(page.body).some(line => wordsOf(line) === row));
     };
     const look = next => {
@@ -407,11 +410,14 @@ class PageWriter {
     try {
       if (change(page.body) === page.body) { replaced.push(...this.unproved(page, change, through).reverse()); from = mend(); }
       for (let tries = 0; tries < TRIES; tries += 1) {
-        const newer = mine.length && page.body !== mine.at(-1) ? change.changedIn?.([first, ...mine, ...replaced.map(edit => edit.text)], page.body, page.edits.map(edit => edit.text).filter(text => typeof text === 'string')) : null;
+        const pages = [[first, ...mine, ...replaced.map(edit => edit.text)], page.body, page.edits.map(edit => edit.text).filter(text => typeof text === 'string')];
+        const newer = mine.length && page.body !== mine.at(-1) ? change.changedIn?.(...pages) : null;
+        // The row an error names as this row's newer wording reads like it too.
+        const named = newer?.row ? change.changedIn(...pages, [], { named: true })?.row ?? null : null;
         if (newer?.unsure) {
           if (looks < LIKE_WAITS) { looks += 1; this.pause(SETTLE_MS); look(this.read(issue)); from = page.body; tries -= 1; continue; }
-          like = newer.row;
-        } else if (newer) throw new ProgrammeError('BODY_MOVED', `another edit then changed the row this command wrote${newer.row ? `: the page now reads "${newer.row.slice(0, 160)}"` : ''}, and that newer text was kept. Run the command again only if the row still needs it`, { settled: true });
+          like = named;
+        } else if (newer) throw new ProgrammeError('BODY_MOVED', `another edit then changed the row this command wrote${named ? `: the page now reads "${named.slice(0, 160)}"` : ''}, and that newer text was kept. Run the command again only if the row still needs it`, { settled: true });
         let next = from;
         // A replaced page this change no longer fits goes back as it was, and the change is refused.
         if (!failed) try { next = change(from); } catch (error) { if (from === page.body) throw error; failed = error; }
@@ -478,14 +484,39 @@ class PageWriter {
     if (page.body !== before) throw new ProgrammeError('BODY_MOVED', `#${issue} changed after it was read. Nothing was written; run the write again.`);
     const { page: after, replaced } = this.send(issue, page, next);
     if (replaced.length) {
-      // The newest of them is the page this write replaced: that text goes back, byte for byte.
-      let late = replaced, why = '';
-      try { late = after.body === next ? this.send(issue, after, replaced[0].text).replaced : replaced; } catch (error) { if (!(error instanceof ProgrammeError)) throw error; why = ` (${error.message.replace(/\.$/, '')})`; }
-      const back = !late.length && !why;
+      // The newest of them is the page this write replaced: that text goes back, with any edit made on top of this write since.
+      let late = [], back = false, why = '';
+      try { ({ back, late } = this.putBack(issue, next, replaced[0].text)); } catch (error) { if (!(error instanceof ProgrammeError)) throw error; why = ` (${error.message.replace(/\.$/, '')})`; }
       throw new ProgrammeError('BODY_MOVED', `#${issue} took another edit at the moment of this write. ${back ? 'That edit was put back; run the write again.' : `Read the page's edit list: the edit of ${[...new Set([...replaced, ...late])].map(edit => edit.at).join(', ')} may no longer be on it${why}.`}`, { lost: !back });
     }
     if (after.body !== next) throw new ProgrammeError('BODY_READBACK_MISMATCH', `#${issue} did not read back as written.`, { later: true });
     return after;
+  }
+
+  // Puts what a whole-page write `next` took off `older`, the page it replaced, back on the page, keeping every edit made on top of
+  // `next` since (PR 2177 G2 L8: a plain put-back wrote over a row command that had already said DONE). It reads the page just before
+  // each write; an edit that lands at the moment of one is put on it again. Returns { back, late }: whether the page holds what was
+  // taken off with every later edit, and the edits this put-back wrote over and could not put on it again. When an edit made since
+  // changed the same lines, the page is left as that edit made it.
+  putBack(issue, next, older) {
+    // Each try starts from the page as it is: what the write took off goes on it again where it is not there already, and an edit
+    // the last try wrote over goes on it again too (each the same page when it is there already).
+    const taken = new PageEdit(next, older, this.withoutBlocks);
+    let over = null, late = [];
+    for (let tries = 0; tries < TRIES; tries += 1) {
+      const now = this.read(issue);
+      let put = taken.onto(now.body);
+      if (put !== null && over) put = over.onto(put);
+      if (put === null) return { back: false, late };
+      // Numbers come from the page now, then from `older`: a line an edit since changed comes without the number `older` gave it.
+      put = this.keep(this.keep(put, now.body), older);
+      if (put === now.body) return { back: true, late: [] };
+      const sent = this.send(issue, now, put);
+      if (!sent.replaced.length) return { back: true, late: [] };
+      late = sent.replaced;
+      over = new PageEdit(now.body, late[0].text, this.withoutBlocks);
+    }
+    return { back: false, late };
   }
 }
 
@@ -498,7 +529,8 @@ class PageWriter {
 function replacePage({ transport, repository, issue, before, next, pause, stops }) {
   let sent = false;
   const watched = { graphql: (...args) => transport.graphql(...args), request: (...args) => { sent = true; return transport.request(...args); } };
-  const writer = new PageWriter({ transport: watched, repository, history: DRAWN_HISTORY, ...(pause ? { pause } : {}) });
+  // The row numbers line follows from the rows, so it is no part of an edit; a put-back keeps the numbers the page has.
+  const writer = new PageWriter({ transport: watched, repository, history: DRAWN_HISTORY, withoutBlocks: text => text.replace(NUMBERS, ''), keep: keptNumbers, ...(pause ? { pause } : {}) });
   try {
     writer.replace(issue, before, next);
     return { outcome: 'DONE', detail: null };
