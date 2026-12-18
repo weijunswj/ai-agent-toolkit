@@ -12,114 +12,12 @@ const test = require('node:test');
 
 const hold = require('../scripts/toolkit-merge-hold.cjs');
 const gate = require('../scripts/toolkit-governance-gate.cjs');
-const train = require('../scripts/toolkit-merge-train.cjs');
 const { TrainOwner, memberTier } = require('../scripts/toolkit-train-owner.cjs');
 const { pointerTo } = require('../scripts/toolkit-message-sender.cjs');
-const { fixture, built } = require('./support/merge-train-fixture.cjs');
-const { LOGIN, signedIn } = require('./support/own-account-github.cjs');
+const { NEWEST } = require('./support/own-account-github.cjs');
+const { HOSTS, SESSION, TIERS, list, found, scene, STAMPED, stamped, commit, merge, judged, waits, lands, without, at, clean } = require('./support/train-owner-scene.cjs');
 
-const HOSTS = ['codex', 'claude'];
-const SESSION = 'owner-session';
-const TIERS = '.github/toolkit-risk-tiers.json';
-const list = risky => JSON.stringify({ schema: 'toolkit-risk-tiers/v1', risky, normal: [], light: [] });
-const found = extra => ({ risky: [], outside: [], unread: null, behind: false, ...extra });
-const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
-
-// The trains the tests share, each built once: `paths` the file each member changes, `tiers` the tier
-// GitHub's verdict comments give it, `carried` whether #1 boards inside a third member's head.
-const KINDS = {
-  normal: { paths: { 1: 'b.txt', 2: 'c.txt' }, tiers: { 1: 'NORMAL', 2: 'NORMAL' } },
-  risky: { paths: { 1: 'b.txt', 2: 'setup-tool.txt' }, tiers: { 1: 'NORMAL', 2: 'RISKY' } },
-  carried: { paths: { 1: 'b.txt', 2: 'c.txt' }, tiers: { 1: 'RISKY', 2: 'NORMAL', 3: 'NORMAL' }, carried: true },
-};
-const cleanups = [];
-test.after(() => { for (const clean of cleanups) clean(); });
-const scenes = new Map();
-function scene(kind) {
-  if (!scenes.has(kind)) scenes.set(kind, make(KINDS[kind]));
-  const s = scenes.get(kind);
-  return Object.assign(s, { body: s.written, head: s.built, main: s.f.git('rev-parse', 'main'), user: LOGIN, tiers: { ...KINDS[kind].tiers }, reads: 0, open: null, comments: {}, github: 200, cut: 0, more: false });
-}
-
-const STAMPED = 'setup.json';
-const stamped = (version, rest = 'on') => `{\n  "version": "${version}",\n  "install": "${rest}"\n}\n`;
-
-// A commit of `files` on `from`, on no branch.
-function commit(f, from, files, message = 'work') {
-  f.git('switch', '--quiet', '--detach', from);
-  for (const [file, text] of Object.entries(files)) f.write(file, text);
-  f.git('add', '--all');
-  f.git('commit', '--quiet', '--allow-empty', '-m', message);
-  const made = f.git('rev-parse', 'HEAD');
-  f.git('switch', '--quiet', 'main');
-  return made;
-}
-
-// A merge of `other` into `from`, with `files` edited into the merge itself.
-function merge(f, from, other, files = {}, message = 'Merge by hand') {
-  f.git('switch', '--quiet', '--detach', from);
-  f.git('merge', '--quiet', '--no-ff', '--no-commit', other);
-  for (const [file, text] of Object.entries(files)) f.write(file, text);
-  f.git('add', '--all');
-  f.git('commit', '--quiet', '-m', message);
-  const made = f.git('rev-parse', 'HEAD');
-  f.git('switch', '--quiet', 'main');
-  return made;
-}
-
-// A train of #1 and #2, open as #50, built by the train tool.
-function make({ paths, tiers, carried = false }) {
-  const f = fixture({ after: clean => cleanups.push(clean) });
-  f.governed({ auto_merge: 'after-gates' });
-  // A RISKY file on the default branch from the start, with a version number a bump may move.
-  const start = commit(f, f.main, { [STAMPED]: stamped('1.0.0') });
-  f.git('merge', '--quiet', '--ff-only', start);
-  f.git('update-ref', 'refs/remotes/origin/main', start);
-  f.git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
-  const heads = {};
-  for (const [pr, file] of Object.entries(paths)) heads[pr] = commit(f, start, { [file]: `change ${pr}\n`, [`repo/docs/changelog.d/pr-${pr}.md`]: '### Fixed\n\n- A change.\n' });
-  if (carried) {
-    // #3 builds on #1's branch, so #1 boards inside #3's head with no boarding commit of its own.
-    heads[3] = commit(f, heads[1], { 'd.txt': 'change 3\n' });
-  }
-  const boards = Object.keys(heads).map(Number).filter(pr => !(carried && pr === 1));
-  const member = pr => f.member(pr, heads[pr], { tier: tiers[pr] || 'NORMAL' });
-  const made = built(f, boards.map(member), carried ? { carried: [{ ...member(1), by: 3 }] } : {});
-  assert.equal(made.result.ok, true, JSON.stringify(made.result.problems));
-  const s = { f, heads, built: made.result.head, written: train.body(train.checkManifest(read(made.out))) };
-  s.verdict = (pr, tier, at = heads[pr]) => ({ body: `Toolkit-G2: PASS ${at} tier=${tier}\nRoute: x`, authorAssociation: 'OWNER', createdAt: '2026-12-16T00:00:00Z', updatedAt: '2026-12-16T00:00:00Z' });
-  // GitHub as the hold reads it: the train pull request (its body as `s.body` says now), the signed-in
-  // account, the open pull requests and each member's comments.
-  s.transport = signedIn(LOGIN, (method, endpoint, body) => {
-    if (/\/pulls\/50$/.test(endpoint)) return { status: 200, json: { number: 50, title: 'Merge train', body: s.body, commits: 0, head: { sha: s.head }, user: { login: s.user, type: 'User' } } };
-    if (/\/pulls\/50\/commits\?/.test(endpoint)) return { status: 200, json: [] };
-    if (endpoint !== 'graphql') return { status: 404 };
-    s.reads += 1;
-    if (s.github !== 200) return { status: s.github, json: null };
-    const repository = {};
-    for (const [, number] of body.query.matchAll(/p(\d+): pullRequest\(/g)) {
-      repository[`p${number}`] = { number: Number(number), comments: { pageInfo: { hasPreviousPage: s.cut === Number(number) }, nodes: s.comments[number] || (heads[number] ? [s.verdict(number, s.tiers[number] || 'NORMAL')] : []) } };
-    }
-    if (/defaultBranchRef/.test(body.query)) repository.defaultBranchRef = { target: { oid: s.main } };
-    if (/pullRequests\(/.test(body.query)) {
-      const nodes = s.open || [...Object.entries(heads).map(([pr, headRefOid]) => ({ number: Number(pr), headRefOid })), { number: 50, headRefOid: s.head }];
-      repository.pullRequests = { pageInfo: { hasNextPage: s.more === true, endCursor: 'next' }, nodes };
-    }
-    return { status: 200, json: { data: { repository } } };
-  });
-  return s;
-}
-
-// The merge of the train at its head, as the hold's final pass judges it on each host: its refusal text, or
-// null when it goes through.
-function judged(s, { host = 'claude', session = SESSION, options = {} } = {}) {
-  gate.startSession({ session_id: session, source: 'startup', cwd: s.f.repo }, { registryOptions: s.f.opts.registryOptions, environment: {}, host });
-  const input = { cwd: s.f.repo, session_id: session, tool_name: 'Bash', tool_input: { command: `gh pr merge 50 --merge --match-head-commit ${s.head}` } };
-  return hold.decide(input, { registryOptions: s.f.opts.registryOptions, environment: {}, host, transport: s.transport, ...options })?.deny || null;
-}
-const waits = (s, expected, message) => { for (const host of HOSTS) { const text = judged(s, { host, session: `${SESSION}-${host}` }); assert.ok(text, `${host}: ${message || 'the merge went through'}`); assert.match(text, expected); } };
-const lands = (s, message) => { for (const host of HOSTS) assert.equal(judged(s, { host, session: `${SESSION}-${host}` }), null, `${host}: ${message || 'refused'}`); };
-const without = (body, pr) => body.split('\n').filter(line => !line.startsWith(`| #${pr} |`)).join('\n');
+test.after(clean);
 
 test('a train with a RISKY member asks on both hosts with task auto-merge on, and the owner\'s approval of the train lands it', () => {
   const s = scene('risky');
@@ -132,10 +30,10 @@ test('a train with a RISKY member asks on both hosts with task auto-merge on, an
   assert.match(judged(s), /RISKY #2/, 'one approval is one merge');
 });
 
-test('an all-NORMAL train still lands with no card, in one GitHub read', () => {
+test('an all-NORMAL train still lands with no card, in two GitHub reads', () => {
   const s = scene('normal');
   lands(s);
-  assert.equal(s.reads, 2, 'one read a host');
+  assert.equal(s.reads, 2, 'one read of the train for each host, beside where the default branch is');
 });
 
 test('an edited body hides no RISKY member: the table gone, the row gone, or the row saying NORMAL', () => {
@@ -274,8 +172,9 @@ test('a folder behind GitHub\'s default branch does not call a member RISKY for 
   Object.assign(s, { main: moved, body: s.body.replaceAll(s.heads[2], second), head: board(board(moved, 1, s.heads[1]), 2, second),
     comments: { 2: [s.verdict(2, 'NORMAL', second)] }, open: [{ number: 1, headRefOid: s.heads[1] }, { number: 2, headRefOid: second }] });
   lands(s, 'the commit is here, only origin/main is behind');
-  // Where it is not here, the step is a fetch, and the owner's card is for after it.
-  s.main = 'f'.repeat(40);
+  // Where it moves to one that is not here while the hold reads, the step is a fetch, and the owner's card is for
+  // after it.
+  s.mainAfter = 'f'.repeat(40);
   waits(s, /example\/repo#50 is a merge train, but Toolkit could not tell whether it lands a RISKY pull request \(this folder's copy of the default branch is behind GitHub's; git fetch origin brings it up to date\)/);
   assert.match(judged(s), /^Toolkit: example\/repo#50 is a merge train and this folder's copy of the default branch is behind GitHub's: run git fetch origin, then run this merge again\. Only if it is refused again: /);
   assert.doesNotMatch(judged(s), /RISKY #/);
@@ -287,7 +186,7 @@ test('every RISKY member is named, and a list that may not be complete says so',
   s.tiers[1] = 'RISKY';
   waits(s, /lands RISKY #1, #2, and a RISKY pull request waits for the owner, so this merge needs the user's typed approval\. Name its RISKY pull requests in the merge summary\./);
   s.github = 502;
-  waits(s, /lands RISKY #2, .* Name its RISKY pull requests in the merge summary, and say there may be more: Toolkit could not read all of the train \(GitHub did not answer the read of its members\)\./);
+  waits(s, /lands RISKY #2, .* Name its RISKY pull requests in the merge summary, and say there may be more: Toolkit could not read all of it \(GitHub did not answer the read of its members\)\./);
 });
 
 // PR 2150 G2d L6. Red before: none of these said a merge line was on record, so the user typed it again.
@@ -320,10 +219,11 @@ test('a hook call with its time used up before the train is read refuses', t => 
   t.mock.method(globalThis.performance, 'now', () => now);
   // The call's time ends with the signed-in account's read, the last before the train's, or in the train's own.
   for (const last of ['user', 'graphql']) {
-    const transport = { request: (method, endpoint, ...rest) => {
-      const answer = s.transport.request(method, endpoint, ...rest);
-      if (endpoint === last) now += 10 * 60 * 1000;
-      if (endpoint === 'graphql' && last === 'graphql') throw Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' });
+    const transport = { request: (method, endpoint, body, ...rest) => {
+      const answer = s.transport.request(method, endpoint, body, ...rest);
+      const members = endpoint === 'graphql';
+      if (endpoint === 'user' ? last === 'user' : members) now += 10 * 60 * 1000;
+      if (members && last === 'graphql') throw Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' });
       return answer;
     } };
     for (const host of HOSTS) {
@@ -367,6 +267,99 @@ test('a merge the eligibility check does not say yes to shows the owner\'s card'
   assert.match(judged(s), card);
 });
 
+
+// PR 2168 G2 L3. Red before: the first landed with no card and the second asked for one.
+test('the merge rules are compared with the default branch as GitHub has it, not this folder\'s copy', () => {
+  const s = scene('normal');
+  const { f } = s;
+  const CI = '.github/workflows/ci.yml';
+  const newer = commit(f, 'main', { [CI]: 'name: newer\n' });
+  const back = commit(f, newer, { [CI]: fs.existsSync(path.join(f.repo, CI)) ? fs.readFileSync(path.join(f.repo, CI), 'utf8') : '' });
+  const plain = commit(f, newer, { 'p.txt': 'plain\n' });
+  s.main = newer;
+  waits(at(s, back, []), /changes the merge rules \(\.github\/workflows\/ci\.yml: /, 'a newer CI workflow change put back');
+  lands(at(s, plain, []), 'a normal one that merged the newer default branch');
+  // A commit this folder does not have: the step is a fetch, then the user's approval.
+  s.main = 'f'.repeat(40);
+  waits(s, /this folder's copy of the default branch is behind GitHub's/);
+  assert.match(judged(s), /^Toolkit: this folder's copy of the default branch is behind GitHub's: run git fetch origin, then run this merge again\. Only if it is refused again: /);
+  for (const host of HOSTS) assert.match(judged(s, { host, session: `${SESSION}-${host}` }), /git fetch origin/, host);
+  s.main = null;
+  waits(s, /GitHub did not say where the default branch is, so Toolkit cannot tell whether example\/repo#50 changes the merge rules/);
+  assert.match(judged(s), /^Toolkit: [^:]*: run this merge again\. Only if it is refused again: /);
+});
+
+test('no time left to read GitHub\'s default branch refuses, says it was time, and a retry works', t => {
+  const s = scene('normal');
+  const start = globalThis.performance.now();
+  let now = start;
+  t.mock.method(globalThis.performance, 'now', () => now);
+  // The read itself outlasts the call, or nothing of the call is left for it.
+  const slow = { request: (method, endpoint) => { if (!NEWEST.test(endpoint)) return s.transport.request(method, endpoint); now += 10 * 60 * 1000; throw Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' }); } };
+  for (const host of HOSTS) {
+    for (const options of [{ transport: slow, deadline: start + 60 * 1000 }, { deadline: start + 500 }]) {
+      now = start;
+      const text = judged(s, { host, session: `main-late-${host}`, options });
+      assert.match(text || 'the merge went through', /Toolkit ran out of its own time before reading where GitHub's default branch is/, host);
+      assert.doesNotMatch(text, /GitHub did not/);
+    }
+    now = start;
+    assert.equal(judged(s, { host, session: `main-late-${host}` }), null, `${host}: the retry`);
+  }
+});
+
+// PR 2168 G2 L4. Red before: "its commits could not be read in order".
+test('a head SHA typed in capitals is the same commit', () => {
+  const s = scene('normal');
+  s.head = s.built.toUpperCase();
+  s.open = [1, 2].map(number => ({ number, headRefOid: s.heads[number] })).concat({ number: 50, headRefOid: s.built });
+  lands(s);
+});
+
+// PR 2168 G2 L5. Red before: "is a merge edited in RISKY setup.json".
+test('a train whose version was bumped again over a newer default branch lands, and nothing else hides in that merge', () => {
+  const s = scene('normal');
+  const { f } = s;
+  const bumped = commit(f, s.built, { [STAMPED]: stamped('1.0.1') });
+  const main = commit(f, 'main', { [STAMPED]: stamped('1.0.1'), 'm.txt': 'm\n' });
+  const join = (from, other, files) => merge(f, from, other, files);
+  const moved = head => { f.git('update-ref', 'refs/remotes/origin/main', s.main); s.head = head; };
+  try {
+    s.main = main;
+    moved(join(bumped, main, { [STAMPED]: stamped('1.0.2') }));
+    lands(s);
+    // The merge keeps the default branch's number, and the bump is the next commit.
+    moved(commit(f, join(commit(f, s.built, { [STAMPED]: stamped('1.0.5') }), main, { [STAMPED]: stamped('1.0.1') }), { [STAMPED]: stamped('1.0.2') }));
+    lands(s);
+    moved(join(bumped, main, { [STAMPED]: stamped('1.0.2', 'off') }));
+    waits(s, /is a merge edited in RISKY setup\.json/, 'more than the number');
+    // The default branch turned the install off since: a merge of its older commit that keeps the older text
+    // beside a new number would turn it back on.
+    const newer = commit(f, main, { [STAMPED]: stamped('1.0.2', 'off') });
+    s.main = newer;
+    const caught = join(bumped, newer, { [STAMPED]: stamped('1.0.3', 'off') });
+    moved(caught);
+    lands(s, 'caught up');
+    const older = commit(f, main, { 'n.txt': 'n\n' });
+    s.main = merge(f, newer, older);
+    moved(join(caught, older, { [STAMPED]: stamped('1.0.4') }));
+    waits(s, /is a merge edited in RISKY setup\.json/, 'the older text put back');
+  } finally { f.git('update-ref', 'refs/remotes/origin/main', 'main'); }
+});
+
+// PR 2168 G2 L6. Red before: only the merge rules were named, so one approval landed the rest unseen.
+test('a train that changes the merge rules names its other reasons too', () => {
+  const s = scene('risky');
+  const { f } = s;
+  const CI = '.github/workflows/ci.yml';
+  s.head = commit(f, s.built, { [CI]: 'name: by hand\n' });
+  s.user = 'someone-else';
+  waits(s, new RegExp(`changes the merge rules \\(.*so it waits for the user's typed merge .* Also, example/repo#50 was opened by someone-else, .* Also, example/repo#50 is a merge train that lands RISKY #2 and holds changes no member's review covers \\(commit ${s.head.slice(0, 7)} changes RISKY \\.github/workflows/ci\\.yml`));
+  // A pull request that cannot be read says the list may be short.
+  const transport = { request: (method, endpoint, ...rest) => (/\/pulls\/50$/.test(endpoint) ? { status: 502, json: null } : s.transport.request(method, endpoint, ...rest)) };
+  for (const host of HOSTS) assert.match(judged(s, { host, session: `${SESSION}-${host}`, options: { transport } }), /changes the merge rules .* Say in the merge summary that there may be more: GitHub did not answer the read of the pull request\./, host);
+});
+
 // One approval lands the whole pull request, so the refusal that asks for it leaves no reason out.
 test('a train that waits for more than one reason names them all', () => {
   const s = scene('risky');
@@ -391,7 +384,10 @@ test('a pull request that is no train is never asked about its tier here', () =>
   s.f.git('merge', '--quiet', '--no-ff', '-m', 'Merge main', landed);
   const behind = s.f.git('rev-parse', 'HEAD');
   s.f.git('switch', '--quiet', 'main');
-  assert.equal(owner(behind, 'Change.'), null);
+  assert.equal(new TrainOwner({ cwd: s.f.repo, base: landed, repository: 'example/repo', transport: () => assert.fail('read GitHub') }).waits({ number: 2, body: 'Change.' }, behind), null);
+  // Where only this folder's copy is behind, GitHub's says so.
+  s.main = landed;
+  assert.equal(new TrainOwner({ cwd: s.f.repo, base: s.f.git('rev-parse', 'main'), repository: 'example/repo', transport: () => s.transport }).waits({ number: 2, body: 'Change.' }, behind), null);
 });
 
 test('a member tier is the highest its files, its verdict and the table give, and a carried verdict counts', () => {
