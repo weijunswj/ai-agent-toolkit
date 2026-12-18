@@ -4251,10 +4251,10 @@ function renderTraceBlockBody(number, comments = [], repository = '', handover =
 
 // The generated CURRENT summary, kept slim: the board line, the `WORKING · IN PROGRESS` tasks (a session at
 // work, a quiet live gate or the task's own open pull request; idleBand) in Programme Graph order, each with
-// its Waiting on reason and, while that PR is open, the task's PR, then one line with the attention counts and the holds (every other started task, and queued ones listing
-// a blocker), then any open PASS_STOPPED finding in full, since a stopped pass means the page itself may
-// be behind. What starts next is the graph's queue; every other finding is in `programme.cjs
-// attention`. `facts` are the board facts of this read (boardFacts).
+// its Waiting on reason and, while that PR is open, the task's PR, then one line with the attention
+// counts and the holds (every other started task, and queued ones listing a blocker), then any open
+// PASS_STOPPED finding in full, since a stopped pass means the page itself may be behind. What starts
+// next is the graph's queue; every other finding is in `programme.cjs attention`. `facts` are the board facts of this read (boardFacts).
 function renderCurrentBlockBody(parent, children, issues, now, board, facts) {
   const rows = graphOrder(parent, children, issues).map(outcome => ({ outcome, child: children.get(outcome.issue), band: taskBand(outcome, children.get(outcome.issue), facts) }));
   // Only an open pull request is named, and not twice when nobody is at work and the reason names it.
@@ -4381,19 +4381,21 @@ function renderChildBlockBody(child, outcome, titles = null) {
   ].join('\n');
 }
 
-// The status block of an open PR page: one line per task the PR works on, from that task's state.
-// A review verdict counts only at the PR's present head.
 // The status block of an open PR page, printed under the description: one STATUS line per task the
 // PR works on, from that task's state, then one AGENT CONTEXT line. A review verdict counts only at
-// the PR's present head.
+// the PR's present head. A verdict at another head says "an earlier head was reviewed" only when that
+// head is known to be this PR's, and the task's own review state stands for the PR it tracks, never
+// for another: a verdict on one of the task's other PRs says nothing here.
 function renderPrStatusBlockBody(pr, head, tasks) {
   const lines = tasks.map(({ issue, child }) => {
     if (!child) return `#${issue}: no state yet.`;
     const gate = [child.gate?.role, child.gate?.state].filter(Boolean).join(' ') || '-';
     const verdicts = child.review?.verdicts || [];
     const atHead = isSha(head) ? verdicts.filter(verdict => verdict.head === head) : [];
+    const { headPr } = taskPrHeads(child);
+    const state = child.review?.state && !DECIDED_REVIEW.includes(child.review.state) && (child.pr?.number ?? pr) === pr ? publicText(child.review.state) : 'none yet';
     const review = atHead.length ? `${atHead.map(verdict => publicText(verdict.verdict)).join(', ')} at ${shortSha(head)}`
-      : verdicts.length ? 'none at this head (an earlier head was reviewed)' : child.review?.state ? publicText(child.review.state) : 'none yet';
+      : verdicts.some(verdict => headPr.get(verdict.head) === pr) ? 'none at this head (an earlier head was reviewed)' : state;
     return `#${issue}: Gate ${publicText(gate)} · Review ${review} · UAT ${publicText(child.uat?.state || '-')} · Release ${publicText(child.release || '-')}`;
   });
   return [`<!-- programme-pr-status pr=${pr} -->`, '# STATUS', '', ...(lines.length > 1 ? lines.map(line => `- ${line}`) : lines), '',
