@@ -891,6 +891,50 @@ test('PR 2177 G2 L8: the sweep puts back what its write replaced without losing 
     if (writer.result) assert.ok(now.includes(`  ${text}`), `${text} said DONE and is not on the page: ${JSON.stringify(now)}`);
   }
   assert.deepEqual(numbers(bodyOf(github)).slice(0, 4), ['1 x Alpha row', '2   Bravo row', '4   Charlie row', '5   Delta row']);
+  // PR 2177 G2 L1 (rows 193 and 197): B was given 6, which the sweep's write took off the page for a moment; A must not be given 6 too.
+  assert.deepEqual([run.A.result?.numbers, run.B.result?.numbers], [[7], [6]]);
+  assert.deepEqual([numberOf(github, mine), numberOf(github, theirs)], [[7], [6]]);
+});
+
+// PR 2177 G2 L1: the same command again still finds the write it made on a raised page, and what that write replaced.
+test('PR 2177 G2 L1: a number an older page of the edit list gave is never given again, also after a stopped run', () => {
+  const { raisedLast } = require(path.join(SCRIPTS, 'programme-row-numbers.cjs'));
+  const given = NUMBERED.replace('last=5', 'last=9');
+  assert.equal(raisedLast(NUMBERED, [NUMBERED, given]), given);
+  assert.equal(raisedLast(given, [NUMBERED]), given, 'never lowered');
+  assert.equal(raisedLast(PAGE, [given]), PAGE, 'a page with no numbers is left to its first numbers');
+  assert.equal(raisedLast(NUMBERED, [PAGE, `\`\`\`\n<!-- programme-rows last=9 -->\n\`\`\`\n`]), NUMBERED, 'a line shown as code gives no number');
+  // The page gave 9, then went back to 5. The add's write lands on another edit, and the run stops before it can look.
+  const { PageWriter } = require(path.join(SCRIPTS, 'programme-row-write.cjs'));
+  const github = pages({ 30: given.replace('- [ ] a note', '- [ ] an old note') });
+  github.request('PATCH', `repos/${repository}/issues/30`, { body: NUMBERED });
+  const note = NUMBERED.replace('Rows get lost.', 'Rows get lost, says a person.');
+  let stop = false;
+  github.intercept(call => {
+    if (call.method === 'PATCH' && call.body.body.includes('A new row') && !stop) { stop = true; github.request('PATCH', `repos/${repository}/issues/30`, { body: note }); }
+    else if (stop === true && call.method !== 'PATCH') { stop = 'done'; throw new Error('the run stopped'); }
+    return null;
+  });
+  const write = () => new PageWriter({ transport: github, repository, pause: () => {} }).write(30, change('add')(['A new row']));
+  assert.throws(write, /the run stopped/);
+  assert.deepEqual(numberOf(github, 'A new row'), [10]);
+  write();
+  assert.match(bodyOf(github), /Rows get lost, says a person\./, 'the edit the stopped run replaced is put back');
+  assert.deepEqual(numberOf(github, 'A new row'), [10]);
+});
+
+// A command putting its own row back counts the number that row had among the given ones: the row comes back with it, not one higher.
+test('PR 2177 G2 L1: a row an older page took off comes back with its own number, unless another row holds it by then', () => {
+  const { PageWriter } = require(path.join(SCRIPTS, 'programme-row-write.cjs'));
+  const mine = 'Quick A item red fox', theirs = 'Lazy B item red dog';
+  const withRow = text => NUMBERED.replace('last=5', 'last=6').replace('**5.** Delta row', `**5.** Delta row\n- [ ] **6.** ${text}`);
+  for (const [now, want] of [[NUMBERED, 6], [withRow(theirs), 7]]) {
+    const github = pages({ 30: withRow(mine) });
+    github.request('PATCH', `repos/${repository}/issues/30`, { body: now });
+    new PageWriter({ transport: github, repository, pause: () => {} }).write(30, change('add')([mine]));
+    assert.deepEqual(numberOf(github, mine), [want]);
+    assert.equal(lastOf(bodyOf(github)), want);
+  }
 });
 
 // The sweep's put-back brings back a page whose rows got their first numbers, with A's tick, made since, on Charlie's line: that line

@@ -87,4 +87,39 @@ function keptNumbers(text, page) {
   return misread(next, now.rows.map(row => ({ ...row, number: given.has(row.line) ? given.get(row.line) : row.number }))) ? text : next;
 }
 
-module.exports = Object.freeze({ NUMBERED, NUMBERS, ROW_WORDS, plain, headingEnd, putNumbers, misread, keptNumbers });
+// PR 2177 G2 L1: `text`, a page with numbers, with the highest number any of `olders`, the page's texts in its edit list, gave. A write
+// from an older page takes a row and its number off for a moment; a command that then gave that number again would answer with it
+// for its own row while the first command's row comes back holding it.
+function raisedLast(text, olders) {
+  if (!NUMBERED.test(text) || rows.unreadable(text)) return text;
+  const read = rows.doneWhenNumbers(text);
+  if (!read.numbered || read.heading === null) return text;
+  const said = older => Math.max(0, ...[...String(older).matchAll(NUMBERS)].map(([line]) => Number(/\d+/.exec(line)[0])));
+  const last = Math.max(read.last, ...olders.filter(older => said(older) > read.last && !rows.unreadable(older)).map(older => rows.doneWhenNumbers(older).marks[0]?.last ?? 0));
+  return last === read.last ? text : putNumbers(text, read, readPage(text).lines, new Map(), last);
+}
+
+// `text` with `change` made on it, numbered as the page's edit list `olders` (newest first) says: a new row takes a number none of them
+// gave, and one they had, which a write from an older page took off, comes back with its own while no other row holds it.
+function changedSince(change, text, olders) {
+  if (change(text) === text) return text;
+  const base = raisedLast(text, olders), next = change(base);
+  if (!NUMBERED.test(base) || rows.unreadable(next)) return next;
+  const was = rows.doneWhenNumbers(base), now = rows.doneWhenNumbers(next);
+  if (!was.numbered || now.heading === null) return next;
+  const there = new Set(was.rows.map(row => plain(row.text))), taken = new Set(now.rows.map(row => row.number)), given = new Map();
+  const { lines } = readPage(next), back = now.rows.filter(row => row.number !== null && !there.has(plain(row.text)) && row.sure && ROW_WORDS.test(lines[row.line].text));
+  for (const row of back) for (const older of olders) {
+    if (!NUMBERED.test(older) || rows.unreadable(older)) continue;
+    const number = rows.doneWhenNumbers(older).rows.find(entry => plain(entry.text) === plain(row.text))?.id;
+    if (!number || (taken.has(number) && number !== row.number)) continue;
+    if (number !== row.number) { given.set(row.line, number); taken.add(number); }
+    break;
+  }
+  if (!given.size) return next;
+  const want = now.rows.map(row => ({ ...row, number: given.get(row.line) ?? row.number }));
+  const made = putNumbers(next, now, lines, given, Math.max(was.last, ...want.map(row => row.number ?? 0)));
+  return misread(made, want) ? next : made;
+}
+
+module.exports = Object.freeze({ NUMBERED, NUMBERS, ROW_WORDS, plain, headingEnd, putNumbers, misread, keptNumbers, raisedLast, changedSince });

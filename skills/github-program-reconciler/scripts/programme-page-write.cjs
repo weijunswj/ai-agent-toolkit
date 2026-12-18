@@ -292,9 +292,15 @@ class ReplacedEdit {
 
 class PageWriter {
   // `keep(text, page)` gives `text`, a page put together again from other edits, with what only follows from the page now (its row
-  // numbers) as the page has it.
-  constructor({ transport, repository, withoutBlocks, keep = text => text, pause = waitMs, history = HISTORY }) {
-    Object.assign(this, { transport, repository, withoutBlocks, keep, pause, history });
+  // numbers) as the page has it. `since(change, text, olders)` makes a change on a page whose older texts, newest first, already gave away
+  // what it would give (row numbers).
+  constructor({ transport, repository, withoutBlocks, keep = text => text, since = (change, text) => change(text), pause = waitMs, history = HISTORY }) {
+    Object.assign(this, { transport, repository, withoutBlocks, keep, since, pause, history });
+  }
+
+  // `text` with the change on it, made on a page with these `edits`: the same text when the change is there already.
+  changed(change, text, edits) {
+    return this.since(change, text, edits.map(edit => edit.text).filter(older => typeof older === 'string'));
   }
 
   // The page now: { state, body, edits: [{ id, at, text }] }, newest edit first (none on a page never edited).
@@ -359,7 +365,7 @@ class PageWriter {
     const holds = text => { try { return change(text) === text; } catch { return false; } };
     const first = page.edits.findIndex((edit, at) => typeof edit.text === 'string' && holds(edit.text) && page.edits[at + 1] && !holds(page.edits[at + 1].text));
     if (first === -1) return [];
-    const made = at => { try { return change(page.edits[at].text) === page.edits[first].text; } catch { return false; } };
+    const made = at => { try { return this.changed(change, page.edits[at].text, page.edits.slice(at)) === page.edits[first].text; } catch { return false; } };
     for (let base = first + 1; base < page.edits.length; base += 1) if (made(base)) {
       // One this change's own page held was never off it, and one that came back later and went again was taken off on purpose.
       return this.between(page.edits, first, base).map(edit => new ReplacedEdit(edit, { through, first: page.edits[base].text, withoutBlocks: this.withoutBlocks }))
@@ -420,7 +426,7 @@ class PageWriter {
         } else if (newer) throw new ProgrammeError('BODY_MOVED', `another edit then changed the row this command wrote${named ? `: the page now reads "${named.slice(0, 160)}"` : ''}, and that newer text was kept. Run the command again only if the row still needs it`, { settled: true });
         let next = from;
         // A replaced page this change no longer fits goes back as it was, and the change is refused.
-        if (!failed) try { next = change(from); } catch (error) { if (from === page.body) throw error; failed = error; }
+        if (!failed) try { next = this.changed(change, from, page.edits); } catch (error) { if (from === page.body) throw error; failed = error; }
         // A page put together again that differs from the page now in its rows' numbers alone puts nothing back.
         if (next !== page.body && from !== page.body && through(page.body) === page.body && sameLines(...[next, page.body].map(text => linesOf(this.withoutBlocks(text))))) next = page.body;
         if (next === page.body) {
@@ -505,7 +511,8 @@ class PageWriter {
     let over = null, late = [];
     for (let tries = 0; tries < TRIES; tries += 1) {
       const now = this.read(issue);
-      let put = taken.onto(now.body);
+      // With nothing on top of the write, the replaced page goes back byte for byte.
+      let put = now.body === next ? older : taken.onto(now.body);
       if (put !== null && over) put = over.onto(put);
       if (put === null) return { back: false, late };
       // Numbers come from the page now, then from `older`: a line an edit since changed comes without the number `older` gave it.
