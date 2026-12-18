@@ -149,6 +149,42 @@ test('red-first: a task the sweep finds has no number, is never picked, and the 
   assert.ok(!openCodes(f).includes('QUEUE_NUMBER_DUE'), 'settled on the next pass');
 });
 
+// SQAG takeover review A4 (18 December 2026): #605 had its number and `number --check` was clean, but
+// QUEUE_NUMBER_DUE stayed until a later sweep, and both ack and dispose refused it, each naming the other.
+test('red-first: the number command settles QUEUE_NUMBER_DUE in its own write, or leaves it naming only what is still missing; ack and dispose name the number command, never each other', () => {
+  const f = fixture([{ issue: 2, order: 1 }]);
+  f.github.addIssue(5, { title: 'A task filed by hand', parent: 1 });
+  f.github.addIssue(6, { title: 'Another filed by hand', parent: 1 });
+  f.run();
+  assert.ok(due(f.run()));
+  const finding = f.parent().attention.find(entry => entry.code === 'QUEUE_NUMBER_DUE');
+  assert.deepEqual(finding.diagnostics, { missing: [5, 6], shared: [] });
+  // Neither answer sends the controller to the other one, which refuses too.
+  const ack = f.command(['ack', '--finding', finding.id, '--next', 'number them']).error;
+  assert.equal(ack.code, 'QUEUE_FINDING_NEEDS_ACTION');
+  assert.doesNotMatch(ack.message, /dispose --finding/);
+  assert.match(ack.message, /no queue number: #5, #6\. [^]*number --set 5=<number>,6=<number>/);
+  const dispose = f.command(['dispose', '--finding', finding.id, '--reason', 'numbered']).error;
+  assert.equal(dispose.code, 'FINDING_NO_DISPOSE');
+  assert.doesNotMatch(dispose.message, /ack --finding/);
+  assert.match(dispose.message, /no queue number: #5, #6\. [^]*number --set 5=<number>,6=<number>/);
+  // One of the two placed: the finding stays, naming only the one still missing.
+  assert.equal(f.command(['number', '--set', '5=2', '--reason', 'next after #2']).code, 0);
+  const left = f.parent().attention.find(entry => entry.id === finding.id);
+  assert.equal(left.state, 'new');
+  assert.deepEqual(left.diagnostics, { missing: [6], shared: [] });
+  assert.match(f.command(['attention'], { writer: null }).result.findings.find(entry => entry.id === finding.id).next_action, /^no queue number: #6\. /);
+  // The last one placed: settled in that same write, with no sweep in between.
+  const set = f.command(['number', '--set', '6=3', '--reason', 'last']);
+  assert.equal(set.code, 0);
+  assert.equal(set.result.problems, null);
+  assert.ok(!openCodes(f).includes('QUEUE_NUMBER_DUE'), 'settled by the command that placed the last task');
+  assert.match(set.result.next_action, /QUEUE_NUMBER_DUE is settled/);
+  // The next pass agrees and raises nothing.
+  f.run();
+  assert.ok(!openCodes(f).includes('QUEUE_NUMBER_DUE'));
+});
+
 test('red-first: two open tasks sharing a number raise the finding with both named; a closed one sharing it does not', () => {
   const f = fixture([{ issue: 2, order: 3 }, { issue: 3, order: 3 }, { issue: 4, order: 1 }, { issue: 5, order: 1, lifecycle: 'DONE' }]);
   const report = f.run();
