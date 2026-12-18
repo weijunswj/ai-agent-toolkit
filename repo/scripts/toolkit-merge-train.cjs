@@ -155,7 +155,9 @@
 // lets an eject revert delete it.
 // verify also reads every commit message the train carries to main: a closing word (close, fix, resolve and
 // their forms, across a line break too) on a task no landing member's Closes, Fixes or Resolves line names
-// refuses, naming the commit, its pull request and the lines (ClosingWords).
+// refuses, naming the commit, its pull request, the lines and the step that works: a rebuild without that
+// member, or its plain Closes line (ClosingWords). join refuses such a joiner, and eject such a member (its
+// commits would stay); another member still ejects, and eject then names the rebuild in place of the push.
 // It also lists every file two or more members change ("overlap") and the review the train needs:
 // none when there is no overlap, else a delta review of the shared files.
 // Trains run only where governance is ENABLED and the merged binding's merge train switch
@@ -211,7 +213,7 @@ const finder = require('./toolkit-merge-train-finder.cjs');
 const requiredChecks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
 const protection = require('./toolkit-governance-protection.cjs');
 const closure = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
-const { ClosingWords } = require('./toolkit-merge-train-closing.cjs');
+const { ClosingWords, joinWithout, rebuildWithout } = require('./toolkit-merge-train-closing.cjs');
 const residue = require('./workspace-residue-report.cjs');
 const regen = require('./toolkit-merge-train-regen.cjs');
 const { levelAt } = require('./toolkit-version-at-merge.cjs');
@@ -645,6 +647,7 @@ function build(cwd, manifest, options) {
   manifest = { ...manifest, members: candidates };
   delete manifest.carried;
   delete manifest.catchups;
+  delete manifest.rebumps; // a join's bump reverts are not on a rebuilt train, and verify looks for each
   if (!stacked) delete manifest.onto;
   // Stacked by --onto, it records the open train of ours at that head as its onto, as find does, for join.
   const at = stacked && !manifest.onto ? trains.find(entry => entry.head === onto && plainRef(entry.branch)) : null;
@@ -868,6 +871,8 @@ function join(cwd, manifest, options) {
     if (!out.rebumps.length) delete out.rebumps;
     const unequal = isAncestor(cwd, base, head) ? landingEquivalence(cwd, out, base, head) : [];
     if (unequal.length) return { ok: false, branch, head: start, main, problems: ['nothing joined', ...unequal] };
+    const stray = commitClosings(cwd, out, base, head, { without: held => joinWithout(held, joiners) });
+    if (stray.length) return { ok: false, branch, head: start, main, problems: ['nothing joined', ...stray.map(entry => entry.problem)] };
     git(cwd, ['branch', '--force', branch, head]);
     fs.writeFileSync(options.out || options.manifest, `${JSON.stringify(out, null, 2)}\n`);
     return {
@@ -971,8 +976,11 @@ function eject(cwd, manifest, options) {
   }
   if (!remaining.length) throw new TrainError(`#${options.pr} is the train's last member: close the train pull request instead`, 1);
   const main = resolve(cwd, options.main, '--main');
-  const checked = verify(cwd, manifest, { main: options.main, head: start, stackedNoBump: true });
+  // A stray closing word of another member does not hold this eject up: the steps it gives name it.
+  const checked = verify(cwd, manifest, { main: options.main, head: start, stackedNoBump: true, strayClosings: true });
   if (!checked.ok) return { ok: false, pr: options.pr, head: start, main, problems: [`${branch} does not verify as this train, so nothing was ejected`, ...checked.problems] };
+  const stays = commitClosings(cwd, manifest, main, start, { closers: withCarried(manifest, remaining), finished: false }).filter(entry => entry.pr === member.pr);
+  if (stays.length) return { ok: false, pr: options.pr, head: start, main, problems: [`an eject reverts #${member.pr}'s change but leaves its commits in the train, and their closing words with them, so nothing was ejected`, ...stays.map(entry => entry.problem)] };
   const commits = git(cwd, ['rev-list', '--first-parent', '--reverse', '--parents', `${main}..${start}`]).stdout.split('\n').map(line => line.trim().split(/\s+/));
   const board = commits.find(([, , second]) => second === member.head)[0];
   const recorded = new Set(recordedReverts(manifest).map(revert => revert.commit));
@@ -1013,6 +1021,7 @@ function eject(cwd, manifest, options) {
       ejected: [...(manifest.ejected || []), { pr: member.pr, head: member.head, reason, merge: board, reverts: made, ...(member.regenerated ? { regenerated: member.regenerated } : {}) }],
     };
     fs.writeFileSync(options.out || options.manifest, `${JSON.stringify(out, null, 2)}\n`);
+    const stray = commitClosings(cwd, out, main, head);
     // An ejected member is a failed boarding: the train takes no more joiners, recorded at once for find.
     const recorded = failures(options).record(manifest.repository, branch, { ...member, reason });
     const comment = ejectedComment(member.pr, member.head, reason);
@@ -1027,7 +1036,8 @@ function eject(cwd, manifest, options) {
       reverts: made,
       bump: rebump,
       members: remaining.map(entry => entry.pr),
-      next: [`push ${branch} (no force), run verify and wait for CI; #${member.pr} stays open and must move off ${member.head.slice(0, 12)} or close before the train lands`],
+      next: stray.length ? [`do not push ${branch}: verify refuses it as it stands: ${stray.map(entry => entry.problem).join('; ')}`]
+        : [`push ${branch} (no force), run verify and wait for CI; #${member.pr} stays open and must move off ${member.head.slice(0, 12)} or close before the train lands`],
       rejoin: `after this train lands, on #${member.pr}'s branch: merge main, then git revert --no-edit ${boardRevert}, fix it and pass a fresh review; it boards a later train`,
     };
   });
@@ -1204,7 +1214,7 @@ function verify(cwd, manifest, options) {
     problems.push('the train has no bump commit: build it on main, or run catchup on a stacked train, before verify');
   }
   if (commits.length && isAncestor(cwd, main, head)) problems.push(...landingEquivalence(cwd, manifest, main, head));
-  if (commits.length) problems.push(...commitClosings(cwd, manifest, main, head));
+  if (commits.length && !options.strayClosings) problems.push(...commitClosings(cwd, manifest, main, head).map(entry => entry.problem));
   const overlap = memberOverlap(cwd, manifest.members, main);
   const review = overlap.length ? 'delta review of the shared files' : 'none: verify and green CI suffice';
   return { ok: problems.length === 0, head, main, members: manifest.members.map(member => member.pr), carried: (manifest.carried || []).map(entry => entry.pr), level, overlap, review, problems };
@@ -1228,13 +1238,14 @@ function memberOverlap(cwd, members, main) {
   return [...owners].filter(([, prs]) => prs.length > 1).map(([file, prs]) => ({ file, members: prs })).sort((a, b) => a.file.localeCompare(b.file));
 }
 
-// Every commit message the train would carry to main, read for closing words (toolkit-merge-train-closing.cjs).
-function commitClosings(cwd, manifest, main, head) {
+// Every commit message the train would carry to main, read for closing words (toolkit-merge-train-closing.cjs):
+// { pr, problem } each. `closers` are the pull requests whose Closes lines count.
+function commitClosings(cwd, manifest, main, head, { closers = landing(manifest), without = held => rebuildWithout(held, landing(manifest)), finished } = {}) {
   // A carried pull request's own commits are also inside its carrier's head: it is named first, as their author.
-  const owners = [...(manifest.carried || []), ...manifest.members, ...boardedThenEjected(manifest).map(entry => ({ ...entry, ejected: true }))];
+  const aboard = [...(manifest.carried || []), ...manifest.members, ...boardedThenEjected(manifest).map(entry => ({ ...entry, ejected: true }))];
   const commits = git(cwd, ['log', '--format=%x1e%H%x00%B', `${main}..${head}`]).stdout.split('\x1e').filter(Boolean)
     .map(record => { const [sha, message = ''] = record.split('\0'); return { sha: sha.trim(), message }; });
-  return new ClosingWords(manifest.repository, landing(manifest)).commits(commits, sha => owners.find(entry => isAncestor(cwd, sha, entry.head)));
+  return new ClosingWords(manifest.repository, closers).commits(commits, { aboard, holds: (sha, held) => isAncestor(cwd, sha, held), without, finished });
 }
 
 // The manifest's ejected rows as plain table cells (a pull request number, a full SHA, a fixed reason).
@@ -1467,9 +1478,9 @@ function land(cwd, manifest, options) {
     if (member.tier === 'RISKY' && !member.owner_ok) problems.push(`#${member.pr} is RISKY and has no owner merge OK recorded`);
     const uat = memberUatProblem(member, facts);
     if (uat) problems.push(uat);
-    problems.push(...words.live(`#${member.pr}`, facts));
+    problems.push(...words.live(member.pr, facts));
   }
-  problems.push(...words.live('the train pull request', train));
+  problems.push(...words.live(null, train));
   // An ejected member's commits stay in the train, reverted: GitHub marks its pull request merged
   // when the train lands if its live head is any commit the train holds.
   for (const entry of boardedThenEjected(manifest)) {

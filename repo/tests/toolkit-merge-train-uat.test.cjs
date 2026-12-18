@@ -154,12 +154,12 @@ test('land refuses a live title or body whose closing word names a task no membe
     return train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
   };
   const said = landing => landing.problems.filter(problem => / closes /.test(problem));
-  const tail = (target, when) => `closes ${target} ${when} (GitHub reads a closing word before a task number, across a line break too), but no member's Closes line names ${target}: edit it so no closing word comes right before the number (Refs ${target}), then land again`;
+  const tail = (target, who = '#1', its = "#1's") => `closes ${target} when the train lands (GitHub reads a closing word before a task number, across a line break too), but no member on the train closes ${target}: if ${who} does finish ${target}, put "Closes ${target}" on a line of its own in ${its} body and in its "links" in the manifest, then land again; otherwise edit it so no closing word comes right before the number (Refs ${target}), then land again`;
   assert.deepEqual(said(land({ body: `Change for the same fix\n\n#1808 row 132: more.\n\n${MEMBER_BODY}Refs #1808\n` })),
-    [`#1's live body, lines 1-3 ("Change for the same fix / #1808 row 132: more."), ${tail('#1808', 'when the train lands')}`]);
+    [`#1's live body, lines 1-3 ("Change for the same fix / #1808 row 132: more."), ${tail('#1808')}`]);
   assert.deepEqual(said(land({ title: 'Fixes #77: the reader' }, { body: 'Merge train.\n\nresolved:\n#78\n' })), [
-    `#1's live title, line 1 ("Fixes #77: the reader"), ${tail('#77', 'when the train lands')}`,
-    `the train pull request's live body, lines 3-4 ("resolved: / #78"), ${tail('#78', 'when the train lands')}`,
+    `#1's live title, line 1 ("Fixes #77: the reader"), ${tail('#77')}`,
+    `the train pull request's live body, lines 3-4 ("resolved: / #78"), ${tail('#78', 'a member', "that member's")}`,
   ]);
   // #2 closes #34 itself, and a closing word apart from its number (a full stop between) closes nothing.
   const clean = land({ title: 'Read #34 again', body: `The same fix.\n\n#1808 row 132.\n\n${MEMBER_BODY}` }, { body: 'Merge train.\n\nCloses #34 (member #2, UAT: NOT_REQUIRED)\n' });
