@@ -1371,7 +1371,6 @@ function locationTarget(words, shell) {
 }
 
 const UNANSWERED_PUSH = ' (git did not answer in time, or could not be started, when Toolkit asked where this push goes, so it could not be read as a push to an evidence store. If it is one, run it again.)';
-const PUSH_VALUE_OPTIONS = new Set(['--repo', '--receive-pack', '--exec', '-o', '--push-option', '--signed']);
 
 // The refusal for a git push in one segment, or ''. `variables` holds what earlier segments of the
 // same command assigned (assignmentOf), and `gitDir` a GIT_DIR an earlier segment set (gitDirSetting).
@@ -1423,35 +1422,14 @@ const UNKNOWN_GIT_DIR_PUSH = `this command pushes after more GIT_DIR settings th
 // when one is named, or ''.
 function defaultPushRefusal(args, root, repository, destinationsOf) {
   const destinations = destinationsOf();
-  const positional = [];
-  let named = null;
-  let mirror = false;
-  for (let at = 0; at < args.length; at += 1) {
-    const word = args[at];
-    if (word === '--all' || word === '--mirror' || word === '--branches') mirror = true;
-    if (word === '--repo') named = args[at + 1] || null;
-    else if (word.startsWith('--repo=')) named = word.slice(7) || null;
-    if (PUSH_VALUE_OPTIONS.has(word)) { at += 1; continue; }
-    if (!word.startsWith('-')) positional.push(word);
-  }
-  const target = destinations.target(root, positional[0] || 'origin', repository);
-  if (!target || !target.default) return '';
-  const refspecs = positional.slice(1);
-  const branchOf = (name) => {
-    const plain = name.replace(/^\+/, '').replace(/^refs\/heads\//, '');
-    return plain === 'HEAD' || plain === '@' ? target.current : plain;
-  };
-  const hitsDefault = mirror
-    || (refspecs.length === 0 && target.current === target.default)
-    || refspecs.some(spec => branchOf(spec.includes(':') ? spec.slice(spec.lastIndexOf(':') + 1) : spec) === target.default);
-  if (!hitsDefault) return '';
-  const { store, bound } = destinations.stores(target, positional[0] || named);
-  if (store) return '';
+  const push = destinations.defaultPush(root, repository, args);
+  if (!push) return '';
   // A push to an evidence store this computer has bound stays refused, but with the store-command
   // message: a pull request is the wrong advice for a store, whose default branch is written
   // directly by toolkit-store.cjs under standing permission.
-  if (bound) return STORE_PUSH_MESSAGE;
-  return `this command pushes to the default branch \`${target.default}\`. Changes must reach the default branch through a pull request the user merges; push to another branch and open one.${destinations.unanswered ? UNANSWERED_PUSH : ''}`;
+  if (push.bound) return STORE_PUSH_MESSAGE;
+  const unseen = push.unseen ? ` (Toolkit does not know the default branch of \`${push.unseen}\`, which this checkout has no record of, so \`${push.branch}\` counts as it. If another branch is its default, fetch that remote, run \`git remote set-head <remote> --auto\` and push again. If it is a new, empty repository, push under another branch name first, such as \`git push <remote> <branch>:start\`: GitHub makes the first branch pushed the default one, and it can then be renamed to \`${push.branch}\` there.)` : '';
+  return `this command pushes to the default branch \`${push.branch}\`. Changes must reach the default branch through a pull request the user merges; push to another branch and open one.${unseen}${destinations.unanswered ? UNANSWERED_PUSH : ''}`;
 }
 
 // ---- requested merges -------------------------------------------------------------------------

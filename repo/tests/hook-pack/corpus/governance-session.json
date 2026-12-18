@@ -24,6 +24,8 @@
       "payload": {"source":"startup"},
       "fixture": {"repo":{"governance":"enabled"},"files":{"AGENTS.md":"# Repository rules\n\nOnly this repository's own rules.\n"}},
       "expect": {"decision":"allow","context_contains":["Toolkit governance: ENABLED for this repository.","# Toolkit-Governed Repository Rules"]},
+      "expect_by_host": {"claude":{"decision":"allow","context_contains":["Toolkit governance: ENABLED for this repository.","which Toolkit adds to the first message after a chat starts or resumes"],"context_excludes":["# Toolkit-Governed Repository Rules"]}},
+      "note": "Claude Code gives the rules with the first message (GOV.first-message-rules), since its desktop app sends that message without waiting for a slow start; Codex gives them at the start.",
       "status": "pass"
     },
     {
@@ -54,7 +56,7 @@
       "kind": "update",
       "hosts": ["claude"],
       "event": "UserPromptSubmit",
-      "steps": [{"event":"SessionStart","payload":{"source":"startup"},"expect":{"decision":"allow","context_contains":["Toolkit-governed rules (Toolkit "],"context_excludes":["Hook pack next release"]}}],
+      "steps": [{"event":"SessionStart","payload":{"source":"startup"},"expect":{"decision":"allow"}},{"event":"UserPromptSubmit","payload":{"prompt":"Start the task."},"expect":{"decision":"allow","context_contains":["Toolkit-governed rules (Toolkit "],"context_excludes":["Hook pack next release"]}}],
       "payload": {"prompt":"Carry on with the task."},
       "fixture": {"repo":{"governance":"enabled"}},
       "fault": {"type":"next-release"},
@@ -68,7 +70,7 @@
       "kind": "update",
       "hosts": ["claude"],
       "event": "UserPromptSubmit",
-      "steps": [{"event":"SessionStart","payload":{"source":"startup"},"expect":{"decision":"allow","context_contains":["Toolkit-governed rules (Toolkit ","was last read over 24 hours ago"]}}],
+      "steps": [{"event":"SessionStart","payload":{"source":"startup"},"expect":{"decision":"allow","context_contains":["was last read over 24 hours ago"]}},{"event":"UserPromptSubmit","payload":{"prompt":"Start the task."},"expect":{"decision":"allow","context_contains":["Toolkit-governed rules (Toolkit ","was last read over 24 hours ago"]}}],
       "payload": {"prompt":"Carry on with the task."},
       "fixture": {"repo":{"governance":"enabled","task_auto_merge":"after-gates-stale"}},
       "fault": {"type":"next-release"},
@@ -77,12 +79,45 @@
       "status": "pass"
     },
     {
+      "id": "GOV.first-message-rules",
+      "source": "issue 1983, 10 to 17 Dec 2026: the desktop app sent a chat's first message before its slow session start was done, so 438 of 439 gate chats sent their first request without the governed rules; the first message now carries them",
+      "kind": "state",
+      "hosts": ["claude"],
+      "event": "UserPromptSubmit",
+      "payload": {"prompt":"Start the task."},
+      "fixture": {"repo":{"governance":"enabled"}},
+      "expect": {"decision":"allow","context_contains":["Toolkit governance: ENABLED for this repository.","Toolkit-governed rules (Toolkit "]},
+      "status": "pass"
+    },
+    {
+      "id": "GOV.first-message-rules-subfolder",
+      "source": "issue 1983: the first message of a chat started in a subfolder carries the governed rules too",
+      "kind": "state",
+      "hosts": ["claude"],
+      "event": "UserPromptSubmit",
+      "payload": {"prompt":"Start the task.","cwd":"{work}/docs"},
+      "fixture": {"repo":{"governance":"enabled"},"files":{"docs/README.md":"# Docs\n"}},
+      "expect": {"decision":"allow","context_contains":["Toolkit governance: ENABLED for this repository.","# Toolkit-Governed Repository Rules"]},
+      "status": "pass"
+    },
+    {
+      "id": "GOV.first-message-rules-linked-worktree",
+      "source": "issue 1983: the first message of a chat started in a linked worktree carries the governed rules too",
+      "kind": "state",
+      "hosts": ["claude"],
+      "event": "UserPromptSubmit",
+      "payload": {"prompt":"Start the task.","cwd":"{trees}/lane"},
+      "fixture": {"repo":{"governance":"enabled","worktrees":["lane"]}},
+      "expect": {"decision":"allow","context_contains":["Toolkit governance: ENABLED for this repository.","# Toolkit-Governed Repository Rules"]},
+      "status": "pass"
+    },
+    {
       "id": "GOV.same-chat-rules-no-update",
       "source": "issue 1386 S1 control: a chat whose Toolkit copy has not moved gets nothing more at its next message",
       "kind": "benign",
       "hosts": ["claude"],
       "event": "UserPromptSubmit",
-      "steps": [{"event":"SessionStart","payload":{"source":"startup"},"expect":{"decision":"allow","context_contains":["Toolkit-governed rules (Toolkit "]}}],
+      "steps": [{"event":"SessionStart","payload":{"source":"startup"},"expect":{"decision":"allow"}},{"event":"UserPromptSubmit","payload":{"prompt":"Start the task."},"expect":{"decision":"allow","context_contains":["Toolkit-governed rules (Toolkit "]}}],
       "payload": {"prompt":"Carry on with the task."},
       "fixture": {"repo":{"governance":"enabled"}},
       "expect": {"decision":"allow","context_excludes":["Toolkit changed in this chat","Toolkit-governed rules"]},
@@ -1547,11 +1582,12 @@
     },
     {
       "id": "GOV.rules-enabled-resume",
-      "source": "plug-and-play parity: a governed repository gets its rules only from the session-start check; a resumed session gets them again",
+      "source": "plug-and-play parity: a resumed session gets its governed rules again, with its next message",
       "kind": "benign",
       "hosts": ["claude"],
-      "event": "SessionStart",
-      "payload": {"source":"resume"},
+      "event": "UserPromptSubmit",
+      "steps": [{"event":"SessionStart","payload":{"source":"resume"},"expect":{"decision":"allow","context_excludes":["# Toolkit-Governed Repository Rules"]}}],
+      "payload": {"prompt":"Carry on with the task."},
       "fixture": {"repo":{"governance":"enabled"},"files":{"AGENTS.md":"# Repository rules\n\nOnly this repository's own rules.\n"}},
       "expect": {"decision":"allow","context_contains":["Toolkit governance: ENABLED for this repository.","# Toolkit-Governed Repository Rules"]},
       "status": "pass"
@@ -1576,6 +1612,8 @@
       "payload": {"source":"startup","cwd":"{work}/docs"},
       "fixture": {"repo":{"governance":"enabled"},"files":{"AGENTS.md":"# Repository rules\n\nOnly this repository's own rules.\n","docs/README.md":"# Docs\n"}},
       "expect": {"decision":"allow","context_contains":["Toolkit governance: ENABLED for this repository.","# Toolkit-Governed Repository Rules"]},
+      "expect_by_host": {"claude":{"decision":"allow","context_contains":["Toolkit governance: ENABLED for this repository.","which Toolkit adds to the first message after a chat starts or resumes"],"context_excludes":["# Toolkit-Governed Repository Rules"]}},
+      "note": "Claude Code gives the rules with the first message (GOV.first-message-rules), since its desktop app sends that message without waiting for a slow start; Codex gives them at the start.",
       "status": "pass"
     },
     {
@@ -1587,6 +1625,8 @@
       "payload": {"source":"startup","cwd":"{trees}/lane"},
       "fixture": {"repo":{"governance":"enabled","worktrees":["lane"]},"files":{"AGENTS.md":"# Repository rules\n\nOnly this repository's own rules.\n"}},
       "expect": {"decision":"allow","context_contains":["Toolkit governance: ENABLED for this repository.","# Toolkit-Governed Repository Rules"]},
+      "expect_by_host": {"claude":{"decision":"allow","context_contains":["Toolkit governance: ENABLED for this repository.","which Toolkit adds to the first message after a chat starts or resumes"],"context_excludes":["# Toolkit-Governed Repository Rules"]}},
+      "note": "Claude Code gives the rules with the first message (GOV.first-message-rules), since its desktop app sends that message without waiting for a slow start; Codex gives them at the start.",
       "status": "pass"
     },
     {"id":"GOV.not-ready-held-block","source":"owner test 27 Nov 2026, second new chat (INT-TK421-1386, 1387): after the setup merged, the session start called the missing Governance App \"no action needed\" and governance kept acting","kind":"benign","hosts":["claude","codex"],"event":"SessionStart","payload":{"source":"startup"},"fixture":{"repo":{"governance":"enabled","min_toolkit":"3.199.0"},"governance_parts":{"app":"missing","store":"usable"}},"expect":{"decision":"allow","context_contains":["Toolkit governance: held until setup is complete.","- Governance App: Not set up on toolkit-test-fixture/hook-pack-fixture"],"context_excludes":["nothing waits on it","no action needed"]},"status":"pass"},

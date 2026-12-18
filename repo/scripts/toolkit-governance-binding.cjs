@@ -264,19 +264,19 @@ function parseSymref(text) {
 // its value). Every git call runs with `environment`, so what is judged is what the fetch uses. The
 // fetch runs with hooks pointed at `hooksDir`, an empty folder the refresh owns, so no repository hook
 // can move the tracking ref, and the ref must then be the commit the remote itself reported.
-function readDefaultBranchBinding(root, { runGit = defaultRunGit, timeout = GIT_TIMEOUT_MS, deadline = null, expectedRemote = null, hooksDir = null, environment = process.env } = {}) {
+function readDefaultBranchBinding(root, { runGit = defaultRunGit, timeout = GIT_TIMEOUT_MS, deadline = null, expectedRemote = null, hooksDir = null, environment = process.env, clock = Date.now } = {}) {
   // Each call also says whether its time ran out: the budget was already spent, or the call was
   // stopped at its limit. A failure that follows such a call is 'read-timed-out', so the session line
   // can tell a slow read from a refused one.
   const git = (args, commandDeadline = deadline, gitEnvironment = environment) => {
     let remaining = 0;
-    const began = Date.now();
+    const began = clock();
     try {
       // Whole milliseconds: spawnSync throws on a fractional timeout, which would read as offline.
-      remaining = Math.floor(commandDeadline === null ? timeout : Math.min(timeout, commandDeadline - Date.now()));
+      remaining = Math.floor(commandDeadline === null ? timeout : Math.min(timeout, commandDeadline - clock()));
       if (!(remaining > 0)) return { status: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), timedOut: true };
       const run = runGit(args, { cwd: root, timeout: remaining, environment: gitEnvironment });
-      return { ...run, timedOut: run.status === null && Date.now() - began >= remaining - TIMEOUT_SLACK_MS };
+      return { ...run, timedOut: run.status === null && clock() - began >= remaining - TIMEOUT_SLACK_MS };
     } catch { return { status: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), timedOut: false }; }
   };
   const held = (run, error) => ({ status: 'unknown', error: run.timedOut ? 'read-timed-out' : error });
@@ -538,31 +538,32 @@ function writeCache(stateDirectory, entry) {
 // holds. A read the remote's default branch moved under is made once more before 'ref-moved' stands.
 // Returns { refreshed, entry, error }, with { shared: true } when it waited for another session's read
 // and uses it, and for a refused shell setting also { refused_key, refused_more }; only the error code
-// and its time go into the cache. `refreshLock` and `sleep` are for tests.
-function refreshBindingCache(identity, stateDirectory, { runGit, timeout, deadline, now = () => new Date(), environment = process.env, refreshLock = defaultRefreshLock, sleep = sleepMs } = {}) {
+// and its time go into the cache. `refreshLock`, `sleep` and `clock` (milliseconds, for every wait and
+// time limit here) are for tests.
+function refreshBindingCache(identity, stateDirectory, { runGit, timeout, deadline, now = () => new Date(), environment = process.env, refreshLock = defaultRefreshLock, sleep = sleepMs, clock = Date.now } = {}) {
   if (!identity || !identity.valid || !identity.root || !identity.repository_id) return { refreshed: false, entry: null, error: 'identity-invalid' };
   const began = now();
   const seen = readBindingCache(identity, stateDirectory);
-  const waitUntil = Number.isFinite(deadline) ? deadline : Date.now() + (Number.isFinite(timeout) ? timeout : GIT_TIMEOUT_MS);
-  const held = takeRefreshLock(refreshLockFolder(stateDirectory, identity.repository_id), { lock: refreshLock, waitUntil, sleep, clock: Date.now });
+  const waitUntil = Number.isFinite(deadline) ? deadline : clock() + (Number.isFinite(timeout) ? timeout : GIT_TIMEOUT_MS);
+  const held = takeRefreshLock(refreshLockFolder(stateDirectory, identity.repository_id), { lock: refreshLock, waitUntil, sleep, clock });
   if (!held.acquired) return { refreshed: false, entry: seen, error: held.error };
   try {
     if (held.waited) {
       const shared = readBindingCache(identity, stateDirectory);
       if (shared && !shared.refresh_error && Date.parse(shared.fetched_at) >= began.getTime()) return { refreshed: true, shared: true, entry: shared, error: null };
-      if (!(waitUntil - Date.now() > 0)) return { refreshed: false, entry: seen, error: 'refresh-busy' };
+      if (!(waitUntil - clock() > 0)) return { refreshed: false, entry: seen, error: 'refresh-busy' };
     }
     // The wait counts against the read: after one, it reads only in what is left of the time it waited for.
-    return readAndRecord(identity, stateDirectory, seen, { runGit, timeout, deadline: held.waited ? waitUntil : deadline, now, environment });
+    return readAndRecord(identity, stateDirectory, seen, { runGit, timeout, deadline: held.waited ? waitUntil : deadline, now, environment, clock });
   } finally {
     try { held.release(); } catch { /* a lock this session cannot remove is taken over once its session ends */ }
   }
 }
 
-function readAndRecord(identity, stateDirectory, seen, { runGit, timeout, deadline, now, environment }) {
+function readAndRecord(identity, stateDirectory, seen, { runGit, timeout, deadline, now, environment, clock }) {
   const hooksDir = path.join(cacheDirFor(stateDirectory), NO_HOOKS_DIR);
   try { fs.mkdirSync(hooksDir, { recursive: true }); } catch { /* emptyFolder holds the read */ }
-  const options = { runGit, timeout, deadline, expectedRemote: identity.remote.canonical, hooksDir, environment };
+  const options = { runGit, timeout, deadline, expectedRemote: identity.remote.canonical, hooksDir, environment, clock };
   let read = readDefaultBranchBinding(identity.root, options);
   // A merge landing mid-read moves the branch between its two reads: read it once more.
   if (read.status === 'unknown' && read.error === 'ref-moved') read = readDefaultBranchBinding(identity.root, options);
