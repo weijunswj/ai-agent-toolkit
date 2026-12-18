@@ -90,8 +90,9 @@ function reviewCapItems(landing) {
 // landing-route.cjs loadReport over that count and `liveLanes()` the lane cap. Returns { items, notes, picked };
 // `picked` only when it named picks, so the free-lane item, which names a single pick, is left out only then:
 // at the cap, or with no pick to name, a merge waiting for the owner's card still names its free lane, which a G0,
-// G2 or fix round can take.
-function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover }) {
+// G2 or fix round can take. `governed` are the tasks a governance row waits on that can start
+// (governanceStarts): they come before any queue pick (#1546 row 161).
+function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover, governed = [] }) {
   const out = { items: [], notes: [], picked: false };
   if (!landing.read || !Array.isArray(landing.open)) return out;
   const builds = cache?.lanes?.builds;
@@ -115,15 +116,20 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover })
   // A finished build's review takes a free lane before a new build does (programme-state.cjs reviewsDue).
   const reviews = cache.lanes.reviews || [];
   const lanesFree = Number.isInteger(live) ? Math.max(0, live - cache.lanes.in_use - reviews.length) : Infinity;
-  const startable = cache.lanes.picks.filter(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr) && !held.has(entry.issue));
-  const chosen = startPicks(startable, { returning: cache.lanes.returning || [], lanesFree, limit: free }).map(entry => entry.issue);
+  const startable = cache.lanes.picks.filter(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr) && !held.has(entry.issue) && !governed.includes(entry.issue));
+  const ahead = governed.filter(issue => !held.has(issue)).slice(0, Math.min(free, lanesFree));
+  const chosen = [...ahead, ...startPicks(startable, { returning: cache.lanes.returning || [], lanesFree: lanesFree - ahead.length, limit: free - ahead.length }).map(entry => entry.issue)];
   const waiting = chosen.filter(issue => cover?.build(issue));
   const picks = chosen.filter(issue => !waiting.includes(issue));
   if (!picks.length) return out;
   const already = waiting.length ? `; ${waiting.map(issue => `#${issue}`).join(', ')} already wait${waiting.length === 1 ? 's' : ''} to start at the owner's next message` : '';
   const short = chosen.length < free ? `; ${lanesFree < free ? `only ${plural(lanesFree, 'lane')} free (${cache.lanes.in_use} of ${live} in use${reviews.length ? `, and the review of ${reviews.map(issue => `#${issue}`).join(', ')} goes first` : ''})` : 'no more tasks can start'}` : '';
+  const first = picks.filter(issue => ahead.includes(issue));
+  const queued = picks.filter(issue => !ahead.includes(issue));
+  const governs = first.length ? `${first.map(issue => `#${issue}`).join(', ')} first, as governance waits on ${first.length === 1 ? 'it' : 'them'} (it goes before any queue pick)${queued.length ? ', then ' : ''}` : '';
+  const lowest = queued.length ? `the lowest queue ${queued.length === 1 ? 'number that can start is' : 'numbers that can start are'} ${queued.map(issue => `#${issue}`).join(', ')}` : '';
   out.items.push({ key: `slots:${picks.join(',')}:${report.count}`, section: 'slots', daily: true, live: true,
-    text: `${report.line}. ${plural(free, 'build slot')} free, one start each: the lowest queue ${picks.length === 1 ? 'number that can start is' : 'numbers that can start are'} ${picks.map(issue => `#${issue}`).join(', ')} (a task that waits, is at work or is a controller chore is skipped${held.size ? `, and so is one whose own ready PR waits to land` : ''})${already}${short}` });
+    text: `${report.line}. ${plural(free, 'build slot')} free, one start each: ${governs}${lowest} (a task that waits, is at work or is a controller chore is skipped${held.size ? `, and so is one whose own ready PR waits to land` : ''})${already}${short}` });
   out.picked = true;
   return out;
 }

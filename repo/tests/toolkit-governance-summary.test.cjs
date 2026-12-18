@@ -19,12 +19,13 @@ const governance = require(path.join(scripts, 'toolkit-governance-state.cjs'));
 const gate = require(path.join(scripts, 'toolkit-governance-gate.cjs'));
 const { BankTickets } = require(path.join(scripts, 'toolkit-governance-bank.cjs'));
 const summary = require(path.join(scripts, 'toolkit-governance-summary.cjs'));
-const { ownRulesetGitHub, CI_SKIPPABLE, CI_LINE, RULESET_CHECK, protectedBy, CONFORMANT_BRANCH, settingsOf, agentsLast, tableOf, cellsOf, rowOf, ownerText, lastLine, running, SESSION, SLUG, RUNNING, NEEDED, fixture, ALL_RUN, QUIET, NO_APP, run, COPIES_MERGED, PLAIN_TEXT, DEPENDABOT, SETTINGS_ON, tickets, epochOf, reply, fakeGitHub, governedSince } = require('./support/governance-summary-fixture.cjs');
+const { ownRulesetGitHub, CI_SKIPPABLE, CI_LINE, RULESET_CHECK, protectedBy, CONFORMANT_BRANCH, settingsOf, agentsLast, tableOf, cellsOf, rowOf, ownerText, lastLine, running, SESSION, SLUG, RUNNING, NEEDED, fixture, ALL_RUN, QUIET, NO_APP, run, COPIES_MERGED, PLAIN_TEXT, DEPENDABOT, SETTINGS_ON, tickets, epochOf, reply, askAgain, fakeGitHub, governedSince } = require('./support/governance-summary-fixture.cjs');
 
 test('the controller is no table row: a Next line under the table says takeover until a controller holds the parent document', async t => {
   const ctx = fixture(t, { quiet: true });
   const shown = async holder => {
     ctx.cli = { ...QUIET, parentHolder: () => { if (holder instanceof Error) throw holder; return holder; } };
+    askAgain(ctx);
     return (await run(ctx, ['setup'])).out;
   };
   const NEXT = '**Next: type controller takeover in a new chat.**';
@@ -111,6 +112,7 @@ test('with every part in place and read the summary says on and ready, nothing o
   assert.deepEqual(table.map(line => line.split(' | ')[0].slice(2)), ['1', '1.1', '1.2', '1.3', '1.4', '1.5', '1.6', '1.7', '1.10', '1.11']);
   // The same repository with one part not read is never called ready.
   ctx.cli = { ...ctx.cli, workflowReader: () => ({ ok: false, reason: 'gh-request-failed' }) };
+  askAgain(ctx);
   const blind = (await run(ctx, ['setup'])).out;
   assert.equal(blind.split('\n')[0], '**Governance: on, but not every part could be read just now.**');
   assert.equal(rowOf(blind, 'Cloud workflows'), '| 1.10 | Cloud workflows | Keep records in step from GitHub | NOT READ - the files are there, but not read as running | A. CHECK AGAIN | - |');
@@ -140,6 +142,7 @@ test('a Toolkit workflow GitHub has switched off is never ON; one yes switches i
   assert.match(fixed.out, /^- The programme sweep workflow, switched on$/m);
   // All of GitHub Actions off is the owner's own step on GitHub, and both rows are OFF.
   ctx.cli = { ...ctx.cli, workflowReader: () => ({ ok: true, actions: false, workflows: [] }) };
+  askAgain(ctx);
   const off = (await run(ctx, ['setup'])).out;
   for (const name of ['Cloud workflows', 'Guards']) assert.match(rowOf(off, name), /\| OFF - GitHub Actions is switched off here \| A\. UPDATE \|/);
   assert.equal(lastLine(off), '**Next: switch GitHub Actions on, as the step above says.**');
@@ -1014,6 +1017,7 @@ test('with no settings drift, refresh governance files a skippable required job 
   assert.deepEqual(tracker.issues.map(issue => [issue.number, issue.parent, issue.title]), [[41, 1, 'CI: Required check "validate" can be skipped and still count as passed (.github/workflows/ci.yml)']]);
   assert.ok(tracker.issues[0].body.split('\n').includes('**File:** `.github/workflows/ci.yml`'), tracker.issues[0].body);
   assert.deepEqual(github.writes, [], 'no GitHub setting is written');
+  askAgain(ctx);
   const again = await run(ctx, ['refresh']);
   assert.equal(again.code, 0, again.err);
   assert.ok(again.out.includes(`\n- Your controller fixes this in a pull request: ${CI_LINE}. Already filed as #41, still open.\n`), again.out);

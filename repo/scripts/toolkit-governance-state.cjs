@@ -1007,7 +1007,52 @@ function refreshMergedBinding(cwd, options = {}, { runGit, timeout, deadline, no
   } catch (error) { return { refreshed: false, error: codeOf(error) }; }
 }
 
+const RULES_TEXT = Object.freeze({
+  ENABLED: 'Global rules and coding gates, plus GitHub governance: programme records, decision traces and evidence custody.',
+  UNAVAILABLE: "Couldn't check governance. Continue with global rules and coding gates; no governance effects or standing task auto-merge until it can be checked.",
+  ERROR: 'Global rules and coding gates. The binding merged on the default branch cannot be used, so governed records, gate admission and finality hold until a pull request fixes it.',
+  REPOSITORY_UNREADABLE: 'Global rules and coding gates. Git cannot read this repository here, so governance cannot be read: governed records, gate admission and finality hold until git can read it. Never treat this as ENABLED or as DISABLED.',
+  DISABLED: 'Global rules and coding gates, without GitHub governance. Any governed block in AGENTS.md is an old copy and is not followed.',
+  UNDECIDED: `GitHub governance is not decided yet, so it counts as off: work continues under the global rules, without governance effects or standing task auto-merge, and nothing waits on the answer, and Toolkit asks once per session. An account that can write decides by answering yes, no or later when Toolkit asks, or by saying toolkit governance and following its steps.`,
+});
+// The step for a repository git cannot read (rule E1), wherever a command names it.
+const UNREADABLE_STEP = "`git status` names what it cannot read; restore that file from a good copy (a backup, or a fresh clone's).";
+
+// The lines toolkit governance status prints for a state (toolkit-governance.cjs).
+function stateLabel(state) {
+  return state.state.replace(/_/g, ' ');
+}
+
+function stateLines(state) {
+  if (state.rule === 'E1') return ['State: ERROR', `Rules: ${RULES_TEXT.REPOSITORY_UNREADABLE}`, `Problem: ${unreadableRepositoryText(state.reason)} (${state.reason}). ${UNREADABLE_STEP}`, ...(state.root ? [`Repository: ${state.root}`] : [])];
+  if (state.state === 'ERROR') return ['State: ERROR', `Rules: ${RULES_TEXT.ERROR}`, `Problem: ${(state.merged && state.merged.problems.join(', ')) || 'unreadable'}`, ...(state.root ? [`Repository: ${state.root}`] : [])];
+  const key = state.state;
+  const lines = [`State: ${stateLabel(state)}`, `Rules: ${RULES_TEXT[key]}`];
+  if (state.root) lines.push(`Repository: ${state.root}`);
+  if (state.rule === 'R1') lines.push(`Folder: ${state.folder} (not a git repository, so DISABLED automatically).`);
+  if (state.rule === 'M1') lines.push('Decided by the programme binding merged on the default branch, so no computer asks.');
+  if (state.rule === 'M2') lines.push('The programme binding merged on the default branch sets governance to disabled; only an owner-merged pull request turns it back on.');
+  if (state.rule === 'S1') lines.push('An evidence store named by an exact programme binding: agent-managed, never governed and never asked about.');
+  if (state.rule === 'R1s') lines.push("A scratch clone in another repository's ignored .tmp folder: never governed and never asked about.");
+  if (state.rule === 'L1') lines.push('Off: you said no in this copy of the repository (nothing committed). Say toolkit governance to set it up.');
+  for (const note of state.notes || []) if (NOTE_TEXT[note]) lines.push(NOTE_TEXT[note](state));
+  if (state.rule === 'R8') lines.push(`DISABLED automatically, not on github.com: ${state.host ? `this repository is on ${state.host}` : state.reason === 'origin-ambiguous' ? 'there is more than one origin remote' : 'there is no github.com origin remote'}. Toolkit asks about GitHub governance if the repository moves to github.com.`);
+  return lines;
+}
+
+const NOTE_TEXT = Object.freeze({
+  'could-not-check-governance': () => "Couldn't check governance. Ordinary work continues without governance effects or standing task auto-merge until it can be checked.",
+  'binding-v2-migration-offered': () => 'The merged binding is version 1; the next setup pull request moves it to version 2.',
+  'last-refresh-failed': state => lastRefreshFailedText(state),
+  'merged-binding-stale': () => 'The last read of the merged binding is over 24 hours old, so governed records, gate admission and finality hold until it is read again online.',
+  'binding-belongs-to-other-repository': state => `The default branch's binding belongs to ${state.merged.foreign_repository}, so it does not apply here.`,
+  'pending-binding-merge': () => 'Pending: the working tree has a programme binding; merge it on the default branch to apply it.',
+});
+
 module.exports = Object.freeze({
+  stateLabel,
+  stateLines,
+  UNREADABLE_STEP,
   SCHEMA,
   STATES,
   TRACKING_HOST,

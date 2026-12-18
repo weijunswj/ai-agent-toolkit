@@ -13,7 +13,7 @@ const test = require('node:test');
 const ruleset = require(path.join(__dirname, '..', 'scripts', 'toolkit-governance-ruleset.cjs'));
 const { ghOwnRulesetWriter, protectionRulesetBody } = require(path.join(__dirname, '..', 'scripts', 'toolkit-governance-protection.cjs'));
 const { oldShape, rulesetGitHub } = require('./support/ruleset-github.cjs');
-const { run, reply, fakeGitHub, governedSince, OWN_SQAG_RULES } = require('./support/governance-summary-fixture.cjs');
+const { run, reply, askAgain, fakeGitHub, governedSince, OWN_SQAG_RULES } = require('./support/governance-summary-fixture.cjs');
 
 // Written out, not read from the module: GitHub matches with fnmatch and FNM_PATHNAME, so only the form
 // ending in /**/* leaves out a real Dependabot branch such as dependabot/npm_and_yarn/lib-1.2.
@@ -193,6 +193,7 @@ test('a ruleset that stops Dependabot shows as drift, and one yes leaves its bra
   assert.equal(yes.code, 0, yes.out + yes.err);
   assert.deepEqual(github.writes.map(([method, endpoint, body]) => [method, endpoint.split('/').pop(), body]), ['5', '6'].map(id => ['PUT', id, { conditions: { ref_name: { exclude: ['refs/heads/dependabot/**/*'], include: ['~ALL'] } } }]), 'only the branches of the shown rulesets are written');
   assert.match(yes.out, /^\*\*Changed and read back:\*\*\n- The "Toolkit: no force pushes" ruleset, which now leaves Dependabot's own branches out\n- The repository's own "protect all branches" ruleset, which now leaves Dependabot's own branches out$/m);
+  askAgain(ctx);
   const after = await run(ctx, ['setup']);
   assert.equal(after.out.split('\n')[0], '**Governance: on and ready.**');
 });

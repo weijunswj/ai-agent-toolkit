@@ -1317,6 +1317,19 @@ function writeParentAttention(doc, change, options) {
 // The change that applies folds (foldAttention's options, at `now`) to the whole list.
 const attentionFolds = (folds, now) => list => folds.reduce((next, fold) => foldList(next, { ...fold, now }), list);
 
+// The parent's open QUEUE_NUMBER_DUE after a write that gave queue numbers (doc: that parent document;
+// problems: openProblems over the tasks open now, or null): resolved when nothing is left, else naming only
+// what is still missing or shared, so the finding never outlives the number command that settled it.
+function settleQueueFinding(doc, problems, now) {
+  const id = findingId('reconcile', 'QUEUE_NUMBER_DUE', doc.parent_issue, null);
+  const same = entry => JSON.stringify(canonical(entry.diagnostics)) === JSON.stringify(canonical(problems));
+  const settle = entry => entry.id !== id || !OPEN_FINDING_STATES.includes(entry.state) ? entry
+    : !problems ? { ...entry, state: 'resolved', changed_at: now }
+      : same(entry) ? entry : { ...entry, diagnostics: problems };
+  const result = parentAttentionWrite(doc, list => list.some(entry => settle(entry) !== entry) ? list.map(settle) : list, { now });
+  return result.changed ? { ...doc, attention: result.attention, private: result.private } : doc;
+}
+
 // The holder's answer to one finding: acknowledged (still listed, with its next step and due time)
 // or disposed, the next step or reason kept only in `private.attention_notes`.
 function answerFinding(doc, { id, state, reason = null, next = null, due = null, owner = false, now }) {
@@ -1325,13 +1338,16 @@ function answerFinding(doc, { id, state, reason = null, next = null, due = null,
   if (!entry && Object.hasOwn(keptRecords(doc), id)) throw new ProgrammeError('FINDING_UNKNOWN', `Finding ${id} is already answered (${keptRecords(doc)[id].answer}) and kept off the list; it shows again only if it reopens.`);
   if (!entry) throw new ProgrammeError('FINDING_UNKNOWN', `No finding ${id} on the parent document. Run ${require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand('attention')} to list them.`);
   if (unknownFinding(entry)) throw new ProgrammeError('FINDING_NEWER', `Finding ${id} (${entry.code}) is not answered here: ${NEWER_TOOLKIT}, then answer it.`);
-  if (state === 'acknowledged' && WORK_QUEUE_CODES.has(entry.code)) {
-    throw new ProgrammeError('QUEUE_FINDING_NEEDS_ACTION', `Finding ${id} (${entry.code}) is on the work queue: act on it (${FINDING_CODES[entry.code].next_action}), or dispose --finding ${id} --reason <text>. It clears by itself once the task moves.`);
-  }
   const row = FINDING_CODES[entry.code] || {};
+  // A work-queue finding that is never disposed either is answered by its work alone: each refusal names that
+  // work, never the other answer, which refuses too.
+  const workOnly = () => `Finding ${id} (${entry.code}) is answered only by its work, not by ack or dispose: ${findingNextAction(entry, doc.attention)}. It clears by itself once that is done.`;
+  if (state === 'acknowledged' && WORK_QUEUE_CODES.has(entry.code)) {
+    throw new ProgrammeError('QUEUE_FINDING_NEEDS_ACTION', row.no_dispose === true ? workOnly() : `Finding ${id} (${entry.code}) is on the work queue: act on it (${row.next_action}), or dispose --finding ${id} --reason <text>. It clears by itself once the task moves.`);
+  }
   const maxHours = Math.min(row.ack_max_hours ?? ACK_DUE_MAX_HOURS, ACK_DUE_MAX_HOURS);
   if (state === 'disposed' && row.no_dispose === true) {
-    throw new ProgrammeError('FINDING_NO_DISPOSE', `Finding ${id} (${entry.code}) is never disposed: a reasoned dispose would leave its work hanging. It clears once the work is done (${row.next_action}); or ack --finding ${id} --next <step> with a due time at most ${maxHours} hours ahead.`);
+    throw new ProgrammeError('FINDING_NO_DISPOSE', WORK_QUEUE_CODES.has(entry.code) ? workOnly() : `Finding ${id} (${entry.code}) is never disposed: a reasoned dispose would leave its work hanging. It clears once the work is done (${row.next_action}); or ack --finding ${id} --next <step> with a due time at most ${maxHours} hours ahead.`);
   }
   if (state === 'disposed' && (!isText(reason) || reason.length > ATTENTION_NOTE_LIMIT)) {
     throw new ProgrammeError('USAGE', `dispose needs --reason <text> of at most ${ATTENTION_NOTE_LIMIT} characters.`);
@@ -12740,7 +12756,7 @@ module.exports = Object.freeze({
   graphRow, queueCell, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
-  RELEASE_UPDATES, runReleaseUpdates, SECRET_SHAPES, screenSecrets, keyNames, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ownerNext, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, cacheNet, findingText, attentionDigest, bodySizeDiagnostics,
+  RELEASE_UPDATES, runReleaseUpdates, SECRET_SHAPES, screenSecrets, keyNames, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, settleQueueFinding, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ownerNext, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, cacheNet, findingText, attentionDigest, bodySizeDiagnostics,
   RefreshBudget, REFRESH_BUDGET_MS, PASS_BUDGETS, PAGE_RESERVE_MS, END_RESERVE_MS, AGAIN_RESERVE_MS, validatePassDiagnostics,
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,

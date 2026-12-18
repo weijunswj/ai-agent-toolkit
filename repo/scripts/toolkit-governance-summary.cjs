@@ -429,6 +429,10 @@ function settingsRows(reads) {
       if (check.status === 'drift') secure.drift.push(...check.details.filter(detail => !byHand.includes(detail) && !fileNotes.includes(detail) && !protectionWaits.includes(detail)));
       else if (check.status === 'not-on-plan') secure.free.push(...(check === s7 ? [FREE_AUTO_MERGE] : check.details));
       else if (check.status === 'unverified' && check.by_hand === true) byHand.push(...check.details);
+      // Protection unconfirmed only because of the repository's own workflow files (S7's cause, which
+      // names each file and line): the controller's fix above, never "not read", which sent agents to
+      // check the sign-in and the network (SQAG takeover review A1, 18 December 2026).
+      else if (check.status === 'unverified' && check === s7 && Array.isArray(s7.cause)) secure.held.push(`${check.details.join('; ')}; it waits until your controller's workflow fix has landed`);
       else if (check.status === 'unverified') secure.unread.push({ name: check.details.join('; '), why: null });
     }
     secure.waiting.push(...byHand.map(note => `change by hand: ${note}`));
@@ -496,6 +500,9 @@ function autoMergeSettings(result, protectionCause, protectionInYes) {
   const s7 = result?.checks?.S7;
   const read = result?.settings?.allow_auto_merge;
   const allowed = typeof read === 'boolean' ? read : null;
+  // Read, but protection is unconfirmed only because of the repository's own workflow files: it
+  // follows the protection row, which names them (SQAG takeover review A1).
+  if (result?.fixes && s7?.status === 'unverified' && Array.isArray(s7.cause)) return { state: 'off', why: s7.details.join('; '), allowed, who: ['waits'] };
   if (!result || result.status === 'not-applicable' || !result.fixes || !s7 || s7.status === 'unverified' || s7.status === 'not-checked') {
     return { state: 'unread', why: `GitHub was not read (${unreadWhy(result?.unread || result?.reason || (s7 && s7.details[0]))})`, allowed };
   }
@@ -966,7 +973,10 @@ function protectionCell(finish) {
 
 // What the summary shows, part by part, for naming what changed when a reply comes after it did
 // (toolkit-governance-bank.cjs shownParts): [[part name, what it showed]], each table row with its
-// listed details and its step, then the programme file and GitHub settings with their step and question.
+// listed details and its step, then the programme file and GitHub settings with their step and question,
+// then UNREAD_PART: the rows the read behind it could not make, so a reply can tell a read that failed
+// since from a change in what was read.
+const UNREAD_PART = 'Rows not read';
 function summaryParts(facts) {
   const { rows, steps, details } = summaryRows(facts);
   const parts = new Map(rows.map(row => [row.what, { state: row.status, listed: (details.find(([name]) => name === row.what) || [null, []])[1] }]));
@@ -974,7 +984,7 @@ function summaryParts(facts) {
   for (const step of steps) add(step.row || step.part, 'step', step.text);
   add('Programme file', 'question', facts.update?.offer && !facts.update.open ? facts.update.offer : null);
   add('GitHub settings', 'question', facts.settings?.fix || null);
-  return [...parts];
+  return [...parts, [UNREAD_PART, standing(facts).unread]];
 }
 
 // The questions the summary asks, numbered in order: the programme file update, then the settings fix.
@@ -1035,6 +1045,24 @@ function standing(facts) {
   const left = [...rows.filter(row => outdated(row) && wordOf(row.status) !== NOT_READ).map(row => ({ label: named(row), who: who(row) })), ...(updateWho ? [{ label: 'Programme file', who: [updateWho] }] : [])];
   return { unread: unread.map(named), outdated: left, owner: Boolean(steps.length || says.length || Object.values(questionNumbers(facts)).some(Boolean)),
     controller: left.filter(item => item.who.some(text => text.startsWith('your controller'))).map(item => ({ label: item.label, who: item.who.filter(text => text.startsWith('your controller')).join('; ') })) };
+}
+
+// The summary in one line, for a table unchanged since it was shown in this chat (#1546 row 159): what is
+// owed and by whom (the controller's with their tasks, the owner's, the agent's) and why rows were not
+// read. The failure this prevents: SQAG's controller was shown the same table many times and acted on none.
+function unchangedLine(facts) {
+  const now = standing(facts);
+  const { unread } = summaryRows(facts);
+  const owner = now.outdated.filter(item => item.who.some(text => /^(you\b|your yes\b)/.test(text || '')));
+  const agent = now.outdated.filter(item => !owner.includes(item) && !now.controller.some(entry => entry.label === item.label) && item.who.some(text => /^your agent\b/.test(text || '')));
+  const tasks = [...new Set(now.controller.flatMap(item => item.who.match(/#\d+/g) || []))];
+  const owed = [
+    now.controller.length ? `${now.controller.length} owed by your controller (${tasks.length ? tasks.join(', ') : now.controller.map(item => item.label).join(', ')})` : '',
+    owner.length ? `${owner.length} waiting for you (${owner.map(item => item.label).join(', ')})` : '',
+    agent.length ? `${agent.length} for your agent (${agent.map(item => item.label).join(', ')})` : '',
+    now.unread.length ? `${now.unread.length} not read (${[...new Set(unread.map(entry => entry.why).filter(Boolean))].join('; ') || now.unread.join(', ')})` : '',
+  ].filter(Boolean);
+  return `Governance here is as shown earlier in this chat, so the table is not shown again: ${owed.length ? owed.join('; ') : 'nothing owed'}. Say toolkit governance to see the table.`;
 }
 
 // The reply after an answer restates every step still left, from the facts as that answer leaves them.
@@ -1177,4 +1205,4 @@ function parseChange(text, { table = [], copies = false, rows = false, update = 
   throw refused();
 }
 
-module.exports = Object.freeze({ CHANGE_LATER, namedMerge, stepsLeftLines, standing, NOT_READ, unreadAgentLine, DOES, FILES_TASKS, TABLE_HEADER, proposalTable, tableLines, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, plainTextReady, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderSummary, rowConversionOffered, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });
+module.exports = Object.freeze({ CHANGE_LATER, namedMerge, stepsLeftLines, standing, unchangedLine, NOT_READ, UNREAD_PART, unreadAgentLine, DOES, FILES_TASKS, TABLE_HEADER, proposalTable, tableLines, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, plainTextReady, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderSummary, rowConversionOffered, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });

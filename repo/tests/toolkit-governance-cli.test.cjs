@@ -650,6 +650,6 @@ test('check: an undecided repository with any old governed block gets the leftov
 });
 
 test('status: the disabled rules line calls any governed block an old copy', () => {
-  const text = fs.readFileSync(path.join(scripts, 'toolkit-governance.cjs'), 'utf8');
-  assert.match(text, /DISABLED: 'Global rules and coding gates, without GitHub governance\. Any governed block in AGENTS\.md is an old copy and is not followed\.'/);
+  const lines = governance.stateLines({ state: 'DISABLED', rule: 'M2' });
+  assert.equal(lines[1], 'Rules: Global rules and coding gates, without GitHub governance. Any governed block in AGENTS.md is an old copy and is not followed.', lines.join('\n'));
 });
