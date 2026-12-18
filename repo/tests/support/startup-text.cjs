@@ -17,7 +17,7 @@ const ROOT = path.resolve(__dirname, '..', '..', '..');
 const HARD_CAP = 0.95;
 
 // Estimated tokens: Codex's own approximation, 4 UTF-8 bytes a token (APPROX_BYTES_PER_TOKEN in
-// openai/codex codex-rs/utils/output-truncation/src/lib.rs, main 0fc835be7b8d, read 18 December 2026).
+// openai/codex codex-rs/utils/string/src/truncate.rs, main 0fc835be7b8d, read 18 December 2026).
 const BYTES_PER_TOKEN = 4;
 
 const LIMITS = Object.freeze({
@@ -35,6 +35,9 @@ const LIMITS = Object.freeze({
   // Claude apps (claude.ai skills, the Claude API): description "Maximum 1,024 characters", name
   // "Maximum 64 characters" (platform.claude.com/docs/en/agents-and-tools/agent-skills/overview, read
   // 18 December 2026; the Agent Skills specification at agentskills.io/specification says the same).
+  // Codex's skill list cuts a description over MAX_CATALOG_SKILL_DESCRIPTION_CHARS (1,024) to 1,021
+  // characters and "..." (truncate_catalog_skill_description in openai/codex
+  // codex-rs/ext/skills/src/render.rs, main 0fc835be7b8d).
   skillDescription: 1024,
   // Codex refuses to load a skill whose SKILL.md name passes MAX_NAME_LEN (openai/codex
   // codex-rs/skills/src/parser.rs, main 0fc835be7b8d); the Claude apps take the same 64 (above).
@@ -55,11 +58,12 @@ const LIMITS = Object.freeze({
   codexAgentsFiles: 64 * 1024,
 });
 
-// Limits looked for and left out, because the app's own documentation or source does not confirm a
-// number Toolkit could check against.
+// Limits and text left out, each with why: the app's own documentation or source gives no number
+// Toolkit could check against, or the text is not measured.
 const NOT_CHECKED = Object.freeze([
-  'Claude Code skill listing total: the docs give "1% of the model\'s context window" (skillListingBudgetFraction) but not the unit it is counted in, and the listing is shared with every other plugin\'s skills; over it, Claude Code drops the least-used skills\' descriptions. Measured, not checked.',
-  'Codex SKILL.md description length: Codex main (codex-rs/skills/src/parser.rs, 0fc835be7b8d) checks only that it is not empty. The Claude apps\' 1,024-character limit above covers it.',
+  'Claude Code skill listing total: a character budget that scales at 1% of the model\'s context window (skillListingBudgetFraction, code.claude.com/docs/en/skills); the docs do not say how 1% of the window becomes characters, and the budget is shared with every other plugin\'s skills. Over it, Claude Code drops the least-used skills\' descriptions. Measured, not checked.',
+  'Codex skill list total: 2% of the context window in estimated tokens, or 8,000 characters when the window is not known (skill_metadata_budget in openai/codex codex-rs/ext/skills/src/render.rs, 0fc835be7b8d), shared with every other skill Codex sees. Over it, Codex shortens descriptions, then leaves skills out. Measured, not checked.',
+  'Session-start lines that come only some of the time. On a computer only the checkpoint lines shrink or drop to fit (fitLines in toolkit-governance-gate.cjs verdictLine); the stale-copy, no-controller, setup-parts, finish and permissions lines and the held-setup block are joined whole, and over 10,000 bytes the Claude Code hook leaves out the desktop asking line. Codex takes one hook run\'s whole output under one 2,500-token limit, so the bridge\'s own output, the catch-up line and the slow-CI line share it with the governance text. None of these is measured; the 95% cap leaves 500 bytes for them.',
 ]);
 
 const read = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
@@ -86,6 +90,25 @@ function interfaceField(text, field) {
   return match ? yamlScalarText(match[1].trim()) : '';
 }
 
+function rulesCopy(gate) {
+  const copy = gate.governedRulesCopy();
+  if (!copy) throw new Error('the governed rules could not be read (governedRulesCopy returned nothing)');
+  return copy;
+}
+
+// The longest line decidedLine words for an ENABLED repository: each state that keeps the rules, each
+// read failure it can name and each way it words the age of the read that stands.
+function longestEnabledLine(gate) {
+  const { REFRESH_CAUSES, TRANSIENT_REFRESH_ERRORS } = require('../../scripts/toolkit-governance-binding.cjs');
+  const ago = minutes => new Date(Date.now() - minutes * 60000).toISOString();
+  const states = [{ state: 'ENABLED', notes: [] }, { state: 'ENABLED', governed_effects_hold: true, notes: [] }];
+  for (const code of TRANSIENT_REFRESH_ERRORS) {
+    for (const fetched of [undefined, ago(0), ago(119), ago(23 * 60 + 30)]) states.push({ state: 'ENABLED', notes: ['last-refresh-failed'], merged: { refresh_error: code, fetched_at: fetched } });
+  }
+  for (const code of [...Object.keys(REFRESH_CAUSES), 'UNKNOWN_CODE', 'unknown-code', null]) states.push({ state: 'ENABLED', notes: ['could-not-check-governance'], merged: { refresh_error: code } });
+  return states.map(state => gate.decidedLine(state)).reduce((most, line) => (bytes(line) > bytes(most) ? line : most));
+}
+
 // What Toolkit ships, read from a checkout: the inputs measure() takes.
 function load(root = ROOT) {
   const { renderBlock } = require('../../scripts/toolkit-managed-block.cjs');
@@ -110,9 +133,9 @@ function load(root = ROOT) {
   return {
     globalBlock: renderBlock(globalRulesBlock(root)),
     rootAgents: read('AGENTS.md'),
-    governedRules: read('repo/contracts/agent-rules/toolkit-governed-rules.md').trim(),
-    // The longest ENABLED line: the binding was read over 24 hours ago (decidedLine).
-    enabledLine: gate.decidedLine({ state: 'ENABLED', governed_effects_hold: true, notes: [] }),
+    // The rules as every session gets them: the file with its version header (governedRulesCopy).
+    governedRules: rulesCopy(gate).text,
+    enabledLine: longestEnabledLine(gate),
     askingLine: hook.ASKING_LINE,
     cloudLine: hook.CLOUD_LINE,
     skills,
@@ -140,11 +163,14 @@ function measure(input) {
   const codexFiles = `${USER_SECTION}\n${input.globalBlock}\n\n${input.rootAgents}`.replace(/\n/g, '\r\n');
   add('Codex', 'global rules block (~/.codex/AGENTS.md)', input.globalBlock);
   add('Codex', 'user AGENTS.md and this repository\'s AGENTS.md together, with CRLF', codexFiles, { limit: LIMITS.codexAgentsFiles, unit: 'bytes', cap: HARD_CAP }, [['global rules block', input.globalBlock], ['root AGENTS.md', input.rootAgents], ['a typical user section', USER_SECTION]]);
-  // Session-start text in an ENABLED repository: the parts no shortening removes. Checkpoint, copy and
-  // permission lines shrink or drop to fit (fitLines in toolkit-governance-gate.cjs); these cannot.
+  // Session-start text in an ENABLED repository: the parts every session gets, at their longest. The
+  // lines that come only some of the time are in NOT_CHECKED. Only the Claude Code hook adds the desktop
+  // asking line (withAskingLine in toolkit-governance-hook.cjs); Codex gets the governance text alone.
   add('Claude Code and Codex', 'governed rules', input.governedRules);
   const computer = [input.enabledLine, input.governedRules, input.askingLine].join('\n\n');
-  add('Claude Code and Codex', 'session-start text, ENABLED repository on a computer (desktop app)', computer, { limit: LIMITS.hookText, unit: 'bytes', cap: HARD_CAP }, [['governed rules', input.governedRules], ['ENABLED line', input.enabledLine], ['desktop asking line', input.askingLine]]);
+  add('Claude Code', 'session-start text, ENABLED repository on a computer (desktop app)', computer, { limit: LIMITS.hookText, unit: 'bytes', cap: HARD_CAP }, [['governed rules', input.governedRules], ['ENABLED line', input.enabledLine], ['desktop asking line', input.askingLine]]);
+  const codexStart = [input.enabledLine, input.governedRules].join('\n\n');
+  add('Codex', 'session-start text, ENABLED repository on a computer', codexStart, { limit: LIMITS.hookText, unit: 'bytes', cap: HARD_CAP }, [['governed rules', input.governedRules], ['ENABLED line', input.enabledLine]]);
   const cloudHead = `Repositories in this session:\n- ${CLOUD_REPOSITORY}: ${input.enabledLine}\n\nThe Toolkit-governed rules below bind only ${CLOUD_REPOSITORY}.`;
   const cloud = [input.cloudLine, cloudHead, input.governedRules].join('\n\n');
   add('Claude Code', 'session-start text, cloud session with one ENABLED repository', cloud, { limit: LIMITS.hookText, unit: 'bytes', cap: HARD_CAP }, [['governed rules', input.governedRules], ['cloud line', input.cloudLine], ['repository lines', cloudHead]]);
@@ -154,7 +180,7 @@ function measure(input) {
   const field = (host, group, skill, text, limit) => add(host, `${group}: ${skill.folder}`, text, { limit, unit: 'characters', cap: 1 }, null, group);
   for (const skill of input.skills) {
     field('Claude Code', 'skill listing entry (description and when_to_use)', skill, [skill.description, skill.whenToUse].filter(Boolean).join(' '), LIMITS.claudeCodeListingEntry);
-    field('Claude apps', 'skill description', skill, skill.description, LIMITS.skillDescription);
+    field('Claude apps and Codex', 'skill description', skill, skill.description, LIMITS.skillDescription);
     field('Claude apps and Codex', 'skill name', skill, skill.name, LIMITS.skillName);
     if (skill.displayName) field('Codex', 'agents/openai.yaml display_name', skill, skill.displayName, LIMITS.codexDisplayName);
     if (skill.shortDescription) field('Codex', 'agents/openai.yaml short_description', skill, skill.shortDescription, LIMITS.codexInterfaceText);

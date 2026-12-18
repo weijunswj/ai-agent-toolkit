@@ -15,7 +15,7 @@ test('Toolkit\'s startup text and skill fields stay under every real app limit',
   const problems = startup.check(startup.measure(shipped));
   assert.equal(problems.length, 0, `\n${problems.join('\n')}`);
   assert.ok(shipped.skills.length >= 20, `${shipped.skills.length} skills read`);
-  assert.ok(shipped.governedRules.startsWith('# Toolkit-Governed Repository Rules'), 'the governed rules are read');
+  assert.ok(shipped.governedRules.includes('\n\n# Toolkit-Governed Repository Rules'), 'the governed rules are read');
   for (const skill of shipped.skills) assert.ok(skill.description.length > 0, `${skill.folder} has a description`);
 });
 
@@ -27,7 +27,8 @@ test('a part grown past its app limit fails, naming the app and the part', () =>
       name: 'the governed rules grow the session-start text past 95% of the 10,000 hook limit',
       change: input => ({ ...input, governedRules: `${input.governedRules}\n${'- A new governed rule line of a typical length.\n'.repeat(100)}` }),
       expect: [
-        /^Claude Code and Codex: session-start text, ENABLED repository on a computer \(desktop app\) is [\d,]+ bytes, over 9,500 \(95% of the app's 10,000\); made of governed rules [\d,]+, ENABLED line/,
+        /^Claude Code: session-start text, ENABLED repository on a computer \(desktop app\) is [\d,]+ bytes, over 9,500 \(95% of the app's 10,000\); made of governed rules [\d,]+, ENABLED line [\d,]+, desktop asking line /,
+        /^Codex: session-start text, ENABLED repository on a computer is [\d,]+ bytes, over 9,500 \(95% of the app's 10,000\); made of governed rules [\d,]+, ENABLED line [\d,]+\. /,
         /^Claude Code: session-start text, cloud session with one ENABLED repository is [\d,]+ bytes, over 9,500 .*; made of governed rules /,
       ],
     },
@@ -53,9 +54,9 @@ test('a part grown past its app limit fails, naming the app and the part', () =>
       ],
     },
     {
-      name: 'a skill description one character past the Claude apps\' 1,024',
+      name: 'a skill description one character past the 1,024 of the Claude apps and Codex\'s skill list',
       change: input => at(input, found => { found.description = 'd'.repeat(1025); }),
-      expect: [new RegExp(`^Claude apps: skill description: ${skill} is 1,025 characters, over 1,024\\. `)],
+      expect: [new RegExp(`^Claude apps and Codex: skill description: ${skill} is 1,025 characters, over 1,024\\. `)],
     },
     {
       name: 'a when_to_use that takes a listing entry past Claude Code\'s 1,536',
@@ -92,6 +93,38 @@ test('a fixed field exactly at its app limit passes', () => {
   const skill = longest().folder;
   const problems = problemsWith(input => { const found = input.skills.find(each => each.folder === skill); found.description = 'd'.repeat(1024); found.name = 'n'.repeat(64); found.shortDescription = 's'.repeat(1024); return input; });
   assert.deepEqual(problems, []);
+});
+
+test('the session-start text is measured as the hooks send it', () => {
+  const gate = require('../scripts/toolkit-governance-gate.cjs');
+  const hook = require('../scripts/toolkit-governance-hook.cjs');
+  // Every session gets the rules with their version header (governedRulesCopy), not the bare file.
+  assert.equal(shipped.governedRules, gate.governedRulesCopy().text);
+  assert.match(shipped.governedRules, /^Toolkit-governed rules \(Toolkit \d+\.\d+\.\d+; /);
+  // The ENABLED line measured is the longest one decidedLine words: no other ENABLED state is longer.
+  const others = [
+    { state: 'ENABLED', notes: [] },
+    { state: 'ENABLED', governed_effects_hold: true, notes: [] },
+    { state: 'ENABLED', notes: ['last-refresh-failed'], merged: { refresh_error: 'refresh-busy' } },
+    { state: 'ENABLED', notes: ['last-refresh-failed'], merged: { refresh_error: 'cache-unwritable', fetched_at: new Date(Date.now() - 119 * 60000).toISOString() } },
+    { state: 'ENABLED', notes: ['could-not-check-governance'], merged: { refresh_error: 'SOME_CODE' } },
+  ];
+  for (const state of others) {
+    const line = gate.decidedLine(state);
+    assert.ok(Buffer.byteLength(shipped.enabledLine) >= Buffer.byteLength(line), `measured ENABLED line is shorter than: ${line}`);
+  }
+  // Only the Claude Code hook adds the desktop asking line; Codex gets the governance text alone.
+  const parts = startup.measure(shipped);
+  const claude = parts.find(part => part.host === 'Claude Code' && /^session-start text, ENABLED repository on a computer/.test(part.part));
+  const codex = parts.find(part => part.host === 'Codex' && /^session-start text, ENABLED repository on a computer/.test(part.part));
+  assert.ok(claude && codex, 'one computer session-start row for each app');
+  assert.equal(claude.text, [shipped.enabledLine, shipped.governedRules, hook.ASKING_LINE].join('\n\n'));
+  assert.equal(codex.text, [shipped.enabledLine, shipped.governedRules].join('\n\n'));
+});
+
+test('the typical user section is about the size of a real one', () => {
+  // Both instruction-file checks hold this section beside Toolkit's block; a smaller one would loosen them unseen.
+  assert.ok(Buffer.byteLength(startup.USER_SECTION.replace(/\n/g, '\r\n'), 'utf8') >= 4900, 'the user section is realistic');
 });
 
 test('the Codex limit is the one setup raises project_doc_max_bytes to', () => {
