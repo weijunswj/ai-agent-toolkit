@@ -27,7 +27,8 @@ const SETTLE_MS = 3000;
 const OWN_WAITS = 2;
 // How often a change looks again before it takes its row as replaced: another command writing a like row puts this one back.
 const LIKE_WAITS = 5;
-// The edits a drawn page is checked against: a pass reads many pages, and what an edit replaced is among the newest.
+// The edits a drawn page is checked against: a pass reads many pages, and what an edit replaced is mostly among the newest. When it is
+// not, the page is read again with as many as any other write reads.
 const DRAWN_HISTORY = 5;
 const FIELDS = 'state body userContentEdits(first:$edits){ nodes{ id editedAt diff } }';
 const QUERY = `query pageHistory($owner:String!,$name:String!,$number:Int!,$edits:Int!){ repository(owner:$owner,name:$name){ issue: issueOrPullRequest(number:$number){ ... on Issue { ${FIELDS} } ... on PullRequest { ${FIELDS} } } } }`;
@@ -263,7 +264,7 @@ class ReplacedEdit {
       const ticked = lines => lines.filter(line => /^.\s*[-*+] \[[xX]\]/.test(line)).length;
       const less = (one, two) => (one.gone.length - one.came.length) - (two.gone.length - two.came.length)
         || (ticked(one.gone) - ticked(one.came)) - (ticked(two.gone) - ticked(two.came)) || one.changed.length - two.changed.length;
-      if (other.pairs && page !== text && less(other, this.ways[0]) < 0) this.ways = ways;
+      if (other.pairs && page !== text && (other.changed.length || !older.includes(text)) && less(other, this.ways[0]) < 0) this.ways = ways;
     }
     if (!newest.pairs || !raw.pairs) this.doubt = 'changed too much to compare';
     else if (this.#writtenOver(raw, newest, linesOf(after), linesOf(first))) this.doubt = 'changed the same row as this command, which wrote over it';
@@ -338,6 +339,7 @@ class PageWriter {
       if (mine === -1) continue;
       // GitHub lists a page's first text as an edit only once the page was edited.
       const base = page.edits.findIndex((edit, at) => at > mine && (known.has(edit.id) || (!known.size && at === page.edits.length - 1 && edit.text === before.body)));
+      if (base === -1 && this.history < HISTORY) { this.history = HISTORY; continue; }
       if (base === -1) break;
       return { page, replaced: this.between(page.edits, mine, base) };
     }
@@ -509,16 +511,21 @@ class PageWriter {
       over.push(...read);
     };
     add(replaced);
+    this.history = HISTORY;
+    let mine = null, under = null;
     for (let tries = 0; tries < TRIES; tries += 1) {
       const now = this.read(issue);
+      // An edit the last try wrote over was the newest page, with what its own writer put back on it: that page is the one to go on from.
+      const from = now.body === mine ? under : now.body;
       // With nothing on top of the write, the page it replaced goes back byte for byte.
       const exact = now.body === next && over.length === replaced.length;
-      const undone = exact ? replaced[0].text : undo.onto(now.body);
-      const made = exact ? undone : over.reduce((body, edit) => edit.onto(body), undone ?? now.body);
+      const undone = exact ? replaced[0].text : undo.onto(from);
+      const made = exact ? undone : over.reduce((body, edit) => edit.onto(body), undone ?? from);
       const put = exact || made === now.body ? made : new NumberLedger([now.body, ...textsOf(now.edits)]).settled(made);
       const sent = put === now.body ? null : this.send(issue, now, put);
       if (!sent?.replaced.length) return exact || (undone !== null && over.every(edit => !edit.doubt && edit.on(put)));
       add(sent.replaced);
+      [mine, under] = [put, sent.replaced[0].text];
     }
     return false;
   }

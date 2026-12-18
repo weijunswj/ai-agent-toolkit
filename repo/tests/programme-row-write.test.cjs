@@ -1021,6 +1021,36 @@ test('PR 2202 G2 M1: the sweep\'s put-back never takes off a row the page it rep
   assert.equal(run.S.result.outcome, 'UNKNOWN', run.S.result.detail);
 });
 
+// The same rule where the sweep's write replaced more edits than it reads of a page, and where a command's write landed under the
+// put-back. `at` gives the edits that come in just before the sweep's first and second write. Red on c50af41: the rows went missing.
+test('PR 2202 G2 M1: the sweep puts back every edit it replaced, also more than five, and one that lands under its put-back', () => {
+  const { replacePage } = require(path.join(SCRIPTS, 'programme-page-write.cjs'));
+  const add = text => body => change('add')([text])(body), tick = words => body => change('tick')([words])(body);
+  const ticked = tick('Delta')(`${NUMBERED}\n${STAMP}`);
+  const six = ['one', 'two', 'three', 'four', 'five', 'six'].map(name => `Row ${name}`);
+  for (const [name, start, at, want] of [
+    ['six edits at once', [ticked], [six.map(text => body => add(text)(body))], six],
+    // B's page is from before the tick; B then puts the tick and its row on the sweep's page, under the sweep's put-back.
+    ['an edit under the put-back', [`${NUMBERED}\n${STAMP}`, ticked], [[() => add('Row from B')(`${NUMBERED}\n${STAMP}`)], [body => add('Row from B')(body)]], ['Row from B']],
+  ]) {
+    const github = pages({ 30: start[0] });
+    const put = body => github.request('PATCH', `repos/${repository}/issues/30`, { body });
+    for (const body of start.slice(1)) put(body);
+    let writesSeen = 0, busy = false;
+    github.intercept(call => {
+      if (busy || call.method !== 'PATCH') return null;
+      busy = true;
+      for (const edit of at[writesSeen] || []) { put(edit(bodyOf(github))); github.pageEdits(github.issues.get(30)); }
+      writesSeen += 1; busy = false;
+      return null;
+    });
+    replacePage({ transport: github, repository, issue: 30, before: ticked, next: ticked.replace('stamp 1', 'stamp 2'), pause: () => {}, stops: new Set() });
+    const now = ticks(bodyOf(github));
+    assert.ok(now.includes('x Delta row'), `${name}: the tick is kept: ${JSON.stringify(now)}`);
+    assert.deepEqual(now.slice(4), want.map(text => `  ${text}`), name);
+  }
+});
+
 // A said DONE 3. B, from the page before that, gave its own row 3 and then put A's row back. Red on c50af41: the page now, B's own
 // stale one, decided, so A's 3 named B's row.
 test('PR 2202 G2 M2: of two rows on one number, the one the edit list shows on it first keeps it', () => {
