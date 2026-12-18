@@ -294,7 +294,8 @@ test('personal data the builder must fix by hand is reported, never silently rem
   const body = `${GOOD}Contact ${address} for details.\n`;
   const result = run(body);
   assert.equal(result.code, 1);
-  assert.equal(result.out, body, 'only attribution lines are removed');
+  assert.equal(result.out, null, 'a refused body is not written');
+  assert.equal(prBody.cleanBody(body).body, body, 'only attribution lines are removed');
   assert.ok(result.report.problems.some(line => /pull request body:\d+:\d+ .*PDG-/.test(line)), result.report.problems.join('\n'));
   assert.ok(!result.report.problems.join('\n').includes(address), 'the value is never shown');
 });
@@ -303,6 +304,31 @@ test('a session link in the title is reported: only the body is cleaned', () => 
   const titled = run(GOOD, { title: `Fix it (${SESSION})` });
   assert.equal(titled.code, 1);
   assert.ok(titled.report.problems.some(line => /pull request title/.test(line)));
+});
+
+// Red when the body is written before its checks: a refused one then stands at --out, where it can be posted.
+test('PR 2173 G2 L4: a body that does not pass is never written, and a file already at --out stays as it was', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-body-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const out = path.join(dir, 'clean.md');
+  const crash = path.join(dir, 'guard.cjs');
+  fs.writeFileSync(crash, 'process.exitCode = 3;\n');
+  const check = (stdin, ...extra) => {
+    const lines = [];
+    const write = { write: (text) => lines.push(text) };
+    const code = prBody.main(['--body-file', '-', '--title', 'Fix a thing', '--out', out, ...extra], { cwd: ROOT, stdin, stdout: write, stderr: write, ...(extra.length ? {} : { guard: crash }) });
+    return { code, text: lines.join('') };
+  };
+  const bad = GOOD.replace(/^UAT:.*\n/m, '');
+  for (const before of [null, 'not ours\n']) {
+    if (before !== null) fs.writeFileSync(out, before);
+    const refused = check(bad, '--json');
+    assert.deepEqual([refused.code, JSON.parse(refused.text).out], [1, null]);
+    assert.equal(check(GOOD).code, 2, 'a guard that cannot scan');
+    assert.equal(fs.existsSync(out) ? fs.readFileSync(out, 'utf8') : null, before);
+  }
+  assert.match(run(bad, { json: false }).report, /Body not ready, so .*clean\.md was not written\. Fix the draft by hand and run this again/);
+  assert.deepEqual([check(GOOD, '--json').code, fs.readFileSync(out, 'utf8')], [0, GOOD]);
 });
 
 test('bad arguments and an unreadable body exit 2 and write nothing', () => {
