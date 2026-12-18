@@ -1,15 +1,5 @@
 # Toolkit Changelog
 
-## 3.331.1
-
-### Changed
-
-- **The programme board says what each started task is doing:** `WORKING · IN PROGRESS` now covers a task whose own pull request is open in checks, review or landing (its row reads `PR #<n> open: checks or review` when nothing else is due), as well as a session at work. `WORKING · NEXT UP` replaces `WORKING · LANE HELD` for started work with nothing running, and `WORKING · ON HOLD` replaces `WORKING · PAUSED`, used only for a task on hold or set back to planned.
-- **Page order:** in progress, next up, awaiting sign-off, blocked, queued, then on hold, each by queue number. A free slot never takes a task on hold.
-- **Blocked tasks show a due merge:** a `BLOCKED` row whose own pull request has a passing review at its head adds `Merge due: PR #<n>`.
-- **CURRENT names only open pull requests:** the In progress list leaves out a merged or closed pull request beside new work, lists tasks whose pull request is open, and does not name the same pull request twice.
-- **CI checks Toolkit's startup text against the apps' own limits:** a new test measures each part Toolkit adds at session start (the global rules in the user CLAUDE.md and Codex AGENTS.md, the governed rules and the session-start hook text, and every skill's name, description and Codex interface fields) and fails when a part passes a limit the app itself sets: Claude Code's 10,000-character hook text and 1,536-character skill listing entry, Codex's 10,000-byte hook text, 64-character names and 1,024-character interface fields, and the Claude apps' 1,024-character skill description. Each limit is cited beside its number, and the failure names the app, the part, its size and what it is made of. Toolkit sets no size budget of its own. `node repo/tests/support/startup-text.cjs` prints the measurement.
-
 ## 3.331.0
 
 ### Added
