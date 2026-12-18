@@ -850,6 +850,9 @@ test('acorn is pinned to its vetted release and held from auto-merge', () => {
   assert.deepEqual(security[0]?.keys, ['applies-to: security-updates', 'patterns: ["acorn"]'], 'an acorn security fix comes alone, never grouped with another package');
 });
 
+// Read from where this branch left main, as CI's validate does: against its own head a readers gate the branch adds is no
+// longer its own, so the check would ask for a gate-only edit each time main ships a release first.
 test('this repository passes its own readers-first check', () => {
-  assert.deepEqual(readers.readersFirstProblems({ workspace: repoRoot, base: 'HEAD' }), []);
+  const left = spawnSync('git', ['merge-base', 'HEAD', 'origin/main'], { cwd: repoRoot, encoding: 'utf8', windowsHide: true });
+  assert.deepEqual(readers.readersFirstProblems({ workspace: repoRoot, base: left.status === 0 ? left.stdout.trim() : 'HEAD' }), []);
 });

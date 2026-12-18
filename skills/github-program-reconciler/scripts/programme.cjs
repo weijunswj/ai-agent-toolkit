@@ -73,10 +73,10 @@
 //                                                      uses, after saving a copy of the page; the next
 //                                                      complete sweep moves the marked notes
 //   row-write --issue <n> (--add --file <rows> | --tick <words> ... | --untick <words> ... | --reword <words> --file <row>
-//                          | --move <words> --to <m>) [--dry-run]
-//                                                      the DONE WHEN rows of an open task page: the only way a
-//                                                      row is added, ticked, reworded or moved, so an edit made at
-//                                                      the same moment is never lost; <words> name one row
+//                          | --move <words> --to <m> | --number) [--dry-run]
+//                                                      the DONE WHEN rows of an open task page, changed only here so
+//                                                      no other edit is lost; <words>: a row's number, or words only
+//                                                      it holds; --number gives each row that has none its number
 //   done-when-rows [--issue <n>] --apply                turn the plain or numbered DONE WHEN rows of the
 //                                                      open task pages (or the one named) into unticked
 //                                                      checkboxes; without --apply, a dry run anyone may
@@ -130,7 +130,7 @@ const { ProgrammeError } = state;
 const VERSION_FILE = path.resolve(__dirname, '..', '..', '..', 'repo', 'contracts', 'toolkit-local-bridge', 'version.json');
 const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent', 'number', 'takeover', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'bind', 'checkpoint',
   'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows', 'shape', 'row-write'];
-const FLAGS = new Set(['--owner', '--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--seen', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild', '--full', '--shift', '--check', '--add']);
+const FLAGS = new Set(['--owner', '--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--seen', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild', '--full', '--shift', '--check', '--add', '--number']);
 const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
   '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr', '--set', '--tick', '--untick', '--reword', '--move', '--to']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
@@ -923,9 +923,9 @@ function laneFacts(context, parentDoc, docs, deps) {
     const board = new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs);
     // The builds the open-PR cap counts, and the chats at work; a list past the cache's limit is unknown (null), never cut short.
     const { builds } = state.buildTasks(docs);
-    const working = [...docs].flatMap(([issue, doc]) => workingChats(doc).map(session => ({ issue, session })));
+    const [blocked, working] = [state.blockedTasks(parentDoc, docs), [...docs].flatMap(([issue, doc]) => workingChats(doc).map(session => ({ issue, session })))];
     return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), reviews: state.reviewsDue(parentDoc, docs, nowText(deps)).slice(0, attentionCache.LANES_HELD_LIMIT), returning: laneHome.returning(board.lanes).slice(0, attentionCache.LANES_HELD_LIMIT), picks: takeoverWork.lanePicks(parentDoc, docs, board), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
-      held: state.heldTasks(parentDoc, docs, board).slice(0, attentionCache.LANES_HELD_LIMIT), builds: builds.length > attentionCache.BUILDER_LIMIT ? null : builds, working: working.length > attentionCache.BUILDER_LIMIT ? null : working } };
+      held: state.heldTasks(parentDoc, docs, board).slice(0, attentionCache.LANES_HELD_LIMIT), builds: builds.length > attentionCache.BUILDER_LIMIT ? null : builds, blocked: blocked.length > attentionCache.BUILDER_LIMIT ? null : blocked, working: working.length > attentionCache.BUILDER_LIMIT ? null : working } };
   } catch (error) {
     if (!error.code) throw error;
     return { lanes: null, lanesUnknown: /^[A-Z][A-Z0-9_]{0,39}$/.test(String(error.code)) ? error.code : 'LANES_UNREAD' };
@@ -958,7 +958,7 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
   if (cached?.builders) attentionCache.patchBuilders(context.repository, issue, hashedBuilders(parentDoc, docs), deps);
   // Its prerequisite waits too, so a blocker the controller removed or rewrote is not read as cleared.
   if (cached?.waits) attentionCache.patchWaits(context.repository, issue, state.prerequisiteWaits(parentDoc, docs, { now: nowText(deps), limit: attentionCache.WAIT_ON_LIMIT }), deps);
-  cacheLanes(context, Number(issue), result.doc, deps);
+  cacheLanes(context, Number(issue), result.doc, deps, { blocked: state.blockedTask(parentDoc, Number(issue), result.doc, number => context.store.read('child', number).doc), finished: state.TERMINAL_LIFECYCLES.includes(result.doc.lifecycle) });
   if (!cached?.owner_steps) return;
   const steps = ownerStepsReader.ownerSteps({ parent: parentDoc, docs, ...stepReaders(context, deps) });
   attentionCache.patchOwnerSteps(context.repository, issue, steps, deps);
@@ -966,7 +966,7 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
 
 // Its build, pick and chats at work, so a gate given this turn takes its build slot and no list asks to close a chat bound again.
 const workingChats = doc => [...new Set(state.workingGates(doc).map(entry => attentionCache.gateSessionHash(entry.session)))];
-const cacheLanes = (context, issue, doc, deps) => attentionCache.patchLanes(context.repository, issue, { build: state.buildTasks(new Map([[issue, doc]])).builds[0] || null, started: state.LIVE_GATE_STATES.includes(doc.gate?.state), working: workingChats(doc) }, deps);
+const cacheLanes = (context, issue, doc, deps, part = {}) => attentionCache.patchLanes(context.repository, issue, { build: state.buildTasks(new Map([[issue, doc]])).builds[0] || null, started: state.LIVE_GATE_STATES.includes(doc.gate?.state), working: workingChats(doc), ...part }, deps);
 
 // The gate session entry an accepted gate-session, assign or reopen left, kept for the turn-end owed check as above, with its
 // host: null until the launch is recorded, so the check sees an assignment never launched (#1467).
@@ -1653,7 +1653,7 @@ const commands = {
   'row-write'(args, context, deps = {}) {
     const parentDoc = readParent(context);
     if (!args['dry-run']) requireParentHolder(context, parentDoc);
-    return rowWrite.runRowWrite({ args, tasks: (parentDoc.outcomes || []).map(outcome => outcome.issue), writer: rowWrite.pageWriter(context, deps), rehearsal: Boolean(deps.rehearsal) });
+    return rowWrite.runRowWrite({ args, tasks: (parentDoc.outcomes || []).map(outcome => outcome.issue), writer: rowWrite.pageWriter(context, deps), rehearsal: Boolean(deps.rehearsal), binding: context.binding });
   },
 
   // The DONE WHEN backfill (programme-done-when-backfill.cjs): a dry run anyone may make, listing the
@@ -1676,6 +1676,7 @@ const commands = {
     if (!title || title.length > 200) throw usage('--title must be 1 to 200 characters.');
     const page = shape.taskPage(fs.readFileSync(args.file, 'utf8'), { screen: text => rowWrite.screenText(`${title}\n${text}`, 'the task') });
     if (page.refused) throw new ProgrammeError('TASK_SHAPE', `The task was not filed: ${page.refused.join('; ')}.`);
+    page.body = rowWrite.firstNumbers(page.body, context.binding);
     const parent = args.under ? Number(args.under) : context.binding.parent_issue;
     if (args.out) { fs.writeFileSync(args.out, page.body); return { mode: 'out', out: args.out, title, parent }; }
     const request = (method, endpoint, body) => context.transport.request(method, `repos/${context.repository}/${endpoint}`, body);
