@@ -219,13 +219,13 @@ for (const row of MATRIX) test(`closure matrix: ${row.name} reads ${row.status} 
   assert.equal(state.waitingCell(task.outcome, task.doc, facts), row.waiting);
 });
 
-test('every started open task lands in exactly one NOW band with a reason; a month on, IN PROGRESS only as a quiet gate the controller is to confirm', () => {
+test('every started open task reads exactly one started status with a reason; a month on, IN PROGRESS only as a quiet gate the controller is to confirm', () => {
   for (const row of MATRIX) {
     const task = row.task();
     const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished, owedMerged: row.owedMerged, reviewHeld: row.reviewHeld, rowsDue: row.rowsDue });
     const status = state.statusCell(task.outcome, task.doc, facts);
     if (!state.isFinished(task.outcome, task.doc) && state.taskStarted(task.doc)) {
-      assert.ok(state.NOW_BANDS.includes(status), `${row.name}: ${status}`);
+      assert.ok(['WORKING · IN PROGRESS', 'WORKING · NEXT UP', 'WORKING · AWAITING SIGN-OFF', 'BLOCKED', 'WORKING · ON HOLD'].includes(status), `${row.name}: ${status}`);
       assert.notEqual(state.waitingCell(task.outcome, task.doc, facts), '-', row.name);
     }
     // The same task a month on, with no new checkpoint, launch or agent UAT start: the board never moves a
@@ -446,7 +446,7 @@ test('#1466 on 2 Dec: a G2 that returned 3 h ago with its session open is the la
   assert.equal(idle(), true, 'TASK_IDLE names the quiet hand-off');
 });
 
-test('the sweep reads the journals: a bound G0 is IN PROGRESS, one parked a day IN PROGRESS for the controller to confirm, a finished task\'s leftover gate COMPLETED; bands order IN PROGRESS, NEXT UP, AWAITING SIGN-OFF, BLOCKED, QUEUED, ON HOLD', () => {
+test('the sweep reads the journals: a bound G0 is IN PROGRESS, one parked a day IN PROGRESS for the controller to confirm, a finished task\'s leftover gate COMPLETED; the open rows go by queue number', () => {
   const f = fixture([{ issue: 2, lifecycle: 'ACTIVE' }, { issue: 3, lifecycle: 'ACTIVE' }, { issue: 4, lifecycle: 'ACTIVE' }, { issue: 5 }, { issue: 6, lifecycle: 'ACTIVE' }, { issue: 7, lifecycle: 'ACTIVE' }]);
   f.launch(2, { assignment: 'g0-2-plan', role: 'G0', when: T0 - 28 * HOUR });
   f.launch(3, { assignment: 'g0-3-plan', role: 'G0', when: T0 - 3 * HOUR });
@@ -462,26 +462,26 @@ test('the sweep reads the journals: a bound G0 is IN PROGRESS, one parked a day 
   assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`), [
     '#2 WORKING · IN PROGRESS G0 quiet since 2026-12-01 21:00 SGT, controller to confirm',
     '#3 WORKING · IN PROGRESS G0',
-    '#6 WORKING · AWAITING SIGN-OFF Controller: close it',
     '#4 BLOCKED Blocked: task #5: the schema lands first',
     '#5 QUEUED -',
+    '#6 WORKING · AWAITING SIGN-OFF Controller: close it',
     '#7 COMPLETED -',
   ]);
   const body = f.body();
   const current = body.split('**In progress**')[1].split('\n\n')[0].trim().split('\n');
   assert.deepEqual(current, ['- #2 Issue 2 · G0 quiet since 2026-12-01 21:00 SGT, controller to confirm', '- #3 Issue 3 · G0'], 'CURRENT lists the IN PROGRESS rows, the quiet one with its marker');
   assert.match(body, /Holds: 2 /, 'the sign-off and blocked rows are holds');
-  assert.match(body, /Order: WORKING · IN PROGRESS, WORKING · NEXT UP, WORKING · AWAITING SIGN-OFF, BLOCKED, QUEUED, WORKING · ON HOLD, each by Queue #, lowest first/);
+  assert.match(body, /Order: every open task by Queue #, lowest first, whatever its status/);
 });
 
-// #1808 row 56 (INT-TK421-1715, -1744): inside every band rows follow the tasks' own queue numbers, never the last
-// update, and tasks at work show theirs too.
-test('row 56: inside every band rows follow the queue numbers, not the last update, and every open row shows its own', () => {
+// #1808 row 56 (INT-TK421-1744, -1783): the open rows follow the tasks' own queue numbers, never the status or the
+// last update, and tasks at work show theirs too.
+test('row 56: the open rows follow the queue numbers, not the status or the last update, and every one shows its own', () => {
   const f = fixture([{ issue: 2, lifecycle: 'ACTIVE', order: 4 }, { issue: 3, lifecycle: 'ACTIVE', order: 2 }, { issue: 4, lifecycle: 'ACTIVE', order: 3 },
     { issue: 5, lifecycle: 'ACTIVE', order: 1 }, { issue: 6, order: 6 }, { issue: 7, order: 5 }]);
   f.at(T0 - 5 * HOUR);
   f.run();
-  // Each band's higher-numbered row is updated last, so the last update would put it first.
+  // In each status the higher-numbered row is updated last, so the last update would put it first.
   f.at(T0 - 4 * HOUR);
   f.mutate(3, () => ({ blockers: ['after Beta'] }));
   f.at(T0 - 3 * HOUR);
@@ -495,20 +495,20 @@ test('row 56: inside every band rows follow the queue numbers, not the last upda
   const table = () => f.body().split('\n').filter(line => /^\|[^|]*\|#\d+\|/.test(line)).map(line => line.split('|'));
   assert.deepEqual(table().map(cells => `${cells[2]} ${cells[3]} ${cells[6]}`), [
     '#5 WORKING · IN PROGRESS 1',
-    '#4 WORKING · IN PROGRESS 3',
     '#3 WORKING · NEXT UP 2',
+    '#4 WORKING · IN PROGRESS 3',
     '#2 WORKING · NEXT UP 4',
     '#7 QUEUED 5',
     '#6 QUEUED 6',
   ]);
   const current = f.body().split('**In progress**')[1].split('\n\n')[0].trim().split('\n');
   assert.deepEqual(current.map(line => line.split(' ')[1]), ['#5', '#4'], 'CURRENT lists the rows at work in the same order');
-  assert.match(f.body(), /Order: WORKING · IN PROGRESS, WORKING · NEXT UP, WORKING · AWAITING SIGN-OFF, BLOCKED, QUEUED, WORKING · ON HOLD, each by Queue #, lowest first/);
-  // A later update never moves a row inside its band.
+  assert.match(f.body(), /Order: every open task by Queue #, lowest first, whatever its status/);
+  // A later update never moves a row.
   f.at(T0 + 10 * MIN);
   f.mutate(2, () => ({ blockers: ['after Alpha3'] }));
   f.run();
-  assert.deepEqual(table().map(cells => cells[2]), ['#5', '#4', '#3', '#2', '#7', '#6']);
+  assert.deepEqual(table().map(cells => cells[2]), ['#5', '#3', '#4', '#2', '#7', '#6']);
 });
 
 test('a single-task controller pass reads the other live gates\' journals, so their rows keep their band', () => {
@@ -632,7 +632,7 @@ test('red-first: a sign-off or a paused wait left a day raises WAIT_AGED naming 
     private: { ...doc.private, agent_uat: { state: 'STARTED', at_head: HEAD, evidence: 'Local part passed at this head.' } } }));
   f.run();
   const aged = () => state.openFindings(f.parent().attention).filter(entry => entry.code === 'WAIT_AGED').map(entry => `${entry.issue} ${entry.kind}`).sort();
-  assert.deepEqual(f.rows().map(([issue, status]) => `${issue} ${status}`), ['#167 WORKING · IN PROGRESS', '#442 WORKING · AWAITING SIGN-OFF'], 'the agent UAT started 6 hours ago is at work');
+  assert.deepEqual(f.rows().map(([issue, status]) => `${issue} ${status}`), ['#442 WORKING · AWAITING SIGN-OFF', '#167 WORKING · IN PROGRESS'], 'the agent UAT started 6 hours ago is at work');
   assert.deepEqual(aged(), [], 'under a day: nothing');
   f.at(T0 + 20 * HOUR);
   const report = f.run();
@@ -1299,8 +1299,7 @@ test('red-first (INT-TK1808-1): live work reads IN PROGRESS: a CI wait, a review
   assert.equal(`${read.status} | ${read.reason}`, 'WORKING · NEXT UP | Nobody on it', 'another task\'s open pull request is not this task\'s live work');
 });
 
-test('red-first (INT-TK421-1760): LANE HELD is gone; the page lists IN PROGRESS, NEXT UP, AWAITING SIGN-OFF, BLOCKED, QUEUED, ON HOLD, and the order line says so', () => {
-  assert.deepEqual(state.GRAPH_BANDS, ['WORKING · IN PROGRESS', 'WORKING · NEXT UP', 'WORKING · AWAITING SIGN-OFF', 'BLOCKED', 'QUEUED', 'WORKING · ON HOLD']);
+test('red-first (INT-TK421-1760, -1783): LANE HELD is gone; every status is listed in one list by queue number, and the order line says so', () => {
   assert.equal(state.NOW_LANE_HELD, undefined);
   assert.equal(state.NOW_PAUSED, undefined);
   const tasks = [
@@ -1320,9 +1319,9 @@ test('red-first (INT-TK421-1760): LANE HELD is gone; the page lists IN PROGRESS,
   const docs = new Map(tasks.map(task => [task.outcome.issue, task.doc]));
   const body = state.renderParentBlockBody(parent, docs, new Map(), new Map(), state.boardFacts(parent, docs, { now: T0 }));
   const rows = body.split('\n').filter(line => /^\|[^-]/.test(line) && !line.startsWith('| Task')).map(line => `#${line.split('|')[2].slice(1)} ${line.split('|')[3]}`);
-  assert.deepEqual(rows, ['#106 WORKING · IN PROGRESS', '#102 WORKING · NEXT UP', '#107 WORKING · NEXT UP', '#103 WORKING · AWAITING SIGN-OFF', '#104 BLOCKED', '#108 QUEUED',
-    '#101 WORKING · ON HOLD', '#105 WORKING · ON HOLD']);
-  assert.match(body, /Order: WORKING · IN PROGRESS, WORKING · NEXT UP, WORKING · AWAITING SIGN-OFF, BLOCKED, QUEUED, WORKING · ON HOLD, each by Queue #/);
+  assert.deepEqual(rows, ['#101 WORKING · ON HOLD', '#102 WORKING · NEXT UP', '#103 WORKING · AWAITING SIGN-OFF', '#104 BLOCKED', '#105 WORKING · ON HOLD',
+    '#106 WORKING · IN PROGRESS', '#107 WORKING · NEXT UP', '#108 QUEUED']);
+  assert.match(body, /Order: every open task by Queue #/);
   assert.doesNotMatch(body, /LANE HELD|PAUSED/);
 });
 

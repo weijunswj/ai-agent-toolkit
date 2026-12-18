@@ -207,10 +207,10 @@ test('red-first (row 42): the programme graph leads every row with one plain sta
   assert.equal(status(PREREQ), 'QUEUED');
   assert.equal(status(OTHER), 'COMPLETED');
   for (const line of rows) assert.match(line.split('|')[3], /^(?:WORKING · [A-Z -]+|BLOCKED|QUEUED|COMPLETED|RETIRED)$/, line);
-  assert.match(body, /Order: WORKING · IN PROGRESS, WORKING · NEXT UP, WORKING · AWAITING SIGN-OFF, BLOCKED, QUEUED, WORKING · ON HOLD, each by Queue #, lowest first/);
+  assert.match(body, /Order: every open task by Queue #, lowest first, whatever its status/);
   assert.doesNotMatch(body, /NOW ·/);
-  // The archive keeps its groups: every started row, WORKING or BLOCKED, still archives as NOW, so no part is posted again.
-  assert.deepEqual(['WORKING · NEXT UP', 'WORKING · ON HOLD', 'BLOCKED', 'QUEUED', 'COMPLETED', 'RETIRED'].map(archive.statusGroup), ['NOW', 'NOW', 'NOW', 'QUEUED', 'COMPLETED', 'RETIRED']);
+  // Every open row archives in the one open part (INT-TK421-1783), stored as NOW, so that part is not posted again.
+  assert.deepEqual(['WORKING · NEXT UP', 'WORKING · ON HOLD', 'BLOCKED', 'QUEUED', 'COMPLETED', 'RETIRED'].map(archive.statusGroup), ['NOW', 'NOW', 'NOW', 'NOW', 'COMPLETED', 'RETIRED']);
 });
 
 // G2 round 1 on PR 2031 (M2): a borrower that got a prerequisite of its own lends nothing on: a second start
