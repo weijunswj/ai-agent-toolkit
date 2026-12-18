@@ -143,7 +143,30 @@ test('S-7 assign and the cache count the same builds (programme-state.cjs buildT
   const open = [50, 51].map(number => ({ number, state: 'OPEN', head_repo: 'o/r', author: 'someone', branch: `toolkit/x-${number}`, body: '', train: [] }));
   // The signed-in account opened both pull requests, so both count.
   const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
-  assert.deepEqual(state.buildLoad({ open, builds: state.buildTasks(children).builds, repository: 'o/r', account: OwnAccount.of('someone') }), { count: 3, prs: [50, 51], builds: [3], others: [], unread: null });
+  assert.deepEqual(state.buildLoad({ open, builds: state.buildTasks(children).builds, blocked: [], repository: 'o/r', account: OwnAccount.of('someone') }), { count: 3, prs: [50, 51], builds: [3], others: [], waits: [], unread: null });
+});
+
+// INT-TK421-1759: the turn-end check leaves the work of a blocked task out as assign does, from the cached `blocked`
+// list, and says so. Red on the parent: 4 of 9, with the blocked task's pull request and build counted.
+test('S-10 the work of a blocked task takes no slot and is named; a cache without the list counts it', t => {
+  const fx = slotsCase(t, { prs: [21, 22], builds: [{ issue: 30, pr: null }, { issue: 31, pr: null }] });
+  fx.lanes.blocked = [{ issue: 12, pr: 22, on: [8] }, { issue: 31, pr: null, on: [8, 9] }];
+  fx.net([]);
+  assert.match(slotsOf(fx.run()), /Open task work: 2 of 9 \(1 PR #21, 1 build with no PR yet on #30; not counted while another task blocks it: PR #22 on #12, which waits for #8; the build on #31, which waits for #8, #9\); new builds may start\. 7 build slots free/);
+  delete fx.lanes.blocked;
+  fx.net([]);
+  assert.match(slotsOf(fx.run()), /Open task work: 4 of 9/);
+  const deps = { home: fx.home, now: () => iso(NOW) };
+  const write = lanes => { cache.writeCache(fx.repository, { complete: true, net: [], lanes }, deps); return cache.readCache(fx.repository, deps).lanes; };
+  const base = { in_use: 0, picks: [], chores: { items: [], count: 0 }, builds: [] };
+  assert.deepEqual(write({ ...base, blocked: [{ issue: 12, pr: null, on: [8] }] }).blocked, [{ issue: 12, pr: null, on: [8] }]);
+  assert.equal(write({ ...base, blocked: [{ issue: 12, pr: null, on: [] }] }), null, 'a malformed list refuses the lanes whole');
+  // A controller write on one task keeps the list true: its own entry goes or comes, and a finished task blocks no other.
+  write({ ...base, blocked: [{ issue: 12, pr: null, on: [8] }, { issue: 13, pr: null, on: [8, 9] }] });
+  const after = (issue, patch) => { assert.equal(cache.patchLanes(fx.repository, issue, patch, deps), true); return cache.readCache(fx.repository, deps).lanes.blocked; };
+  assert.deepEqual(after(8, { blocked: null, finished: true }), [{ issue: 13, pr: null, on: [9] }]);
+  assert.deepEqual(after(7, { blocked: { issue: 7, pr: 70, on: [9] } }), [{ issue: 7, pr: 70, on: [9] }, { issue: 13, pr: null, on: [9] }]);
+  assert.deepEqual(after(13, { blocked: null }), [{ issue: 7, pr: 70, on: [9] }]);
 });
 
 // G2 round 1 M1 (g2-1467-pr2011): once the cache held builds, the free-lane item (INT-TK421-1445, -1526) was

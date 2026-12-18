@@ -1,5 +1,35 @@
 # Toolkit Changelog
 
+## 3.330.0
+
+### Fixed
+
+- **A merge GitHub refuses with no reason is tried once more before you are asked:** GitHub refused a merge although every check had passed, and the owner's own click worked 15 minutes later. Every landing step now names `toolkit-merge-retry.cjs` for a refusal by GitHub: it reads the pull request and its checks, waits five minutes, reads them again and names the same merge at the same commit once more. Your earlier approval counts for that one further try. A second refusal comes to you with GitHub's own words. A refusal that names a reason, one by Toolkit's merge hold or one by the app is never tried again, and a read that fails decides nothing.
+- **A guard put in place of an ordinary call gets a short review:** a line such as `log(user);` changed to `authorize(user);` no longer counts as the same line, so an earlier review does not stand by itself next to it.
+- **A very large merge of main no longer costs a full review or runs out of time:** files whose changes GitHub leaves out, and files both sides changed alike, are compared by the file IDs it sends, and a file's text is read only where both sides changed it.
+- **The bump stops when a newer pull request head is already fetched:** it does so whatever the branch is called, as long as the two share a commit main does not have. Before, it only noted it, and the push was refused later.
+- **An update whose place behind main could not be read says so:** the programme file update no longer calls such a pull request ready; it says the check did not run and names the command to run again.
+- **Stale copy notes name a command that runs from any folder:** they give the script by its full path, to run alone.
+- **The `Agent UAT:` line check reads pictures and links as GitHub shows them:** an empty link, or a picture with no address, shows no evidence, and a refusal names the line that counts only because GitHub draws it inside a quote.
+- **A pull request for two tasks no longer mixes up their rows:** the review's rows are read for each task from that task's own `Rows #<task>:` line, so row 5 of one task never settles row 5 of the other.
+- **Row edits say less that is wrong:** `row-write` names a like row of another edit only when it is still on the page, and no longer says it is done when putting an edit back left both its own row and a newer wording of it there that holds a number its row had.
+
+### Changed
+
+- **The controller rules say what a train's limit counts:** nine pull requests, the ones its members carry included. The delivery contract says which findings still block from review round 2: a proved High or a known material shipping-floor defect.
+- **A blocked task's pull request holds no build slot:** the pull requests and builds of a task that waits for another open task are left out of the limit of 9, and every line that shows the count names them and what they wait for. They count again once the task is unblocked; coming back over the limit stops nothing that runs, and only new builds wait. A wait for CI, a review, a landing, the owner, a release or a slot still counts.
+- **A task that waits for another task reads BLOCKED:** whatever it has open, its session at work included, which its line still names.
+
+### Added
+
+- **A DONE WHEN row keeps its number for good:** a task page now shows each row's number before its text (`**12.**`), and that number is what a pull request's `Rows #<n>:` line names. Adding, removing or moving rows never changes it, and the number of a row that left the page is not used again. It used to be the row's place on the page, so a row added or removed above it made a `Rows` line name another row.
+- **Pages get their numbers by themselves:** the first `row-write` change on a page gives each row its present place as its number, so a `Rows` line that was right stays right. `row-write --number` does only that, a task filed with `file` has them from the start, and a page with no numbers is read by place as before. A page close to its 60,000 characters gets none until it is shorter.
+- **Name a row by its number:** `row-write --tick 12`, `--untick`, `--reword` and `--move` take it in place of words, and `--add` answers with the numbers of the new rows.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release:** task pages get row numbers only after that (`ROW_NUMBERS_READERS_SINCE`). An older copy counts rows by their place, so on a numbered page it can take a `Rows` line for another row.
+
 ## 3.329.1
 
 ### Fixed
@@ -253,7 +283,7 @@
 ### Fixed
 
 - **A main merge where both sides may add a line at one place always gets a look:** when a conflict with main was fixed by hand, the earlier review still counted if both sides' changes were kept in place, even where main had added a guard and dropped or folded the line next to it. The line count stayed the same, so the pull request's own line could run before main's new guard with no review. Where two changes touch, the review now carries only when one of them just removes lines, or changes a single line for a single line. Every other pair goes to a short review. This narrows the 3.313.0 note, which said lines both sides add at the same place always got a look: they did only when both changes had more lines than before.
-- **A misplaced short-review line no longer counts as a full review:** a verdict that names the merge-resolution review class anywhere but in its one exact header line (below a blank line, in bold, in a list, or spelled another way) is now refused by `find`, the merge hold's landing check and the merge-time bump, instead of reading as a full PASS. A full review that only mentions that class needs the mention reworded.
+- **A misplaced short-review line no longer counts as a full review:** a verdict that names the merge-resolution review class anywhere but in its one exact header line (below a blank line, in bold, in a list, or spelled another way) is now refused by `find` and the merge-time bump instead of reading as a full PASS, and the merge hold's landing check stops counting that pull request as ready. A full review that only mentions that class needs the mention reworded.
 
 ## 3.320.2
 
@@ -1566,7 +1596,7 @@
 
 ### Changed
 
-- **Review Lows become task rows by default:** every Low on a G2 verdict's `Finding:` line now ends `then=row`, `then=fix` or `then=text`. In review round 1 only a Medium or a `then=fix` Low (a real defect in new code) sends the pull request back to its builder; a `then=row` Low lands once it is a row on the task, built with its next slice, and a `then=text` Low (pull request body or wording) lands once the controller has fixed it and ticked its row. Those row and text Lows hold the merge until rowed (text rows ticked) in whichever round the pull request lands, also after a fix round. From round 2 the round cap still rows every finding, and a `then=text` Low's row must be ticked too.
+- **Review Lows become task rows by default:** every Low on a G2 verdict's `Finding:` line now ends `then=row`, `then=fix` or `then=text`. In review round 1 only a Medium or a `then=fix` Low (a real defect in new code) sends the pull request back to its builder; a `then=row` Low lands once it is a row on the task, built with its next slice, and a `then=text` Low (pull request body or wording) lands once the controller has fixed it and ticked its row. Those row and text Lows hold the merge until rowed (text rows ticked) in whichever round the pull request lands, also after a fix round. From round 2 the round cap still rows every finding except a proved High or a known material shipping-floor defect, which still blocks the merge, and a `then=text` Low's row must be ticked too.
 - **One reader decides it everywhere:** the merge train finder, the landing sweep, the board's Rows due cell, FIX_DUE and the turn-end owed check all read the marks the same way, and name each Low still missing its row or its tick.
 - **The review hook checks the marks:** a verdict with an unmarked Low, or a Medium with a mark, is refused at the post. A verdict written before the marks still reads, and its unmarked Lows still owe a fix.
 - **Rules:** the gate rules, the controller's gates page, the delivery contract's Follow-ups and the Projects controller skill say the same.

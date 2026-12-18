@@ -232,6 +232,13 @@ test('the Agent UAT line reader draws quotes, tags and invisible evidence as Git
     ['a picture', 'Agent UAT: PASSED (<img src="https://example.com/run.png">)'],
     ['angle brackets round a number', 'Agent UAT: PASSED (<1>)'],
     ['a character reference that draws', 'Agent UAT: PASSED (&amp;)'],
+    ['a link by its words', 'Agent UAT: PASSED ([run 12](https://example.com/runs/12 "the run"))'],
+    ['a link by a picture', 'Agent UAT: PASSED ([![](https://example.com/run.png)](https://example.com/runs/12))'],
+    ['text beside an empty link', 'Agent UAT: PASSED (A1 green [](https://example.com/runs/12))'],
+    ['an address with brackets', 'Agent UAT: PASSED ([run](https://example.com/runs/a_(b)))'],
+    // PR 2026 G2 L2: an underline inside the quote makes its paragraph a heading, so the next line stands outside it.
+    ['a quote ending in an underlined heading', `> a quoted note\n> ===\n${LINE}`],
+    ['a quote ending in a heading underlined with dashes', `> a quoted note\n> ---\n${LINE}`],
   ];
   for (const [name, body] of shown) assert.equal(agentUatVerdict(body).passed, true, name);
   const hidden = [
@@ -242,19 +249,27 @@ test('the Agent UAT line reader draws quotes, tags and invisible evidence as Git
     ['a form feed line', `> a quoted note\n${cp(0x0c)}\n${LINE}`, 'none'],
     // Still drawn inside the quote: text and an indented line continue it.
     ['a plain line', `> a quoted note\nmore of it\n${LINE}`, 'none'],
+    ['an underline outside the quote, which underlines nothing', `> a quoted note\n===\n${LINE}`, 'none'],
     ['an indented line', `> a quoted note\n    more\n${LINE}`, 'none'],
     // A quoted list item's paragraph: a four-space line after a blank `>` line is the item's text, not code.
     ['a quoted list item paragraph', `> 1.  item\n>\n>     more\n${LINE}`, 'none'],
     // A line a quote hides still counts once another shows: an indented `> x` code line (read as a quote)
     // never hides a FAILED line so the PASSED one passes alone.
     ['an indented > code line', `    > x\nAgent UAT: FAILED (x)\n\n${LINE}`, '2'],
-    ['a hidden line beside a shown one', `> a quoted note\nAgent UAT: FAILED (old)\n\n${LINE}`, '2'],
+    // PR 2026 G2 L6. Red on a02809d: it said only `has 2`, though the writer sees one line outside a quote.
+    ['a hidden line beside a shown one', `> a quoted note\nAgent UAT: FAILED (old)\n\n${LINE}`, '2, as GitHub draws line 2 inside the quote above: start it with > so it does not count, or remove it'],
+    ['two hidden lines beside a shown one', `> a quoted note\nAgent UAT: FAILED (old)\nAgent UAT: FAILED (older)\n\n${LINE}`, '3, as GitHub draws lines 2, 3 inside the quote above: start each with > so it does not count, or remove it'],
+    ['two shown lines', `${LINE}\n\n${LINE}`, '2'],
     // L10 and L8: evidence that draws nothing.
     ['a no-break space reference', 'Agent UAT: PASSED (&nbsp;)', 'Agent UAT: PASSED with no evidence'],
     ['a zero-width space', `Agent UAT: PASSED (${cp(0x200b)})`, 'Agent UAT: PASSED with no evidence'],
     ['zero-width space references', 'Agent UAT: PASSED (&#8203;&#x200B;&ZeroWidthSpace;)', 'Agent UAT: PASSED with no evidence'],
     ['a picture with no source', 'Agent UAT: PASSED (<img>)', 'Agent UAT: PASSED with no evidence'],
     ['tags around a space', 'Agent UAT: PASSED (<b> </b><?x?><!X>)', 'Agent UAT: PASSED with no evidence'],
+    // PR 2026 G2 L1. Red on a02809d: each passed, though GitHub draws a link only by its words.
+    ...['[]()', '[ ]()', '[](https://example.com/runs/12)', '[](https://example.com/a_(b))', '[](https://example.com "run 12")', '[](<https://example.com/a b>)', '[][run]', '[&nbsp;](https://example.com)',
+      '[[]()]()', '[](https://example.com) [](https://example.com)', '![]()', '![][run]', '[![]()](https://example.com)']
+      .map(link => [`an empty link or picture: ${link}`, `Agent UAT: PASSED (${link})`, 'Agent UAT: PASSED with no evidence']),
   ];
   for (const [name, body, has] of hidden) {
     const verdict = agentUatVerdict(body);
@@ -270,6 +285,7 @@ test('the Agent UAT line reader draws quotes, tags and invisible evidence as Git
   const started = Date.now();
   assert.equal(agentUatVerdict(`Agent UAT: PASSED (${'<a b="'.repeat(80000)})`).passed, true);
   assert.equal(agentUatVerdict(`Agent UAT: PASSED (${'<img a=1 '.repeat(50000)})`).passed, true);
+  for (const link of ['[](', '](', '](a(', '](" ', '![](', '[](<', '[](\\', '][']) agentUatVerdict(`Agent UAT: PASSED (${link.repeat(50000)})`);
   assert.ok(Date.now() - started < 2000);
 });
 

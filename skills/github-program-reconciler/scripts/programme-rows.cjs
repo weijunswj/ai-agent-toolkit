@@ -8,7 +8,7 @@
 //   Rows #1599: 5, 6 (part)    one line per task when it names several
 //   Rows: none                 it settles no row of that task
 //
-// An item is a row id, 1 to 999 with no leading zero (a task page may hold more than 99 DONE WHEN rows), alone (the PR finishes that row) or followed by
+// An item is a row id, 1 to 9999 with no leading zero (a row keeps its number for good, so the numbers only grow), alone (the PR finishes that row) or followed by
 // ` (part)` (part of it) or ` (undo)` (it takes the row back). A record comment on the task (a record ID
 // of the binding's prefix) may also say `(dropped)`, or `(moved #<n>)` for a row that moved to task n.
 // Lines are read at the top level of the text only (outside code, quotes, lists, comments and generated
@@ -18,7 +18,7 @@
 const layout = require('./programme-page-layout.cjs');
 
 const LINE = /^Rows(?: #([1-9][0-9]{0,8}))?: (.+)$/;
-const ITEM = /^([1-9][0-9]{0,2})(?: \((part|undo|dropped|moved #([1-9][0-9]{0,8}))\))?$/;
+const ITEM = /^([1-9][0-9]{0,3})(?: \((part|undo|dropped|moved #([1-9][0-9]{0,8}))\))?$/;
 const PR_KINDS = new Set(['done', 'part', 'undo']);
 // GitHub's closing words (close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved), Completes
 // and Refs, before a list of `#n` or `owner/repo#n` references.
@@ -98,9 +98,10 @@ function recordClaim(text, { task, pr }) {
 // The newest trusted G2 verdict on a pull request at any head (the #1540 plan 5.1: a verdict at an
 // earlier head still counts, since the bump or a main merge lands after it), or null: { verdict, carry,
 // rows }. Trusted: a comment by an account that can write here whose first line is a `Toolkit-G2:` line
-// (g2-verdict.cjs); `rows` is its readable `Rows:` line after the route line, or null; `carry` its
+// (g2-verdict.cjs); `rows` is its one readable rows line for `task` after the route line, or null: `Rows #<task>:`, or
+// the bare form when the pull request names that task alone (`alone`), since row 5 of one task is not row 5 of another; `carry` its
 // `Carry: body-only` UAT floor (toolkit-review-carry.cjs), or null. An edited verdict counts from its edit.
-function newestVerdict(comments, { carryFloor = () => null } = {}) {
+function newestVerdict(comments, { carryFloor = () => null, task = null, alone = true } = {}) {
   const { VERDICT, WRITERS } = require('./g2-verdict.cjs');
   const found = (Array.isArray(comments) ? comments : []).filter(comment => comment && WRITERS.includes(comment.author_association))
     .map(comment => ({ comment, lines: String(comment.body || '').replace(/\r\n?/g, '\n').split('\n') }))
@@ -109,8 +110,8 @@ function newestVerdict(comments, { carryFloor = () => null } = {}) {
   const last = found[found.length - 1];
   if (!last) return null;
   const rest = last.lines.slice(2, last.lines.indexOf('---') > 1 ? last.lines.indexOf('---') : undefined);
-  const line = rest.find(text => /^Rows\b/.test(text));
-  return { verdict: last.match[1], carry: carryFloor(last.lines.slice(2)), rows: line ? parseRowsLine(line) : null };
+  const lines = rest.filter(text => /^Rows\b/.test(text)).map(text => parseRowsLine(text)).filter(line => line && (line.task === null ? alone : line.task === task));
+  return { verdict: last.match[1], carry: carryFloor(last.lines.slice(2)), rows: lines.length === 1 ? lines[0] : null };
 }
 
 // What a verdict agrees a PR delivers whole: a PASS, or a FAIL that only failed its body (`Carry:`),
@@ -355,8 +356,9 @@ function rowsTableBody(rows, { states = storedStates(rows), repository = '', tas
 // { unreadable } with why (a page GitHub may draw in another way too, github-page.cjs). A page with a drawn ROWS block (a task with rows set) is read from its table: a
 // row counts as settled only when its mark is done or moved, or its text is struck through (dropped); any
 // other line that does not read as the table the sweep draws makes the block unreadable. Any other page
-// counts its DONE WHEN checkbox rows (programme-child-rows.cjs doneWhenChecks), whose place is the id a
-// Rows line names; checkbox rows under a ROWS heading (polish rows) have no such id and are not counted.
+// counts its DONE WHEN checkbox rows (programme-child-rows.cjs doneWhenNumbers), whose id is what a
+// Rows line names: null for an open row with no number yet on a numbered page, which nothing settles, and a
+// number two rows share makes the page unreadable; checkbox rows under a ROWS heading (polish rows) have no such id and are not counted.
 // Pure; the readers load only for a page that holds rows. The table reader is default-deny (gate rules,
 // Input readers): a row reads settled only as the sweep draws it, so a summary-like line holding a pipe
 // is a table line, not the `<done> of <rows>` line, and a struck-through text counts as dropped only when
@@ -387,8 +389,10 @@ function openPageRows(body) {
   const childRows = require('./programme-child-rows.cjs');
   const doubt = childRows.unreadable(text);
   if (doubt) return { unreadable: `it cannot be read for certain (${doubt})` };
-  const rows = childRows.doneWhenChecks(text).map((check, index) => ({ id: index + 1, ...check })).filter(check => !check.ticked)
-    .map(({ id, text: what }) => ({ id, text: what }));
+  const checks = childRows.doneWhenChecks(text);
+  const shared = checks.find(check => check.id === null && check.number !== null);
+  if (shared) return { unreadable: `more than one of its DONE WHEN rows has the number ${shared.number}: take it off the newer one, and the next row-write gives that row its own` };
+  const rows = checks.filter(check => !check.ticked).map(({ id, text: what }) => ({ id, text: what }));
   return { ids: rows.map(row => row.id), rows };
 }
 

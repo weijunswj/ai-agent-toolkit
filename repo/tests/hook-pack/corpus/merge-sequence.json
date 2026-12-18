@@ -540,6 +540,18 @@
       "status": "pass"
     },
     {
+      "id": "MERGE.github-refused-retry-step",
+      "source": "#1030 (17 Dec 2026): GitHub refused a merge although every check had passed, and the owner was asked although their own click worked about 15 minutes later. The step after the owner's tap names what decides the one retry, and the hold lets that command run",
+      "kind": "state",
+      "hosts": ["claude"],
+      "note": "The merge card is a Claude Code card; Codex records no tap.",
+      "steps": [{"payload":{"tool_name":"AskUserQuestion","tool_use_id":"toolu_card","tool_input":{"questions":[{"question":"Merge toolkit-test-fixture/hook-pack-fixture#5 at {head7}?","header":"Merge","multiSelect":false,"options":[{"label":"Merge","description":"Merges pull request 5 of toolkit-test-fixture/hook-pack-fixture into its base branch, at commit {head}. Nothing else is approved."},{"label":"Not now","description":"Leave it open. Nothing is merged."}]}]}},"expect":{"decision":"allow"}},{"event":"PostToolUse","payload":{"tool_name":"AskUserQuestion","tool_use_id":"toolu_card","tool_input":{"questions":[{"question":"Merge toolkit-test-fixture/hook-pack-fixture#5 at {head7}?","header":"Merge","multiSelect":false,"options":[{"label":"Merge","description":"Merges pull request 5 of toolkit-test-fixture/hook-pack-fixture into its base branch, at commit {head}. Nothing else is approved."},{"label":"Not now","description":"Leave it open. Nothing is merged."}]}]},"tool_response":{"questions":[{"question":"Merge toolkit-test-fixture/hook-pack-fixture#5 at {head7}?","header":"Merge","multiSelect":false,"options":[{"label":"Merge","description":"Merges pull request 5 of toolkit-test-fixture/hook-pack-fixture into its base branch, at commit {head}. Nothing else is approved."},{"label":"Not now","description":"Leave it open. Nothing is merged."}]}],"answers":{"Merge toolkit-test-fixture/hook-pack-fixture#5 at {head7}?":"Merge"}}},"expect":{"decision":"allow","context_contains":["Then, if GitHub itself refuses the merge, save what it printed to a file and run node","toolkit-merge-retry.cjs"]}}],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"node \"C:/Users/example/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/toolkit-merge-retry.cjs\" --pr 5 --head {head} --refusal refusal.txt"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","commits":[{"files":{"README.md":"fixture\n"},"message":"base"},{"files":{"notes.md":"task change\n"},"message":"task change"}]},"owner_session":true},
+      "expect": {"decision":"allow"},
+      "status": "pass"
+    },
+    {
       "id": "MERGE.auto-mode-refused-other-call",
       "source": "Train PR 1988 and PRs 1984 and 1989 (10 Dec 2026): Claude Code auto mode refused a landing step and the owner had to type the merge line each time. Claude Code runs PermissionDenied for such a refusal (proved on the desktop app engine 2.1.341); Toolkit notes it and asks for the retry; any other refused call gets no retry and its next call runs as before",
       "kind": "benign",

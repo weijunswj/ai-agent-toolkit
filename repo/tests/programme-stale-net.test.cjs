@@ -378,6 +378,20 @@ test('N-14b: at most CHILD_REOPEN_PER_PASS tasks reopen in one pass; the rest re
   assert.equal(issues.filter(n => fx.github.issues.get(n).state === 'open').length, issues.length);
 });
 
+// PR 2177 G2 L4: on a numbered page an unticked row added by hand has no number, and the public reopen comment
+// said "DONE WHEN row null" for it. Red on ae5e126 with the notice's old line: the comment named row null.
+test('PR 2177 G2 L4: the reopen comment names a row with no number in words, never as row null', () => {
+  const done = doc => Object.assign(doc, { lifecycle: 'DONE', closed_by_sweep: true });
+  const page = '## DONE WHEN\n<!-- programme-rows last=2 -->\n\n- [x] **1.** the first row\n- [ ] **2.** the second row\n- [ ] a row added by hand\n';
+  const fx = fixture([{ issue: 94, state: 'closed', body: page, doc: done }], { minToolkit: require('../../skills/github-program-reconciler/scripts/programme-readers.cjs').CHILD_REOPEN_READERS_SINCE });
+  fx.github.issues.get(94).state_reason = 'completed';
+  fx.pass();
+  const [notice] = fx.github.commentsOf(94).filter(comment => comment.body.startsWith('<!-- toolkit-child-reopen:'));
+  assert.equal(fx.github.issues.get(94).state, 'open');
+  assert.doesNotMatch(notice.body, /null/);
+  assert.match(notice.body, /\n- DONE WHEN row 2: the second row\n- DONE WHEN row with no number of its own: a row added by hand\n/);
+});
+
 // PR 1935 G2 M1: the closing check and the reopen read the same rows. A task's last slice says `Closes #n`
 // with `Rows: k`; the closing check lets it through, GitHub closes the task on the merge with row k still
 // unticked (rows on a task without rows set are ticked by hand after the merge), and the sweep must not

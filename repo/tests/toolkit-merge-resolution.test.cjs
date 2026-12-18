@@ -139,8 +139,11 @@ test('in-place merge: changes that only touch apply each at its own place; the s
 // What counts as the same line changed: at least half of the longer line's words stay.
 test('in-place merge: a line changed one for one is the same line while at least half of the longer one\'s words stay', () => {
   const carries = (was, now) => mergeLines(['start();', was, 'end();'], ['start();', now, 'end();'], ['start();', 'x();', was, 'end();'], { inPlace: true }) !== null;
-  for (const [was, now] of [['  doThing();', '  doThing(ctx);'], ['const limit = 1;', 'const limit = 2;'], ['| beta | two |', '| beta | two, reviewed |'], ['  send(user);', '  await send(user);']]) assert.equal(carries(was, now), true, `${was} -> ${now}`);
+  for (const [was, now] of [['  doThing();', '  doThing(ctx);'], ['const limit = 1;', 'const limit = 2;'], ['| beta | two |', '| beta | two, reviewed |'], ['  send(user);', '  await send(user);'], ['  opts.send(user, 1);', '  opts?.send(user, 2);']]) assert.equal(carries(was, now), true, `${was} -> ${now}`);
   for (const [was, now] of [['  log();', '  if (!ok) return;'], ['  doThing();', '  if (ok) doThing();'], ['  return a(b);', '  return c(d);'], ['}', '});'], ['', '  guard();'], ['  guard();', '']]) assert.equal(carries(was, now), false, `${was} -> ${now}`);
+  // PR 2175 G2 L1: half the words stay, but the line calls something else, calls less, or runs behind a new test.
+  for (const [was, now] of [['  log(user);', '  authorize(user);'], ['  logRequest(req, res, next);', '  requireAdmin(req, res, next);'], ['  app.use(logger(app));', '  app.use(requireAuth(app));'],
+    ['  audit.log(user);', '  audit.deny(user);'], ['  allowed(user) && save(user);', '  fine && save(user);'], ['  send(user, opts);', '  if (ok) send(user, opts);'], ['  send(user, opts);', '  if(ok) send(user, opts);']]) assert.equal(carries(was, now), false, `${was} -> ${now}`);
 });
 
 // PR 2101 G2 M2: the touching rule counted lines, so a change that adds a guard and drops or folds a
@@ -208,6 +211,8 @@ function fusedScratch() {
     // PR 2142 G2 L1: main swaps log() for a guard and the PR adds its effect just before it, then the other way round.
     swapForGuard: { base: LOGGED, pr: ['  prepare();', '  doThing();', '  sendEmail();', '  log();', '  done();'], main: ['  prepare();', '  doThing();', OK, '  done();'], fix: ['  prepare();', '  doThing();', '  sendEmail();', OK, '  done();'] },
     prSwapsForGuard: { base: LOGGED, pr: ['  prepare();', '  doThing();', OK, '  done();'], main: ['  prepare();', '  doThing();', '  sendEmail();', '  log();', '  done();'], fix: ['  prepare();', '  doThing();', '  sendEmail();', OK, '  done();'] },
+    // PR 2175 G2 L1: the guard swapped in takes the same arguments, so half the words stay.
+    sameArgumentsForGuard: { base: ['  prepare();', '  doThing();', '  log(user);', '  done();'], pr: ['  prepare();', '  doThing();', '  sendEmail(user);', '  log(user);', '  done();'], main: ['  prepare();', '  doThing();', '  authorize(user);', '  done();'], fix: ['  prepare();', '  doThing();', '  sendEmail(user);', '  authorize(user);', '  done();'] },
     // Main folds its guard into the call, so it no longer covers the effect the PR adds after it.
     guardFolded: { pr: ['  prepare();', '  doThing();', '  sendEmail();'], main: ['  prepare();', '  if (ok) doThing();'], fix: ['  prepare();', '  if (ok) doThing();', '  sendEmail();'] },
     // Two lines swapped side by side: main's guard, then the PR's effect.
@@ -246,7 +251,7 @@ test('a fix where one side adds lines beside the other side\'s new, swapped or r
   const verdicts = Object.fromEntries(Object.keys(heads).map(name => [name, reader.resolution(reviewed[name], heads[name]).verdict]));
   assert.deepEqual(verdicts, { effectBeforeMainsGuard: 'SHORT', prTailFused: 'SHORT', mainTailFused: 'SHORT', twoInsertions: 'SHORT', neighbours: 'CARRY',
     mainsGuardAndDrop: 'SHORT', mainsGuardAndFold: 'SHORT', prEffectAndDrop: 'SHORT', mainsGuardForThree: 'SHORT',
-    swapForGuard: 'SHORT', prSwapsForGuard: 'SHORT', guardFolded: 'SHORT', swapBesideSwap: 'SHORT', guardRemoved: 'SHORT', besideRemoval: 'SHORT',
+    swapForGuard: 'SHORT', prSwapsForGuard: 'SHORT', sameArgumentsForGuard: 'SHORT', guardFolded: 'SHORT', swapBesideSwap: 'SHORT', guardRemoved: 'SHORT', besideRemoval: 'SHORT',
     guardBeforeLongerLine: 'CARRY', guardBeforeOneForOne: 'CARRY' });
   // The short review is shown where the effect landed against main's guard: the line number, and the line on each side.
   const listed = name => reader.resolution(reviewed[name], heads[name]).files.map(entry => [entry.file, entry.lines]);

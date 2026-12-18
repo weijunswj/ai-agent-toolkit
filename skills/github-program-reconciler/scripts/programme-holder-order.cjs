@@ -39,8 +39,8 @@ const OPS = Object.freeze({
   // The shaped hand-written text inline, as `page`.
   shape: { required: ['issue', 'page'], optional: [] },
   // One row change: `add` (a list of rows), `tick` or `untick` (a list of words, each naming one row), `reword`
-  // (words) with `text`, or `move` (words) with `to`.
-  'row-write': { required: ['issue'], optional: ['add', 'tick', 'untick', 'reword', 'text', 'move', 'to'] },
+  // (words) with `text`, `move` (words) with `to`, or `number` (true).
+  'row-write': { required: ['issue'], optional: ['add', 'tick', 'untick', 'reword', 'text', 'move', 'to', 'number'] },
 });
 // A `mark-archive` write names whole lines of the page: the line to put `## Archive` above, or the
 // link lines to remove.
@@ -100,7 +100,8 @@ function checkOp(op, at) {
   if (op.command === 'row-write') {
     const line = value => typeof value === 'string' && value.trim() !== '' && value.length <= LINE_LIMIT && !/[\r\n]/.test(value);
     const lines = value => Array.isArray(value) && value.length > 0 && value.length <= REMOVE_LIMIT && value.every(line);
-    if (['add', 'tick', 'untick', 'reword', 'move'].filter(key => op[key] !== undefined).length !== 1) throw refuse(`write ${at + 1} (row-write) needs exactly one of add, tick, untick, reword or move`);
+    if (['add', 'tick', 'untick', 'reword', 'move', 'number'].filter(key => op[key] !== undefined).length !== 1) throw refuse(`write ${at + 1} (row-write) needs exactly one of add, tick, untick, reword, move or number`);
+    if (op.number !== undefined && op.number !== true) throw refuse(`write ${at + 1} (row-write) takes number only as true`);
     for (const key of ['add', 'tick', 'untick']) if (op[key] !== undefined && !lines(op[key])) throw refuse(`write ${at + 1} (row-write) needs ${key} as a list of 1 to ${REMOVE_LIMIT} lines`);
     for (const [key, other] of [['reword', 'text'], ['move', 'to']]) if ((op[key] === undefined) !== (op[other] === undefined)) throw refuse(`write ${at + 1} (row-write) takes ${key} and ${other} together`);
     for (const key of ['reword', 'text', 'move']) if (op[key] !== undefined && !line(op[key])) throw refuse(`write ${at + 1} (row-write) needs ${key} as one line of at most ${LINE_LIMIT} characters`);

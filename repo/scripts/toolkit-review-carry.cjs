@@ -200,11 +200,19 @@ function lineHunks(from, to) {
   return hunks;
 }
 
-// Whether a hunk changes one line for mostly the same line: at least half of the longer one's words are in
-// both. Any other change that holds a line holds a new one, however many lines it replaces.
+// What a line calls: each name right before a bracket (`log(`, `app.use(`), and each word that guards what
+// follows it (`if (`), sorted.
+const CALL = /(?<![\p{L}\p{N}_$#.])(?:(?:if|while|for|switch|catch|unless|until)(?= *\()|[\p{L}_$#][\p{L}\p{N}_$#]*(?:\??\.[\p{L}_$#][\p{L}\p{N}_$#]*)*(?=(?:\?\.)?\())/gu;
+const callsOf = line => (line.match(CALL) || []).map(name => name.replaceAll('?.', '.')).sort().join('\n');
+
+// Whether a hunk changes one line for mostly the same line: both call the same things, and at least half of the
+// longer one's words are in both. Any other change that holds a line holds a new one, however many lines it
+// replaces: `authorize(user);` in place of `log(user);` is a guard nobody read beside the other side's line.
 function sameLineChanged(base, hunk) {
   if (hunk.lines.length !== 1 || hunk.end - hunk.start !== 1) return false;
-  const [was, now] = [base[hunk.start], hunk.lines[0]].map(line => line.match(/[\p{L}\p{N}_]+/gu) || []);
+  const lines = [base[hunk.start], hunk.lines[0]];
+  if (callsOf(lines[0]) !== callsOf(lines[1])) return false;
+  const [was, now] = lines.map(line => line.match(/[\p{L}\p{N}_]+/gu) || []);
   const left = [...was];
   const shared = now.filter(word => { const at = left.indexOf(word); if (at >= 0) left.splice(at, 1); return at >= 0; }).length;
   return shared > 0 && shared * 2 >= Math.max(was.length, now.length);

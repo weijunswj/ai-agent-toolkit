@@ -27,12 +27,15 @@ function plainLine(text, length = Infinity) {
 // Said on the line of a page somebody who cannot write here opened.
 const writerOf = record => (record.outsider ? ' by an outsider' : '');
 
+// A row by its number; one added by hand has none until the next row command.
+const rowName = record => (record.row === null ? 'row with no number yet' : `row ${record.row}`);
+
 // What a record is, before its text.
 function headOf(record) {
   const day = record.at === null ? '' : `, ${dayOf(record.at)}`;
   switch (record.kind) {
     case 'record': return `${record.tag}, comment on #${record.number}${day}`;
-    case 'row': return `#${record.number} row ${record.row}, ${record.open ? 'open' : 'closed'}`;
+    case 'row': return `#${record.number} ${rowName(record)}, ${record.open ? 'open' : 'closed'}`;
     case 'task': return `#${record.number}, ${record.open ? 'open' : 'closed'} task${writerOf(record)}`;
     case 'pull': return `PR #${record.number}${writerOf(record)}, ${record.open ? 'open' : 'closed'}${day}`;
     case 'comment': return `Comment on #${record.number}${day}`;
@@ -55,7 +58,7 @@ function lineOf({ record, replaced = new Map(), names = [], missing = [], rows =
   const near = (label, neighbour) => (neighbour ? `; ${label}: ${neighbour.tag}${marked(neighbour.tag)}, ${plainLine(textOf(neighbour), Math.min(length, 90))} ${neighbour.path}` : '');
   return `- ${headOf(record)}${marked(record.tag)}: ${plainLine(textOf(record), length) || '(no text)'} ${record.path}`
     + `${names.length ? `; names ${names.map(tag => (missing.includes(tag) ? `${tag} (no record found)` : mark(tag) ? `${tag} (${mark(tag)})` : tag)).join(', ')}` : ''}`
-    + `${rows.length ? `; named by ${rows.slice(0, 2).map(row => `#${row.number} row ${row.row}`).join(', ')}` : ''}${mentions.length ? `; mentions ${mentions.slice(0, 3).map(number => `#${number}`).join(', ')}` : ''}`
+    + `${rows.length ? `; named by ${rows.slice(0, 2).map(row => `#${row.number} ${rowName(row)}`).join(', ')}` : ''}${mentions.length ? `; mentions ${mentions.slice(0, 3).map(number => `#${number}`).join(', ')}` : ''}`
     + near('just before it there', before) + near('just after it', after);
 }
 

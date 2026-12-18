@@ -479,10 +479,11 @@ class IssueClosureGuard {
     if (page.unreadable) return unknown(`Issue ${target.repository}#${target.number}: ${page.unreadable}, so Toolkit cannot tell whether rows are left. Use Refs, or mend the page so GitHub shows its rows plainly (a ROWS block goes back as the sweep draws it).`);
     if (!page.ids.length) return null;
     const settled = target.repository === this.repository ? this.rows.settled(texts, this.repository, target.number) : new Set();
-    const left = page.ids.filter(id => !settled.has(id));
-    if (!left.length) return null;
+    const open = page.ids.filter(id => !settled.has(id)), unnumbered = open.filter(id => id === null).length;
+    if (!open.length) return null;
+    const left = [...open.filter(id => id !== null), ...(unnumbered ? [`${unnumbered} with no number yet (row-write numbers them)`] : [])];
     const ref = target.repository === this.repository ? `#${target.number}` : `${target.repository}#${target.number}`;
-    return { status: 'refused', reason: `Issue ${target.repository}#${target.number} keeps unticked DONE WHEN row${left.length === 1 ? '' : 's'} ${left.join(', ')} that this PR's Rows line does not settle, so merging it would close the task with work left. Use Refs ${ref} instead of a closing word, or list in a Rows line the rows this PR finishes.` };
+    return { status: 'refused', reason: `Issue ${target.repository}#${target.number} keeps unticked DONE WHEN row${open.length === 1 ? '' : 's'} ${left.join(', ')} that this PR's Rows line does not settle, so merging it would close the task with work left. Use Refs ${ref} instead of a closing word, or list in a Rows line the rows this PR finishes.` };
   }
   pullRequest(number, budget) {
     if (!Number.isSafeInteger(number) || number < 1) throw new Error('Missing or invalid PR number.');
