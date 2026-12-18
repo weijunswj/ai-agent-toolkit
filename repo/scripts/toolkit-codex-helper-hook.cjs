@@ -371,7 +371,13 @@ function braceReadingCost(text, spans, comments) {
     }
     // A double-quoted string, and bash's $'...' quoting ($), take backslash escapes.
     if (quote) { if (char === '\\') at += 1; else if (char === (quote === '$' ? "'" : '"')) quote = ''; continue; }
-    if (char === '\\') { at += 1; continue; }
+    if (char === '\\') {
+      // A line continuation at a word start is removed before the shell reads words, so with comments read
+      // the word, and a comment, may start after it.
+      const lineEnd = text[at + 1] === '\n' ? 1 : (text[at + 1] === '\r' && text[at + 2] === '\n' ? 2 : 0);
+      if (comments && lineEnd && at === start) { at += lineEnd; start = at + 1; continue; }
+      at += 1; continue;
+    }
     if (char === "'" || char === '"') { quote = char; continue; }
     if (char === '$' && text[at + 1] === "'") { quote = '$'; at += 1; continue; }
     if (/[\s;&|()<>]/.test(char)) { endWord(at); continue; }

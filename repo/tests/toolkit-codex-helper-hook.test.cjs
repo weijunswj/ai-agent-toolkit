@@ -879,6 +879,13 @@ test('6A: the Codex quick screen flags a command whose brace expansions may spen
   for (const command of ["true # it's\nls src/{a,b}", `true # it\necho '${groups}'`]) {
     assert.equal(hook.flagged(shell(command)), false, command);
   }
+  // PR 2185 G2 L1 (#1005): a line continuation (backslash, line break) is removed before the shell reads
+  // words, so a `#` right after one at a word start opens a comment too. Red before: none was flagged.
+  for (const command of [`true \\\n# it's\necho ${groups}`, `echo "$(true \\\n# it's\necho ${groups})"`, `true \\\r\n# it's\r\necho ${groups}`, `true \\\n\\\n# a ) b\necho ${groups}`]) {
+    assert.equal(hook.flagged(shell(command)), true, JSON.stringify(command));
+  }
+  // Inside a word a continuation joins its two halves, so the `#` is no comment there and the quote is open.
+  assert.equal(hook.flagged(shell(`echo a\\\n#' ${groups}`)), false);
   // The bound: no group, no cost; each group multiplies it.
   assert.equal(hook.braceCost('echo hello world'), 0);
   assert.equal(hook.braceCost('a{b,c}'), 2 * 2 * 2 * 7);
@@ -945,10 +952,11 @@ test('6A: every call the merge hold or the issue closure check refuses on Codex 
   const nested = (depth) => Array.from({ length: 1 + pick(7) }, () => (depth < 3 && pick(5) === 0
     ? (depth % 2 ? `'${nested(depth + 1)}'` : `"${nested(depth + 1)}"`) : runnerWords[pick(runnerWords.length)])).join(' ');
   for (let count = 0; count < 300; count += 1) commands.push(nested(0));
-  // Braces past the budget on the line after a comment that holds quote marks, brackets and backticks.
+  // Braces past the budget on the line after a comment that holds quote marks, brackets and backticks,
+  // the comment sometimes after a line continuation.
   const commentPieces = ['it\'s', '"', ')', '(', '`', '$(', '\\', '{', '}', '#', ' ', 'a', '; '];
   for (let count = 0; count < 150; count += 1) {
-    const comment = `true # ${Array.from({ length: 1 + pick(5) }, () => commentPieces[pick(commentPieces.length)]).join('')}\necho ${groups}`;
+    const comment = `true ${count % 4 ? '' : '\\\n'}# ${Array.from({ length: 1 + pick(5) }, () => commentPieces[pick(commentPieces.length)]).join('')}\necho ${groups}`;
     commands.push(count % 3 ? comment : `echo "$(${comment})"`);
   }
   const { closureWriteCandidate } = require('../scripts/toolkit-shell-call.cjs');
