@@ -514,16 +514,19 @@ class PageWriter {
     this.history = HISTORY;
     let mine = null, under = null;
     for (let tries = 0; tries < TRIES; tries += 1) {
-      const now = this.read(issue);
-      // An edit the last try wrote over was the newest page, with what its own writer put back on it: that page is the one to go on from.
-      const from = now.body === mine ? under : now.body;
+      const now = this.read(issue), numbers = new NumberLedger([now.body, ...textsOf(now.edits)]);
       // With nothing on top of the write, the page it replaced goes back byte for byte.
       const exact = now.body === next && over.length === replaced.length;
-      const undone = exact ? replaced[0].text : undo.onto(from);
-      const made = exact ? undone : over.reduce((body, edit) => edit.onto(body), undone ?? from);
-      const put = exact || made === now.body ? made : new NumberLedger([now.body, ...textsOf(now.edits)]).settled(made);
+      const from = body => {
+        const undone = undo.onto(body), made = over.reduce((text, edit) => edit.onto(text), undone ?? body);
+        const put = made === now.body ? made : numbers.settled(made);
+        return { put, back: undone !== null && over.every(edit => !edit.doubt && edit.on(put)), holds: over.every(edit => edit.on(put)) };
+      };
+      // An edit the last try wrote over was the newest page, with what its own writer put back on it: that page is the one to go on from.
+      const made = exact ? [{ put: replaced[0].text, back: true }] : (now.body === mine ? [under, now.body] : [now.body]).map(from);
+      const { put, back } = made.find(one => one.holds) ?? made.at(-1);
       const sent = put === now.body ? null : this.send(issue, now, put);
-      if (!sent?.replaced.length) return exact || (undone !== null && over.every(edit => !edit.doubt && edit.on(put)));
+      if (!sent?.replaced.length) return back;
       add(sent.replaced);
       [mine, under] = [put, sent.replaced[0].text];
     }
