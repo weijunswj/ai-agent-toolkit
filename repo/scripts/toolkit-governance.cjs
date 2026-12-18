@@ -80,7 +80,7 @@ const CHANGE_ANOTHER = summary.CHANGE_LATER;
 const CHOSEN_PART = 'Programme file as merged';
 // Parts that tell a reply how to read a change, never named to the owner as what changed.
 const QUIET_PARTS = new Set([summary.UNREAD_PART, CHOSEN_PART]);
-// A settings fix's identity: exactly what it changes, so a yes to it stands only for that same fix (#1546 row 162).
+// A settings fix's identity: exactly what it changes, so a yes to it stands only for that same fix until it is applied (#1546 row 162).
 const fixIdentity = fix => crypto.createHash('sha256').update(JSON.stringify(fix)).digest('hex').slice(0, 16);
 const STANDING_YES = 'GitHub settings: your earlier yes to this same fix stands (it changes nothing else), so Toolkit applies it now and does not ask again. A fix that changes is asked once.';
 // The reference the agent puts in front of the owner's answer, read off before the answer is parsed.
@@ -1298,6 +1298,8 @@ class ToolkitGovernanceCli {
     // the owner's yes only where it is asked.
     if (!reads.findings.some(item => item.severity === 'unverified')) {
       try { require('./toolkit-governance-parts.cjs').record(this.#registryOptions, state.repository_id, { settings: reads.findings, settingsFix: Boolean(rows.fix) }); } catch { /* not saved: the background check catches up */ }
+      // A yes covers one pending fix: a full read with nothing to fix spends it, so drift coming back later is asked again.
+      if (!rows.fix) this.#saveYes(state, null);
     }
     return { rows, unread: null };
   }
@@ -1574,7 +1576,6 @@ class ToolkitGovernanceCli {
     const without = key => facts => ({ ...facts, ...(key === 'fix' ? { settings: facts.settings ? { ...facts.settings, fix: null } : facts.settings } : { update: null }) });
     const numbered = pull => (Number.isSafeInteger(pull?.number) && pull.number > 0 ? pull.number : null);
     if (chosen.fix === 'no') {
-      this.#saveYes(state, null);
       this.#print(false, {}, ['GitHub settings: not changed. Nothing was written; Toolkit asks again next time.', ...stillLeft(without('fix'))]);
       return 0;
     }

@@ -431,7 +431,7 @@ const TRIGGER_FILTERS = Object.freeze(['paths', 'paths-ignore', 'branches', 'bra
 // Whether an empty flow mapping (`{}`) at `path` reads as nothing: true where readWorkflow never reads
 // the value, or reads it as a mapping (on and its events, env, defaults and defaults.run, jobs, a job,
 // a job's env, defaults and strategy, a step's env). Where it reads a list or a value (needs, steps,
-// name, if, run, shell, a filter, an env value), `{}` is another type, so it stays outside.
+// name, if, run, shell, a filter, an env value), `{}` is another type, so it stays outside, as it does as a list item.
 function emptyMappingReadable(path) {
   if (!readsValue(path)) return true;
   const [top, , field, , stepField] = path;
@@ -536,6 +536,7 @@ function strictSubsetProblem(source) {
       if (/^[|>]/.test(body)) return `line ${number} is a block scalar list item`;
       const problem = plainValueProblem(body);
       if (problem) return `line ${number} has ${problem}`;
+      if (EMPTY_FLOW_MAPPING.test(body)) return `line ${number} gives a list item an empty mapping ({}), which this check never reads as a list item`;
       noDeeper = indent;
       continue;
     }

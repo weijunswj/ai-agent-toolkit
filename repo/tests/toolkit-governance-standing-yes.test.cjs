@@ -57,15 +57,22 @@ test('a fix that changed is asked once, and the old yes covers nothing', async t
   assert.equal(yes(), null, 'the yes to the old fix is gone');
 });
 
-test('a no to the fix leaves no yes standing', async t => {
-  const { ctx, tried, yes } = refusedFix(t);
-  await run(ctx, ['setup']);
-  await reply(ctx, '1A');
+// G2 round 1 M1: a yes covers one pending fix. Once that fix reads back applied, the item is current and the
+// yes is spent: the same drift coming back later (the owner removed the ruleset) is a new item, asked again.
+test('red-first: a yes is spent once its fix reads back applied, so the same drift later is asked again', async t => {
+  const ctx = governedSince(t);
+  const github = fakeGitHub(ctx);
+  const id = governance.governanceState(ctx.repo, ctx.registryOptions).repository_id;
+  assert.match((await run(ctx, ['setup'])).out, QUESTION);
+  const applied = await reply(ctx, '1A');
+  assert.equal(applied.code, 0, applied.err);
+  assert.deepEqual(github.writes.map(entry => entry[0]), ['protection ruleset'], 'the fix is written once');
+  assert.equal(parts.yesOf(ctx.registryOptions, id), null, 'the yes is spent once the fix reads back applied');
+  github.own = null;
   askAgain(ctx);
-  ctx.cli = { ...ctx.cli, protectionWriter: (slug, checks) => { tried.push([slug, checks]); return { ok: false, reason: 'forbidden' }; } };
-  parts.recordYes(ctx.registryOptions, governance.governanceState(ctx.repo, ctx.registryOptions).repository_id, null);
-  const asked = await run(ctx, ['setup']);
-  assert.match(asked.out, QUESTION);
-  assert.equal((await reply(ctx, '1B')).code, 0);
-  assert.equal(yes(), null);
+  const later = await run(ctx, ['setup']);
+  assert.equal(later.code, 0, later.err);
+  assert.doesNotMatch(later.out, STANDS, 'no earlier yes is used');
+  assert.match(later.out, QUESTION, 'the drift that came back is asked again');
+  assert.equal(github.writes.length, 1, 'nothing is written without a new yes');
 });

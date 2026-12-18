@@ -1381,6 +1381,16 @@ test('P-26: empty `{}` and `[]` values read as empty, so a permissions: {} workf
     'env value as {}': WEEKLY.replace('    env: {}', '    env:\n      MODE: {}'),
     'run as {}': WEEKLY.replace('        run: python scripts/check_helper_updates.py', '        run: {}'),
     'empty mapping then children': WEEKLY.replace('permissions: {}', 'permissions: {}\n  contents: write'),
+    // A list item the reader reads is a scalar or a step, never an empty mapping (G2 round 1 M2: these read
+    // as the text {} and could turn a file it cannot read into a conformant one).
+    'needs item {}': WEEKLY.replace('    needs: []', '    needs:\n      - {}'),
+    'step {}': WEEKLY.replace('    steps:\n', '    steps:\n      - {}\n'),
+    'event item {}': WEEKLY.replace(/^on:\n[\s\S]*?workflow_dispatch: \{\}\n/m, 'on:\n  - {}\n'),
+    'schedule item {}': WEEKLY.replace('    - cron: "17 1 * * 1"  # Mondays 01:17 UTC', '    - {}'),
+    'branches item {}': WEEKLY.replace('  workflow_dispatch: {}', '  push:\n    branches:\n      - {}'),
+    'branches-ignore item {}': WEEKLY.replace('  workflow_dispatch: {}', '  push:\n    branches-ignore:\n      - {}'),
+    'paths item {}': WEEKLY.replace('  workflow_dispatch: {}', '  pull_request:\n    paths:\n      - {}'),
+    'types item {}': WEEKLY.replace('  workflow_dispatch: {}', '  pull_request:\n    types:\n      - {}'),
   };
   const verdicts = text => protection.producerVerdict(['validate'], [{ file: 'ci.yml', workflow: protection.readWorkflow(AGGREGATE) }, { file: 'weekly.yml', workflow: protection.readWorkflow(text) }], 'main');
   assert.deepEqual(Object.values(verdicts(WEEKLY)).map(entry => entry.status), ['ok', 'ok', 'ok']);
@@ -1391,4 +1401,5 @@ test('P-26: empty `{}` and `[]` values read as empty, so a permissions: {} workf
     assert.match(unread.P3.details.join('\n'), /weekly\.yml: it is outside the YAML subset this check follows \(line \d+ /, name);
   }
   assert.match(verdicts(outside['steps as {}']).P3.details.join('\n'), /gives "steps" an empty mapping \(\{\}\) where this check reads a list or a value/);
+  assert.match(verdicts(outside['needs item {}']).P3.details.join('\n'), /gives a list item an empty mapping \(\{\}\), which this check never reads as a list item/);
 });

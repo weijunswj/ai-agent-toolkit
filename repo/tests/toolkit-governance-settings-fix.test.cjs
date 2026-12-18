@@ -45,9 +45,9 @@ test('an already-governed repository with squash and rebase allowed beside an ac
   assert.equal(yes.code, 0, yes.err);
   assert.deepEqual(github.writes, [['protection ruleset', SLUG, ['plain-text'], null]], 'only Toolkit\'s own ruleset is written, as the finish writes it');
   assert.ok(yes.out.startsWith('**Changed and read back:**\n- The "Toolkit: protected default branch" ruleset on the default branch, added\n\n'), yes.out);
-  // The settings read again after the write, in one line: the table is shown once, in the summary.
+  // The settings read again after the write, in one line, then the table as it stands now, once (#1546 row 155).
   assert.match(yes.out, /^Status now: Branch protection and rulesets ON; Security settings ON\.$/m);
-  assert.doesNotMatch(yes.out, /^\| What \|/m, 'no second table after the fix');
+  assert.equal(yes.out.split(/^\| # \| What/m).length - 1, 1, 'the table is shown again once, as it stands after the fix');
   assert.doesNotMatch(yes.out, /Left to do/, 'nothing is left');
   askAgain(ctx);
   const after = await run(ctx, ['setup']);
