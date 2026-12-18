@@ -95,7 +95,7 @@ test('genuine standing task authority still reaches and cannot bypass closure re
   const ctx = context(t); merged(ctx, YES); const session = userSession(ctx);
   const input = bash(ctx, `gh pr merge 5 --merge --match-head-commit ${ctx.head}`, session);
   let calls = 0;
-  const output = hold.decide(input, { registryOptions:ctx.registryOptions,environment:{},host:ctx.host, closureGuard:{checkPullRequest(){ calls++; return {status:'refused',reason:'Open native descendants'}; }} });
+  const output = hold.decide(input, { registryOptions:ctx.registryOptions,environment:{},host:ctx.host, transport:signedIn(LOGIN, undefined, ctx.repo), closureGuard:{checkPullRequest(){ calls++; return {status:'refused',reason:'Open native descendants'}; }} });
   assert.match(output.deny, /Open native descendants/);
   assert.equal(calls, 1);
   assert.equal(decide(ctx,input), null);
@@ -125,7 +125,7 @@ const decide = (ctx, input, environment = {}) => {
     if (pr) return { status: 200, json: { number: Number(pr[1]), title: 'Fixture change', body: BODY, commits: 0, head: { sha: ctx.prHead || ctx.head }, ...(ctx.opener === null ? {} : { user: { login: ctx.opener || LOGIN, type: ctx.openerType || 'User' } }) } };
     if (/\/pulls\/\d+\/commits\?/.test(endpoint)) return { status: 200, json: [] };
     return { status: 404 };
-  });
+  }, ctx.repo);
   return hold.decide(input, {
     registryOptions: ctx.registryOptions, environment, host: ctx.host,
     transport: { request: (method, endpoint, body, options) => { (ctx.reads ||= []).push(endpoint); if (endpoint === 'user') (ctx.userTimeouts ||= []).push(options?.timeoutMs); return github.request(method, endpoint, body); } },
@@ -558,7 +558,7 @@ if (HOST === 'claude-code') test('closure matrix: typed, card, offer and standin
     const card = { cwd: ctx.repo, session_id: id, tool_name: 'AskUserQuestion', tool_use_id: `toolu_${row.id}`, tool_input: hold.mergeCard('owner/a', 7, ctx.authority) };
     assert.equal(hold.cardAsked(card, options), Boolean(row.records) && hookHost === 'claude', `${row.id} card noted`);
     // Offer: a merge-rules head refuses; the refusal leads with the card only where a tap counts.
-    const refusal = hold.decide(bash(ctx, `gh pr merge 7 --merge --match-head-commit ${ctx.authority}`, id), { registryOptions, environment, host: hookHost === null ? 'claude' : hookHost }).deny;
+    const refusal = hold.decide(bash(ctx, `gh pr merge 7 --merge --match-head-commit ${ctx.authority}`, id), { registryOptions, environment, transport: signedIn(LOGIN, undefined, ctx.repo), host: hookHost === null ? 'claude' : hookHost }).deny;
     const offered = refusal.includes(`"question":"Merge owner/a#7 at ${ctx.authority.slice(0, 7)}?"`);
     // S9b is the null-host guard for the typed route and cards; the merge itself always runs with the hook's host.
     assert.equal(offered, Boolean(row.records) || row.id === 'S9b', `${row.id} card offered`);
@@ -633,10 +633,10 @@ test('hold: with yes, a head that changes the merge rules, or one this computer 
   const connector = { cwd: ctx.repo, session_id: session, tool_name: 'mcp__github__merge_pull_request', tool_input: { owner: 'owner', repo: 'a', pullNumber: 7, expectedHeadSha: ctx.authority, merge_method: 'merge' } };
   assert.match(decide(ctx, connector).deny, /changes the merge rules/, 'a connector merge gets the same check');
   assert.match(decide(ctx, bash(ctx, `gh pr merge 7 --merge --match-head-commit ${UNKNOWN}`, session)).deny, /cannot read the changes of owner\/a#7/, 'a head not fetched here');
-  // No copy of the remote's default branch: the scope cannot be read.
+  // No answer on where the default branch is (the fake has none without this ref): the scope cannot be read.
   git(ctx.repo, ['symbolic-ref', '--delete', 'refs/remotes/origin/HEAD']);
   git(ctx.repo, ['update-ref', '-d', 'refs/remotes/origin/main']);
-  assert.match(decide(ctx, bash(ctx, `gh pr merge 7 --merge --match-head-commit ${ctx.head}`, session)).deny, /cannot read the changes/);
+  assert.match(decide(ctx, bash(ctx, `gh pr merge 7 --merge --match-head-commit ${ctx.head}`, session)).deny, /GitHub did not say where the default branch is, so Toolkit cannot tell whether owner\/a#7 changes the merge rules: run this merge again/);
   // The owner's typed merge still covers a merge-authority pull request.
   ctx.prHead = ctx.authority;
   git(ctx.repo, ['update-ref', 'refs/remotes/origin/main', ctx.main]);
@@ -809,7 +809,7 @@ for (const [kind, started] of [
     if (pr) return { status: 200, json: { number: Number(pr[1]), title: 'Fixture change', body: BODY, commits: 0, head: { sha: ctx.head }, user: { login: LOGIN, type: 'User' } } };
     if (/\/pulls\/\d+\/commits\?/.test(endpoint)) return { status: 200, json: [] };
     return { status: 404 };
-  });
+  }, ctx.repo);
   const merge = session => hook.respond('PreToolUse', { ...bash(ctx, `gh pr merge 7 --merge --match-head-commit ${ctx.head}`, session), hook_event_name: 'PreToolUse' }, { registryOptions: ctx.registryOptions, environment, localAppData, transport, loneLanding: () => null });
   const denied = out => (out?.hookSpecificOutput?.permissionDecision === 'deny' ? out.hookSpecificOutput.permissionDecisionReason : null);
   const spawnedFrom = { sessionId: 'local_44444444-4444-4444-8444-444444444444', taskId: 'task_1', title: 'Fixture', sideSession: true, name: 'fixture' };

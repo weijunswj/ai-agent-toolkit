@@ -257,6 +257,8 @@ const gate = require('./toolkit-governance-gate.cjs');
 const mergeScope = require('./toolkit-auto-merge-eligible.cjs');
 const { firstOwn } = require('./toolkit-message-sender.cjs');
 const projectsCloud = require('./toolkit-projects-cloud.cjs');
+// Loaded only for a merge on the standing answer.
+const standingParts = () => require('./toolkit-standing-merge.cjs');
 const bindingCache = require('./toolkit-governance-binding.cjs');
 const { UNREAD_LANDING, alwaysRefusedApi, landingWords, mayHoldUnreadLanding, prMergeAt } = require('./toolkit-landing-reader.cjs');
 const { validateRemoteIdentity, repositoryIdForCanonicalRemote } = require('./toolkit-repository-identity.cjs');
@@ -1798,8 +1800,9 @@ function withCardFirst(refusal, offer) {
 const denyNoting = (approvals, merge) => reason => deny(`${reason}${approvals.uncounted(merge.repository, merge.pr)}`);
 
 // The refusal for one requested merge, or the approval it uses. `standing` is the owner's standing
-// answer evaluation for this folder's repository, including a safe reason when unavailable.
-function judge(merge, approvals, standing = null, evidence = null) {
+// answer evaluation for this folder's repository, including a safe reason when unavailable, and `others(merge)`
+// gives what else makes a merge that changes the merge rules wait (toolkit-standing-merge.cjs).
+function judge(merge, approvals, standing, evidence, others) {
   const unreadable = merge.connector ? connectorRefusal(merge) : null;
   if (unreadable) return { refusal: unreadable };
   if (merge.pr === null) return { refusal: deny('this command merges a pull request Toolkit cannot identify, so it is refused. Name the pull request by number.') };
@@ -1821,6 +1824,8 @@ function judge(merge, approvals, standing = null, evidence = null) {
     const ask = denyNoting(approvals, merge);
     const problem = standingProblem(merge, standing);
     if (problem) return { refusal: ask(`task auto-merge is on for ${standing.repository}, but this merge of ${name} ${problem}, so it needs the user's typed approval. A merge without one must be exactly \`gh pr merge ${merge.pr} --merge --match-head-commit <full head sha>\` from this repository's folder, or the connector's merge tool with merge_method "merge" and its head SHA field, once the gate rules' task auto-merge conditions hold.`) };
+    const main = standing.main();
+    if (!main.commit) return { refusal: { ...ask(`task auto-merge is on for ${standing.repository}, but ${main.problem}, so Toolkit cannot tell whether ${name} changes the merge rules: ${main.step}. If it is refused again, it needs the user's typed approval.`), first: `${main.problem}: ${main.step}. Only if it is refused again:` } };
     const scope = standing.scope(merge.sha);
     if (!scope) return { refusal: ask(`task auto-merge is on for ${standing.repository}, but Toolkit cannot read the changes of ${name} at ${merge.sha} on this computer (fetch the pull request's head and the default branch first; a head the default branch already holds shows none), so its merge scope is unknown and it waits for the user's typed merge.`) };
     const rules = scope.eligible ? '' : scope.reasons.map(entry => `${entry.path}: ${entry.why}`).join('; ');
@@ -1831,7 +1836,10 @@ function judge(merge, approvals, standing = null, evidence = null) {
     // the hook's time still reaches the user (G2 M1).
     if (!scope.eligible && scope.proof_hold) return { refusal: { ...ask(`task auto-merge is on for ${standing.repository}, and ${name} is a Toolkit refresh, but its copy proof is not done here: ${scope.proof}. Until it is proved it changes the merge rules (${rules}), so this merge is refused for now. If that step says the refresh is not proved, or this merge is refused again, the user's approval lands it.`),
       first: `${name} is a Toolkit refresh whose copy proof is not done here (${scope.proof}); do that first. Only if that step says the refresh is not proved, or this merge is refused again:` } };
-    if (!scope.eligible) return { refusal: ask(`${name} changes the merge rules (${rules})${scope.proof ? ` and is not a proved Toolkit refresh (${scope.proof})` : ''}, so it waits for the user's typed merge whatever the task auto-merge answer says.`) };
+    if (!scope.eligible) {
+      const { text, first } = others(merge);
+      return { refusal: { ...ask(`${name} changes the merge rules (${rules})${scope.proof ? ` and is not a proved Toolkit refresh (${scope.proof})` : ''}, so it waits for the user's typed merge whatever the task auto-merge answer says.${text}`), first } };
+    }
     return { standing: true };
   }
   // Connector auto-merge cannot name a head commit, so it is refused; gh can.
@@ -2190,11 +2198,12 @@ const TOO_MANY_RUNNERS = `this command starts more than ${MOST_RUNNERS} nested s
 // The owner's standing answer for the repository of folder `cwd`: { repository, scope } when the
 // repository's merged binding switches task auto-merge on, the app is a known one and the user
 // started this session;
-// otherwise a structured failure. `scope(head)` is the merge-scope verdict against this folder's copy of
-// the remote's default branch, or null when git cannot read it. `startedBySession` is the hook
+// otherwise a structured failure. `main()` is the default branch as GitHub has it now, read once for the call
+// through `transport` (toolkit-standing-merge.cjs LiveMain), and `scope(head)` the merge-scope verdict against
+// it, or null when git cannot read it. `startedBySession` is the hook
 // entry's own reader of the host's record of who started this chat ('spawned', 'unreadable' or null;
 // toolkit-claude-desktop-chat.cjs), read now; a reader that throws counts as 'unreadable'.
-function standingAnswer(input, cwd, { environment = process.env, registryOptions = {}, now, host = null, continuation = null, startedBySession = null, deadline = Infinity, scopeProofs = new Map() } = {}) {
+function standingAnswer(input, cwd, { environment = process.env, registryOptions = {}, now, host = null, continuation = null, startedBySession = null, deadline = Infinity, scopeProofs = new Map(), transport = null } = {}) {
   const repository = typeof cwd === 'string' && cwd ? repositoryOf(cwd) : null;
   let root;
   try { root = repository ? governance.findGitRoot(cwd) : null; } catch { root = null; }
@@ -2238,15 +2247,20 @@ function standingAnswer(input, cwd, { environment = process.env, registryOptions
   // One scope per repository, base and head for the whole hook call (`scopeProofs`, which the hook
   // shares between its pre-pass and final pass), so a refresh's copy proof runs once; the proof stops
   // short of the call's deadline, leaving time for the closure reads after it.
-  const baseOf = () => { const branch = new PushDestinations(governance).target(root, 'origin')?.default; return branch ? mergeScope.commitOf(root, `refs/remotes/origin/${branch}`) : null; };
+  const main = () => {
+    const key = `live-main:${root}`;
+    const { LiveMain } = standingParts();
+    if (!scopeProofs.has(key)) scopeProofs.set(key, new LiveMain({ repository, has: commit => mergeScope.commitOf(root, commit) === commit, transport, deadline, floorMs: READ_FLOOR_MS }));
+    return scopeProofs.get(key).read();
+  };
   const scope = head => {
-    const base = baseOf();
+    const base = main().commit;
     if (!base) return null;
     const key = `${root}\n${base}\n${head}`;
     if (!scopeProofs.has(key)) scopeProofs.set(key, require('./toolkit-copies-proof.cjs').scopeWithProof(root, base, head, { registryOptions, deadline: deadline - PROOF_RESERVE_MS }));
     return scopeProofs.get(key);
   };
-  return { eligible: true, reason: null, checks, repository, root, base: baseOf, scope };
+  return { eligible: true, reason: null, checks, repository, root, main, base: () => main().commit, scope };
 }
 
 // Whether standing task auto-merge waits for the governance setup of the repository at `root`. A copy
@@ -2581,14 +2595,14 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
   else return null;
   if (merges.length === 0) return null;
   const approvals = new MergeApprovals({ registryOptions, now });
-  const standing = standingAnswer(input, cwd, { environment: environment || {}, registryOptions, now, host, continuation, startedBySession, deadline, scopeProofs });
+  // One GitHub transport for the call's reads, and the signed-in account, read once and only for a merge on
+  // the standing answer. With less than one read's time left it is not read: unknown.
+  let gh = transport || null;
+  const github = () => (gh ??= new GitHubTransport({ ghPath: resolveExecutable('gh', { cwd: cwd || process.cwd(), environment }), timeoutMs }));
+  const standing = standingAnswer(input, cwd, { environment: environment || {}, registryOptions, now, host, continuation, startedBySession, deadline, scopeProofs, transport: github });
   const evidence = new EvidenceStoreMerges(cwd, { registryOptions, now, environment: environment || {}, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, deadline });
   const used = [];
   const routes = [];
-  // One GitHub transport for the call's final-pass reads, and the signed-in account, read once and only
-  // for a merge on the standing answer. With less than one read's time left it is not read: unknown.
-  let gh = transport || null;
-  const github = () => (gh ??= new GitHubTransport({ ghPath: resolveExecutable('gh', { cwd: cwd || process.cwd(), environment }), timeoutMs }));
   let account = null;
   const ownAccount = () => {
     if (account) return account;
@@ -2597,9 +2611,11 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     try { reader = github(); } catch { return (account = OwnAccount.unread('gh is unavailable on this computer')); }
     return (account = signedInThrough(reader, { timeoutMs: Math.max(1, Math.ceil(deadline - globalThis.performance.now())) }));
   };
+  // What the pull request itself makes a merge on the standing answer wait for (toolkit-standing-merge.cjs).
+  const standingMerge = () => new (standingParts().StandingMerge)({ standing, account: ownAccount, transport: github, uatVerdict: mergeScope.uatVerdict, deadline, floorMs: READ_FLOOR_MS });
   for (const merge of merges) {
     // Preserve specific authority refusals; closure safety still precedes approval consumption.
-    const { refusal, approval, standing: byStanding, evidence: byEvidence } = judge(merge, approvals, standing, evidence);
+    const { refusal, approval, standing: byStanding, evidence: byEvidence } = judge(merge, approvals, standing, evidence, named => standingMerge().others(named));
     // A merge an approval could land asks the landing route first, so one that lands with a train shows no card
     // and uses no approval: `loneLanding` (toolkit-lone-landing.cjs hookCheck, passed in by each hook entry)
     // gives the refusal, once for both passes. A proved refresh lands by its own route, never in a train.
@@ -2678,11 +2694,10 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
       read = guard.checkPullRequest(merge.pr, { head: merge.sha, mergeTexts });
       if (read.status !== 'allowed') return refuse(read.reason);
     } catch { return refuse('gh is unavailable for issue closure safety. Run setup toolkit and gh auth login, then retry.'); }
-    // What the pull request the closure check just read still makes wait (toolkit-standing-merge.cjs). A proved
-    // Toolkit refresh is exempt: its content is Toolkit's own render, whoever opened it.
+    // Asked of the pull request the closure check just read. A proved Toolkit refresh is exempt: its content is
+    // Toolkit's own render, whoever opened it.
     if (byStanding && !standing.scope(merge.sha)?.proved_refresh) {
-      const { StandingMerge } = require('./toolkit-standing-merge.cjs');
-      const other = new StandingMerge({ standing, account: ownAccount, transport: github, uatVerdict: mergeScope.uatVerdict, deadline }).refusal(merge, read.pr, denyNoting(approvals, merge));
+      const other = standingMerge().refusal(merge, read.pr, denyNoting(approvals, merge));
       if (other) {
         const cloud = cloudCard(other, merge, environment);
         return cloud !== other ? cloud : withCardFirst(other, cardOffer(merge, input, { environment: environment || {}, registryOptions, now, host, continuation }));
