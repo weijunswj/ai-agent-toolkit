@@ -1501,9 +1501,10 @@ function mergeStep(merge) {
   // The exact shape the merge hold and the owner's auto mode rule allow: no --repo, alone, in this folder.
   const command = `${LandingCommands.merge(merge.pr, merge.head)} (alone, in this repository's folder)`;
   const check = landedCheck(merge.pr);
-  if (merge.route === 'auto') return `run ${command} with no ask, then ${check}, and post one short notice once it reports: what landed, main's push checks result, its effect and how to undo it`;
+  const refused = commands.refused(merge.pr, merge.head);
+  if (merge.route === 'auto') return `run ${command} with no ask, then ${check}, and post one short notice once it reports: what landed, main's push checks result, its effect and how to undo it; ${refused}`;
   const step = `Where a merge guard is known to run, give its external effects, then run it yourself with no question of your own: the guard refuses it and asks the owner with its card (else the typed line it names). With no guard known to run, ask the owner "Merge PR ${merge.pr}?" with its external effects and run it yourself on their yes`;
-  return `the merge is ${command}. ${step}. Never tell the owner to click Merge on GitHub: only where the guard cannot record their answer, say why and ask them to merge it there at ${merge.head.slice(0, 12)}. Once it has merged, ${check}`;
+  return `the merge is ${command}. ${step}. Never tell the owner to click Merge on GitHub: only where the guard cannot record their answer, say why and ask them to merge it there at ${merge.head.slice(0, 12)}. Once it has merged, ${check}; ${refused}`;
 }
 
 // The landed check (toolkit-landed-check.cjs) after a merge: main's push checks at the landed commit, in

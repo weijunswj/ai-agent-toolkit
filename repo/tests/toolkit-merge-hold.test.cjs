@@ -734,7 +734,7 @@ test('legacy approval stores remain usable and replay capacity never evicts a li
   const store = new hold.MergeApprovals(options);
   const approval = store.find('owner/a', 618);
   assert.ok(approval);
-  store.use(approval);
+  store.use(approval, 'A'.repeat(40)); // the head the merge names, as the hold passes it
   assert.equal(store.find('owner/a', 618), null);
   const deliveries = Array.from({ length: 4096 }, (_, index) => ({ id: require('node:crypto').createHash('sha256').update(String(index)).digest('hex'), at: now.toISOString() }));
   fs.writeFileSync(ctx.file, JSON.stringify({ ...legacy, deliveries }));

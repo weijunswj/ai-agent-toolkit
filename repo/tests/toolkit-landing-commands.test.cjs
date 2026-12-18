@@ -19,7 +19,7 @@ const refused = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-refused-land
 
 const HEAD = 'a'.repeat(40);
 const SCRIPTS = ['skills/github-program-reconciler/scripts/programme.cjs', 'repo/scripts/toolkit-merge-train.cjs', 'repo/scripts/toolkit-cloud-workflows.cjs',
-  'repo/scripts/toolkit-auto-merge-eligible.cjs', 'repo/scripts/toolkit-landed-check.cjs', 'repo/scripts/toolkit-permissions.cjs', 'repo/scripts/toolkit-store.cjs',
+  'repo/scripts/toolkit-auto-merge-eligible.cjs', 'repo/scripts/toolkit-landed-check.cjs', 'repo/scripts/toolkit-merge-retry.cjs', 'repo/scripts/toolkit-permissions.cjs', 'repo/scripts/toolkit-store.cjs',
   'repo/scripts/toolkit-cleanup.cjs', 'repo/scripts/toolkit-governance.cjs'];
 
 // A temporary computer whose Toolkit record points at a managed checkout holding the scripts.
@@ -203,6 +203,15 @@ test('every landing step says a check that could not read is fixed and run again
     assert.match(text, /on exit 2[^.;]* run the check again/i);
     assert.doesNotMatch(text, /exit 1 or 2/);
   }
+});
+
+// 17 Dec 2026: GitHub refused a merge with every check passed, and the step after it went straight to the owner.
+test('every landing step that names the merge names what to do when GitHub refuses it, by the installed path', t => {
+  const { home, toolkit } = computer(t);
+  const commands = new LandingCommands({ userHome: home });
+  const step = head => `if GitHub itself refuses the merge, save what it printed to a file and run node "${toolkit}/repo/scripts/toolkit-merge-retry.cjs" --pr ${head === HEAD ? 12 : '<n>'} --head ${head} --refusal <file> as one background wait before telling the owner, then do what it says (never for a refusal by the merge hold or the app)`;
+  assert.ok(commands.alone({ pr: 12, head: HEAD, base: 'origin/main' }).includes(step(HEAD)));
+  assert.ok(commands.landingRule().includes(step('<its full head>')));
 });
 
 test('a refused landing step is noted for its session and exact call, used once, and forgotten after five minutes', t => {

@@ -159,18 +159,23 @@ class LoneLanding {
   // { pull }: the open pull request whose head HEAD holds and `base` does not; of a stack, the one built on
   // the rest. { behind }: this branch's own pull request whose head HEAD lacks, matched by branch name: the
   // branch checked out, the one it pulls from or pushes to, or, while HEAD holds no pull request's head, the
-  // last fetched branch HEAD is built on (a checkout on no branch). {} when there is none.
+  // last fetched branch HEAD is built on (a checkout on no branch); else one whose newer head is fetched here and
+  // shares a commit with HEAD that `base` lacks, whatever the branch at HEAD is called. {} when there is none.
   #pullAtHead(pulls, base, repository) {
     const git = (...args) => spawnSync('git', ['-C', this.#cwd, ...args], { encoding: 'utf8', windowsHide: true });
     const names = (...args) => git('for-each-ref', ...args).stdout.split('\n').filter(Boolean);
     const within = (commit, ref) => git('merge-base', '--is-ancestor', commit, ref).status === 0;
-    const ahead = branches => pulls.find(pull => String(pull.head.repo?.full_name || '').toLowerCase() === repository.toLowerCase() && branches.includes(pull.head.ref) && !within(pull.head.sha, 'HEAD'));
+    const lacked = pulls.filter(pull => String(pull.head.repo?.full_name || '').toLowerCase() === repository.toLowerCase() && !within(pull.head.sha, 'HEAD'));
+    const ahead = branches => lacked.find(pull => branches.includes(pull.head.ref));
     const branch = git('symbolic-ref', '--quiet', 'HEAD').stdout.trim();
     const behind = branch && ahead(names('--format=%(refname:lstrip=2)%0a%(upstream:lstrip=3)%0a%(push:lstrip=3)', branch));
     if (behind) return { behind };
     const held = pulls.filter(pull => within(pull.head.sha, 'HEAD') && !within(pull.head.sha, base));
     if (held.length) return { pull: held.find(pull => !held.some(other => other !== pull && within(pull.head.sha, other.head.sha))) };
-    return { behind: ahead(names('--format=%(refname:lstrip=3)', '--merged=HEAD', `--no-merged=${base}`, 'refs/remotes')) };
+    const builtOn = ahead(names('--format=%(refname:lstrip=3)', '--merged=HEAD', `--no-merged=${base}`, 'refs/remotes'));
+    // A head not fetched here has no merge base to read, so it matches nothing.
+    const shares = pull => git('merge-base', '--all', pull.head.sha, 'HEAD').stdout.split('\n').filter(Boolean).some(commit => !within(commit, base));
+    return { behind: builtOn || lacked.find(shares) };
   }
 }
 

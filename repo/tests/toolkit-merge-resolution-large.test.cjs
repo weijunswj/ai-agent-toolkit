@@ -3,7 +3,8 @@
 // #1030 row "Carry reader answers UNKNOWN when GitHub leaves out a large patch" (real git merges in a scratch
 // repository). Red on 449f78e: a clean main merge whose large file GitHub lists with no patch was UNKNOWN (a full
 // delta review), and so was one where the two sides met in a file as long as programme.cjs with its edits
-// far apart; neither answer named the file.
+// far apart; neither answer named the file. PR 2175 G2 L2, red on a02809d: past its size limit GitHub lists later
+// files with no patch and a count of 0, which was UNKNOWN, and each file with no patch cost four reads of its text.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -62,11 +63,17 @@ function scratch() {
   merge('meetsOtherFix', { [TIMINGS]: numbered(600, { 200: 'step(200, reviewed);' }) }, 'refresh', true, { [TIMINGS]: refreshed({ 200: 'step(200, both);' }) });
   merge('longFarApart', { [MODULE]: numbered(LONG, far) }, 'far', true, { [MODULE]: numbered(LONG, farBoth) });
   merge('longOtherFix', { [MODULE]: numbered(LONG, far) }, 'far', true, { [MODULE]: numbered(LONG, { ...farBoth, [LATE + 1]: `step(${LATE + 1}, neither);` }) });
+  // Main's own file put back as it was, changed in its permissions only, and one the pull request never touched lost with the merge.
+  merge('mainsFileLost', { [OTHER]: ['one(1);', '', '', '', 'two();'] }, 'refresh', false, { [TIMINGS]: numbered(600) });
+  merge('untouchedEdited', { [OTHER]: ['one(1);', '', '', '', 'two();'] }, 'refresh', false, { [MODULE]: numbered(LONG, { 9: 'step(9, slipped);' }) });
+  merge('sameOnBoth', { [TIMINGS]: refreshed() }, 'refresh', false);
+  merge('sameThenEdited', { [TIMINGS]: refreshed() }, 'refresh', false, { [TIMINGS]: refreshed({ 550: 'step(550, slipped);' }) });
   merge('tooLarge', { [HUGE]: all('pull') }, 'huge', true, { [HUGE]: all('main') });
   built = { dir, git, reviewed, heads };
   return built;
 }
-const reader = options => { const { dir, git } = scratch(); return carryReader({ repository: REPOSITORY, transport: restTransport(dir, git, { patchLines: PATCH_LINES, ...options }).transport }); };
+const github = options => { const { dir, git } = scratch(); return restTransport(dir, git, { patchLines: PATCH_LINES, ...options }); };
+const reader = options => carryReader({ repository: REPOSITORY, transport: github(options).transport });
 const judged = (name, options) => { const { reviewed, heads } = scratch(); return reader(options).resolution(reviewed[name], heads[name]); };
 
 test('a file whose patch GitHub leaves out is judged by its texts: a clean merge carries, an edit in it is a full delta, a fix by hand is judged as any other', () => {
@@ -90,16 +97,43 @@ test('two sides that meet in a file as long as programme.cjs, with edits from en
   assert.deepEqual(files.map(entry => entry.lines.filter(line => /^[-+]/.test(line)).length), [2]);
 });
 
+// GitHub's answer once a whole comparison is past its size limit: later files keep their name and blob, with no patch
+// and a count of 0.
+const cutShort = { reshape: ({ patch, ...file }) => ({ ...file, changes: 0 }) };
+const CASES = { mainOnly: 'CARRY', bothApart: 'CARRY', sameOnBoth: 'CARRY', meetsInPlace: 'CARRY', longFarApart: 'CARRY', meetsOtherFix: 'SHORT', longOtherFix: 'SHORT',
+  editSlippedIn: 'FULL', reviewedLineLost: 'FULL', mainsFileLost: 'FULL', untouchedEdited: 'FULL', sameThenEdited: 'FULL' };
+
+test('files past GitHub\'s size limit (no patch, a count of 0) are judged by their blobs, and by their texts only where both sides changed them', () => {
+  for (const [name, verdict] of Object.entries(CASES)) {
+    assert.equal(judged(name, cutShort).verdict, verdict, `${name}, every file past the limit`);
+    assert.equal(judged(name).verdict, verdict, `${name}, only the large files with no patch`);
+    assert.equal(judged(name, { patchLines: Infinity }).verdict, verdict, `${name}, every patch sent`);
+  }
+});
+
+test('a file only one side changed is never read: its text is asked for only where both sides changed it', () => {
+  const { reviewed, heads } = scratch();
+  const texts = (name, options) => {
+    const { asked, transport } = github(options);
+    carryReader({ repository: REPOSITORY, transport }).resolution(reviewed[name], heads[name]);
+    return [...new Set(asked.filter(endpoint => endpoint.includes('/contents/')).map(endpoint => /contents\/([^?]+)/.exec(endpoint)[1]))];
+  };
+  for (const options of [undefined, cutShort]) {
+    for (const name of ['mainOnly', 'sameOnBoth', 'editSlippedIn', 'mainsFileLost', 'untouchedEdited', 'sameThenEdited']) assert.deepEqual(texts(name, options), [], name);
+    assert.deepEqual(texts('bothApart', options), [TIMINGS]);
+  }
+});
+
 test('an answer it still cannot give names the file and why, in the reader and in the listing command', () => {
   const named = (name, options) => { const answer = judged(name, options); assert.equal(answer.verdict, 'UNKNOWN', name); return answer.cannot; };
-  assert.deepEqual(named('mainOnly', { reshape: ({ patch, changes, ...file }) => (file.filename === TIMINGS ? { ...file, changes: 0 } : { ...file, changes, patch }) }),
-    [{ file: TIMINGS, why: 'GitHub gives neither its patch nor a count of changed lines' }]);
+  assert.deepEqual(named('mainOnly', { reshape: ({ sha, ...file }) => file }), [{ file: TIMINGS, why: 'GitHub\'s lists of changed files do not show the same file for it' }], 'no blob to compare');
   const noText = { contents: () => ({ encoding: 'none', content: '' }) };
-  assert.deepEqual(named('mainOnly', noText), [{ file: TIMINGS, why: 'GitHub sends no text for it' }], 'over GitHub\'s 1 MB');
-  assert.deepEqual(named('mainOnly', { contents: (file, bytes) => ({ encoding: 'base64', content: Buffer.concat([bytes, Buffer.from([0xff])]).toString('base64') }) }), [{ file: TIMINGS, why: 'its text is not UTF-8' }]);
+  assert.deepEqual(named('bothApart', noText), [{ file: TIMINGS, why: 'GitHub sends no text for it' }], 'over GitHub\'s 1 MB');
+  assert.deepEqual(named('bothApart', { contents: () => null }), [{ file: TIMINGS, why: 'listed as changed on both sides, but not there at one of the merge\'s commits' }], 'never read as no change');
+  assert.deepEqual(named('bothApart', { contents: (file, bytes) => ({ encoding: 'base64', content: Buffer.concat([bytes, Buffer.from([0xff])]).toString('base64') }) }), [{ file: TIMINGS, why: 'its text is not UTF-8' }]);
   assert.deepEqual(named('tooLarge'), [{ file: HUGE, why: 'too large to compare here' }]);
   const { dir, git, reviewed, heads } = scratch();
   const { transport } = restTransport(dir, git, { patchLines: PATCH_LINES, ...noText });
-  const said = resolutionCheck.run(['--from', reviewed.mainOnly, '--to', heads.mainOnly, '--repo', REPOSITORY], { transport });
+  const said = resolutionCheck.run(['--from', reviewed.bothApart, '--to', heads.bothApart, '--repo', REPOSITORY], { transport });
   assert.match(said.text, /^UNKNOWN: .* could not be read in full: data\/timings\.json \(GitHub sends no text for it\)\. So /);
 });

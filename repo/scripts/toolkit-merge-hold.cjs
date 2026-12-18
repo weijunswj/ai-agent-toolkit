@@ -159,7 +159,11 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 // session on this computer. A typed SHA pins the head commit; without one the merge must still name
 // the head it expects, so a push after that read makes GitHub refuse it. Connector auto-merge cannot
 // name one, so it is refused. The approval is used when
-// the hook lets the call through, even if a later prompt or the merge itself fails.
+// the hook lets the call through, even if a later prompt or the merge itself fails. One exception: when
+// GitHub refused that merge with no reason, toolkit-merge-retry.cjs reads the pull request twice, some
+// minutes apart, and gives the used approval back once, for that exact head only (tryAgain). Without
+// it the owner was asked a second time for a merge they had already approved. Like the hold itself it
+// is a tripwire: it reads GitHub's words from a file the agent saved.
 //
 // What is held (decide, PreToolUse), with line continuations joined first:
 //   - needs an approval and the expected head commit: `gh pr merge` (any flags, --auto included),
@@ -910,6 +914,10 @@ class MergeHoldError extends Error {
   constructor(code) { super(code); this.name = 'MergeHoldError'; this.code = code; }
 }
 
+// Whether a kept entry is for this repository, number and full head (the merge it was used for may have
+// named a shortened one).
+const ofHead = (entry, repository, pr, sha) => entry.pr === pr && entry.repository.toLowerCase() === repository.toLowerCase() && sha.startsWith(entry.sha);
+
 // The user-typed approvals, kept in this computer's private operational state.
 class MergeApprovals {
   #file; #now; #uncounted = new Map();
@@ -923,25 +931,30 @@ class MergeApprovals {
   #read() {
     let text;
     try { text = fs.readFileSync(this.#file, 'utf8'); } catch (error) {
-      if (error && error.code === 'ENOENT') return { approvals: [], deliveries: [] };
+      if (error && error.code === 'ENOENT') return { approvals: [], deliveries: [], spent: [], retries: [] };
       throw new MergeHoldError('MERGE_APPROVALS_UNREADABLE');
     }
     let parsed = null;
     try { parsed = JSON.parse(text); } catch { parsed = null; }
-    if (!parsed || parsed.schema !== APPROVALS_SCHEMA || !Array.isArray(parsed.approvals)) return { approvals: [], deliveries: [] };
+    if (!parsed || parsed.schema !== APPROVALS_SCHEMA || !Array.isArray(parsed.approvals)) return { approvals: [], deliveries: [], spent: [], retries: [] };
     const oldest = this.#now().getTime() - MAX_AGE_MS;
+    const current = list => (Array.isArray(list) ? list : []).filter(entry => entry && Number.isInteger(entry.pr) && typeof entry.repository === 'string' && Date.parse(entry.at) >= oldest);
     return {
-      approvals: parsed.approvals.filter(entry => entry && Number.isInteger(entry.pr) && typeof entry.repository === 'string' && Date.parse(entry.at) >= oldest),
+      approvals: current(parsed.approvals),
       // Older stores have no deliveries. Message bodies and raw ids are never kept here.
       deliveries: currentReceipts(Array.isArray(parsed.deliveries) ? parsed.deliveries : [], this.#now()),
+      // The approvals merges used, each with the head that merge named, and the heads tried once more (tryAgain).
+      spent: current(parsed.spent).filter(entry => /^[0-9a-f]{7,40}$/.test(entry.sha)),
+      retries: current(parsed.retries).filter(entry => /^[0-9a-f]{40}$/.test(entry.sha)),
     };
   }
 
-  #write({ approvals, deliveries }) {
+  #write({ approvals, deliveries, spent, retries }) {
     fs.mkdirSync(path.dirname(this.#file), { recursive: true });
     const temp = `${this.#file}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
     try {
-      fs.writeFileSync(temp, `${JSON.stringify({ schema: APPROVALS_SCHEMA, approvals: approvals.slice(-MAX_APPROVALS), deliveries }, null, 2)}\n`, { mode: 0o600 });
+      const kept = { schema: APPROVALS_SCHEMA, approvals: approvals.slice(-MAX_APPROVALS), deliveries, spent: spent.slice(-MAX_APPROVALS), retries: retries.slice(-MAX_APPROVALS) };
+      fs.writeFileSync(temp, `${JSON.stringify(kept, null, 2)}\n`, { mode: 0o600 });
       fs.renameSync(temp, this.#file);
     } finally { fs.rmSync(temp, { force: true }); }
   }
@@ -975,19 +988,43 @@ class MergeApprovals {
   // After find gave none: why the newest noted line for it does not count, as a sentence, or ''.
   uncounted(repository, pr) { return this.#uncounted.get(`${String(repository).toLowerCase()}#${pr}`) || ''; }
 
-  use(approval) {
+  // `sha` is the head the merge names, kept with the used approval for tryAgain.
+  use(approval, sha) {
+    const same = entry => entry.pr === approval.pr && entry.at === approval.at && entry.repository === approval.repository;
     const state = this.#read();
-    state.approvals = state.approvals.filter(entry => !(entry.pr === approval.pr && entry.at === approval.at && entry.repository === approval.repository));
+    state.approvals = state.approvals.filter(entry => !same(entry));
+    state.spent = [...state.spent.filter(entry => !same(entry)), { ...approval, sha: sha.toLowerCase() }];
     this.#write(state);
   }
 
-  // Removes every unused approval for this repository and number; returns how many went.
+  // Whether this exact head was already tried once more.
+  triedAgain(repository, pr, sha) { return this.#read().retries.some(entry => ofHead(entry, repository, pr, sha)); }
+
+  // The one further try of a merge GitHub refused without a reason (toolkit-merge-retry.cjs, its only caller): notes
+  // it, and the approval that merge used counts once more, for that full head alone and within its own day.
+  // `noted` is false when this head was tried before; `approval` says whether one was given back.
+  tryAgain(repository, pr, sha) {
+    const state = this.#read();
+    if (state.retries.some(entry => ofHead(entry, repository, pr, sha))) return { noted: false, approval: false };
+    const used = state.spent.findLast(entry => ofHead(entry, repository, pr, sha));
+    this.#write({
+      ...state,
+      approvals: used ? [...state.approvals, { ...used, sha }] : state.approvals,
+      spent: state.spent.filter(entry => entry !== used),
+      retries: [...state.retries, { repository, pr, sha, at: this.#now().toISOString() }],
+    });
+    return { noted: true, approval: Boolean(used) };
+  }
+
+  // Removes every unused approval for this repository and number, and the used ones tryAgain could give back;
+  // returns how many unused ones went.
   drop(repository, pr) {
     const wanted = String(repository).toLowerCase();
+    const others = list => list.filter(entry => !(entry.pr === pr && entry.repository.toLowerCase() === wanted));
     const state = this.#read();
-    const kept = state.approvals.filter(entry => !(entry.pr === pr && entry.repository.toLowerCase() === wanted));
-    const dropped = state.approvals.length - kept.length;
-    if (dropped > 0) this.#write({ ...state, approvals: kept });
+    const [approvals, spent] = [others(state.approvals), others(state.spent)];
+    const dropped = state.approvals.length - approvals.length;
+    if (dropped > 0 || spent.length < state.spent.length) this.#write({ ...state, approvals, spent });
     return dropped;
   }
 }
@@ -1729,7 +1766,7 @@ function cardAnswered(input, { environment = process.env, registryOptions = {}, 
     return { context: `Toolkit: the user tapped Not now on Toolkit's merge card for ${name}, so no merge approval is recorded and any unused one for it is removed. Do not merge it, and do not show the card again for this commit unless the user asks.` };
   }
   approvals.add([{ repository: card.repository, pr: card.pr, sha: card.sha, session: session.sessionId, card: true }]);
-  return { context: `Toolkit recorded the user's tap on Merge as one approval for ${name} at ${card.sha}, from Toolkit's merge card. Run the merge again as exactly gh pr merge ${card.pr} --merge --match-head-commit ${card.sha}, alone in ${card.repository}'s own folder: the one merge shape this hold lets through by itself. A new head needs a new card.` };
+  return { context: `Toolkit recorded the user's tap on Merge as one approval for ${name} at ${card.sha}, from Toolkit's merge card. Run the merge again as exactly gh pr merge ${card.pr} --merge --match-head-commit ${card.sha}, alone in ${card.repository}'s own folder: the one merge shape this hold lets through by itself. Then, ${require('./toolkit-user-state.cjs').refusedMergeStep(card.pr, card.sha)}. A new head needs a new card.` };
 }
 
 // The merge card offer for a refusal that asks for the user's approval, when this session could
@@ -2673,9 +2710,9 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
         return cloud !== other ? cloud : withCardFirst(other, cardOffer(merge, input, { environment: environment || {}, registryOptions, now, host, continuation }));
       }
     }
-    if (approval) used.push(approval);
+    if (approval) used.push([approval, merge.sha]);
   }
-  if (consume) for (const approval of used) approvals.use(approval);
+  if (consume) for (const [approval, sha] of used) approvals.use(approval, sha);
   return consume && checked ? checkedMerge(input, merges, routes) : null;
 }
 

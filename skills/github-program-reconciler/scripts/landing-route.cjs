@@ -165,19 +165,26 @@ function waitsForOwner({ autoMerge, autoMergeReason = null, scopeReasons = [], r
 // counted pull request claims yet. Never counted: a merge train (this repository's own pull request with
 // the member table; its members count once each), a bot's pull request (dependency updates included),
 // an automation branch (AUTOMATION_BRANCHES), or a fork's head (or one whose head repository is gone).
+// Nor does the work of a task another open task blocks (INT-TK421-1759): `blocked` names each of those tasks, and a
+// pull request whose every task is one of them, or a build on one, is listed in `waits` and counts again once the
+// task is unblocked. A pull request another task shares, or no task owns, counts. The failure it prevents: on 17 Dec
+// 2026 a pull request held a slot for three days while its task waited for another one.
 // Only the task pull requests `account` opened count (one controller per GitHub account, #1934): another
 // account's are listed in `others`, never counted, and a build whose only claiming pull request is
 // another account's still counts as a build with no PR yet. With `account` unknown every task pull
 // request counts and `unread` says why, so the cap never reads lower than it is.
-//   open        the open pull requests: { number, state, branch, author, head_repo, train }
+//   open        the open pull requests: { number, state, branch, author, head_repo, train, tasks }, `tasks` the
+//               tasks each belongs to (none given: no task is known)
+//   blocked     the blocked tasks: [{ issue, on }], `on` the open tasks each waits for (programme-state.cjs blockedTasks)
 //   builds      the tasks whose live gate is a G1: { issue, prs } with `prs` the build's own open pull
 //               requests (ownPrs)
 //   repository  this repository, owner/name
 //   isBot       whether a pull request author is a bot
 //   account     the controller's own account (own-account.cjs)
-// returns { count, prs, builds, others, unread }: the counted pull request numbers, the build task numbers
-// and the other accounts' task pull request numbers, each ascending, and why the account is unknown (or null).
-function openPrLoad({ open = [], builds = [], repository, isBot, account }) {
+// returns { count, prs, builds, others, waits, unread }: the counted pull request numbers, the build task numbers
+// and the other accounts' task pull request numbers, each ascending, the work left out as [{ pr, issue, on }] (`pr`
+// null for a build with no pull request), and why the account is unknown (or null).
+function openPrLoad({ open = [], builds = [], blocked = [], repository, isBot, account }) {
   if (!repository || typeof isBot !== 'function') throw new TypeError('openPrLoad needs the repository and a bot test');
   if (!(account instanceof OwnAccount)) throw new TypeError('openPrLoad needs the controller\'s own account (own-account.cjs)');
   const here = String(repository).toLowerCase();
@@ -186,10 +193,23 @@ function openPrLoad({ open = [], builds = [], repository, isBot, account }) {
   const tasks = open.filter(taskPr);
   const ours = pr => !account.known || account.opened(pr);
   const numbers = list => [...new Set(list.map(pr => pr.number))].sort((a, b) => a - b);
-  const prs = numbers(tasks.filter(ours));
-  const counted = new Set(prs);
-  const waiting = [...new Set(builds.filter(build => !(build.prs || []).some(number => counted.has(number))).map(build => build.issue))].sort((a, b) => a - b);
-  return { count: prs.length + waiting.length, prs, builds: waiting, others: numbers(tasks.filter(pr => !ours(pr))), unread: account.known ? null : account.reason };
+  const waitsOn = new Map(blocked.map(entry => [entry.issue, entry.on]));
+  const held = pr => Boolean(pr.tasks?.length) && pr.tasks.every(issue => waitsOn.has(issue));
+  const prs = numbers(tasks.filter(pr => ours(pr) && !held(pr)));
+  const left = tasks.filter(pr => ours(pr) && held(pr)).sort((a, b) => a.number - b.number);
+  const claimed = new Set([...prs, ...left.map(pr => pr.number)]);
+  const alone = [...new Set(builds.filter(build => !(build.prs || []).some(number => claimed.has(number))).map(build => build.issue))].sort((a, b) => a - b);
+  const waiting = alone.filter(issue => !waitsOn.has(issue));
+  const waits = [...left.flatMap(pr => pr.tasks.map(issue => ({ pr: pr.number, issue, on: waitsOn.get(issue) }))),
+    ...alone.filter(issue => waitsOn.has(issue)).map(issue => ({ pr: null, issue, on: waitsOn.get(issue) }))];
+  return { count: prs.length + waiting.length, prs, builds: waiting, others: numbers(tasks.filter(pr => !ours(pr))), waits, unread: account.known ? null : account.reason };
+}
+
+// The work openPrLoad left out (its `waits`), in words: '' for none.
+function waitsNote(load) {
+  const list = numbers => numbers.map(number => `#${number}`).join(', ');
+  const parts = (load.waits || []).map(entry => `${entry.pr === null ? 'the build' : `PR #${entry.pr}`} on #${entry.issue}, which waits for ${list(entry.on)}`);
+  return parts.length ? `; not counted while another task blocks it: ${parts.join('; ')}` : '';
 }
 
 // The build that live G1 assignment of task `issue`'s document is, for the count above: { issue, pr, since, fix }.
@@ -256,7 +276,7 @@ function buildRefusal({ issue, load, ready = [], skipped = [], interruptStep = n
   needsFind(findStep);
   const list = numbers => numbers.map(number => `#${number}`).join(', ');
   const counted = [load.prs.length ? `PRs ${list(load.prs)}` : 'no PRs', ...(load.builds.length ? [`builds with no PR yet on ${list(load.builds)}`] : [])].join('; ');
-  const left = skipped.length ? `; not counted: G1 gates left live on finished tasks ${list(skipped)}` : '';
+  const left = `${skipped.length ? `; not counted: G1 gates left live on finished tasks ${list(skipped)}` : ''}${waitsNote(load)}`;
   const work = `Open task work is ${load.count} of ${cap} (${counted}${left}${accountsNote(load)})`;
   const clear = load.builds.length && interruptStep ? ` A counted build that is no longer running is cleared with \`${interruptStep}\`.` : '';
   const rest = 'A fix round, main merge or CI fix on an open PR starts with --for-pr <n>; a G2 reviews work its PR already counts, and G0 is outside this cap, though every start still needs a free lane. Nothing was written.';
@@ -285,7 +305,7 @@ function atCap(load, cap = OPEN_PR_CAP) { return load.count >= cap; }
 
 // The load line and the ready steps the merge train's `load` and `find` print and the controller check's
 // `landing` row shows, from the same read assign makes (openPrLoad, the ready PRs, the skipped tasks):
-// { count, cap, prs, builds, skipped, ready, held, wait, line, steps }. `wait` is true exactly when
+// { count, cap, prs, builds, others, waits, skipped, ready, held, wait, line, steps }. `wait` is true exactly when
 // buildRefusal would refuse a build on a task with no ready PR (the cap); `held` the tasks whose own ready PR
 // holds their next build, which buildRefusal refuses as well. The line names every ready PR with its tasks,
 // and each gets its `find --pr` step from `findStep` (as buildRefusal's), as the refusal names it; one an open
@@ -304,10 +324,10 @@ function loadReport({ load, ready = [], skipped = [], findStep = null, cap = OPE
     + waiting(ready.filter(entry => entry.ejected), 'ejected PR', entry => `#${entry.number} (${owners(entry)}; ${ejectedWhy(entry.ejected.train, entry.head, entry.ejected.reason)})`, 'for that');
   const counted = [`${plural(load.prs.length, 'PR')}${load.prs.length ? ` ${list(load.prs)}` : ''}`,
     `${plural(load.builds.length, 'build')} with no PR yet${load.builds.length ? ` on ${list(load.builds)}` : ''}`].join(', ');
-  const left = skipped.length ? `; not counted: G1 gates left live on finished tasks ${list(skipped)}` : '';
+  const left = `${skipped.length ? `; not counted: G1 gates left live on finished tasks ${list(skipped)}` : ''}${waitsNote(load)}`;
   const line = `Open task work: ${load.count} of ${cap} (${counted}${left}); ${over ? `new builds wait (at the cap, until it drops below ${cap})` : 'new builds may start'}${landing}${accountsNote(load)}`;
   const steps = ready.map(entry => `#${entry.number}${entry.head ? ` at ${String(entry.head).slice(0, 7)}` : ''} ${entry.ejected ? `waits: ${ejectedWhy(entry.ejected.train, entry.head, entry.ejected.reason)}` : `is ready to land: ${findStep(`--pr ${entry.number}`)}`}`);
-  return { count: load.count, cap, prs: [...load.prs], builds: [...load.builds], others: [...(load.others || [])], skipped: [...skipped], ready: ready.map(entry => ({ number: entry.number, head: entry.head || null, tasks: [...entry.tasks] })), held, wait: over, line, steps };
+  return { count: load.count, cap, prs: [...load.prs], builds: [...load.builds], others: [...(load.others || [])], waits: [...(load.waits || [])], skipped: [...skipped], ready: ready.map(entry => ({ number: entry.number, head: entry.head || null, tasks: [...entry.tasks] })), held, wait: over, line, steps };
 }
 
-module.exports = { ROUTES, TRAIN_CAP, OPEN_PR_CAP, AUTOMATION_BRANCHES, atCap, buildOf, buildRefusal, ejectedAt, ejectedWhy, failedBoardings, fixRound, fixRoundValid, landingRoute, loadReport, openPrLoad, ownPrs, stackTip, theirLandings, waitsForOwner };
+module.exports = { ROUTES, TRAIN_CAP, OPEN_PR_CAP, AUTOMATION_BRANCHES, atCap, buildOf, buildRefusal, ejectedAt, ejectedWhy, failedBoardings, fixRound, fixRoundValid, landingRoute, loadReport, openPrLoad, ownPrs, stackTip, theirLandings, waitsForOwner, waitsNote };
