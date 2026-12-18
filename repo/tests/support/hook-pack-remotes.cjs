@@ -1,0 +1,36 @@
+'use strict';
+
+// The hook pack's `fixture.repo.remote_main` and `fixture.repo.remotes` (toolkit-hook-pack.cjs): origin's
+// default branch as fetched at the fixture's commit, and more remotes beside it, each fetched there too,
+// with remote groups (`remotes.<name>`). A name with both a repo and a group is a remote and a group at
+// once, which git before 2.55 pushes to as the remote and later git as the group (#1983, PR 2178 G2 L3).
+
+const plainName = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value);
+const badEntry = entry => !entry || !plainName(entry.name) || entry.name === 'origin'
+  || (entry.repo === undefined && entry.group === undefined) || (entry.repo !== undefined && !plainName(entry.repo))
+  || (entry.group !== undefined && (!Array.isArray(entry.group) || !entry.group.length || !entry.group.every(plainName)));
+
+// What is wrong with these keys of a fixture's `repo`, as messages.
+function remoteProblems(repo) {
+  const errors = [];
+  if (repo.remote_main !== undefined && repo.remote_main !== true) errors.push('remote_main is true or left out');
+  if (repo.remotes !== undefined && (repo.remote_main !== true || !Array.isArray(repo.remotes) || repo.remotes.some(badEntry))) errors.push('fixture.repo.remotes needs remote_main and lists { name, repo?, group? } objects other than origin');
+  return errors;
+}
+
+// Sets the remotes up in the fixture's folder: `git(args)` runs git there, `name` is the fixture's
+// repository name and `head` the commit each remote's `main` is fetched at.
+function addRemotes(spec, { name, head, git }) {
+  if (!git(['remote']).trim()) git(['remote', 'add', 'origin', `https://github.com/toolkit-test-fixture/${name}.git`]);
+  git(['update-ref', 'refs/remotes/origin/main', head]);
+  git(['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
+  for (const entry of spec.remotes || []) {
+    if (entry.repo) {
+      git(['remote', 'add', entry.name, `https://github.com/toolkit-test-fixture/${entry.repo}.git`]);
+      git(['update-ref', `refs/remotes/${entry.name}/main`, head]);
+    }
+    for (const member of entry.group || []) git(['config', '--add', `remotes.${entry.name}`, member]);
+  }
+}
+
+module.exports = { addRemotes, remoteProblems };
