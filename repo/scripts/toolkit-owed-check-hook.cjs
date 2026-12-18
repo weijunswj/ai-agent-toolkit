@@ -58,6 +58,9 @@
 // - governance rows not read: the parts a governance table on this computer could not read, which it
 //   showed from Toolkit's own records (toolkit-governance-parts.cjs unreadOf), until a read takes them
 //   off; in a controller's session only (toolkit-owed-check-governance.cjs unreadRows).
+// - governance items for the controller: what a governance table here handed to the controller ("your
+//   controller, task #n"), until a table reads its row current; in a controller's session only
+//   (toolkit-owed-check-governance.cjs controllerItems).
 // - the programme file behind this Toolkit: the merged programme file's min_toolkit below the release
 //   this check runs from, or a value a newer release derives missing, once per release; in a
 //   controller's session only (toolkit-owed-check-governance.cjs programmeBehind).
@@ -96,7 +99,9 @@
 //   sweep while lanes idled.
 // - free build slots (#1467), in a controller's session, from the same live landing read and the attention
 //   cache's builds and next picks, lowest queue number first: one per free slot under the open-PR cap, leaving out a task whose own
-//   ready pull request waits to land (toolkit-owed-landing-items.cjs freeSlots).
+//   ready pull request waits to land (toolkit-owed-landing-items.cjs freeSlots). A task a governance row waits
+//   on goes before any queue pick, and with every lane in use the lane with the highest queue number pauses
+//   for it (toolkit-owed-check-governance.cjs governancePause, #1546 row 161).
 // - pull requests whose head moved with no review running (#1808, INT-TK421-1703), in a controller's
 //   session, from the same live landing read: every open pull request whose head moved past its last
 //   passing review by more than a clean main merge or a version-only bump (g2-verdict.cjs movedPast with
@@ -629,13 +634,13 @@ function startRefresh({ root, repository, cache, cacheModule, env, deps }) {
 // end's live open list plus the cached builds, less the work of the cached blocked tasks (programme-state.cjs buildLoad); each ready pull request names
 // its tasks (programme-state.cjs readyTasks, from the cached picks and builds and the open bodies' claims), so
 // only its own task's next build is held.
-function slotsHere({ root, repository, cache, landing, ready, deps, cover }) {
+function slotsHere({ root, repository, cache, landing, ready, deps, cover, governed }) {
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   const commands = new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {});
   const loadReport = builds => require(path.join(SCRIPTS, 'landing-route.cjs')).loadReport({ load: state.buildLoad({ open: landing.open, builds, blocked: cache?.lanes?.blocked || [], repository, account: landing.account }),
     ready: state.readyTasks(ready, { open: landing.open, repository, tracked: [...(cache?.lanes?.picks || []), ...builds] }),
     findStep: args => commands.train('find', args) });
-  return freeSlots({ repository, cache, landing, loadReport, cover, liveLanes: () => (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))() });
+  return freeSlots({ repository, cache, landing, loadReport, cover, governed, liveLanes: () => (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))() });
 }
 
 // The free-lane half of MERGE_WAIT_IDLE (INT-TK421-1445, -1526): a merge waiting for the owner's card
@@ -647,7 +652,7 @@ function slotsHere({ root, repository, cache, landing, ready, deps, cover }) {
 // stacked, is left out) is named to start in a free lane, with the controller's chores as its own to-do. With every lane in use, the sweep's stacked-wait findings read "start it when a lane
 // frees" (`full`). Lanes or settings that cannot be read are a note while it matters, never a guess. With no
 // lane cap (the settings say `uncapped`, INT-TK421-1673) every lane is free, so the next pick is named.
-function freeLanes({ root, repository, cache, landing, deps, cover }) {
+function freeLanes({ root, repository, cache, landing, deps, cover, governed = [] }) {
   const out = { items: [], notes: [], full: null };
   const stacked = new Set((cache?.net || []).filter(entry => entry.code === 'MERGE_WAIT_IDLE' && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue));
   const waits = landing.read ? landing.ownerWait : [];
@@ -670,7 +675,9 @@ function freeLanes({ root, repository, cache, landing, deps, cover }) {
   // A pick whose start already waits for the owner's next message is not asked for again (#2069 S2).
   const { startPicks } = require(path.join(SCRIPTS, 'programme-queue-numbers.cjs'));
   const returning = cache.lanes.returning || [];
-  const pick = startPicks(cache.lanes.picks.filter(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr) && !cover?.task(entry.issue)), { returning, lanesFree: free, limit: 1 })[0]?.issue;
+  // Work a governance row waits on goes before any queue pick (#1546 row 161).
+  const first = governed.find(issue => !cover?.task(issue)) ?? null;
+  const pick = first ?? startPicks(cache.lanes.picks.filter(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr) && !cover?.task(entry.issue)), { returning, lanesFree: free, limit: 1 })[0]?.issue;
   if (free <= 0 || !waits.length || !pick) return out;
   const prs = waits.map(number => `#${number}`).join(', ');
   // The controller's chores (INT-TK421-1529): its own to-do now, never a lane's.
@@ -679,7 +686,7 @@ function freeLanes({ root, repository, cache, landing, deps, cover }) {
   const more = chores.count > chores.items.length ? `, and ${chores.count - chores.items.length} more` : '';
   const todo = chores.items.length ? `; the controller's to-do now, never a lane's: ${chores.items.map(entry => `#${entry.issue} ${CONTROLLER_CHORES[entry.kind]}`).join(', ')}${more}` : '';
   out.items.push({ key: `freelane:${pick}:${waits.join(',')}`, section: 'freelane', daily: true, live: true,
-    text: `${uncapped ? 'no lane cap' : `${free} of ${live} lanes free`} (${cache.lanes.in_use} in use) while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: start #${pick}, the lowest queue number that can start (a task that waits, is at work or is a controller chore is skipped), ${returning.includes(pick) ? 'in the lane it lent, which goes back to it' : 'in a free lane'}${todo}` });
+    text: `${uncapped ? 'no lane cap' : `${free} of ${live} lanes free`} (${cache.lanes.in_use} in use) while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: start #${pick}, ${first ? 'first, as governance waits on it (it goes before any queue pick)' : 'the lowest queue number that can start (a task that waits, is at work or is a controller chore is skipped)'}, ${returning.includes(pick) ? 'in the lane it lent, which goes back to it' : 'in a free lane'}${todo}` });
   return out;
 }
 
@@ -943,7 +950,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   }
   if (controller) {
     const governance = require('./toolkit-owed-check-governance.cjs');
-    items.push(...governance.unreadRows(repository, deps), ...governance.programmeBehind(root, deps), ...unrecordedTurns(root, nowMs, deps));
+    items.push(...governance.unreadRows(repository, deps), ...governance.controllerItems(repository, deps), ...governance.programmeBehind(root, deps), ...unrecordedTurns(root, nowMs, deps));
   }
   // Read at every controller turn end: an assignment kept here with no launch is owed too (#1467).
   if (recorded === null) unread.add('gate-sessions', 'the gate sessions recorded on this computer could not be read, so gate launches, closes and assignments with no launch recorded were not checked');
@@ -983,10 +990,14 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const capHeld = reviewCapItems(landing);
   items.push(...capHeld.items);
   unread.addAll(capHeld.notes);
-  const slots = controller ? slotsHere({ root, repository, cache, landing, ready: [...waiting.map(item => ({ number: item.pr, head: item.head })), ...(landing.ejected || [])], deps, cover }) : { items: [], notes: [], picked: false };
+  const governanceOwed = require('./toolkit-owed-check-governance.cjs');
+  const lanesLive = () => (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))();
+  const governed = controller ? governanceOwed.governanceStarts(cache, governanceOwed.governanceTasks(repository, deps)) : [];
+  const slots = controller ? slotsHere({ root, repository, cache, landing, ready: [...waiting.map(item => ({ number: item.pr, head: item.head })), ...(landing.ejected || [])], deps, cover, governed }) : { items: [], notes: [], picked: false };
   items.push(...slots.items);
   unread.addAll(slots.notes);
-  const lanes = controller ? freeLanes({ root, repository, cache, landing, deps, cover }) : { items: [], notes: [], full: null };
+  const lanes = controller ? freeLanes({ root, repository, cache, landing, deps, cover, governed }) : { items: [], notes: [], full: null };
+  if (controller) items.push(...governanceOwed.governancePause({ cache, governed, liveLanes: lanesLive }));
   // Picks the slot item named are the free lane's too, so its single pick is left out only then.
   if (!slots.picked) items.push(...lanes.items);
   unread.addAll(lanes.notes);
@@ -1124,6 +1135,7 @@ const SECTIONS = Object.freeze({
   agentuat: { title: 'Landed tasks whose agent UAT has not started', step: command => `Start each now in its own lane, in parallel with the gate lane, with the line Agent UAT: #<n> at <its head> in its brief, then record its start: ${command('update --issue <n> --patch <file>')} with private.agent_uat { "state": "STARTED", "at_head": "<its head>", "evidence": "<where it runs>" }. A landing is not done until each start is recorded.` },
   slots: { title: 'Free build slots (read live from GitHub)', step: (command, rows, landing, turn) => `Each free build slot is owed work: start one gate per free slot${turn.automated ? '' : ' this turn'}, the named tasks (${command('show --queue')} shows every queue number and what can start; a build takes its slot from its assign). If you hold a slot on purpose, such as for the usage pace, record the wait.` },
   freelane: { title: 'Free lanes while a merge waits for the owner', step: (command, rows, landing, turn) => `A lane is free while a merge waits for the owner: start the named task's gate${turn.automated ? '' : ' this turn'} (${command('show --queue')} shows every queue number and what can start). If you hold the lane on purpose, such as for the usage pace, record the wait.` },
+  govpause: { title: 'Governance work waits for a lane', step: (command, rows, landing, turn) => `Governance setup goes first: stop the turn of the chat named (it keeps its context; never archive or close it), start the governance task's gate in its lane${turn.automated ? '' : ' this turn'}, and once that gate is done send the paused chat a message to carry on (${command('show --queue')} shows every queue number). If you hold it on purpose, record the wait.` },
   fixdue: { title: 'Fixes owed, with the builder idle', step: () => 'Send each builder its findings this turn (the verdict comment and its report) and ask for the sibling check (gate rules), so it fixes them and every sibling case at its next turn; or say in the PR why the fix waits.' },
   ready: { title: 'Ready for the next gate', step: (command, rows, landing, turn) => (rows.every(row => row.parked) ? 'Send each parked session its go-ahead this turn.' : `Send the parked session its go-ahead, or start the next gate${turn.automated ? '' : ', this turn'}.`) },
   moved: { title: 'Pull requests whose head moved past their G2 PASS, with no review running (read live from GitHub)', step: (command, rows, landing) => `Each needs a delta review (\`${landing.train('find', '--pr <n>')}\` says so): assign it this turn (${command('assign --issue <task> --role G2 --assignment g2d-<task>-pr<n>')}, its id naming pr<n>) and start it, or send a reviewer parked for it its go-ahead. A builder saying only the owner's merge OK is left does not make it ready. If the head should not have moved, say why in the pull request.` },
@@ -1134,6 +1146,7 @@ const SECTIONS = Object.freeze({
   ownerack: { title: 'Acknowledged findings whose next step is the owner\'s', step: () => `Put each in this turn's Needs you list once, as the owner's step in plain words, only if the owner can do it now; if it still waits on something else, ack it again with your own next step instead (that replaces the owner's step and keeps the due time). ${UAT_EVIDENCE}` },
   findings: { title: 'Findings due', step: command => `Answer each as the parent's holder: fix it, or run ${command('ack --finding <id> --next "<step>"')} or ${command('dispose --finding <id> --reason "<why>"')} (${command('attention')} lists them).` },
   behind: { title: 'Programme file behind this Toolkit', step: () => `For what Toolkit sets, open the update pull request now, unasked: ${require('./toolkit-governance-state.cjs').governanceCommand('programme-update')} prepares it (an update already open is named instead, or brought up to date first when an older Toolkit made it with less); with task auto-merge on, one that only raises min_toolkit lands once its checks pass (programme-update brings one behind main up to date first and says so; it is not ready until its checks pass at the new head), only after the eligibility check it names, run alone for that exact head, exits 0, with one notice to the owner after, and any other goes to the owner's merge card. For an answer never given, ask the owner once, in plain words, and pass their answer to ${require('./toolkit-governance-state.cjs').governanceCommand('setup')}.` },
+  controllerfix: { title: 'Governance items for your controller', step: () => `These are yours, not the owner's: work the task each names (start its gate, or land its pull request: its gate takes the next lane and build slot before any queue pick), or file one under the programme parent where none is named; an item the table settles itself (a yes, or a step for your agent) you settle in your own turn. Never leave it as a line the table showed. Each leaves this list once ${require('./toolkit-governance-state.cjs').governanceCommand('setup')} reads its row current.` },
   unread: { title: 'Governance rows Toolkit could not read', step: () => `Their table rows show what Toolkit's own records hold, not a live read. Find out why and fix it yourself (the GitHub sign-in with gh auth status, the network, the app's settings file), then run ${require('./toolkit-governance-state.cjs').governanceCommand('setup')} to read them again; ask the owner only for a step that is truly theirs, as a plain ask.` },
   close: { title: 'Gate sessions due to close', step: command => `Run ${command('attention')} for each session, archive it with the app's archive_session tool (never this session), then run ${command(`gate-session ${CLOSED}`)}. ${ONE_CALL} ${LIVE_WORK} ${RETRY} give the owner that chat's name and its link (the app's get_session tool gives its \`link\`) with a plain ask to archive it themselves, run ${command('ack --finding <id> --next "owner archives it by hand: the app refused archive_session"')}, and once it is archived run the gate-session line above.` },
   side: { title: 'Finished side sessions, not archived', step: () => `Archive each with the app's archive_session tool once its report is stored; one whose work goes on stays open, with no message about it. ${ONE_CALL} ${LIVE_WORK} ${RETRY} this check lists it once for the owner.` },
@@ -1161,7 +1174,7 @@ function unblockedStep(command, rows) {
 }
 
 // The sections whose step starts a session; `ready` only for a row with no parked session (a go-ahead is a message).
-const STARTS = Object.freeze(['agentuat', 'slots', 'freelane', 'unblocked', 'moved', 'unlaunched']);
+const STARTS = Object.freeze(['agentuat', 'slots', 'freelane', 'govpause', 'unblocked', 'moved', 'unlaunched']);
 const startsOwed = items => items.some(item => STARTS.includes(item.section) || (item.section === 'ready' && !item.parked));
 // In a turn the owner's own message did not open, the Claude desktop app may refuse session starts (#2069 S2, gap D
 // of its G0 plan): each due start is called once, and the refusal is its record (a waiting launch, which the

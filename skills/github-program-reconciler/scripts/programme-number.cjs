@@ -71,11 +71,12 @@ class NumberCommand {
       const set = queueNumbers.giveNumbers(doc, given.pairs, { open, shift: Boolean(args.shift), why, at: this.now });
       if (set.refused) throw new ProgrammeError('NUMBER_REFUSED', `No queue number was changed: ${set.refused}.`);
       changed = set.changed;
-      return set.doc;
+      // The open QUEUE_NUMBER_DUE settles in this same write, against the same live task list.
+      return state.settleQueueFinding(set.doc, queueNumbers.openProblems(set.doc, open), this.now);
     } });
     const left = queueNumbers.openProblems(result.doc, open);
     return { ...this.written(result, writer), changed, problems: left, ...this.paint(painter => painter.paintNumbers({ parentDoc: result.doc })),
-      next_action: left ? state.queueDueText(left) : 'Every open task has its own queue number; the next refresh redraws the pages and settles the finding.' };
+      next_action: left ? state.queueDueText(left) : 'Every open task has its own queue number, so QUEUE_NUMBER_DUE is settled; the next refresh redraws the pages.' };
   }
 }
 

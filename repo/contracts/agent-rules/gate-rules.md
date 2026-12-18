@@ -1,6 +1,6 @@
 # Toolkit Gate Rules
 
-Gates, reviewers and their controllers read this first. Global risk tiers and safety floor stand; repository conventions prevail.
+Gates and their controllers read this first. Global risk tiers and safety floor stand; repository conventions prevail.
 
 ## Gate order
 
@@ -35,7 +35,7 @@ A gate works in the primary checkout unless it needs its own worktree, then uses
 - A landed PR's owed agent UAT starts at once beside the gate lane: it never waits behind a build, and a long one never holds the lane. An `OWNER_TEST_NEEDED` PR still needs its `Agent UAT: PASSED` line before merge. It passes each step a tool reaches before owner UAT gets the rest; on a delta, rerun only the affected rows.
 - **Owner test after merge:** owner UAT never holds a merge. An `OWNER_TEST_NEEDED` PR merges on G2 PASS and green CI; the controller records UAT PENDING on each `Refs` task at merge, open until the owner's OK on the installed build; a failure gets a fix-forward or revert PR.
 - **One real-host round per release:** CI's Linux and Windows runs cover each PR; the qualification matrix and real-host smoke run once per release batch, after its merges, on the installed build, before the owner tests. On a delta, run the rows whose code changed plus one smoke row per mode.
-- A new SHA alone does not invalidate UAT: supply impact evidence and record UAT_RETAINED, UAT_PARTIAL_REQUIRED or UAT_FULL_REQUIRED.
+- A new SHA alone does not invalidate UAT: with impact evidence record UAT_RETAINED, UAT_PARTIAL_REQUIRED or UAT_FULL_REQUIRED.
 
 ## G2 review
 
@@ -63,7 +63,7 @@ Read a hook's decision from its `node --test` file or `toolkit-hook-pack.cjs run
 
 - Gate models and effort come only from an explicitly selected stack registry revision pinned in the controller decision and admission, never inferred from the host, provider, alias or newest bundled registry; a newer registry needs explicit adoption and never changes an active run. Keep qualification overrides separate from production selection; the stack pins no helper routes.
 - Model and effort follow launch ownership: a human's own choice for an agent they open directly (including a G2 chat) is advisory, not a blocker, and is recorded as the actual route, never labelled the recommended one; a model or effort difference alone is not a G2 failure. Every automation-launched G0/G1/G2 worker or successor, even as root of its own session, gets the exact pinned route for its role and member, with no fallback or weaker effort. A root label is not a human override, and no model lock goes into a human-run entrypoint. Native permissions, independence, reviewer obligations and delegation limits still apply.
-- **Route proof:** pin model and effort in the launch command or config for every gate session. Where the host records the route it ran (each host's record: host contract), read that record once before consequential work and stop with a report when either is inherited, missing or different. Never ask the model which model it is: a self-report proves nothing. Where the host keeps no record, the launcher's brief route line attests it (`launcher-attested`); with neither it is `UNVERIFIED`. Plans, builder PR bodies and verdicts carry that route stamp.
+- **Route proof:** pin model and effort in the launch command or config for every gate session. Where the host records the route it ran (each host's record: host contract), read that record once before consequential work and stop with a report when either is inherited, missing or different. Never ask the model which model it is: a self-report proves nothing. Where the host keeps no record, the launcher's brief route line attests it (`launcher-attested`); with neither it is `UNVERIFIED`. `toolkit-gate-post.cjs` writes it into verdicts and G1 bodies; plans carry it.
 - Keep model, effort, tier and route out of portable task prompts unless a runtime requires them. Run parallel builders only on disjoint files with no dependency on work still in review.
 
 ## Task auto-merge

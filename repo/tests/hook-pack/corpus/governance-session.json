@@ -2104,6 +2104,36 @@
         ]
       },
       "status": "pass"
+    },
+    {
+      "id": "GOV.late-bank-reply-gets-its-ticket",
+      "source": "#1546 row 160 (G2 round 1 on PR 2186 (M3)): an owner's answer more than 30 minutes after the questions were refused as late, so an answer typed after a break was lost",
+      "kind": "state",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "event": "UserPromptSubmit",
+      "payload": {
+        "prompt": "1A"
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feature"
+        },
+        "owner_session": true,
+        "bank_open": "late"
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "this reply came more than 30 minutes after the questions were shown",
+          "setup --answers \"ABCD-EFGH-JKMN-PQRS: ANSWER\" --ticket "
+        ]
+      },
+      "note": "The questions were shown 45 minutes ago: the answer gets its ticket, and the setup run reads GitHub again before using it.",
+      "status": "pass"
     }
   ]
 }

@@ -120,6 +120,8 @@ test('toolkit governance shows the summary where governance is on, and keeps the
   startOwnerSession(ctx);
   const before = fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8');
   for (const command of ['setup', 'refresh']) {
+    // The owner asks each time, so the table is shown in full each time.
+    new BankTickets({ registryOptions: ctx.registryOptions }).drop(SESSION);
     const result = await run(ctx, [command], { missing: 6 });
     assert.equal(result.code, 0, result.err);
     // Permissions, and this older programme file (no min_toolkit): refresh governance offers its update.

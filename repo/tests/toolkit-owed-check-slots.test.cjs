@@ -210,3 +210,52 @@ test('S-9 a held owner-wait landing: the slot picks name the free lane\'s task o
   assert.equal(sectionOf(result, 'Free lanes while a merge waits for the owner'), '');
   assert.equal(result.output.reason.match(/#9\b/g).length, 1, result.output.reason);
 });
+
+// #1546 row 161 (owner, 18 December 2026, INT-TK421-1768): governance setup goes first. A task the governance
+// table filed for the controller has no queue number, so the pick order never reached it and SQAG's
+// governance row waited. It now takes the next lane and build slot before any queue pick, and with every
+// lane in use the lane with the highest queue number pauses for it. Red on main: the slots named #6, #9, #11
+// only, and nothing was said with every lane in use.
+const governanceOwes = (fx, who = 'your controller, task #41') => fx.net([]) && require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-parts.cjs'))
+  .recordOwed({ userHome: fx.home, testOnly: true }, 'repo-id-owed', [{ label: '1.5 Branch protection and rulesets', who }], { repository: fx.repository, now: new Date(NOW - 2 * HOUR) });
+
+test('red-first: S-gov-1 a task a governance row waits on takes the next build slot before any queue pick', t => {
+  const fx = slotsCase(t, { prs: [21, 22, 23, 24, 25, 26], builds: [] });
+  fx.lanes.working = [];
+  governanceOwes(fx);
+  const result = fx.run();
+  assert.equal(result.outcome, 'BLOCK', JSON.stringify(result));
+  assert.match(slotsOf(result), /3 build slots free, one start each: #41 first, as governance waits on it \(it goes before any queue pick\), then the lowest queue numbers that can start are #6, #9 \(/);
+  assert.equal(sectionOf(result, 'Governance work waits for a lane'), '', 'a lane is free, so nothing pauses');
+  // At work already, or the chats at work not known: it is never named to start.
+  for (const working of [[{ issue: 41, session: cache.gateSessionHash('g'), queue: null }], null]) {
+    const busy = slotsCase(t, { prs: [21, 22, 23, 24, 25, 26], builds: [] });
+    busy.lanes.working = working;
+    governanceOwes(busy);
+    assert.match(slotsOf(busy.run()), /one start each: the lowest queue numbers that can start are #6, #9, #11 \(/, JSON.stringify(working));
+  }
+});
+
+test('red-first: S-gov-2 with every lane in use, the lane with the highest queue number pauses for the governance task', t => {
+  const fx = slotsCase(t, { prs: [21, 22], builds: [] });
+  fx.deps.liveLanes = () => 2;
+  fx.lanes.working = [{ issue: 6, session: cache.gateSessionHash('a'), queue: 3 }, { issue: 9, session: cache.gateSessionHash('b'), queue: 7 }];
+  governanceOwes(fx);
+  const result = fx.run();
+  assert.equal(result.outcome, 'BLOCK', JSON.stringify(result));
+  const pause = sectionOf(result, 'Governance work waits for a lane');
+  assert.match(pause, /^Governance work waits for a lane \(1\):\n- every lane is in use \(2 of 2\) while governance waits on #41: pause #9's chat, the working lane with the highest queue number \(7\), start #41's gate in its lane, and resume the paused chat once #41's gate is done\n/);
+  assert.match(pause, /stop the turn of the chat named \(it keeps its context; never archive or close it\)/);
+  assert.equal(slotsOf(result), '', 'no lane is free for a new start');
+  // A working lane with no queue number here: the highest is not guessed.
+  const unknown = slotsCase(t, { prs: [21, 22], builds: [] });
+  unknown.deps.liveLanes = () => 2;
+  unknown.lanes.working = [{ issue: 6, session: cache.gateSessionHash('a'), queue: 3 }, { issue: 9, session: cache.gateSessionHash('b'), queue: null }];
+  governanceOwes(unknown);
+  assert.match(sectionOf(unknown.run(), 'Governance work waits for a lane'), /pause the chat of the working lane with the highest queue number \(not every working lane has its queue number here, so show --queue names it\)/);
+  // No lane cap: no lane is ever full, so nothing pauses.
+  const uncapped = slotsCase(t, { prs: [21, 22], builds: [] });
+  uncapped.lanes.working = fx.lanes.working;
+  governanceOwes(uncapped);
+  assert.equal(sectionOf(uncapped.run(), 'Governance work waits for a lane'), '');
+});

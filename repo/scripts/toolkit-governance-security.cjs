@@ -791,6 +791,9 @@ const PROTECTION_WAITS = Object.freeze(['the repository does not allow auto-merg
 // Why protection that is on still does not count for auto-merge: the programme file on GitHub names other
 // required checks than the ones it was checked against, so it changed since this computer read it.
 const CHECKS_CHANGED = 'the programme file\'s required checks changed on GitHub since this computer read them, so the protection check does not count for auto-merge yet';
+// S7's line when default-branch protection is unconfirmed only because of the repository's own workflow
+// files, followed by those files' lines.
+const PROTECTION_UNCONFIRMED = 'dependency auto-merge waits until default-branch protection is confirmed, which the repository\'s own workflow files stop';
 // S7's one line where GitHub does not enforce default-branch protection, so auto-merge is not on the plan.
 const AUTO_MERGE_NOT_ON_PLAN = 'GitHub Free does not enforce default-branch protection on a private repository';
 
@@ -919,6 +922,7 @@ function dependencySecurity(root, { offline = false, reader = ghSecurityReader, 
   const s7 = [];
   let s7Status = 'ok';
   let s7Unverified = null;
+  let s7Cause = null;
   if (offline) s7Status = 'not-checked';
   else if (!online) s7Status = 'unverified';
   else if (!known) s7Status = 'unverified';
@@ -935,7 +939,13 @@ function dependencySecurity(root, { offline = false, reader = ghSecurityReader, 
       if (read.allow_auto_merge === false) s7.push(PROTECTION_WAITS[0]);
       if (protectionResult && protectionResult.reason === 'binding-has-no-required-checks') s7.push('the binding names no required checks, so auto-merge could merge untested code');
       else if (['drift', 'not-applicable'].includes(branch)) s7.push(PROTECTION_WAITS[1]);
-      else if (branch !== 'conformant' || read.allow_auto_merge === 'unreadable') s7Status = 'unverified';
+      else if (branch !== 'conformant' || read.allow_auto_merge === 'unreadable') {
+        s7Status = 'unverified';
+        // Protection unconfirmed only because of the repository's own workflow files: S7 names them,
+        // never "could not be read" (SQAG takeover review A1). Any other cause keeps the generic line.
+        s7Cause = read.allow_auto_merge === 'unreadable' ? null : require('./toolkit-governance-protection.cjs').workflowCause(protectionResult);
+        if (s7Cause) s7Unverified = `${PROTECTION_UNCONFIRMED}: ${s7Cause.join('; ')}`;
+      }
       else if (!checksMerged) {
         s7Status = 'unverified';
         s7Unverified = CHECKS_CHANGED;
@@ -949,6 +959,8 @@ function dependencySecurity(root, { offline = false, reader = ghSecurityReader, 
       : s7Status === 'unverified' ? [online && !known ? 'the programme binding on the default branch could not be read, so the auto-merge policy is unknown and auto-merge stays off' : s7Unverified || 'the repository settings or default-branch protection could not be read'] : [],
     // A workflow file at Toolkit's path that Toolkit did not write is the repository's own file.
     findings: s7.filter(detail => detail === `${WORKFLOW_REL} is not Toolkit's file`).map(detail => ({ kind: 'auto-merge-workflow', check: null, file: WORKFLOW_REL, detail, unverified: false })),
+    // The workflow lines that alone keep protection unconfirmed (toolkit-governance-protection.cjs workflowCause).
+    ...(s7Status === 'unverified' && s7Cause ? { cause: s7Cause } : {}),
   };
   checks.S8 = settingCheck(value('delete_branch_on_merge'), 'Automatically delete head branches');
   const statuses = Object.values(checks).map(entry => entry.status);

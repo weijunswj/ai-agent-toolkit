@@ -93,6 +93,9 @@ async function run(ctx, argv, { interactive = false, answers = [] } = {}) {
 // The owner's reply in words to the summary this session was shown, sent with its ticket.
 const tickets = ctx => new BankTickets({ registryOptions: ctx.registryOptions });
 const epochOf = ctx => new gate.SessionEpochs({ registryOptions: ctx.registryOptions }).get(SESSION);
+// The owner typing toolkit governance again: the prompt hook drops what this chat was shown, so the next
+// run shows the table in full rather than its one line for a table already shown unchanged.
+const askAgain = ctx => tickets(ctx).drop(SESSION);
 async function reply(ctx, answer) {
   const shown = tickets(ctx).pendingFor(SESSION, epochOf(ctx));
   assert.ok(shown, 'the summary waits for a change in words');
@@ -236,4 +239,4 @@ function ownRulesetGitHub(t, { requiredChecks, ci = CI, noForcePush = true, depe
   return { ctx, own, github };
 }
 
-module.exports = { CI, ownRulesetGitHub, CI_SKIPPABLE, CI_LINE, RULESET_CHECK, protectedBy, healthy, takeoverCheck, ALL_FILES, CHECKS_OK, CONFORMANT_BRANCH, CONFORMANT_SECURITY, settingsOf, agentsLast, tableOf, cellsOf, rowOf, ownerText, lastLine, running, SESSION, SLUG, RUNNING, NEEDED, fixture, ALL_RUN, QUIET, NO_APP, run, COPIES_MERGED, PLAIN_TEXT, NO_FORCE_PUSH, DEPENDABOT, SETTINGS_ON, OWN_SQAG_RULES, tickets, epochOf, reply, fakeGitHub, governedSince };
+module.exports = { CI, ownRulesetGitHub, CI_SKIPPABLE, CI_LINE, RULESET_CHECK, protectedBy, healthy, takeoverCheck, ALL_FILES, CHECKS_OK, CONFORMANT_BRANCH, CONFORMANT_SECURITY, settingsOf, agentsLast, tableOf, cellsOf, rowOf, ownerText, lastLine, running, SESSION, SLUG, RUNNING, NEEDED, fixture, ALL_RUN, QUIET, NO_APP, run, COPIES_MERGED, PLAIN_TEXT, NO_FORCE_PUSH, DEPENDABOT, SETTINGS_ON, OWN_SQAG_RULES, tickets, epochOf, reply, askAgain, fakeGitHub, governedSince };

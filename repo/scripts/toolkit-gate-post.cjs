@@ -1,0 +1,302 @@
+#!/usr/bin/env node
+'use strict';
+
+// Gate post writer. The failure it prevents: a review or build chat types its verdict comment or its pull
+// request body's route stamp by hand, and the checks refuse each slip (179 refusals on one computer in the
+// week to 15 December 2026), so the chat spends turns on format.
+//
+//   verdict --pr <n> [--repo <owner/name>] --report <saved report> --out <file>
+//       writes a G2 verdict comment from the report's one `## Verdict comment` section;
+//   body --body-file <draft> --title <title> --out <file> [--pr <n>] [--repo <owner/name>]
+//       puts this G1 chat's own route stamp into a pull request body, then runs toolkit-pr-body.cjs on it;
+//       a chat that is no declared gate leaves the body's stamp lines as they are.
+// --out must name a new file: the command never writes over or removes a file it did not write.
+//
+// Each prints the one command that posts the file. It posts nothing itself: a post from inside a script would
+// pass the review hook unseen. It holds no copy of the format and loosens no check: the fields are read by the
+// readers the landing uses (g2-verdict.cjs, review-cap.cjs, programme-rows.cjs), and before the command is
+// printed the hook's own check (toolkit-gate-route.cjs, preToolUse) is asked about that exact command and file.
+// The reading is default-deny: a line above the section's first blank line that is not a field, or a field
+// below it, is refused, so no finding is left out of the counts. Every slip is named in one run.
+//
+// Exit 0: written, command printed. Exit 1: refused with the cause; a refused verdict is not written, and a body
+// the pre-flight refuses is left as that check leaves it. Exit 2: bad arguments.
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
+const { spawnSync } = require('node:child_process');
+const route = require('./toolkit-gate-route.cjs');
+const prBody = require('./toolkit-pr-body.cjs');
+const { githubSlug } = require('./toolkit-permissions.cjs');
+const { cloudSession } = require('./toolkit-governance-binding.cjs');
+const RECONCILER = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts');
+const g2 = require(path.join(RECONCILER, 'g2-verdict.cjs'));
+const cap = require(path.join(RECONCILER, 'review-cap.cjs'));
+const rows = require(path.join(RECONCILER, 'programme-rows.cjs'));
+const { markdownLines } = require(path.join(RECONCILER, 'programme-page-layout.cjs'));
+const { ProgrammeError, resolveExecutable } = require(path.join(RECONCILER, 'resolve-executable.cjs'));
+
+class Refused extends Error {}
+
+// Long enough for a computer at full load; past it the answer is to run the command again.
+const GIT_LIMIT_MS = 60000;
+const HEAD_LIMIT_MS = 30000;
+const SECTION = '## Verdict comment';
+const FORM = `${SECTION}
+
+Verdict: <PASS|FAIL> <full head SHA> tier=<LIGHT|NORMAL|RISKY>
+Rows #<task>: <row ids the pull request settles>   (or Rows: none)
+Finding: <id> kind=<kind> family=<family> then=<mark>
+
+<the comment's text, up to the next heading>
+`;
+const FORM_HELP = `Put this section in the report, save the report, then run the command. Write ${cap.FINDING_FORMAT}. Optional fields: \`Review class: merge-resolution from=<PASS head>\` and \`Carry: body-only uat=<state>\`. The stamp, the counts and the report link are written for you.\n\n${FORM}`;
+const FIELD = /^(Verdict|Rows|Lows|Mediums|Finding|Review class|Carry)\b/;
+// A field written below the fields, where no reader would count it.
+const STRAY = /^(?:\s*(?:Verdict|Toolkit-G2|Rows(?: #\d+)?|Lows|Mediums|Review class|Carry)|[\s>*_`-]*Finding):/i;
+// Characters a double-quoted path cannot hold in every shell.
+const UNSAFE_PATH = /[\p{Quotation_Mark}\p{C}`$\\]/u;
+const clip = line => `"${line.slice(0, 80)}"`;
+
+// A G2 verdict comment built from a report's text.
+class VerdictPost {
+  #stamp; #link;
+
+  constructor({ stamp, link }) { this.#stamp = stamp; this.#link = link; }
+
+  // The section's fields (up to its first blank line) and its text.
+  static section(report) {
+    const { lines, unfinished } = markdownLines(report.replace(/\r\n/g, '\n'));
+    const starts = lines.flatMap((line, at) => (line.top && line.text === SECTION ? [at] : []));
+    if (starts.length !== 1) throw new Refused(`the report needs exactly one \`${SECTION}\` heading (it has ${starts.length}). ${FORM_HELP}`);
+    if (unfinished) throw new Refused('a code block, HTML block or details section in the report never closes, so where the comment ends is not known.');
+    const rest = lines.slice(starts[0] + 1);
+    const next = rest.findIndex(line => line.top && /^ {0,3}#{1,2}(?:\s|$)/.test(line.text));
+    const own = next < 0 ? rest : rest.slice(0, next);
+    while (own.length && !own[0].text.trim()) own.shift();
+    const blank = own.findIndex(line => !line.text.trim());
+    return blank < 0 ? { fields: own.map(line => line.text), below: [] } : { fields: own.slice(0, blank).map(line => line.text), below: own.slice(blank) };
+  }
+
+  build(report) {
+    const { fields, below } = VerdictPost.section(report);
+    const problems = fields.filter(line => !FIELD.test(line)).map(line => `${clip(line)} is not a field`);
+    const by = name => fields.filter(line => FIELD.exec(line)?.[1] === name);
+    const one = name => { const found = by(name); if (found.length > 1) problems.push(`the section has ${found.length} "${name}" lines`); return found[0] ?? null; };
+    const first = (one('Verdict') || '').replace(/^Verdict: /, 'Toolkit-G2: ');
+    const head = g2.VERDICT.exec(first)?.[2];
+    if (!head) problems.push('it needs one line `Verdict: <PASS|FAIL> <full head SHA> tier=<LIGHT|NORMAL|RISKY>`');
+    const findings = by('Finding');
+    const seen = new Set();
+    for (const line of findings) {
+      // Each line alone through the landing's reader, so every slip is named.
+      const medium = /^Finding: M/.test(line);
+      const block = cap.readBlock([`Lows: ${medium ? 0 : 1}`, `Mediums: ${medium ? 1 : 0}`, line]);
+      if (!block.ok) { problems.push(block.problem); continue; }
+      const [{ id, then }] = block.findings;
+      if (seen.has(id)) problems.push(`Finding ${id} is listed twice`);
+      if (id[0] === 'L' && !then) problems.push(`${id} is a Low with no \`then=\` (row, fix or text)`);
+      seen.add(id);
+    }
+    const counts = [['Lows', 'L'], ['Mediums', 'M']].map(([name, letter]) => {
+      const count = findings.filter(line => line.startsWith(`Finding: ${letter}`)).length;
+      const line = one(name);
+      if (line !== null && line !== `${name}: ${count}`) problems.push(`the report says ${clip(line)} but lists ${count}`);
+      return `${name}: ${count}`;
+    });
+    const claims = by('Rows').map(line => { const read = rows.parseRowsLine(line); if (!read) problems.push(`${clip(line)} does not read as a rows line (\`Rows: 5, 6 (part)\`, \`Rows #<task>: 5\` or \`Rows: none\`)`); return read; });
+    if (!claims.length) problems.push('it needs a Rows line (`Rows: none` when the pull request settles none)');
+    if (claims.length > 1 && claims.every(Boolean) && (claims.some(claim => claim.task === null) || new Set(claims.map(claim => claim.task)).size < claims.length)) problems.push('with several Rows lines, each names its own task (`Rows #<task>: ...`)');
+    const review = one('Review class');
+    const from = review && g2.resolutionFrom([review]);
+    if (review && !/^[0-9a-f]{40}$/.test(from)) problems.push(`${clip(review)} does not read as \`Review class: merge-resolution from=<full PASS head>\``);
+    const carry = one('Carry');
+    if (carry && !g2.CARRY.test(carry)) problems.push(`${clip(carry)} does not read as \`Carry: body-only uat=<state>\``);
+    for (const { text, top } of below) {
+      if (top && STRAY.test(text)) problems.push(`${clip(text)} stands below the fields' first blank line, where it would not count: move it up, or reword it`);
+      else if (g2.resolutionFrom([text]) !== null) problems.push(`${clip(text)} names a merge-resolution review or a \`from=<commit>\` in the text, which makes the verdict unusable at landing: reword it`);
+    }
+    if (problems.length) throw new Refused(`the report's \`${SECTION}\` section does not hold:\n${problems.map(problem => `- ${problem}`).join('\n')}`);
+    const text = below.map(line => line.text).join('\n').trim();
+    const body = [first, this.#stamp, ...by('Rows'), ...[review, carry].filter(Boolean), ...counts, ...findings, '', '---', '', ...(text ? [text, ''] : []), `Report: ${this.#link}`, ''].join('\n');
+    this.#readBack(body, { head, findings, claims, from, carry: carry && g2.CARRY.exec(carry)[1] });
+    return { body, head };
+  }
+
+  // The finished comment, read as the landing and the row ticking read it: each Rows line by its own task,
+  // and a bare one as the only task the pull request names.
+  #readBack(body, { head, findings, claims, from, carry }) {
+    const comments = [{ body, author_association: g2.WRITERS[0], created_at: new Date(0).toISOString() }];
+    const read = g2.verdictFor(comments, head, g2);
+    const block = cap.readBlock(read ? read.header : []);
+    const ticked = claims.map(claim => rows.newestVerdict(comments, { carryFloor: g2.carryFloor, task: claim.task, alone: true }));
+    const same = read && block.ok && block.findings.length === findings.length
+      && isDeepStrictEqual([read.route, read.resolution, read.carry, ...ticked.flatMap(one => [one.carry, one.rows])], [this.#stamp, from, carry, ...claims.flatMap(claim => [carry, claim])]);
+    if (!same) throw new Refused(`the finished comment would not be read back as written: ${block.problem || 'its Rows, Carry or Review class line would not be read as it stands'}.`);
+  }
+}
+
+// A G1 pull request body with exactly one route stamp, its own chat's.
+class BodyPost {
+  #stamp;
+
+  constructor({ stamp }) { this.#stamp = stamp; }
+
+  build(text) {
+    const lines = text.split('\n');
+    const old = lines.flatMap((line, at) => (route.stampLines(line).length ? [at] : []));
+    const mixed = old.find(at => route.stampStatus(lines[at], 'BUILDER').stamp !== lines[at].trim());
+    if (mixed !== undefined) throw new Refused(`line ${mixed + 1} holds a route stamp and other words, so it is not removed for you: put the stamp on a line of its own or take it out.`);
+    const kept = lines.filter((_, at) => !old.includes(at));
+    const uat = markdownLines(kept.join('\n')).lines.findIndex(line => line.top && /^UAT: /.test(line.text));
+    const end = kept.at(-1) === '' ? kept.length - 1 : kept.length;
+    const at = old.length ? old[0] : uat >= 0 ? uat : end;
+    // At the end of a text with no last line break, the line above needs the break the stamp leaves off.
+    const eol = text.includes('\r\n') ? '\r' : '';
+    if (at === kept.length && at > 0 && eol && !kept[at - 1].endsWith('\r')) kept[at - 1] += eol;
+    kept.splice(at, 0, at === kept.length ? this.#stamp : this.#stamp + eol);
+    return kept.join('\n');
+  }
+}
+
+// Reads a report as its evidence store's remote branch holds it, with local git reads only.
+class StoredReport {
+  #run; #environment; #cwd;
+
+  constructor({ run = spawnSync, environment = process.env, cwd = process.cwd() } = {}) { this.#run = run; this.#environment = environment; this.#cwd = cwd; }
+
+  #git(folder, args) {
+    const environment = Object.fromEntries(Object.entries(this.#environment).filter(([name]) => !/^GIT_/i.test(name)));
+    const result = this.#run(resolveExecutable('git', { environment: this.#environment, cwd: this.#cwd }), ['--literal-pathspecs', '-C', folder, ...args], { encoding: 'utf8', env: environment, timeout: GIT_LIMIT_MS, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+    if (result.error?.code === 'ETIMEDOUT') throw new Refused('git ran out of time on this computer, so nothing was written. Run it again.');
+    if (result.error) throw new Refused(`git could not run: ${result.error.message}`);
+    return { status: result.status, out: String(result.stdout) };
+  }
+
+  // owner/name of a checkout's origin on github.com, or null.
+  origin(folder) { return githubSlug(this.#git(folder, ['remote', 'get-url', 'origin']).out); }
+
+  read(file) {
+    const full = path.resolve(this.#cwd, file);
+    const [folder, name] = [path.dirname(full), path.basename(full)];
+    const refuse = why => { throw new Refused(`the report ${file} ${why}. Save it to the evidence store with \`toolkit-store.cjs save\`, then run this again.`); };
+    const tracked = this.#git(folder, ['ls-files', '--full-name', '-z', '--error-unmatch', '--', name]);
+    if (tracked.status !== 0) refuse('is not saved in an evidence store checkout');
+    const changed = this.#git(folder, ['diff', '--quiet', 'HEAD', '--', name]).status;
+    if (changed !== 0) refuse(changed === 1 ? 'changed since it was saved' : 'could not be compared with its saved copy');
+    const place = tracked.out.split('\0')[0];
+    const commit = this.#git(folder, ['log', '-1', '--format=%H', 'HEAD', '--', name]).out.trim();
+    const branch = this.#git(folder, ['rev-parse', '--abbrev-ref', 'HEAD']).out.trim();
+    if (!commit || this.#git(folder, ['merge-base', '--is-ancestor', commit, `refs/remotes/origin/${branch}`]).status !== 0) refuse('is not on the store\'s remote branch');
+    const store = this.origin(folder);
+    const text = this.#git(folder, ['cat-file', 'blob', `${commit}:${place}`]);
+    const short = this.#git(folder, ['rev-parse', '--short=7', commit]).out.trim();
+    if (!store || text.status !== 0 || !short) refuse('is in a checkout whose GitHub address or saved text could not be read');
+    return { text: text.out, link: `https://github.com/${store}/blob/${short}/${place.split('/').map(encodeURIComponent).join('/')}` };
+  }
+}
+
+// The pull request's current head, for a note only: a verdict on the reviewed head counts as a round whatever came after.
+class PullRequestHead {
+  #run; #environment; #cwd;
+
+  constructor({ run = spawnSync, environment = process.env, cwd = process.cwd() } = {}) { this.#run = run; this.#environment = environment; this.#cwd = cwd; }
+
+  note(repository, number, head) {
+    let now = null, why;
+    try {
+      const { GitHubTransport } = require(path.join(RECONCILER, 'programme-state.cjs'));
+      const gh = new GitHubTransport({ ghPath: resolveExecutable('gh', { environment: this.#environment, cwd: this.#cwd }), timeoutMs: HEAD_LIMIT_MS, run: this.#run, env: this.#environment });
+      const answer = gh.request('GET', `repos/${repository}/pulls/${number}`);
+      now = answer.status === 200 ? answer.json?.head?.sha : null;
+      why = `GitHub answered ${answer.status}`;
+    } catch (error) { why = error.details?.timed_out ? 'the read ran out of time' : error.message; }
+    if (!now) return `Note: the pull request's head was not read (${why}), so check yourself that it is still ${head}.`;
+    return now === head ? null : `Note: the pull request's head is now ${now}, not the reviewed ${head}. This verdict still counts as a round; the commits after it are not reviewed.`;
+  }
+}
+
+// The review hook's own decision for this chat and its answer on the command to be printed. The one-chat record
+// is a stand-in, so nothing is recorded before the real post.
+class HookCheck {
+  #environment; #cwd; #file;
+
+  constructor({ environment = process.env, cwd = process.cwd() } = {}) { this.#environment = environment; this.#cwd = cwd; this.#file = route.transcriptFor(environment) || ''; }
+
+  decision() {
+    const decision = route.evaluate({ input: { transcript_path: this.#file }, environment: this.#environment });
+    if (decision.deny) throw new Refused(decision.deny);
+    return decision;
+  }
+
+  refusal(command) {
+    return route.preToolUse({ tool_name: 'Bash', tool_input: { command }, cwd: this.#cwd, transcript_path: this.#file }, { environment: this.#environment, gateChats: { judge: () => ({}) } });
+  }
+}
+
+const FLAGS = { verdict: { needs: ['--pr', '--report', '--out'], takes: ['--repo'] }, body: { needs: ['--body-file', '--title', '--out'], takes: ['--pr', '--repo'] } };
+const USAGE = 'Usage: node repo/scripts/toolkit-gate-post.cjs verdict --pr <n> [--repo <owner/name>] --report <saved report> --out <file>\n'
+  + '       node repo/scripts/toolkit-gate-post.cjs body --body-file <draft> --title <title> --out <file> [--pr <n>] [--repo <owner/name>]\n';
+
+function parse([command, ...rest]) {
+  const flags = Object.hasOwn(FLAGS, command ?? '') ? FLAGS[command] : null;
+  const options = {};
+  for (let at = 0; flags && at < rest.length; at += 2) {
+    if (![...flags.needs, ...flags.takes].includes(rest[at]) || rest[at + 1] === undefined || Object.hasOwn(options, rest[at])) return null;
+    options[rest[at]] = rest[at + 1];
+  }
+  const valid = flags && flags.needs.every(name => options[name]) && /^[1-9]\d{0,8}$/.test(options['--pr'] ?? '1') && /^[\w.-]+\/[\w.-]+$/.test(options['--repo'] ?? 'o/r');
+  return valid ? { command, options } : null;
+}
+
+function main(argv = process.argv.slice(2), { cwd = process.cwd(), environment = process.env, stdout = process.stdout, stderr = process.stderr, run = spawnSync,
+  report = new StoredReport({ run, environment, cwd }), head = new PullRequestHead({ environment, cwd }), hook = new HookCheck({ environment, cwd }) } = {}) {
+  const asked = parse(argv);
+  if (!asked) { stderr.write(`${USAGE}\n${FORM_HELP}`); return 2; }
+  const { command, options } = asked;
+  const full = path.resolve(cwd, options['--out']);
+  const shown = full.split(path.sep).join('/');
+  const repository = () => options['--repo'] || report.origin(cwd) || (() => { throw new Refused('this folder has no github.com origin: name the pull request\'s repository with --repo <owner/name>.'); })();
+  // Asks the hook about the file now at --out; a refused one is removed, so it cannot be posted by mistake.
+  const checked = line => { const refusal = hook.refusal(line); if (refusal) { fs.rmSync(full, { force: true }); throw new Refused(refusal); } };
+  try {
+    if (UNSAFE_PATH.test(shown)) throw new Refused(`the --out path ${shown} cannot be read in a command (it holds a quote, $, backtick, backslash or control character). Name another.`);
+    // The saved report, the draft or any other file there is never written over, nor removed after a refusal.
+    if (fs.lstatSync(full, { throwIfNoEntry: false })) throw new Refused(`--out ${shown} already exists. Name a new file: this command writes only a file of its own.`);
+    const decision = hook.decision();
+    const lines = [];
+    if (command === 'verdict') {
+      const { text, link } = report.read(options['--report']);
+      const slug = repository();
+      const post = `gh pr comment ${options['--pr']} --repo ${slug} --body-file "${shown}"`;
+      const built = new VerdictPost({ stamp: decision.stamp, link }).build(text);
+      fs.writeFileSync(full, built.body, { flag: 'wx' });
+      checked(post);
+      lines.push(`Verdict written: ${shown}`, head.note(slug, options['--pr'], built.head), 'Run this line alone, as its own call:', post);
+    } else {
+      if (!['G1', null].includes(decision.gate)) throw new Refused(`a ${decision.gate} chat writes no pull request body with its stamp; the G1 chat that builds it does.`);
+      const raw = fs.readFileSync(path.resolve(cwd, options['--body-file']));
+      const draft = raw.toString('utf8');
+      if (!Buffer.from(draft, 'utf8').equals(raw)) throw new Refused('the body file is not UTF-8 text. Save it as UTF-8.');
+      // A chat that is no declared gate has only `Route: UNVERIFIED` to give, so a builder's stamp stays as it is.
+      const stamped = decision.gate ? new BodyPost({ stamp: decision.stamp }).build(draft) : draft;
+      const code = prBody.main(['--body-file', '-', '--title', options['--title'], '--out', full], { cwd, stdout, stderr, stdin: stamped });
+      if (code !== 0) return code;
+      const post = options['--pr'] ? `gh pr edit ${options['--pr']} --repo ${repository()} --body-file "${shown}"` : `gh pr create --body-file "${shown}"`;
+      checked(post);
+      lines.push(...(options['--pr'] ? ['Run this line alone, as its own call:', post] : ['Give this part to `gh pr create`, in a call of its own:', `--body-file "${shown}"`]));
+    }
+    if (cloudSession(environment)) lines.splice(-1, 0, `In a cloud session, post the text of ${shown} with the GitHub connector instead of:`);
+    stdout.write(`${lines.filter(Boolean).join('\n')}\n`);
+    return 0;
+  } catch (error) {
+    if (!(error instanceof Refused || error instanceof ProgrammeError || error.syscall)) throw error;
+    stderr.write(`Not written: ${error.message}\n`);
+    return 1;
+  }
+}
+
+if (require.main === module) process.exitCode = main();
+
+module.exports = Object.freeze({ BodyPost, HookCheck, PullRequestHead, Refused, StoredReport, VerdictPost, main });

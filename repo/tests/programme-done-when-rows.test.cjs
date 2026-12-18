@@ -327,10 +327,11 @@ test('refresh governance shows the row, and the owner\'s convert done-when rows 
   assert.equal(answered.code, 0, answered.err);
   assert.match(answered.out, /Converted the DONE WHEN rows on 2 task page\(s\): #72, #73\./);
   assert.match(answered.out, /Still without checkbox rows, for the controller to write: #71\./);
-  assert.deepEqual(calls, [[true, false], [true, false], [true, true]], 'a dry run for each showing, then the backfill on the owner\'s words, in this repository');
+  // The first showing reads twice: a row this fixture cannot read is read once more before it is shown.
+  assert.deepEqual(calls, [[true, false], [true, false], [true, false], [true, true]], 'a dry run for each read, then the backfill on the owner\'s words, in this repository');
   const after = await run(['setup']);
   assert.doesNotMatch(after.out, /Task DONE WHEN rows/, 'done once: no row');
-  assert.equal(calls.length, 3, 'and no further read');
+  assert.equal(calls.length, 4, 'and no further read');
 });
 
 // Escaped bug: under a working controller the summary stopped offering the backfill, but the owner's

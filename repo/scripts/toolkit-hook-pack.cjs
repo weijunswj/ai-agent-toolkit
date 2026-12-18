@@ -207,15 +207,15 @@ function fixtureErrors(fixture) {
   const settings = require('./toolkit-controller-settings.cjs');
   if (fixture.lanes !== undefined && (!Array.isArray(fixture.attention_net) || !fixture.lanes || typeof fixture.lanes !== 'object' || !Number.isInteger(fixture.lanes.in_use) || fixture.lanes.in_use < 0
     || !issues(fixture.lanes.picks) || !Array.isArray(fixture.lanes.builds) || !issues(fixture.lanes.builds.map(entry => entry?.issue ?? entry)) || fixture.lanes.builds.some(entry => typeof entry === 'object' && (Object.keys(entry).sort().join() !== 'hours_ago,issue' || !(entry.hours_ago > 0))) || Object.keys(fixture.lanes).some(key => !['in_use', 'picks', 'builds', 'working', 'reviews', 'live'].includes(key)) || (fixture.lanes.reviews !== undefined && !issues(fixture.lanes.reviews))
-    || (fixture.lanes.working !== undefined && (!Array.isArray(fixture.lanes.working) || fixture.lanes.working.some(entry => !Number.isInteger(entry?.issue) || typeof entry.session !== 'string' || Object.keys(entry).length !== 2))) || (fixture.lanes.live !== undefined && (fixture.repo?.governance !== 'enabled' || !(fixture.lanes.live === settings.UNCAPPED || (Number.isInteger(fixture.lanes.live) && fixture.lanes.live >= 1 && fixture.lanes.live <= settings.MAX_LANES)))))) {
+    || (fixture.lanes.working !== undefined && (!Array.isArray(fixture.lanes.working) || fixture.lanes.working.some(entry => !Number.isInteger(entry?.issue) || typeof entry.session !== 'string' || !(entry.queue === undefined || (Number.isInteger(entry.queue) && entry.queue >= 1)) || Object.keys(entry).some(key => !['issue', 'session', 'queue'].includes(key))))) || (fixture.lanes.live !== undefined && (fixture.repo?.governance !== 'enabled' || !(fixture.lanes.live === settings.UNCAPPED || (Number.isInteger(fixture.lanes.live) && fixture.lanes.live >= 1 && fixture.lanes.live <= settings.MAX_LANES)))))) {
     errors.push(`fixture.lanes needs attention_net, and is { in_use, picks: [issue], builds: [issue or { issue, hours_ago }], working?: [{ issue, session }], reviews?: [issue], live? }: the lanes part of the attention cache, its picks by queue number, the builds (handed out that many hours ago, else at a time not known) and the chats with live work (not given: not known); reviews, the finished builds whose review goes first; live, in an enabled repository, is this computer's live lanes, 1 to ${settings.MAX_LANES} or uncapped`);
   }
   errors.push(...require(path.join(ROOT, 'repo', 'tests', 'support', 'landing-facts.cjs')).packErrors(fixture, LANDINGS));
   if (fixture.desktop_self !== undefined && (!fixture.desktop_self || typeof fixture.desktop_self !== 'object' || Array.isArray(fixture.desktop_self))) errors.push('fixture.desktop_self must be an object of fields for this session\'s own desktop file');
   if (fixture.governance_parts !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !fixture.governance_parts || typeof fixture.governance_parts !== 'object' || Array.isArray(fixture.governance_parts)
-    || Object.keys(fixture.governance_parts).some(key => !['app', 'store'].includes(key))
+    || Object.keys(fixture.governance_parts).some(key => !['app', 'store', 'owed'].includes(key)) || (fixture.governance_parts.owed !== undefined && (!Array.isArray(fixture.governance_parts.owed) || !fixture.governance_parts.owed.length || fixture.governance_parts.owed.length > 8 || fixture.governance_parts.owed.some(item => typeof item?.label !== 'string' || !item.label || typeof item.who !== 'string' || Object.keys(item).some(key => !['label', 'who'].includes(key)))))
     || (fixture.governance_parts.app !== undefined && !['missing', 'found'].includes(fixture.governance_parts.app))
-    || (fixture.governance_parts.store !== undefined && !['usable', 'missing'].includes(fixture.governance_parts.store)))) errors.push('fixture.governance_parts needs an enabled repository and { app?: missing|found, store?: usable|missing }');
+    || (fixture.governance_parts.store !== undefined && !['usable', 'missing'].includes(fixture.governance_parts.store)))) errors.push('fixture.governance_parts needs an enabled repository and { app?: missing|found, store?: usable|missing, owed?: [{ label, who }] (1 to 8) }');
   if (fixture.parent_live !== undefined && (!Array.isArray(fixture.attention_net) || !Array.isArray(fixture.parent_live)
     || fixture.parent_live.some(entry => !entry || typeof entry !== 'object' || !Object.hasOwn(require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs')).FINDING_CODES, entry.code)
       || !['new', 'acknowledged', 'resolved', 'disposed'].includes(entry.state) || typeof entry.age_hours !== 'number' || entry.age_hours < 0 || Object.keys(entry).some(key => !['code', 'state', 'age_hours', 'issue', 'kind'].includes(key))))) errors.push('fixture.parent_live needs attention_net, and entries { code (a known finding code), state, age_hours, issue?, kind? }: the findings, open or answered, a live read finds on the parent');
@@ -255,7 +255,7 @@ function fixtureErrors(fixture) {
         : fixture.repo.governance !== 'undecided' || fixture.repo.name !== 'evidence' || fixture.repo.owner !== undefined)) errors.push('fixture.evidence_merge needs a parent or evidence store repository, a supported binding and metadata result');
   }
   if (fixture.owner_session !== undefined && fixture.owner_session !== true) errors.push('fixture.owner_session is true or left out');
-  if (fixture.bank_open !== undefined && (![true, 'used'].includes(fixture.bank_open) || fixture.owner_session !== true || fixture.repo?.governance !== 'enabled')) errors.push('fixture.bank_open needs owner_session and an enabled repository, and is true, used or left out');
+  if (fixture.bank_open !== undefined && (![true, 'used', 'late'].includes(fixture.bank_open) || fixture.owner_session !== true || fixture.repo?.governance !== 'enabled')) errors.push('fixture.bank_open needs owner_session and an enabled repository, and is true, used, late (shown 45 minutes ago) or left out');
   if (fixture.gate_role !== undefined && !GATE_ROLES.includes(fixture.gate_role)) errors.push(`fixture.gate_role is one of ${GATE_ROLES.join(', ')}`);
   const repo = fixture.repo;
   if (repo !== undefined) {
@@ -591,7 +591,7 @@ class Fixture {
       // The lanes part (none unless given): the picks by queue number and the builds, each tracking no pull request.
       const named = spec.lanes || { in_use: 0, picks: [], builds: [] };
       const lanes = { in_use: named.in_use, picks: named.picks.map(issue => ({ issue, pr: null })), chores: { items: [], count: 0 }, held: [], ...(named.reviews ? { reviews: named.reviews } : {}),
-        builds: named.builds.map(entry => ({ issue: entry.issue ?? entry, pr: null, since: entry.hours_ago ? this.#now(entry.hours_ago * 3600000).toISOString() : null, fix: null })), ...(named.working ? { working: named.working.map(entry => ({ issue: entry.issue, session: cache.gateSessionHash(entry.session) })) } : {}) };
+        builds: named.builds.map(entry => ({ issue: entry.issue ?? entry, pr: null, since: entry.hours_ago ? this.#now(entry.hours_ago * 3600000).toISOString() : null, fix: null })), ...(named.working ? { working: named.working.map(entry => ({ issue: entry.issue, session: cache.gateSessionHash(entry.session), queue: entry.queue ?? null })) } : {}) };
       cache.writeCache(repository, { complete: true, net, ownerSteps, ...(agentUats ? { agentUats, waits } : {}), builders, lanes, holder: spec.attention_holder || null, heldLandings: this.#heldLandings(spec) }, { home: this.home });
       // A fresh cache whose agent-UAT list was read earlier, as an ack or dispose leaves it (they rewrite
       // the findings and keep the list as it was read).
@@ -640,7 +640,7 @@ class Fixture {
       const saved = require(path.join(scripts, 'toolkit-governance-parts.cjs')).record(registryOptions, state.repository_id, {
         app: app ? { variable: app, secret: app } : null, store: storeState ? { state: storeState } : null, storeRepository: store,
       }, { now: this.#now() });
-      if (!saved) throw new Error('the fixture governance parts could not be saved');
+      if ((!saved && (app || storeState)) || (spec.governance_parts.owed && !require(path.join(scripts, 'toolkit-governance-parts.cjs')).recordOwed(registryOptions, state.repository_id, spec.governance_parts.owed, { repository: `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`, now: this.#now() }))) throw new Error('the fixture governance parts could not be saved');
     }
     // A daily slow-CI result this computer has not shown yet (toolkit-slow-ci.cjs), checked just now,
     // so no background check is due.
@@ -680,7 +680,7 @@ class Fixture {
       delete this.env.TOOLKIT_GOVERNANCE_OFFLINE;
     }
     if (spec.owner_session) this.#ownerSession();
-    if (spec.bank_open) this.#bankOpen(spec.bank_open === 'used');
+    if (spec.bank_open) this.#bankOpen(spec.bank_open);
     this.#files(this.work, spec.files || {});
     // A link beside the home folder to its Toolkit folder, so a call can reach that folder by a path that
     // never names it (`~/../<name>`).
@@ -1200,14 +1200,14 @@ cp.spawnSync = function(file, args, options) {
 
   // A governance question bank this session was shown and has not answered, as `setup` notes it.
   // `used`: an answer to that bank was already used, and it was noted again for the next own message.
-  #bankOpen(used = false) {
+  #bankOpen(mode) {
     const registryOptions = { registryPath: path.join(this.home, '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json'), testOnly: true };
     const scripts = path.join(ROOT, 'repo', 'scripts');
     const state = require(path.join(scripts, 'toolkit-governance-state.cjs')).governanceState(this.work, registryOptions);
     const epochs = new (require(path.join(scripts, 'toolkit-governance-gate.cjs')).SessionEpochs)({ registryOptions });
     const { BankTickets } = require(path.join(scripts, 'toolkit-governance-bank.cjs'));
-    const noted = new BankTickets({ registryOptions }).shown('hook-pack', { epoch: epochs.get('hook-pack'), repositoryMark: epochs.repository(state.repository_id),
-      repositoryId: state.repository_id, root: state.root, bankReference: 'ABCD-EFGH-JKMN-PQRS', used });
+    const noted = new BankTickets({ registryOptions, now: () => this.#now(mode === 'late' ? 45 * 60000 : 0) }).shown('hook-pack', { epoch: epochs.get('hook-pack'), repositoryMark: epochs.repository(state.repository_id),
+      repositoryId: state.repository_id, root: state.root, bankReference: 'ABCD-EFGH-JKMN-PQRS', used: mode === 'used' });
     if (!noted) throw new Error('the fixture bank could not be noted');
   }
 
