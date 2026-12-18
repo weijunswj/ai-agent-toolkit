@@ -107,6 +107,19 @@ test('the top line is never on and ready beside a Disabled row that waits for th
   assert.equal(summary.renderSummary(COMPLETE).split('\n')[0], '**Governance: on and ready.**', 'with everything in place it is still ready');
 });
 
+// Red before (3.327.0): "Governance: on and ready." stood above a row only the controller can bring up to date.
+test('the top line says what is still outdated where nothing waits for the owner, after setup too', () => {
+  const task = number => ({ ...COMPLETE, settings: summary.withTasks(settingsOf(WAITS_ON_TASK), [{ note: NO_JOB, task: number ? { state: 'filed', number, parent: 1 } : { state: 'not-filed', why: 'GitHub refused' } }]) });
+  const filed = summary.renderSummary(task(41));
+  assert.match(filed, /^\*\*Still outdated: 1, each with who fixes it/m);
+  assert.equal(filed.split('\n')[0], '**Governance: on, but 1 part is still outdated.**');
+  assert.equal(summary.renderSummary(task(null)).split('\n')[0], '**Governance: on, but 2 parts are still outdated.**');
+  assert.equal(summary.renderSummary(task(41), { finished: true }).split('\n')[0], `**Governance is on for ${COMPLETE.repository}, but 1 part is still outdated.**`);
+  assert.equal(summary.renderSummary({ ...task(41), store: { repository: COMPLETE.store.repository, state: null } }).split('\n')[0], '**Governance: on, but 1 part is still outdated, and not every part could be read just now.**');
+  assert.equal(summary.renderSummary(COMPLETE).split('\n')[0], '**Governance: on and ready.**');
+  assert.equal(summary.renderSummary(COMPLETE, { finished: true }).split('\n')[0], `**Governance is set up for ${COMPLETE.repository}.**`);
+});
+
 test('filed controller tasks have no row; the protection row names the first task it waits on, and an unfiled one is one row', () => {
   const text = summary.renderSummary(FIXTURES['protection waiting for a controller task that is filed']);
   assert.equal(rowOf(text, 'Controller tasks'), undefined);

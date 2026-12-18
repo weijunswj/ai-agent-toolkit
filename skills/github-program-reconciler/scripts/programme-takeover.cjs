@@ -946,11 +946,12 @@ class TakeoverRun {
     };
   }
 
-  // What the old controller left and every row of the governance table, for the parent as it is now held.
-  owe(result, doc, facts) {
+  // What the old controller left and every row of the governance table, for the parent as it is now held. Only a
+  // run that claims files a CI weakness the table shows (`claimed`): any other says nothing was written.
+  owe(result, doc, facts, { claimed = false } = {}) {
     result.work = this.inherited(doc, facts);
     result.owed = takeoverWork.owedLines(result.work, { controller: this.writer.session, commands: takeoverCommands(this), seen: readersReady(this.binding) });
-    result.table = this.governance ? this.governance(this.repoRoot) : null;
+    result.table = this.governance ? this.governance(this.repoRoot, { fileTasks: claimed }) : null;
     result.owed.push(...(result.table?.controller || []).map(line => `Governance table, ${line}`));
   }
 
@@ -1011,7 +1012,7 @@ class TakeoverRun {
     facts.settings = settleSettings(facts.settings, { local: this.settingsHome, binding: this.binding, transport: this.transport });
     result.settings = { state: facts.settings.state, text: facts.settings.text };
     // Read after the claim, so a gate the old controller assigned in its last minutes is listed too.
-    this.owe(result, back, facts);
+    this.owe(result, back, facts, { claimed: true });
     const settled = takeoverWork.numbersSettled(result.work);
     result.next_action = `Controller: ${settled ? '' : `this takeover is not done: settle the queue numbers owed first, until ${takeoverCommands(this).read('number --check')} says every open task has its own. Then `}run reconcile (a dry run); it settles earlier intents by readback. Then continue.`;
     result.done_line = this.doneLine(facts, result, settled);
@@ -1102,9 +1103,9 @@ function tableLines(table) {
 
 // The governance check as its own process, the same read `toolkit governance` makes: a read that did not
 // finish is said as not read, never as fine.
-function governanceCheck(root) {
+function governanceCheck(root, { fileTasks = false } = {}) {
   const script = path.join(TOOLKIT_ROOT, 'repo', 'scripts', 'toolkit-governance.cjs');
-  const done = require('node:child_process').spawnSync(process.execPath, [script, 'takeover-check'], { cwd: root || process.cwd(), encoding: 'utf8', timeout: CHECK_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, windowsHide: true, shell: false });
+  const done = require('node:child_process').spawnSync(process.execPath, [script, 'takeover-check', ...(fileTasks ? ['--file-tasks'] : [])], { cwd: root || process.cwd(), encoding: 'utf8', timeout: CHECK_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, windowsHide: true, shell: false });
   try {
     const value = JSON.parse(String(done.stdout || '').trim().split(/\r?\n/).at(-1));
     if (typeof value.text === 'string' && typeof value.state === 'string') return value;

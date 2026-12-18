@@ -172,7 +172,7 @@ test('migrate repairs the ruleset that stops Dependabot under its one question, 
 // that is not Toolkit's (the controller's file finding) and the unprotected default branch, and
 // protection waits only for the controller's workflow fix, the protection line waits too: it is never
 // handed to the owner to change by hand. The lines are the security check's own (PR 1584 G2 L8); the
-// same case runs end to end through the finish in toolkit-governance-summary.test.cjs ("with protection
+// same case runs end to end through the finish in toolkit-governance-settings-fix.test.cjs ("with protection
 // waiting only for the controller's fix").
 test('S7 with a foreign workflow and unprotected branch waits for the controller, never by hand', () => {
   const { securityLeft } = require('../scripts/toolkit-governance-migration.cjs');

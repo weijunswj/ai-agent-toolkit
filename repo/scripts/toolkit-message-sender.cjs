@@ -10,13 +10,23 @@
 // So the hook keeps a pointer to the message (pointerTo: how long the transcript was when it came, its prompt
 // id, a hash of its text: never the text), the reply ticket, merge approval or command that came from it
 // carries the pointer, and refusal() reads the message's own record when that is used. A record counts only
-// when it came after the pointer and holds the same text.
+// when it came after the pointer, and proves the owner only when it holds the same text.
 //
-// A record still missing then never counts as the owner. Words behind the app's reminder are refused, and the
-// agent is told so; a bare message is read by its text alone, as it always was (older apps write no such
-// records, and nothing the owner types today may stop working). A record that names another sender refuses
-// both. Accepted gap: two messages with the same text in one batch, one the owner's and one not, read as a
-// missing record. A host that gives no pointer is read as before.
+// Only a record that names a person counts, with or without the app's reminder in front. One that names
+// another sender, or nobody at all, is refused and the agent is told so: the app often writes its own messages
+// with no mark of who sent them. A row that opens a turn with the message's own prompt id is its record whatever
+// its text, but then it can only refuse: another message of the same batch may share the id. Two messages with
+// the same text in one batch, one of them not the owner's, are refused too.
+//
+// The same holds for a chat a program runs through the Agent SDK: its messages carry no person's mark
+// (`turnOrigin` is `sdk`), so they never count as the owner's. The owner answers in a chat they opened in the
+// app or in their own terminal, where what they type is marked as theirs.
+//
+// With no record at all, words behind the app's reminder are refused and a bare message is read by its text
+// alone: older apps write no such records, and what the owner types there must keep working. So is a bare
+// message whose record names a person but says the text was not typed: the app puts that mark on a reply sent
+// with a file, on a Projects wake and on its own line after a usage limit. A host that gives no pointer is
+// read as before.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -53,24 +63,34 @@ function pointerTo(input, behind, nowMs) {
   return { file: input.transcript_path, session: input.session_id, prompt_id: input.prompt_id, from, text: textHash(input.prompt), behind, at: nowMs };
 }
 
-// Who a message's own record names: 'owner', 'other' or 'unknown' (a mark not known here). `textNotTyped` is
-// the app's mark for text a person did not type.
+// Who a message's own record names: 'owner'; 'person' (a person, but the app says the text was not typed, or the
+// turn's row does not say who opened it); 'other'; or 'unnamed' (no mark of who sent it, or one not known here).
+// `turnOrigin` is null for a message sent into a running turn, whose record has none.
 function nameOf(record, turnOrigin) {
   const kind = record.origin?.kind;
   if (record.isMeta === true || OTHERS.has(kind) || (kind === undefined && OTHERS.has(turnOrigin))) return 'other';
-  return kind === 'human' && (turnOrigin === undefined || turnOrigin === 'human') && record.textNotTyped !== true ? 'owner' : 'unknown';
+  if (kind !== 'human' || ![null, undefined, 'human'].includes(turnOrigin)) return 'unnamed';
+  return turnOrigin !== undefined && record.textNotTyped !== true ? 'owner' : 'person';
 }
 
-// { name, text } from the message's own record: `name` as nameOf gives it, 'unknown' with no record. Records
-// of the same text in one batch (no reply between them) that name different senders prove neither.
+// The one name for the records of one batch (no reply between them) that could each be the message's own.
+function nameAll(names) {
+  if (names.every(name => name === names[0])) return names[0];
+  return names.every(name => name === 'owner' || name === 'person') ? 'person' : 'unnamed';
+}
+
+// { name, text, own } from the message's own record: `name` as nameOf gives it, or 'missing'. `own` says the
+// record holds the message's text; without one, the row that opened the turn under the message's prompt id can
+// only refuse.
 function recordOf(sender) {
-  const missing = { name: 'unknown', text: '' };
-  const found = [];
+  const missing = { name: 'missing', text: '', own: false };
+  const found = [], opened = [];
   try {
     const size = fs.statSync(sender.file).size;
     if (!(size > sender.from)) return missing;
     for (const line of readSlice(sender.file, sender.from, Math.min(size - sender.from, RECORD_BYTES)).split('\n')) {
-      // Long transcripts: only a row that could be the record, or the reply after one, is parsed.
+      // Long transcripts: only a row that could be the record, or the reply after it, is parsed. The row that
+      // opened the turn never ends the search: a message sent into the turn may have its record after a reply.
       if (!found.length && !line.includes(sender.prompt_id) && !line.includes('"queued_command"')) continue;
       let row = null;
       try { row = JSON.parse(line); } catch { continue; }
@@ -79,10 +99,14 @@ function recordOf(sender) {
       const sentIn = row.type === 'attachment' && row.attachment?.type === 'queued_command' ? row.attachment : null;
       if (!sentIn && !(turnOpening(row) && row.promptId === sender.prompt_id)) continue;
       const text = blocksText(sentIn ? sentIn.prompt : row.message?.content);
-      if (textHash(text) === sender.text) found.push({ name: sentIn ? nameOf(sentIn) : nameOf(row, String(row.turnOrigin)), text });
+      const name = sentIn ? nameOf(sentIn, null) : nameOf(row, row.turnOrigin);
+      if (textHash(text) === sender.text) found.push({ name, text });
+      else if (!sentIn) opened.push(name);
     }
   } catch { return missing; }
-  return found.length && found.every(item => item.name === found[0].name) ? found[0] : missing;
+  if (found.length) return { name: nameAll(found.map(item => item.name)), text: found[0].text, own: true };
+  const name = opened.length ? nameAll(opened) : 'missing';
+  return name === 'other' || name === 'unnamed' ? { name, text: '', own: false } : missing;
 }
 
 const rest = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -91,7 +115,7 @@ const pointed = sender => typeof sender === 'object' && typeof sender.file === '
 // The record of a message just sent may still be on its way, so it is looked for until RECORD_WAIT_MS after it.
 function recordSoon(sender, nowMs) {
   let record = recordOf(sender);
-  for (let left = Number(sender.at) + RECORD_WAIT_MS - nowMs; record.name === 'unknown' && left > 0 && left <= RECORD_WAIT_MS; left -= 100) {
+  for (let left = Number(sender.at) + RECORD_WAIT_MS - nowMs; !record.own && left > 0 && left <= RECORD_WAIT_MS; left -= 100) {
     rest(100);
     record = recordOf(sender);
   }
@@ -99,29 +123,36 @@ function recordSoon(sender, nowMs) {
 }
 
 // Why what came from a message must not be used as the owner's, or null when it may be: 'other' (its own record
-// names another sender) or 'unproved' (words behind the app's reminder with no record that names the owner).
-// No pointer (another host, a Projects delivery, a tap) is no reason here. `wait` false never waits: a record
-// that may still be on its way is then 'early'.
+// names another sender) or 'unproved' (its record names nobody, or the words came behind the app's reminder and
+// no record shows the owner typed them). No pointer (another host, a Projects delivery, a tap) is no reason
+// here. `wait` false never waits: a record that may still be on its way is then 'early'.
 function refusal(sender, { nowMs = Date.now(), wait = true } = {}) {
   if (sender === null || sender === undefined) return null;
   if (!pointed(sender)) return 'unproved';
-  const { name } = wait ? recordSoon(sender, nowMs) : recordOf(sender);
+  const { name, own } = wait ? recordSoon(sender, nowMs) : recordOf(sender);
   if (name === 'owner') return null;
+  if (!wait && !own && nowMs - Number(sender.at) < RECORD_WAIT_MS) return 'early';
   if (name === 'other') return 'other';
-  if (sender.behind === false) return null;
-  return !wait && nowMs - Number(sender.at) < RECORD_WAIT_MS ? 'early' : 'unproved';
+  return name === 'unnamed' || sender.behind !== false ? 'unproved' : null;
 }
 
 // Whether a message is known by now not to be the owner's own, without waiting for a record on its way.
 const notOwner = (sender, nowMs) => ['other', 'unproved'].includes(refusal(sender, { nowMs, wait: false }));
 
+// Whether a message has no record of its own yet: the app writes the records of messages it sends together only
+// after the prompt hook has run for each.
+const unrecorded = sender => pointed(sender) && !recordOf(sender).own;
+
 // For what is said once per question: { first, told }. `told` ({ what: whom it was said to }) is the map to keep.
-// Said to a message that was not the owner's own, it is still to be said.
-function sayOnce(told, what, sender, nowMs) {
+// Said to a message that was not the owner's own, it is still to be said. `answers` says the message reads like
+// an answer: it is told even where a message about something else already was.
+function sayOnce(told, what, sender, nowMs, answers = false) {
   const map = told && typeof told === 'object' && !Array.isArray(told) ? told : {};
-  const earlier = Object.hasOwn(map, what) ? map[what] : null;
+  const toAnswer = `${what} to an answer`, own = answers ? toAnswer : what;
+  const earlier = Object.hasOwn(map, own) ? map[own] : null;
   const first = earlier === null || (earlier !== true && notOwner(earlier, nowMs));
-  return { first, told: { ...map, [what]: first && sender ? sender : true } };
+  const kept = first && sender ? sender : true;
+  return { first, told: { ...map, [own]: kept, ...(first ? { [what]: kept } : {}) } };
 }
 
 // Of merge lines noted for one pull request, newest first: { entry, why }, the first whose message was the
@@ -136,4 +167,4 @@ function firstOwn(entries, nowMs) {
   return { entry: null, why };
 }
 
-module.exports = Object.freeze({ RECORD_WAIT_MS, firstOwn, notOwner, pointerTo, recordSoon, refusal, sayOnce, turnOpening });
+module.exports = Object.freeze({ RECORD_WAIT_MS, firstOwn, notOwner, pointerTo, recordSoon, refusal, sayOnce, turnOpening, unrecorded });

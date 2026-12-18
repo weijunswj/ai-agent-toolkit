@@ -42,9 +42,9 @@ const bindingCache = require('./toolkit-governance-binding.cjs');
 const { normaliseHost } = governance;
 const { MAX_DELIVERIES, deliveryHash, currentReceipts, deliveryReceipt } = require('./toolkit-projects-delivery.cjs');
 const { BEHIND_NOTE, BankTickets, REMOVE_TURN_OFF, UNHEARD_REPLY, bankTicketContext, bankTicketCommand, removeTicketCommand } = require('./toolkit-governance-bank.cjs');
-const { NEVER_OWNER, UNHEARD, refusedText, unreadReason } = require('./toolkit-governance-unheard.cjs');
+const { NEVER_OWNER, UNHEARD, answersLike, refusedText, unreadReason } = require('./toolkit-governance-unheard.cjs');
 const { AskedRuns, EPOCH, NOT_NOW_BASENAME } = require('./toolkit-governance-asked-runs.cjs');
-const { notOwner, refusal, sayOnce } = require('./toolkit-message-sender.cjs');
+const { notOwner, refusal, sayOnce, unrecorded } = require('./toolkit-message-sender.cjs');
 const { managedScript, programmeCommand } = require('./toolkit-user-state.cjs');
 
 // Earlier versions kept held messages in this file. Nothing is held now; the session-start hook
@@ -669,6 +669,9 @@ const TICKETS_BASENAME = 'governance-reply-tickets.v1.json';
 const TICKETS_SCHEMA = 'toolkit.governance-reply-tickets.v2';
 const TICKET = /^[0-9a-f]{32}$/;
 const MAX_TICKET_AGE_MS = 30 * 60 * 1000;
+// A lapsed ticket records nothing and is kept this long, only so one that went to a message that was not the
+// user's own still gives the question back to their reply.
+const LAPSED_TICKET_MS = 24 * 60 * 60 * 1000;
 const MAX_TICKET_SESSIONS = 32;
 const ANSWER_SCRIPT = path.join(__dirname, 'toolkit-governance-answer.cjs');
 const ANSWER_WORDS = Object.freeze({ yes: 'enable', no: 'disable', later: 'not-now' });
@@ -711,15 +714,15 @@ class ReplyTickets {
 
   // Whether an entry is still kept: a ticket for half an hour, a pending confirmation for up to
   // seven days (it ends with its run, a reply or a full answer, not with time).
-  #current(entry) {
+  #current(entry, ticketAge = MAX_TICKET_AGE_MS) {
     if (!entry || typeof entry !== 'object') return false;
     const age = this.#now().getTime() - Date.parse(entry.at);
-    return age <= (Object.hasOwn(entry, 'pending') ? MAX_CONFIRM_AGE_MS : MAX_TICKET_AGE_MS);
+    return age <= (Object.hasOwn(entry, 'pending') ? MAX_CONFIRM_AGE_MS : ticketAge);
   }
 
   // Keeps every current pending confirmation, and the newest tickets up to the cap.
   #save(data) {
-    const current = Object.entries(data.sessions).filter(([, entry]) => this.#current(entry));
+    const current = Object.entries(data.sessions).filter(([, entry]) => this.#current(entry, LAPSED_TICKET_MS));
     const pending = current.filter(([, entry]) => Object.hasOwn(entry, 'pending'));
     const tickets = current.filter(([, entry]) => !Object.hasOwn(entry, 'pending'))
       .sort((a, b) => String(b[1].at).localeCompare(String(a[1].at))).slice(0, MAX_TICKET_SESSIONS);
@@ -758,19 +761,19 @@ class ReplyTickets {
     this.#save(data);
   }
 
-  // The ticket this run still holds, or null: { session_id, ...entry }.
+  // The ticket this run was given and did not use, lapsed or not, or null: { session_id, ...entry }.
   held(sessionId, epoch) {
     const data = this.#read();
     const entry = typeof sessionId === 'string' && Object.hasOwn(data.sessions, sessionId) ? data.sessions[sessionId] : null;
-    return this.#current(entry) && entry.hash && entry.epoch === epoch && Array.isArray(entry.repositories) ? { session_id: sessionId, ...entry } : null;
+    return this.#current(entry, LAPSED_TICKET_MS) && entry.hash && entry.epoch === epoch && Array.isArray(entry.repositories) ? { session_id: sessionId, ...entry } : null;
   }
 
   // The same for a reply to the pending confirmation.
-  tell(sessionId, why, sender = null) {
+  tell(sessionId, why, sender = null, answers = false) {
     const data = this.#read();
     const entry = data.sessions[sessionId];
     if (!entry) return false;
-    const { first, told } = sayOnce(entry.told, why, sender, this.#now().getTime());
+    const { first, told } = sayOnce(entry.told, why, sender, this.#now().getTime(), answers);
     entry.told = told;
     this.#save(data);
     return first;
@@ -935,7 +938,7 @@ function textContext(notice) {
     'Toolkit governance: this repository has no governance decision yet, so it counts as off. Toolkit asks the user once per session, and nothing waits on the answer.',
     '1. Do what the user asked in the message above.',
     `2. End your reply with this question, word for word, and ask nothing else in that reply:\n${notice}`,
-    'Their next reply comes to you with a way to record the answer if it is one.',
+    'Their next reply comes to you with a way to record the answer if it is one. If it answers the question and comes with no Toolkit line, Toolkit\'s check did not run for it: tell them in one line that it was not recorded and ask the question once more.',
     `For agents: ${NEVER_OWNER}`,
   ].join('\n');
 }
@@ -964,8 +967,10 @@ function noMarkText(commands) {
   return `Toolkit: this session started before Toolkit could note it, so it cannot take the governance answer. Start a new session and answer there (in Codex, trust Toolkit's SessionStart hook in /hooks first, or no session can be noted), or run ${commands.map(terminalCommand).join(' or ')} in your own terminal.`;
 }
 const REPEAT_TEXT = 'Toolkit: this Projects reply is repeated, too old, from before this question, or has an invalid delivery time. Nothing was recorded. Send a fresh reply after the question.';
+// Put in front of the session-start question when it goes out again for a message that could not count.
+const notRecorded = why => `Toolkit: if your last message was your answer to this, it was not recorded: ${UNHEARD[why]}.`;
 const REASK_LINE = 'Toolkit: your reply could not be matched to the confirmation question, so nothing was recorded.';
-const REPLY_LOST = 'Toolkit: the local reply state could not be read, so nothing can be recorded from this message. Restore its read/write access or an intact local copy and keep spent delivery receipts; `toolkit governance enable` or `toolkit governance disable` as a message still works.';
+const REPLY_LOST = `Toolkit: the local reply state could not be read, so nothing can be recorded from this message. Restore its read/write access or an intact local copy and keep spent delivery receipts. To decide now, the user runs ${terminalCommand('enable')} or ${terminalCommand('disable')} in their own terminal.`;
 // The note that this run was asked could not be saved, so no answer in chat can be matched to it.
 const UNSAVED_LINE = `Toolkit could not note that it asked (its user-state folder could not be written), so an answer in chat cannot be recorded and this question comes with each message until that works. To decide now, run ${terminalCommand('enable')} or ${terminalCommand('disable')} in your own terminal.`;
 const MOVED_LINE = 'Toolkit: another session started in this repository since Toolkit asked, so nothing was recorded and Toolkit asks again.';
@@ -1062,7 +1067,7 @@ function waitingQuestionLine(input, { registryOptions = {}, now } = {}) {
     const sessionId = sessionIdOf(input);
     const tickets = new BankTickets({ registryOptions, now });
     const epoch = new SessionEpochs({ registryOptions, now }).get(sessionId);
-    tickets.settle(sessionId, epoch);
+    tickets.settle(sessionId);
     const { state, entry } = tickets.standing(sessionId, epoch);
     return state === 'waits' ? UNHEARD_REPLY.waits(entry) : '';
   } catch { return ''; }
@@ -1136,16 +1141,19 @@ class PromptHold {
     }
     // Answers are read from the user's own reply; every other message is ordinary work.
     const message = card ? { text: card, id: null, wrapped: false, markup: false, approvalEligible: false } : PromptHold.#sent(prompt, author);
-    // Behind the app's note nothing shows yet who sent it, so the full answer goes through a ticket too.
     const full = !card && ownTyped(message) ? ANSWER.exec(message.text) : null;
-    const answer = author === 'claimed' ? null : full;
+    // Where who sent it shows only later, the full answer goes through a ticket too, so it is recorded only once
+    // the host's record shows the owner sent it.
+    const answer = sender ? null : full;
+    // Refused at once where no answer can count, unless it came behind the app's note and may be nobody's.
+    const refused = author === 'claimed' ? null : full;
     // A session another session or a launcher started is never asked and never answers.
-    if (this.#launched(sessionId)) return answer ? { action: 'block', reason: LAUNCHED_TEXT } : { action: 'pass' };
+    if (this.#launched(sessionId)) return refused ? { action: 'block', reason: LAUNCHED_TEXT } : { action: 'pass' };
     const marks = this.#marks(verdict, sessionId);
     // A session the session-start hook never marked cannot be noted as asked, so it is told each time.
     if (typeof sessionId !== 'string' || sessionId === '' || !EPOCH.test(String(marks.session))) {
       if (card) return { action: 'pass' };
-      return answer ? { action: 'block', reason: noMarkText(['enable', 'disable']) } : { action: 'pass', context: BARE_LINE };
+      return refused ? { action: 'block', reason: noMarkText(['enable', 'disable']) } : { action: 'pass', context: BARE_LINE };
     }
     const id = verdict.state.repository_id;
     if (verdict.reason === 'undecided') {
@@ -1181,22 +1189,30 @@ class PromptHold {
     // answer in any words, a bare yes included (without a hold, "yes" may also answer something the
     // agent asked): it goes to the agent with a one-use reply ticket. Later messages are ordinary work.
     // A ticket an earlier message got and that was not the owner's own is put back first.
-    let pending = null, lost = false, open = false;
+    const answers = !card && answersLike(message.text);
+    let pending = null, lost = false, open = false, held = null;
     try {
-      const held = this.#tickets.held(sessionId, marks.session);
+      held = this.#tickets.held(sessionId, marks.session);
       if (held && notOwner(held.sender, this.#now().getTime())) this.#putBack(held);
       pending = this.#tickets.pending(sessionId, marks.session);
     } catch { lost = true; }
     try { open = this.#asked.window(id, sessionId); } catch { open = false; }
     if (full) { open = true; pending = null; }
-    if (!pending && !open) return { action: 'pass' };
+    if (!pending && !open) {
+      // An answer sent together with another message that got the one ticket, whose sender shows only later and may
+      // be the app: said once, and the question is put again, with a ticket for the next reply. After the user's
+      // own message a later yes is ordinary work, since it may answer something the agent asked.
+      if (!held || !answers || !unrecorded(held.sender) || !this.#tellAsked(id, sessionId, 'answered', sender, true)) return { action: 'pass' };
+      try { this.#asked.openWindow(id, sessionId); } catch { return { action: 'pass' }; }
+      return this.#ask(verdict, notRecorded('answered'));
+    }
     // It may be the owner's reply and cannot be read as one: said so once, with the question again; both stay open.
     if (unread) {
       let first = true;
-      try { first = pending ? this.#tickets.tell(sessionId, unread, sender) : this.#asked.tell(id, sessionId, unread, sender); } catch { /* said again on the next message */ }
+      try { first = pending ? this.#tickets.tell(sessionId, unread, sender, answers) : this.#tellAsked(id, sessionId, unread, sender, answers); } catch { /* said again on the next message */ }
       if (!first) return { action: 'pass' };
       if (pending) return PromptHold.#unclaimed({ reason: `Toolkit: ${UNHEARD[unread]}, so nothing was recorded. ${PromptHold.reask({ pending })}` });
-      return this.#ask(verdict, `Toolkit: if your last message was your answer to this, it was not recorded: ${UNHEARD[unread]}.`);
+      return this.#ask(verdict, notRecorded(unread));
     }
     // A session that started in the repository since the question may have been shown it instead,
     // so the reply is not read: the question goes out again with this message.
@@ -1214,6 +1230,12 @@ class PromptHold {
       if (confirmed) return confirmed.unmatched ? PromptHold.#unclaimed({ reason: PromptHold.reask(confirmed) }) : confirmed;
     }
     return this.#ticket(sessionId, marks.session, [{ id, root: verdict.state.root, mark: marks.repository || null }], card, sender) || { action: 'pass' };
+  }
+
+  // Whether the agent is still to be told why a reply to the session-start question did not count; said again on
+  // the next message where that cannot be noted.
+  #tellAsked(id, sessionId, why, sender, answers) {
+    try { return this.#asked.tell(id, sessionId, why, sender, answers); } catch { return true; }
   }
 
   // Puts back what a ticket was given for, its message not being the owner's own: the confirmation it was the
@@ -1237,14 +1259,15 @@ class PromptHold {
     if (!card && author === 'other') return null;
     const epoch = this.#epochs.get(sessionId);
     const told = (why, entry) => ({ action: 'pass', context: UNHEARD_REPLY.told(why, entry) });
+    let answers = false;
     const once = (why, entry, as = why) => {
       let first = true;
-      try { first = this.#bank.tell(sessionId, as, sender); } catch { /* said again on the next message */ }
+      try { first = this.#bank.tell(sessionId, as, sender, answers); } catch { /* said again on the next message */ }
       return first ? told(why, entry) : null;
     };
     let standing = null;
     try {
-      this.#bank.settle(sessionId, epoch);
+      this.#bank.settle(sessionId);
       standing = this.#bank.standing(sessionId, epoch);
     } catch {
       try { this.#bank.clearDamaged(); } catch { /* left as it is; the next message says so again */ }
@@ -1254,6 +1277,7 @@ class PromptHold {
     // A second tap is most often on a card of the agent's own, so nothing is said about it.
     if (!shown || (card && standing.state === 'answered')) return null;
     const message = card ? { text: card, wrapped: false, markup: false } : PromptHold.#sent(prompt, author);
+    answers = !card && answersLike(message.text);
     const drop = () => { try { this.#bank.drop(sessionId); } catch { /* the note lapses by itself */ } };
     if (this.#launched(sessionId)) { drop(); return told('launched'); }
     const unread = !card && !ownTyped(message) ? unreadReason(message, author) : null;
@@ -1270,9 +1294,10 @@ class PromptHold {
       if ((standing.state !== 'waits' || moved) && commands.commandIntent(message.text)) return null;
     }
     if (standing.state !== 'waits') {
-      // Said once for a question that can no longer be answered, with that reason before any in the words. Nothing
-      // is said where its answer was already used; a ticket still out stays for the message it was given with.
-      if (shown.used === true) { if (standing.state !== 'answered') drop(); return null; }
+      // Said once for a question that can no longer be answered, with that reason before any in the words. Where an
+      // earlier message was already taken as the reply, only one that reads like an answer is told; a ticket still
+      // out stays for the message it was given with.
+      if (standing.done && !answers) return null;
       return standing.state === 'answered' ? once('answered', shown) : once(standing.state, shown, 'gone');
     }
     if (unread) return once(unread, shown);

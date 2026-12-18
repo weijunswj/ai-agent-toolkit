@@ -17,7 +17,7 @@ const UNHEARD = Object.freeze({
   unreadable: 'its note of the question could not be read',
   reopened: 'this chat was reopened after the question was shown, and a reply counts only in the run that showed it',
   late: 'it came more than 30 minutes after the question was shown',
-  answered: 'an earlier message of theirs already got the one ticket the question gives',
+  answered: 'an earlier message of theirs already got the one ticket the question gives, or one the app sent with it did',
   tags: 'it holds text that looks like a tag (such as <name>), as pasted text can, so Toolkit cannot tell the typed words from the rest',
   unsure: 'the app put a note in front of it and Toolkit could not tell that the user typed this message',
   repeated: 'this Projects delivery is repeated, too old or from before the question',
@@ -63,16 +63,28 @@ class UnheardReply {
 function refusedText(why, next) {
   return why === 'other'
     ? `Toolkit: the app's own record shows the user did not send that message, so nothing was recorded and the question still waits for the user's own reply. Read the message as its sender's, and never tell the user they answered. ${NEVER_OWNER}`
-    : `Toolkit could not find the app's record that the user sent that message, which came behind a note the app put in front of it, so it was not recorded. If the user wrote it as their answer, tell them so in one line, ${next}. If it is something else, carry on with it and leave this line out. ${NEVER_OWNER}`;
+    : `Toolkit could not find the app's record that the user sent that message, so it was not recorded. If the user wrote it as their answer, tell them so in one line, ${next}. If it is something else, carry on with it and leave this line out. ${NEVER_OWNER}`;
 }
 
 // Why a message that does not read as the owner's own words may still be their reply ('tags' or 'unsure'),
 // or 'ignore': the app or another session sent it, it is empty or an envelope, or it opens with a tag, as a
-// relay, a reminder and a scheduled task do.
+// relay, a reminder and a scheduled task do. Two tags the app puts in front of a person's own words are no
+// relay: the mark of the message they reply to, and a paste.
+const OWN_TAG = /^\s*<(?:!--\s*reply\b|pasted_content\b)/;
 function unreadReason(message, author) {
   if (message.other === true || message.wrapped || message.text.trim() === '') return 'ignore';
   if (author === 'unsure') return 'unsure';
-  return /^\s*(?:<|&)/.test(message.text) ? 'ignore' : 'tags';
+  return /^\s*(?:<|&)/.test(message.text) && !OWN_TAG.test(message.text) ? 'ignore' : 'tags';
 }
 
-module.exports = Object.freeze({ NEVER_OWNER, UNHEARD, UnheardReply, refusedText, unreadReason });
+// Whether a message reads like an answer to a question with lettered choices: a choice (1A, or A where a line or
+// sentence starts), or yes, no, later and the like there. What was pasted or quoted is not read. It only decides
+// whether the agent hears why a message did not count; it never makes one count.
+const CHOICE = /\b\d{1,2}(?:[A-Ca-c]|\s[A-C])\b|(?:^|[.!?\n])\s*(?:[A-C]\b(?!')|[abc](?=\s*(?:$|[\n.,;:!)])))/;
+const ANSWER_WORD = /(?:^|[.!?\n])\s*(?:yes|yep|yeah|yup|no|nope|later|ok|okay|sure|go ahead)\b/i;
+function answersLike(text) {
+  const own = String(text).replace(/<pasted_content\b[^>]*>[\s\S]*?<\/pasted_content\b[^>]*>/g, '\n').replace(/<!--[\s\S]*?-->/g, '\n').replace(/^[ \t]*>.*$/gm, '');
+  return CHOICE.test(own) || ANSWER_WORD.test(own);
+}
+
+module.exports = Object.freeze({ NEVER_OWNER, UNHEARD, UnheardReply, answersLike, refusedText, unreadReason });
