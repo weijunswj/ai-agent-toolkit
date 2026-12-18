@@ -14,6 +14,7 @@ const test = require('node:test');
 
 const gate = require('../scripts/toolkit-governance-gate.cjs');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
+const claude = require('../scripts/toolkit-governance-hook.cjs');
 const codex = require('../scripts/toolkit-codex-helper-hook.cjs');
 const landing = require('../scripts/toolkit-landing-reader.cjs');
 const { scriptCommands } = require('../scripts/toolkit-shell-call.cjs');
@@ -220,6 +221,21 @@ test('a landing the hold cannot read whole is refused, whatever runs it: a pull 
   assert.deepEqual(passing(ctx, POWERSHELL, POWERSHELL_MERGES), []);
 });
 
+// #1807 rows 68 and 70 (PR 2179 G2 L2), each beside its near miss. Red before: every one of the first list was
+// refused as a renamed gh, with a merge word beside it or not.
+test('another program\'s own api words pass, and a renamed gh whose path or gh the text gives is refused', t => {
+  const ctx = context(t);
+  assert.deepEqual(refused(ctx, [...BASH, ...POWERSHELL], [
+    'node server.js api -X PUT "$URL"; git merge main', 'node server.js api -X PUT "$URL"', './server api -X PUT "$URL"; echo "merge done"', 'npm run api -- -X PUT "$URL"; git merge main', 'python3 client.py api --method POST "$BASE/$ID"; echo merge',
+    './server api -X PUT "$BASE/$ID" --data merge.json', 'node server.js api -X PATCH "$URL"; git show-ref --heads; ls refs', 'node server.js api -X "$M" "$URL"; git merge main', 'node server.js api -X PUT "$URL"; gh pr view 5 --json mergeable',
+  ]), []);
+  assert.deepEqual(passing(ctx, [BASH[0], BASH[2]], [
+    'U=repos/owner/a/pulls/5/merge; ./hub api -X PUT "$U"', 'W=merge; U=repos/owner/a/pulls/5/$W; ./hub api -X PUT "$U"', 'U=repos/owner/a/pulls/5/mer"ge"; ./hub api -X PUT "$U"', 'U="repos"/owner/a/pulls/5/$W; ./hub api -X PUT "$U"', 'U=/repos/owner/a/merges; ./hub api "$U" -f base=main -f head=x',
+    'U=repos/owner/a/git/refs/heads/main; ./hub api -X PATCH "$U" -f sha=x', 'B=repos/owner/a/pulls/5; W=merge; ./hub api -X PUT "$B/$W"', './hub api -X PUT "repos/owner/a/pulls/5/$W"', './hub api -X PUT "$B/pulls/5/$W"; echo merge', 'node wrapper.js api -X PUT repos/owner/a/pulls/5/merge',
+    'ln -s /usr/bin/gh hub; ./hub api -X PUT "$U"', 'cp "$(command -v gh)" hub && ./hub api -X PUT "$U"', 'G=/usr/bin/gh; cp $G hub; ./hub api -X PUT "$U"', 'alias g=gh; g api -X PUT "$U"', 'Set-Alias g gh; g api -X PUT "$U"', 'H=./hub; $H api -X PUT "$U"', 'gh api -X PUT "$U"',
+  ]), []);
+});
+
 // A variable's letters in a printed string are read one way only. Red before: each variable more took twice as
 // long, so a string of 30 that never closes held the check far past its own time.
 test('a printed string of many variables that never closes is read at once', t => {
@@ -242,6 +258,42 @@ test('the screens for a stalled or failed merge check catch every landing the ho
     return [...(codex.flagged(call) ? [] : [`flagged: ${command}`]), ...(hold.mayMerge(call) ? [] : [`mayMerge: ${command}`])];
   });
   assert.deepEqual(missed, []);
+});
+
+// #1807 rows 67 and 69 (PR 2179 G2 L1): with the merge hold unable to load, each hook decides with a screen of
+// its own. Red before: the write passed on both hosts.
+const REF_WRITES = [
+  `gh api graphql -f query='mutation{updateRef(input:{refId:"x",oid:"${SHA}"}){clientMutationId}}'`, `gh api graphql -f query='mutation{updateRefs(input:{repositoryId:"x",refUpdates:[]}){clientMutationId}}'`,
+  `gh api graphql -f query='mutation{update'"Ref"'(input:{refId:"x"}){clientMutationId}}'`, 'M=update; gh api graphql -f query="mutation { m: ${M}Ref(input:{refId:\\"x\\"}){clientMutationId}}"',
+  `gh api graphql -f query='mutation{enqueuePullRequest(input:{pullRequestId:"x"}){clientMutationId}}'`,
+  `R=heads/main; gh api -X PATCH repos/owner/a/git/refs/$R -f sha=${SHA}`, `R=refs/heads/main; gh api -X PATCH repos/owner/a/git/$R -f sha=${SHA}`, `R=main; gh api repos/owner/a/git/refs/"$R" -X PATCH -f sha=${SHA}`,
+  `G=git; gh api -X PATCH repos/owner/a/$G/refs/heads/main -f sha=${SHA}`, `gh api -X PATCH "repos/owner/a/git/refs/$(cat ref)" -f sha=${SHA}`, `gh api -X PATCH repos/owner/a/git/refs/\`cat ref\` -f sha=${SHA}`,
+  `gh api -X PATCH repos/owner/a/git/refs/heads%2Fmain -f sha=${SHA}`, `gh api -X PATCH repos/owner/a/gi%74/refs%2fheads/main -f sha=${SHA}`, `cmd /c "gh api -X PATCH repos/owner/a/git/refs/%R% -f sha=${SHA}"`,
+];
+test('with the merge hold unable to load, a write to a branch\'s ref is refused on both hosts, and ordinary reads pass', async t => {
+  const ctx = context(t);
+  assert.deepEqual(passing(ctx, [BASH[0], BASH[2]], REF_WRITES), [], 'the hold itself refuses each');
+  // That screen reads the whole call, folder included, so it runs in one whose path names no landing.
+  const away = os.tmpdir();
+  assert.doesNotMatch(JSON.stringify(away), /merge|push/i);
+  const broken = { decide() { throw new Error('boom'); }, mayMerge() { throw new Error('boom'); } };
+  const held = require.resolve('../scripts/toolkit-merge-hold.cjs');
+  const whole = require.cache[held].exports;
+  t.after(() => { require.cache[held].exports = whole; });
+  require.cache[held].exports = broken;
+  const hosts = { claude: call => claude.respond('PreToolUse', call, { environment: {}, ...ctx.options, mergeHold: broken }), codex: call => codex.decide(call, {}) };
+  for (const [host, answer] of Object.entries(hosts)) {
+    const stopped = async commands => {
+      const found = [];
+      for (const command of commands) if (/merge check failed/.test((await answer({ cwd: away, tool_name: 'Bash', tool_input: { command } }))?.hookSpecificOutput?.permissionDecisionReason || '')) found.push(command);
+      return found;
+    };
+    assert.deepEqual(await stopped(REF_WRITES), REF_WRITES, host);
+    assert.deepEqual(await stopped([
+      'gh api repos/owner/a/pulls/5 --jq .state', 'gh api "repos/$O/$R/git/ref/heads/$B"', 'gh api "repos/$O/$R/git/refs/tags/$T"', 'gh api "repos/$O/$R/git/trees/$SHA?recursive=1"', 'gh api "repos/$O/$R/commits/$SHA"',
+      'gh api repos/owner/a/git/refs -f ref="refs/heads/$B" -f sha=abc', 'cat "$ROOT/.git/$F"', 'cat .git/refs/$B', 'curl https://raw.githubusercontent.com/o/api/refs/heads/main/a.md', 'npm run api -- --ref "$B"', `gh api graphql -f query="{ repository(owner: \\"$O\\", name: \\"$R\\") { id } }"`,
+    ]), [], `${host} refuses`);
+  }
 });
 
 // Every spelling of each word of a landing, put together: what the reader refuses, both screens refuse.

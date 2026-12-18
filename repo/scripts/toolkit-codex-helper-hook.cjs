@@ -176,13 +176,22 @@ function spellingReadings(text) {
   if (spelled.includes('{')) readings.push(braceReading(spelled, ' '), braceReading(spelled, ''));
   return readings;
 }
-// A landing with neither word in it counts too: a repository sync, a write to a branch's ref, and gh given its
-// words by xargs or parallel, which stand nowhere in the text.
-const LANDS = /merge|push|\brepo\s[^;|&]{0,200}\bsync\b|\bgit\/refs\/heads\/|\b(?:xargs|parallel)\b[^;|&]{0,200}\bgh\b/i;
+// A landing with neither word in it counts too: a repository sync, GitHub's merge queue, a write to a branch's
+// ref, and gh given its words by xargs or parallel, which stand nowhere in the text.
+const LANDS = /merge|push|\brepo\s[^;|&]{0,200}\bsync\b|\bgit\/refs\/heads\/|\b(?:updateRefs?|enqueuePullRequest)\b|\b(?:xargs|parallel)\b[^;|&]{0,200}\bgh\b/i;
+// The same ref write with part of its path filled in (`git/refs/$R`, `$G/refs/heads/main`) or of its GraphQL
+// field's name (`${M}Ref(input: ...)`), \x01 standing where the shell fills in. Each counts only beside an API
+// call's own words, so `cat .git/refs/$B` passes.
+const FILLED_REF = /\bgit\/(?:refs\/)?[\w.-]{0,64}[\x01%]|(?:\x01[\w{}]{0,66}|[%)])\/refs\/heads\//i;
+const FILLED_FIELD = /\x01(?:\{\w{1,64}\}|\w{1,64})\w{0,80}\s{0,20}\(/;
+const landsIn = (text) => LANDS.test(text) || (/\bapi\b/i.test(text) && FILLED_REF.test(text)) || (/\bgraphql\b/i.test(text) && /\bmutation\b/.test(text) && FILLED_FIELD.test(text));
 function mentionsMergeOrPush(input) {
   let text;
   try { text = JSON.stringify(input || {}); } catch { return true; }
-  return LANDS.test(text) || spellingReadings(text).some((reading) => LANDS.test(reading));
+  // The spelling readings drop the marks of what the shell fills in, so they also read the text with those kept.
+  const readings = [text, ...spellingReadings(text), ...spellingReadings(text.replace(/\$(?=[\w{(@*#?!])|`/g, '\x01'))];
+  // GitHub decodes a path's percent escapes (`git/refs/heads%2Fmain`).
+  return readings.some((reading) => landsIn(reading) || (reading.includes('%') && landsIn(reading.replace(/%([2-7][0-9A-Fa-f])/g, (match, hex) => String.fromCharCode(parseInt(hex, 16))))));
 }
 
 // The UserPromptSubmit decision: { block: reason } or { context } or {}.
