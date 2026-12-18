@@ -101,7 +101,7 @@
 //   cache's builds and next picks, lowest queue number first: one per free slot under the open-PR cap, leaving out a task whose own
 //   ready pull request waits to land (toolkit-owed-landing-items.cjs freeSlots). A task a governance row waits
 //   on goes before any queue pick, and with every lane in use the lane with the highest queue number pauses
-//   for it (governancePause, #1546 row 161).
+//   for it (toolkit-owed-check-governance.cjs governancePause, #1546 row 161).
 // - pull requests whose head moved with no review running (#1808, INT-TK421-1703), in a controller's
 //   session, from the same live landing read: every open pull request whose head moved past its last
 //   passing review by more than a clean main merge or a version-only bump (g2-verdict.cjs movedPast with
@@ -643,37 +643,6 @@ function slotsHere({ root, repository, cache, landing, ready, deps, cover, gover
   return freeSlots({ repository, cache, landing, loadReport, cover, governed, liveLanes: () => (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))() });
 }
 
-// The tasks a governance row waits on (toolkit-owed-check-governance.cjs governanceTasks) that can start:
-// none of their chats at work and no build the open-PR cap counts. With the working chats or builds not
-// known, none is named, since one may already be at work (#1546 row 161).
-function governanceStarts(cache, tasks) {
-  const working = cache?.lanes?.working;
-  const builds = cache?.lanes?.builds;
-  if (!tasks.length || !Array.isArray(working) || !Array.isArray(builds)) return [];
-  const busy = new Set([...working, ...builds].map(entry => entry.issue));
-  return tasks.filter(issue => !busy.has(issue));
-}
-
-// Governance setup goes first (#1546 row 161, INT-TK421-1768): with every lane in use, the chat of the working
-// lane with the highest queue number pauses (its turn stops; it keeps its context) so the task a governance row
-// waits on can start in its lane, and it is resumed once that gate is done. With no lane cap no lane is ever
-// full; lanes that cannot be read are the free-lane check's note.
-function governancePause({ root, repository, cache, deps, governed }) {
-  if (!governed.length || !cache?.lanes) return [];
-  let live = null;
-  try { live = (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))(); } catch { live = null; }
-  if (!Number.isInteger(live)) return [];
-  const reviews = cache.lanes.reviews || [];
-  if (live - cache.lanes.in_use - reviews.length > 0) return [];
-  const others = cache.lanes.working.filter(entry => !governed.includes(entry.issue));
-  if (!others.length) return [];
-  const top = others.every(entry => entry.queue !== null) ? others.reduce((best, entry) => (entry.queue > best.queue ? entry : best)) : null;
-  const task = governed[0];
-  const pause = top ? `pause #${top.issue}'s chat, the working lane with the highest queue number (${top.queue})` : 'pause the chat of the working lane with the highest queue number (not every working lane has its queue number here, so show --queue names it)';
-  return [{ key: `govpause:${task}:${top ? top.issue : 'unknown'}`, section: 'govpause', daily: true, live: true,
-    text: `every lane is in use (${cache.lanes.in_use} of ${live}) while governance waits on #${task}: ${pause}, start #${task}'s gate in its lane, and resume the paused chat once #${task}'s gate is done` }];
-}
-
 // The free-lane half of MERGE_WAIT_IDLE (INT-TK421-1445, -1526): a merge waiting for the owner's card
 // holds no lane. The live lanes are kept only on this computer (toolkit-controller-settings.cjs, one file
 // per repository), so the sweep cannot count them; this check does, at the controller's turn end. While the
@@ -1021,12 +990,14 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const capHeld = reviewCapItems(landing);
   items.push(...capHeld.items);
   unread.addAll(capHeld.notes);
-  const governed = controller ? governanceStarts(cache, require('./toolkit-owed-check-governance.cjs').governanceTasks(repository, deps)) : [];
+  const governanceOwed = require('./toolkit-owed-check-governance.cjs');
+  const lanesLive = () => (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))();
+  const governed = controller ? governanceOwed.governanceStarts(cache, governanceOwed.governanceTasks(repository, deps)) : [];
   const slots = controller ? slotsHere({ root, repository, cache, landing, ready: [...waiting.map(item => ({ number: item.pr, head: item.head })), ...(landing.ejected || [])], deps, cover, governed }) : { items: [], notes: [], picked: false };
   items.push(...slots.items);
   unread.addAll(slots.notes);
   const lanes = controller ? freeLanes({ root, repository, cache, landing, deps, cover, governed }) : { items: [], notes: [], full: null };
-  if (controller) items.push(...governancePause({ root, repository, cache, deps, governed }));
+  if (controller) items.push(...governanceOwed.governancePause({ cache, governed, liveLanes: lanesLive }));
   // Picks the slot item named are the free lane's too, so its single pick is left out only then.
   if (!slots.picked) items.push(...lanes.items);
   unread.addAll(lanes.notes);

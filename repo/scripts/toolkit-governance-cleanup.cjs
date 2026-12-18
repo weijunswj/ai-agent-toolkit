@@ -202,6 +202,20 @@ function main(argv = process.argv.slice(2), { log = console.log, error = console
   return result.ok ? 0 : 1;
 }
 
-module.exports = Object.freeze({ MIN_TOOLKIT, run, main, sweepCopiesWithoutMinToolkit });
+// The bank's view of a cleanup preview: the files it would remove, why the pinned sweep copies hold
+// it, why the programme file stops it, or why the files could not be checked ({ unread }), which is never
+// the same as none left; null in a Toolkit source checkout, whose copies are removed by hand.
+function copiesRow(copies) {
+  if (!copies) return null;
+  if (copies.ok) {
+    const files = copies.changes.filter(change => change.action !== 'set-min-toolkit').length;
+    return { files, ...(copies.unread && !files ? { unread: copies.unread } : {}) };
+  }
+  if (copies.held) return { files: copies.files, held: copies.held, step: copies.step };
+  if (copies.refused) return { files: copies.files, refused: copies.refused };
+  return copies.by_hand ? null : { files: 0, unread: copies.unread || 'the check gave no result' };
+}
+
+module.exports = Object.freeze({ copiesRow, MIN_TOOLKIT, run, main, sweepCopiesWithoutMinToolkit });
 
 if (require.main === module) process.exitCode = main();

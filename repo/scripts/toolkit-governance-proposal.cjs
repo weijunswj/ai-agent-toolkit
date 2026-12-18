@@ -798,4 +798,27 @@ function offBody(removals, kept) {
 function proposalBody(binding, files, removals, dropped = [], notes = []) {
   return `${MARKER}\n\nThe programme file on the default branch decides governance on every computer. This proposal sets it to ${binding.governance === 'disabled' ? 'disabled' : 'enabled, with its CI checks; the installed Toolkit gives sessions the governed rules'}. Global coding rules still apply. It does not change credentials or deployment.${switchNote(binding)}\n\nWhat merging this sets, in the table \`toolkit governance\` shows:\n\n${require('./toolkit-governance-table.cjs').proposalTable(binding).join('\n')}\n\nPrepared files:\n${Object.keys(files).map(name => `- ${name}`).join('\n')}\n\n${removals.length ? `Removed files (the Toolkit's cloud workflow copies):\n${removals.map(name => `- ${name}`).join('\n')}\n\n` : ''}${dropped.length ? `No longer in this pull request (the latest answers do not make them):\n${dropped.map(name => `- ${name}`).join('\n')}\n\n` : ''}${notes.length ? `Already on GitHub:\n${notes.map(note => `- ${note}`).join('\n')}\n\n` : ''}Please merge this decision now after checking its effects and required checks. Owner merge permission is still required.`;
 }
-module.exports = Object.freeze({ GovernanceProposals, GitHubProposalTransport, validProposal, switchNote, proposalText, bindingV2, cloudWorkflowFiles, missingFiles, PLAIN_TEXT_FILES, withOwnChecks, OWN_CHECKS, updateWords, REQUIRED_FILES, BANK_ONLY, SCHEMA, MARKER, PROMPT_BUDGET_MS });
+// The one line for a decision pull request that was not published (toolkit-governance.cjs publish and setup).
+const PROPOSAL_ERRORS = Object.freeze({
+  PROPOSAL_WRITE_REQUIRED: 'This GitHub account cannot write to this repository, so work continues under the global rules, without governance effects or standing task auto-merge. An owner with write access can publish the proposal.',
+  PROPOSAL_CONFLICT: 'Conflicting governance proposals are open. Show their links and ask the owner which to keep before publishing again. None decides governance.',
+  PROPOSAL_RECEIPT_REQUIRED: 'No live pending owner answer remains for this run. Check the existing decision pull request; if it closed, ask the owner again in this chat before preparing another.',
+});
+// The not-ready line: what stopped the turn-on pull request, the fix for exactly that, and that running
+// setup again before the fix stops the same way, so it never sends an agent back into the same step.
+function adoptionNotReady(error) {
+  const [cause, fix] = error.problems?.length ? [`the programme file would not be valid (${error.problems.join('; ')})`, 'Fix .github/toolkit-programme.json (a key it names can be deleted)']
+    : error.unusable ? [`${error.unusable} is a link, a folder or too large to read`, 'Replace it with a plain file']
+      : error.missing?.length ? [`${error.missing.join(' and ')} ${error.missing.length === 1 ? 'is' : 'are'} missing`, `Add ${error.missing.length === 1 ? 'it' : 'them'} back to this checkout`]
+        : ['it has no programme file that turns governance on, because setup could not search GitHub for the evidence store and parent issue to put in one', 'Wait until GitHub can be read (gh signed in, with access to this repository)'];
+  return `The turn-on pull request is not ready: ${cause}. ${fix}, then run toolkit governance again. Until then it stops here again, so do not repeat it or build the pull request by hand.`;
+}
+// Whether publishing stopped with the proposal code's own reason, and not with an unexpected error.
+const publishStopped = error => /^PROPOSAL_[A-Z_]+$/.test(String(error.code));
+// The one line for a decision pull request that was not published.
+function publishError(error) {
+  return PROPOSAL_ERRORS[error.code] || (error.code === 'PROPOSAL_ADOPTION_INCOMPLETE' ? adoptionNotReady(error)
+    : `Proposal publication is unverified (${error.code || 'PROPOSAL_UNAVAILABLE'}), so check GitHub access and matching open proposals before retrying. No local governance decision was written.`);
+}
+
+module.exports = Object.freeze({ PROPOSAL_ERRORS, adoptionNotReady, publishStopped, publishError, GovernanceProposals, GitHubProposalTransport, validProposal, switchNote, proposalText, bindingV2, cloudWorkflowFiles, missingFiles, PLAIN_TEXT_FILES, withOwnChecks, OWN_CHECKS, updateWords, REQUIRED_FILES, BANK_ONLY, SCHEMA, MARKER, PROMPT_BUDGET_MS });

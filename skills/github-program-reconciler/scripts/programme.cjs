@@ -921,9 +921,8 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
 function laneFacts(context, parentDoc, docs, deps) {
   try {
     const board = new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs);
-    // The builds the open-PR cap counts, and the chats at work; a list past the cache's limit is unknown (null), never cut short.
     const { builds } = state.buildTasks(docs);
-    // Each with its task's queue number, so a governance task can take the lane of the highest (#1546 row 161).
+    // The builds the open-PR cap counts, and the chats at work, each with its task's queue number (#1546 row 161); a list past the cache's limit is unknown (null), never cut short.
     const queueOf = issue => { const outcome = parentDoc.outcomes.find(entry => entry.issue === issue); return queueNumbers.numbered(outcome) ? outcome.order : null; };
     const working = [...docs].flatMap(([issue, doc]) => workingChats(doc).map(session => ({ issue, session, queue: queueOf(issue) })));
     return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), reviews: state.reviewsDue(parentDoc, docs, nowText(deps)).slice(0, attentionCache.LANES_HELD_LIMIT), returning: laneHome.returning(board.lanes).slice(0, attentionCache.LANES_HELD_LIMIT), picks: takeoverWork.lanePicks(parentDoc, docs, board), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),

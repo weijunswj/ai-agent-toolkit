@@ -14,7 +14,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const util = require('node:util');
-const { GovernanceProposals, GitHubProposalTransport, BANK_ONLY } = require('./toolkit-governance-proposal.cjs');
+const { GovernanceProposals, GitHubProposalTransport, BANK_ONLY, PROPOSAL_ERRORS, adoptionNotReady, publishStopped, publishError } = require('./toolkit-governance-proposal.cjs');
 const governance = require('./toolkit-governance-state.cjs');
 const { withoutRetiredKeys, withoutRetiredKeysText } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const conformance = require('./toolkit-governance-conformance.cjs');
@@ -33,7 +33,7 @@ const { AnswerError } = journey;
 const summary = require('./toolkit-governance-summary.cjs');
 const takeoverCheck = require('./toolkit-governance-takeover.cjs');
 const cleanupRoute = require('./toolkit-governance-cleanup.cjs');
-const { mergedUpdate } = require('./toolkit-governance-update.cjs');
+const { mergedUpdate, UPDATE_LANDS, RAISE_LANDS, RAISE_LANDS_OWNER } = require('./toolkit-governance-update.cjs');
 const { LiveLanes, MAX_LANES } = require('./toolkit-governance-lanes.cjs');
 const adopt = require('./toolkit-governance-adopt.cjs');
 const { GovernanceMaintenance, appendRunRecord } = require('./toolkit-governance-migration.cjs');
@@ -43,48 +43,11 @@ const { DoneWhenBackfillStep } = require('./toolkit-governance-done-when.cjs');
 const { managedToolkitFile } = require('./toolkit-user-state.cjs');
 
 const CMD = subcommand => `\`${governance.governanceCommand(subcommand)}\``;
-const PROPOSAL_ERRORS = Object.freeze({
-  PROPOSAL_WRITE_REQUIRED: 'This GitHub account cannot write to this repository, so work continues under the global rules, without governance effects or standing task auto-merge. An owner with write access can publish the proposal.',
-  PROPOSAL_CONFLICT: 'Conflicting governance proposals are open. Show their links and ask the owner which to keep before publishing again. None decides governance.',
-  PROPOSAL_RECEIPT_REQUIRED: 'No live pending owner answer remains for this run. Check the existing decision pull request; if it closed, ask the owner again in this chat before preparing another.',
-});
-// The not-ready line: what stopped the turn-on pull request, the fix for exactly that, and that running
-// setup again before the fix stops the same way, so it never sends an agent back into the same step.
-function adoptionNotReady(error) {
-  const [cause, fix] = error.problems?.length ? [`the programme file would not be valid (${error.problems.join('; ')})`, 'Fix .github/toolkit-programme.json (a key it names can be deleted)']
-    : error.unusable ? [`${error.unusable} is a link, a folder or too large to read`, 'Replace it with a plain file']
-      : error.missing?.length ? [`${error.missing.join(' and ')} ${error.missing.length === 1 ? 'is' : 'are'} missing`, `Add ${error.missing.length === 1 ? 'it' : 'them'} back to this checkout`]
-        : ['it has no programme file that turns governance on, because setup could not search GitHub for the evidence store and parent issue to put in one', 'Wait until GitHub can be read (gh signed in, with access to this repository)'];
-  return `The turn-on pull request is not ready: ${cause}. ${fix}, then run toolkit governance again. Until then it stops here again, so do not repeat it or build the pull request by hand.`;
-}
-// Whether publishing stopped with the proposal code's own reason, and not with an unexpected error.
-const publishStopped = error => /^PROPOSAL_[A-Z_]+$/.test(String(error.code));
-// The one line for a decision pull request that was not published.
-function publishError(error) {
-  return PROPOSAL_ERRORS[error.code] || (error.code === 'PROPOSAL_ADOPTION_INCOMPLETE' ? adoptionNotReady(error)
-    : `Proposal publication is unverified (${error.code || 'PROPOSAL_UNAVAILABLE'}), so check GitHub access and matching open proposals before retrying. No local governance decision was written.`);
-}
-
+const { stateLabel: label, stateLines: describe, UNREADABLE_STEP } = governance;
+const { copiesRow } = cleanupRoute;
 // The visibilities GitHub gives a repository.
 const VISIBILITIES = Object.freeze(['public', 'private', 'internal']);
 const COMMANDS = Object.freeze(['status', 'discover', 'enable', 'disable', 'check', 'publish', 'security', 'migrate', 'setup', 'refresh', 'finish', 'off', 'programme-update', 'visibility', 'takeover-check']);
-// How a programme file update lands: the merge hold lets one that only raises min_toolkit through on
-// task auto-merge; any other waits for the owner's merge card.
-// How a programme file update that only raises min_toolkit lands under task auto-merge: the eligibility
-// check for its exact head first, alone, then the merge only on exit 0 (the owner's auto mode rule lets
-// the merge through only after that check answered ready in the session; 10 Dec 2026, an update merged
-// without it was refused). `pull` is { number, head, base } when known.
-function landsLine(pull) {
-  const { LandingCommands } = require('./toolkit-landing-commands.cjs');
-  const commands = new LandingCommands();
-  const head = pull?.head || '<its full head>';
-  const number = pull?.number || '<n>';
-  return `run ${commands.eligibility({ base: `origin/${pull?.base || '<default branch>'}`, head })} alone (its body saved to that file first) and, on exit 0 only, ${LandingCommands.merge(number, head)} (${LandingCommands.unread})`;
-}
-const RAISE_LANDS = pull => `It only raises min_toolkit, so with task auto-merge on it lands once its checks pass: ${landsLine(pull)}, with one notice to the owner after and no merge card; with it off, the owner merges it with the merge card.`;
-const UPDATE_LANDS = pull => `With task auto-merge on, an update that only raises min_toolkit lands once its checks pass: ${landsLine(pull)}, with one notice to the owner after; any other goes to the owner's merge card.`;
-// The owner's own words for the same, in the governance setup's summary: what happens, not the commands.
-const RAISE_LANDS_OWNER = 'It only raises min_toolkit, so with task auto-merge on it lands once its checks pass, with one notice to the owner after and no merge card; with it off, the owner merges it with the merge card.';
 // The exit code that means "the questions or summary are shown; stop and wait for the owner's reply",
 // as in setup toolkit. A shown step is finished, not a failure: the app would label any other exit Failed.
 const BANK_SHOWN = 0;
@@ -140,17 +103,6 @@ const USAGE = `Usage: ${governance.governanceCommand('<status|discover|enable|di
   + `       ${governance.governanceCommand('programme-update')} (the controller, when its turn-end check says the programme file is behind: prepares the update pull request with no question)\n`
   + `       ${governance.governanceCommand('visibility [--expect public|private|internal] [--json]')} (the controller, when the sweep reports a visibility change: writes what the visibility allows, each read back, with no question)\n`
   + `       ${governance.governanceCommand('takeover-check [--file-tasks]')} (the controller takeover's read of every table row, or, where governance is off, of whether off is real; JSON; it writes nothing to GitHub, but --file-tasks, for a takeover that has claimed, files each CI weakness as the controller's task)\n`;
-
-const RULES_TEXT = Object.freeze({
-  ENABLED: 'Global rules and coding gates, plus GitHub governance: programme records, decision traces and evidence custody.',
-  UNAVAILABLE: "Couldn't check governance. Continue with global rules and coding gates; no governance effects or standing task auto-merge until it can be checked.",
-  ERROR: 'Global rules and coding gates. The binding merged on the default branch cannot be used, so governed records, gate admission and finality hold until a pull request fixes it.',
-  REPOSITORY_UNREADABLE: 'Global rules and coding gates. Git cannot read this repository here, so governance cannot be read: governed records, gate admission and finality hold until git can read it. Never treat this as ENABLED or as DISABLED.',
-  DISABLED: 'Global rules and coding gates, without GitHub governance. Any governed block in AGENTS.md is an old copy and is not followed.',
-  UNDECIDED: `GitHub governance is not decided yet, so it counts as off: work continues under the global rules, without governance effects or standing task auto-merge, and nothing waits on the answer, and Toolkit asks once per session. An account that can write decides by answering yes, no or later when Toolkit asks, or by saying toolkit governance and following its steps.`,
-});
-// The step for a repository git cannot read (rule E1), wherever a command names it.
-const UNREADABLE_STEP = "`git status` names what it cannot read; restore that file from a good copy (a backup, or a fresh clone's).";
 
 class GovernanceCliError extends Error {
   constructor(message, exitCode = 2) {
@@ -2035,50 +1987,6 @@ function switchText(mergedText, parsed, changes) {
   try { same = edited !== null && util.isDeepStrictEqual(JSON.parse(edited), expected); } catch { same = false; }
   return same ? edited : `${JSON.stringify(expected, null, 2)}\n`;
 }
-
-// The bank's view of a cleanup preview: the files it would remove, why the pinned sweep copies hold
-// it, why the programme file stops it, or why the files could not be checked ({ unread }), which is never
-// the same as none left; null in a Toolkit source checkout, whose copies are removed by hand.
-function copiesRow(copies) {
-  if (!copies) return null;
-  if (copies.ok) {
-    const files = copies.changes.filter(change => change.action !== 'set-min-toolkit').length;
-    return { files, ...(copies.unread && !files ? { unread: copies.unread } : {}) };
-  }
-  if (copies.held) return { files: copies.files, held: copies.held, step: copies.step };
-  if (copies.refused) return { files: copies.files, refused: copies.refused };
-  return copies.by_hand ? null : { files: 0, unread: copies.unread || 'the check gave no result' };
-}
-
-function label(state) {
-  return state.state.replace(/_/g, ' ');
-}
-
-function describe(state) {
-  if (state.rule === 'E1') return ['State: ERROR', `Rules: ${RULES_TEXT.REPOSITORY_UNREADABLE}`, `Problem: ${governance.unreadableRepositoryText(state.reason)} (${state.reason}). ${UNREADABLE_STEP}`, ...(state.root ? [`Repository: ${state.root}`] : [])];
-  if (state.state === 'ERROR') return ['State: ERROR', `Rules: ${RULES_TEXT.ERROR}`, `Problem: ${(state.merged && state.merged.problems.join(', ')) || 'unreadable'}`, ...(state.root ? [`Repository: ${state.root}`] : [])];
-  const key = state.state;
-  const lines = [`State: ${label(state)}`, `Rules: ${RULES_TEXT[key]}`];
-  if (state.root) lines.push(`Repository: ${state.root}`);
-  if (state.rule === 'R1') lines.push(`Folder: ${state.folder} (not a git repository, so DISABLED automatically).`);
-  if (state.rule === 'M1') lines.push('Decided by the programme binding merged on the default branch, so no computer asks.');
-  if (state.rule === 'M2') lines.push('The programme binding merged on the default branch sets governance to disabled; only an owner-merged pull request turns it back on.');
-  if (state.rule === 'S1') lines.push('An evidence store named by an exact programme binding: agent-managed, never governed and never asked about.');
-  if (state.rule === 'R1s') lines.push("A scratch clone in another repository's ignored .tmp folder: never governed and never asked about.");
-  if (state.rule === 'L1') lines.push('Off: you said no in this copy of the repository (nothing committed). Say toolkit governance to set it up.');
-  for (const note of state.notes || []) if (NOTE_TEXT[note]) lines.push(NOTE_TEXT[note](state));
-  if (state.rule === 'R8') lines.push(`DISABLED automatically, not on github.com: ${state.host ? `this repository is on ${state.host}` : state.reason === 'origin-ambiguous' ? 'there is more than one origin remote' : 'there is no github.com origin remote'}. Toolkit asks about GitHub governance if the repository moves to github.com.`);
-  return lines;
-}
-
-const NOTE_TEXT = Object.freeze({
-  'could-not-check-governance': () => "Couldn't check governance. Ordinary work continues without governance effects or standing task auto-merge until it can be checked.",
-  'binding-v2-migration-offered': () => 'The merged binding is version 1; the next setup pull request moves it to version 2.',
-  'last-refresh-failed': state => governance.lastRefreshFailedText(state),
-  'merged-binding-stale': () => 'The last read of the merged binding is over 24 hours old, so governed records, gate admission and finality hold until it is read again online.',
-  'binding-belongs-to-other-repository': state => `The default branch's binding belongs to ${state.merged.foreign_repository}, so it does not apply here.`,
-  'pending-binding-merge': () => 'Pending: the working tree has a programme binding; merge it on the default branch to apply it.',
-});
 
 function isInteractiveTerminal() {
   return Boolean(process.stdin.isTTY && process.stderr.isTTY);
