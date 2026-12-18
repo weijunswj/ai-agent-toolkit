@@ -483,7 +483,7 @@ test('no time left to read GitHub\'s default branch refuses, says it was time, a
   let now = start;
   t.mock.method(globalThis.performance, 'now', () => now);
   // The read itself outlasts the call, or nothing of the call is left for it.
-  const slow = { request: (method, endpoint) => { if (endpoint !== 'graphql') return s.transport.request(method, endpoint); now += 10 * 60 * 1000; throw Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' }); } };
+  const slow = { request: (method, endpoint) => { if (!NEWEST.test(endpoint)) return s.transport.request(method, endpoint); now += 10 * 60 * 1000; throw Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' }); } };
   for (const host of HOSTS) {
     for (const options of [{ transport: slow, deadline: start + 60 * 1000 }, { deadline: start + 500 }]) {
       now = start;
