@@ -88,7 +88,7 @@ test('red-first: a kept answer is dropped when something did change: the table i
   github.alerts = 'disabled';
   quiet();
   const changed = await run(ctx, ['setup']);
-  assert.match(changed.out, /^What Toolkit showed has changed since, so the answer was not used and nothing was written\. What changed: [^\n]*Security settings/m);
+  assert.match(changed.out, /^What Toolkit showed has changed since, so your earlier answer \(1A\) was not used and nothing was written\. What changed: [^\n]*Security settings/m);
   assert.match(changed.out, /^\| 1\.5 \|/m);
   assert.deepEqual(github.writes, []);
   github.alerts = 'enabled';

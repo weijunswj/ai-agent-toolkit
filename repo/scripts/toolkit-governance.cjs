@@ -699,10 +699,10 @@ class ToolkitGovernanceCli {
   // where the note says, and what stands now is shown in its place, open for the owner's next reply.
   #changedSince(state, { view, reference, parts }, entry) {
     const changed = governanceBank.changedParts(entry.shown_parts, parts).filter(name => !QUIET_PARTS.has(name));
-    const what = changed.length ? ` What changed: ${listed(changed)}.` : '';
-    if (!view.show) { this.#print(false, {}, [`What Toolkit showed has changed since, so the answer was not used and nothing was written.${what}`, '', ...(view.lines || ['Say toolkit governance to see setup\'s next step.'])]); return BANK_SHOWN; }
+    const what = changed.length ? ` What changed: ${listed(changed)}.` : '', said = entry.answer ? `your earlier answer (${entry.answer.replace(REFERENCE_PREFIX, '').replace(/\s+/g, ' ')})` : 'the answer';
+    if (!view.show) { this.#print(false, {}, [`What Toolkit showed has changed since, so ${said} was not used and nothing was written.${what}`, '', ...(view.lines || ['Say toolkit governance to see setup\'s next step.'])]); return BANK_SHOWN; }
     if (view.kind === 'summary') this.#replies.tableShown(state, reference, parts);
-    return this.#again(entry, reference, [`What Toolkit showed has changed since, so the answer was not used and nothing was written.${what} Here it is as it stands now:`, '', view.show()], view.kind === 'summary' ? CHANGE_ANOTHER : REPLY_AGAIN, parts);
+    return this.#again(entry, reference, [`What Toolkit showed has changed since, so ${said} was not used and nothing was written.${what} Here it is as it stands now:`, '', view.show()], view.kind === 'summary' ? CHANGE_ANOTHER : REPLY_AGAIN, parts);
   }
 
   // The owner's answer to exactly what stands now, parsed and applied. Shown once: a reply that cannot be used
