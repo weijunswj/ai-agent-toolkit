@@ -372,6 +372,25 @@ function yesOf(registryOptions, repositoryId, kind) {
   try { return cleanYes(read(registryOptions).repositories[repositoryId]?.yes?.[kind]); } catch { return null; }
 }
 
+// The lanes paused for governance work (toolkit-owed-check-paused.cjs): [{ issue, for, because, at }], the oldest first.
+const MAX_PAUSED = 8;
+const cleanPaused = list => (Array.isArray(list) ? list : []).filter(entry => entry && [entry.issue, entry.for].every(issue => Number.isSafeInteger(issue) && issue > 0) && typeof entry.because === 'string' && Number.isFinite(Date.parse(entry.at || '')))
+  .map(entry => ({ issue: entry.issue, for: entry.for, because: entry.because.slice(0, 160), at: entry.at })).slice(-MAX_PAUSED);
+function recordPaused(registryOptions, repositoryId, list, { repository }) {
+  const kept = cleanPaused(list);
+  return update(registryOptions, repositoryId, entry => {
+    const { paused: _paused, ...rest } = entry || {};
+    return { ...rest, repository, ...(kept.length ? { paused: kept } : {}) };
+  });
+}
+
+// The paused lanes of owner/name `repository`, [] for none or an unreadable record. Local read only.
+function pausedOf(registryOptions, repository) {
+  const wanted = String(repository || '').toLowerCase();
+  const entry = wanted ? Object.values(read(registryOptions).repositories).find(item => item && String(item.repository || '').toLowerCase() === wanted && item.paused) : null;
+  return cleanPaused(entry?.paused);
+}
+
 // The table last shown to the owner for the repository (toolkit-governance-standing.cjs LastShown): { table, at },
 // `table` a hash of every part of it.
 function recordShown(registryOptions, repositoryId, table, { now = new Date() } = {}) {
@@ -524,6 +543,6 @@ function main(argv = process.argv.slice(2)) {
 }
 
 // Exports first: the readiness module and this file require each other through the state module.
-module.exports = Object.freeze({ SCHEMA, BASENAME, STORE_STEP, STORE_WHY, UNREAD_KEYS, check, owedOf, record, recordOwed, recordRead, recordShown, recordUnread, recordYes, saved, savedStore, sessionLines, shownOf, startCheck, startFailures, storeState, unreadOf, workflowTriggers, yesOf });
+module.exports = Object.freeze({ SCHEMA, BASENAME, STORE_STEP, STORE_WHY, UNREAD_KEYS, check, owedOf, pausedOf, record, recordOwed, recordPaused, recordRead, recordShown, recordUnread, recordYes, saved, savedStore, sessionLines, shownOf, startCheck, startFailures, storeState, unreadOf, workflowTriggers, yesOf });
 
 if (require.main === module) process.exitCode = main();

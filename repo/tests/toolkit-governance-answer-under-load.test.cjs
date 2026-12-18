@@ -32,9 +32,10 @@ async function answeredUnderLoad(t, answer = '1A') {
   assert.match(shown.out, /^1\. \*\*Question: Fix the drifted GitHub settings\?\*\*$/m);
   const reference = tickets(ctx).pendingFor(SESSION, epochOf(ctx)).bank_reference;
   const answering = ctx.cli.protectionReader;
-  ctx.cli = { ...ctx.cli, protectionReader: slug => protection.ghProtectionReader(slug, { spawn: timedOut }) };
+  let loaded = true;
+  ctx.cli = { ...ctx.cli, protectionReader: slug => (loaded ? protection.ghProtectionReader(slug, { spawn: timedOut }) : answering(slug)) };
   const busy = await reply(ctx, answer);
-  return { ctx, github, reference, busy, quiet: () => { ctx.cli = { ...ctx.cli, protectionReader: answering }; } };
+  return { ctx, github, reference, busy, quiet: () => { loaded = false; } };
 }
 
 test('red-first: an answer whose read ran out of time is kept, not refused and not applied, and a later read that shows nothing changed uses it', async t => {
@@ -67,17 +68,18 @@ test('red-first: an answer whose read ran out of time is kept, not refused and n
 test('red-first: setup --wait reads again by itself and uses the kept answer; at its limit it stops and keeps it', async t => {
   const { ctx, github, quiet } = await answeredUnderLoad(t);
   let now = 0, sleeps = 0;
-  ctx.cli = { ...ctx.cli, waitClock: { now: () => now, sleep: async ms => { now += ms; } } };
+  ctx.cli = { ...ctx.cli, waitClock: { now: () => now, sleep: async ms => { now += 10 * ms; } } };
   const stopped = await run(ctx, ['setup', '--wait']);
   assert.equal(stopped.code, 2);
   assert.match(stopped.out, /a read still did not finish on this computer after \d+ minutes/);
   assert.equal(stopped.out.match(/^Agents: /gm).length, 1);
   assert.deepEqual(github.writes, []);
-  ctx.cli = { ...ctx.cli, waitClock: { now: () => now, sleep: async ms => { now += ms; sleeps += 1; if (sleeps === 2) quiet(); } } };
+  ctx.cli = { ...ctx.cli, waitClock: { now: () => now, sleep: async ms => { now += ms; sleeps += 1; quiet(); } } };
   const used = await run(ctx, ['setup', '--wait']);
   assert.equal(used.code, 0, used.err);
   assert.match(used.out, USED);
   assert.equal(used.out.match(/^Agents: /gm).length, 1);
+  assert.equal(sleeps, 1);
   assert.equal(github.writes.length, 1);
 });
 

@@ -178,7 +178,7 @@ const PAUSE_MS = 2 * 60 * 60 * 1000;
 const CACHE_OLD_MS = 3 * 60 * 60 * 1000;
 
 const { freeSlots, movedHeads, oneLine, reviewCapItems } = require('./toolkit-owed-landing-items.cjs');
-const { LiveGate, landingRead, parentRecheck, unblockRead } = require('./toolkit-owed-live-reads.cjs');
+const { LiveGate, closedRead, landingRead, parentRecheck, unblockRead } = require('./toolkit-owed-live-reads.cjs');
 const { NEXT_GATE, assignmentId, launchPrs, readyLine, taskOf } = require('./toolkit-owed-ready-line.cjs');
 const { ChatMemory, RESTATED, TurnEnd, hashOf, refOf, waitable } = require('./toolkit-owed-turn-end.cjs');
 const { UnreadReads, heldWhy, unsavedWhy } = require('./toolkit-owed-unread.cjs');
@@ -992,12 +992,18 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   unread.addAll(capHeld.notes);
   const governanceOwed = require('./toolkit-owed-check-governance.cjs');
   const lanesLive = () => (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))();
-  const governed = controller ? governanceOwed.governanceStarts(cache, governanceOwed.governanceTasks(repository, deps)) : [];
+  const paused = controller ? require('./toolkit-governance-parts.cjs').pausedOf(deps.home ? { userHome: deps.home, testOnly: true } : {}, repository) : [];
+  const waitsOn = controller ? governanceOwed.governanceTasks(repository, deps) : [];
+  const closedTasks = closedRead({ root, env, deps, gate, issues: waitsOn });
+  if (closedTasks.failed) unread.live(closedTasks.failed.what, closedTasks.failed);
+  const openTasks = waitsOn.filter(issue => !closedTasks.closed.includes(issue));
+  const governed = governanceOwed.governanceStarts(cache, openTasks);
+  items.push(...require('./toolkit-owed-check-paused.cjs').pausedItems(paused, openTasks));
   const slots = controller ? slotsHere({ root, repository, cache, landing, ready: [...waiting.map(item => ({ number: item.pr, head: item.head })), ...(landing.ejected || [])], deps, cover, governed }) : { items: [], notes: [], picked: false };
   items.push(...slots.items);
   unread.addAll(slots.notes);
   const lanes = controller ? freeLanes({ root, repository, cache, landing, deps, cover, governed }) : { items: [], notes: [], full: null };
-  if (controller) items.push(...governanceOwed.governancePause({ cache, governed, liveLanes: lanesLive }));
+  if (controller) items.push(...governanceOwed.governancePause({ cache, governed, paused, liveLanes: lanesLive }));
   // Picks the slot item named are the free lane's too, so its single pick is left out only then.
   if (!slots.picked) items.push(...lanes.items);
   unread.addAll(lanes.notes);
@@ -1135,7 +1141,8 @@ const SECTIONS = Object.freeze({
   agentuat: { title: 'Landed tasks whose agent UAT has not started', step: command => `Start each now in its own lane, in parallel with the gate lane, with the line Agent UAT: #<n> at <its head> in its brief, then record its start: ${command('update --issue <n> --patch <file>')} with private.agent_uat { "state": "STARTED", "at_head": "<its head>", "evidence": "<where it runs>" }. A landing is not done until each start is recorded.` },
   slots: { title: 'Free build slots (read live from GitHub)', step: (command, rows, landing, turn) => `Each free build slot is owed work: start one gate per free slot${turn.automated ? '' : ' this turn'}, the named tasks (${command('show --queue')} shows every queue number and what can start; a build takes its slot from its assign). If you hold a slot on purpose, such as for the usage pace, record the wait.` },
   freelane: { title: 'Free lanes while a merge waits for the owner', step: (command, rows, landing, turn) => `A lane is free while a merge waits for the owner: start the named task's gate${turn.automated ? '' : ' this turn'} (${command('show --queue')} shows every queue number and what can start). If you hold the lane on purpose, such as for the usage pace, record the wait.` },
-  govpause: { title: 'Governance work waits for a lane', step: (command, rows, landing, turn) => `Governance setup goes first: stop the turn of the chat named (it keeps its context; never archive or close it), start the governance task's gate in its lane${turn.automated ? '' : ' this turn'}, and once that gate is done send the paused chat a message to carry on (${command('show --queue')} shows every queue number). If you hold it on purpose, record the wait.` },
+  govpause: { title: 'Governance work waits for a lane', step: (command, rows, landing, turn) => `Governance setup goes first: stop the turn of the chat named (it keeps its context; never archive or close it), start the governance task's gate in its lane${turn.automated ? '' : ' this turn'}, record the pause so each turn end names it until it is resumed (${require('./toolkit-owed-check-paused.cjs').pauseCommand()}), and once that gate is done send the paused chat a message to carry on (${command('show --queue')} shows every queue number). If you hold it on purpose, record the wait.` },
+  paused: { title: 'Lanes paused for governance work', step: () => require('./toolkit-owed-check-paused.cjs').pausedStep() },
   fixdue: { title: 'Fixes owed, with the builder idle', step: () => 'Send each builder its findings this turn (the verdict comment and its report) and ask for the sibling check (gate rules), so it fixes them and every sibling case at its next turn; or say in the PR why the fix waits.' },
   ready: { title: 'Ready for the next gate', step: (command, rows, landing, turn) => (rows.every(row => row.parked) ? 'Send each parked session its go-ahead this turn.' : `Send the parked session its go-ahead, or start the next gate${turn.automated ? '' : ', this turn'}.`) },
   moved: { title: 'Pull requests whose head moved past their G2 PASS, with no review running (read live from GitHub)', step: (command, rows, landing) => `Each needs a delta review (\`${landing.train('find', '--pr <n>')}\` says so): assign it this turn (${command('assign --issue <task> --role G2 --assignment g2d-<task>-pr<n>')}, its id naming pr<n>) and start it, or send a reviewer parked for it its go-ahead. A builder saying only the owner's merge OK is left does not make it ready. If the head should not have moved, say why in the pull request.` },
@@ -1592,8 +1599,13 @@ function questionMain(args, deps = {}) {
   if (!questions) { stderr.write('Not saved: run this in a checkout of the repository whose controller this chat is.\n'); return 1; }
   return require('./toolkit-owner-questions.cjs').OwnerQuestions.command(args, { questions, stdout: deps.stdout || process.stdout, stderr });
 }
-const COMMANDS = Object.freeze({ 'wind-down': windDownMain, wait: waitMain, question: questionMain });
+const pauseMain = name => (args, deps = {}) => {
+  const { PausedLanes } = require('./toolkit-owed-check-paused.cjs');
+  const root = require(path.join(SCRIPTS, 'programme-refresh-trigger.cjs')).governedRoot(deps.cwd || process.cwd());
+  return PausedLanes.command(name, args, { lanes: PausedLanes.at(root, deps), nowMs: deps.nowMs ?? Date.now(), stdout: deps.stdout || process.stdout, stderr: deps.stderr || process.stderr });
+};
+const COMMANDS = Object.freeze({ 'wind-down': windDownMain, wait: waitMain, question: questionMain, pause: pauseMain('pause'), resume: pauseMain('resume') });
 
-module.exports = Object.freeze({ PAUSE_MS, SideTranscripts, boundRepository, chatMemory, check, main, resultsOwed, stateFile, controllersChat, questionMain, questionsHere, waitMain, windDownMain, ownerStartedChat, scanTranscript, finishedSideSessions, owedList, reasonText, STATE_SCHEMA });
+module.exports = Object.freeze({ PAUSE_MS, SideTranscripts, boundRepository, chatMemory, check, main, resultsOwed, stateFile, controllersChat, pauseMain, questionMain, questionsHere, waitMain, windDownMain, ownerStartedChat, scanTranscript, finishedSideSessions, owedList, reasonText, STATE_SCHEMA });
 
 if (require.main === module) process.exitCode = Object.hasOwn(COMMANDS, process.argv[2]) ? COMMANDS[process.argv[2]](process.argv.slice(3)) : main();

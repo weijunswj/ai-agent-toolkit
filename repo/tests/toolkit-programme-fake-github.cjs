@@ -482,9 +482,9 @@ class FakeGitHub {
     const folder = /\bdefaultWorkflows:/.test(body.query) ? { defaultWorkflows: this.defaultWorkflows ?? null } : {};
     // The REST fallback asks for the folder alone (ProgrammeGraphReader defaultWorkflows).
     if (folder.defaultWorkflows !== undefined && !/pullRequest/.test(body.query)) return ok(200, { data: { repository: folder } });
-    // The turn-end prerequisite read: each issue's state and each pull request's merged flag, null when
+    // The turn-end reads of prerequisites and of the tasks governance waits on: each issue's state and each pull request's merged flag, null when
     // there is no such issue or pull request.
-    if (body.query.includes('prerequisiteStates')) {
+    if (/prerequisiteStates|governedTaskStates/.test(body.query)) {
       if (this.prerequisitesRefused) return ok(502, { message: 'Bad gateway' });
       const repository = {};
       for (const [, alias, number] of body.query.matchAll(/(t\d+): issue\(number:(\d+)\)/g)) {
