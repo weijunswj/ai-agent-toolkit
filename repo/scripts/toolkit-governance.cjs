@@ -32,6 +32,7 @@ const turnoff = require('./toolkit-governance-turnoff.cjs');
 const { AnswerError } = journey;
 const summary = require('./toolkit-governance-summary.cjs');
 const takeoverCheck = require('./toolkit-governance-takeover.cjs');
+const { STANDS, WAITS, StandingYes } = require('./toolkit-governance-standing.cjs');
 const cleanupRoute = require('./toolkit-governance-cleanup.cjs');
 const { mergedUpdate, UPDATE_LANDS, RAISE_LANDS, RAISE_LANDS_OWNER } = require('./toolkit-governance-update.cjs');
 const { LiveLanes, MAX_LANES } = require('./toolkit-governance-lanes.cjs');
@@ -80,9 +81,6 @@ const CHANGE_ANOTHER = summary.CHANGE_LATER;
 const CHOSEN_PART = 'Programme file as merged';
 // Parts that tell a reply how to read a change, never named to the owner as what changed.
 const QUIET_PARTS = new Set([summary.UNREAD_PART, CHOSEN_PART]);
-// A settings fix's identity: exactly what it changes, so a yes to it stands only for that same fix until it is applied (#1546 row 162).
-const fixIdentity = fix => crypto.createHash('sha256').update(JSON.stringify(fix)).digest('hex').slice(0, 16);
-const STANDING_YES = 'GitHub settings: your earlier yes to this same fix stands (it changes nothing else), so Toolkit applies it now and does not ask again. A fix that changes is asked once.';
 // The reference the agent puts in front of the owner's answer, read off before the answer is parsed.
 const REFERENCE_PREFIX = /^\s*[0-9A-Za-z-]{16,19}\s*:\s*/;
 // A plain word that answers only the first time: yes, no or later on its own.
@@ -614,13 +612,12 @@ class ToolkitGovernanceCli {
       // A row not read is read once more before anything is shown, as a takeover's check does (#1546
       // row 159: "Your agent finds out why and reads them again" was shown and never done).
       if (view.kind === 'summary' && view.standing().unread.length) ({ view, found, reference, referenceOf, parts, specs } = this.#readView(state));
-      if (!json && view.kind === 'summary' && view.standingFix && !this.#cloud()) {
-        this.#print(false, {}, [STANDING_YES]);
-        await this.#fixSettings(state, view.standingFix);
-        this.#stdout.write('\n');
+      if (!json && view.kind === 'summary' && view.due.length && !this.#cloud()) {
+        await this.#doAgreed(view.due);
         ({ view, found, reference, referenceOf, parts, specs } = this.#readView(state));
       }
       if (json) { this.#print(true, { state: state.state, bank_reference: reference, questions: specs }, []); return BANK_SHOWN; }
+      if (view.waits) this.#print(false, {}, [WAITS, '']);
       if (view.kind === 'line') { this.#print(false, {}, [...view.lines, '', view.agents || BANK_UNREAD_AGENTS]); return view.code; }
       if (view.kind !== 'journey-run') return this.#askOwner(view, state, reference, parts, found);
       // Setup's last step ends with the summary, whose questions are asked as at any other showing.
@@ -847,10 +844,10 @@ class ToolkitGovernanceCli {
 
   // The governance summary as a view (#view), from the `facts` read for it; `finished` is setup's last step.
   #summaryView({ state, merged, read, copies, facts, finished = false }) {
-    // An owner's yes stands for this same settings fix until it changes (#1546 row 162: SQAG's owner was asked
-    // the same fix again after saying yes): it is not asked again but applied under that yes (#bank).
-    const standingFix = this.#standingFix(state, facts.settings?.fix || null);
-    if (standingFix) facts = { ...facts, settings: { ...facts.settings, fix: null } };
+    // An owner's yes stands for the same offer until it is done or changes (#1546 row 162: SQAG's owner was
+    // asked the same fix again after saying yes): it is not asked again but done under that yes (#bank).
+    const settled = this.#settled(state, facts, copies);
+    ({ facts } = settled);
     let held = false;
     try { const result = require('./toolkit-governance-ready.cjs').readiness(state, this.#registryOptions); held = result.applies && !result.ready; } catch { held = false; }
     // The summary's text, made once, when a run first shows it to the owner: it files each weakness
@@ -884,7 +881,7 @@ class ToolkitGovernanceCli {
     const agents = [named ? governanceBank.agentsMerge(named.number, governanceBank.MERGE_TICKET.summary) : governanceBank.agentsSummary(), this.#unreadRows(state, facts)].filter(Boolean).join(' ');
     // The steps still left once an answer is applied, from the facts as that answer leaves them.
     const left = (adjust = value => value) => summary.stepsLeftLines(adjust(facts));
-    return { kind: 'summary', standingFix, show: shown, unchanged, parts: [...summary.summaryParts(facts), [CHOSEN_PART, merged || null]], agents, update: facts.update, fix, table, left, standing: () => summary.standing(facts), parse: reply => summary.parseChange(reply, { table: summary.summaryRows(facts).rows, copies: cleanable, rows: summary.rowConversionOffered(facts), update: Boolean(asked.update), fix: Boolean(asked.fix) }) };
+    return { kind: 'summary', due: settled.due, waits: settled.waits, show: shown, unchanged, parts: [...summary.summaryParts(facts), [CHOSEN_PART, merged || null]], agents, update: facts.update, fix, fixParts: facts.settings?.fixParts, table, left, standing: () => summary.standing(facts), parse: reply => summary.parseChange(reply, { table: summary.summaryRows(facts).rows, copies: cleanable && !facts.copies?.agreed, rows: summary.rowConversionOffered(facts), update: Boolean(asked.update), fix: Boolean(asked.fix) }) };
   }
 
   // The setup step that is not done yet (toolkit-governance-journey.cjs), from the answers this
@@ -1236,7 +1233,7 @@ class ToolkitGovernanceCli {
       parents: (merged?.parents || []).map(parent => parent.issue),
       task: { auto_merge: switches.task, merge_train: switches.train, ...(merged ? { dependency: merged.dependency_updates?.auto_merge === 'patch-minor' ? 'patch-minor' : 'off' } : {}) },
       requiredChecks: merged?.required_checks || [],
-      settings: settings.rows, unread: settings.unread, finish, drift,
+      settings: settings.rows, unread: settings.unread, partly: settings.partly === true, finish, drift,
       files: this.#mergedFiles(state),
       // Whether a refresh adds a missing plain-text check here: its settings name a baseline that is there.
       plainTextReady: summary.plainTextReady(state.root, state.merged?.commit),
@@ -1299,9 +1296,10 @@ class ToolkitGovernanceCli {
     if (!reads.findings.some(item => item.severity === 'unverified')) {
       try { require('./toolkit-governance-parts.cjs').record(this.#registryOptions, state.repository_id, { settings: reads.findings, settingsFix: Boolean(rows.fix) }); } catch { /* not saved: the background check catches up */ }
       // A yes covers one pending fix: a full read with nothing to fix spends it, so drift coming back later is asked again.
-      if (!rows.fix) this.#saveYes(state, null);
+      if (!rows.fix) this.#yes(state).spend('settings');
     }
-    return { rows, unread: null };
+    this.#yes(state).settle(reads);
+    return { rows, unread: null, partly: reads.findings.some(item => item.severity === 'unverified') };
   }
 
   // The owner's yes to the settings fix: the post-merge finish's own writes (rulesets, default-branch
@@ -1318,6 +1316,8 @@ class ToolkitGovernanceCli {
     // The repository's own ruleset changes go only as shown: the yes reached here only because what
     // was shown is unchanged (owner decision INT-TK421-1398).
     const outcome = await this.#maintenance({ write: () => true }, null).finish(state.root || this.#cwd, { sweep: false, ownRulesets: fix.own_rulesets || [], dependabotRulesets: fix.dependabot_rulesets || [], switchedOff: fix.workflows || [] });
+    // Anything written and read back spends the yes: what is left is a smaller fix, asked as that.
+    if (outcome.changed?.length) this.#yes(state).spend('settings');
     let after = null;
     if (outcome.result !== 'not-ready' && table) {
       try { after = table(); } catch { after = ['The summary table could not be read again just now; say toolkit governance to see it.']; }
@@ -1326,22 +1326,42 @@ class ToolkitGovernanceCli {
     return outcome.result === 'done' ? 0 : 2;
   }
 
-  // The fix the owner's saved yes covers, when it is this same `fix`; a fix that changed drops the yes, so it
-  // is asked once. Null for no fix, no yes, or a yes that cannot be read.
-  #standingFix(state, fix) {
-    if (!fix || !state.repository_id) return null;
-    const parts = require('./toolkit-governance-parts.cjs');
-    const yes = parts.yesOf(this.#registryOptions, state.repository_id);
-    if (!yes) return null;
-    if (yes.fix === fixIdentity(fix)) return fix;
-    this.#saveYes(state, null);
-    return null;
+  #yes(state) { return new StandingYes({ registryOptions: this.#registryOptions, repositoryId: state.repository_id }); }
+
+  // The offers the owner already said yes to (toolkit-governance-standing.cjs): { facts, due, waits }, `facts`
+  // with none of them asked, `due` those to do now under that yes, in #bank.
+  #settled(state, facts, copies) {
+    const yes = this.#yes(state);
+    const due = [];
+    const { fix = null, fixParts = {} } = facts.settings || {};
+    const settings = yes.judge('settings', fix, { parts: fixParts, unread: facts.partly });
+    if (settings === 'stands') due.push({ kind: 'settings', run: () => this.#fixSettings(state, fix) });
+    if (settings) facts = { ...facts, settings: { ...facts.settings, fix: null } };
+    const { update } = facts;
+    const offer = update?.offer && !update.open ? update.offer : null;
+    if (yes.judge('update', offer && [offer, update.raise?.url || null])) {
+      due.push({ kind: 'update', run: () => this.#applyChange(state, { update: 'yes' }, update) });
+      facts = { ...facts, update: { ...update, offer: null, agreed: true } };
+    }
+    if (copies?.ok && facts.copies?.files > 0 && yes.judge('copies', [state.root, copies.offer])) {
+      due.push({ kind: 'copies', run: () => this.#applyChange(state, { cleanCopies: true }) });
+      facts = { ...facts, copies: { ...facts.copies, agreed: true } };
+    }
+    return { facts, due, waits: settings === 'waits' };
   }
 
-  // Saves the owner's yes to the settings fix with identity `fix` for this repository, or (null) removes it.
-  #saveYes(state, fix) {
-    if (!state.repository_id) return;
-    try { require('./toolkit-governance-parts.cjs').recordYes(this.#registryOptions, state.repository_id, fix); } catch { /* not saved: the same fix is asked again */ }
+  // Does what the owner's earlier yes covers (`due`), each said first. One that fails says why and keeps its yes.
+  async #doAgreed(due) {
+    for (const { kind, run } of due) {
+      this.#print(false, {}, [STANDS[kind]]);
+      try { await run(); }
+      catch (error) {
+        if (!(error instanceof GovernanceCliError)) throw error;
+        this.#print(false, {}, [error.message]);
+      }
+      this.#stdout.write('\n');
+    }
+    this.#mergeNumber = null;
   }
 
   // The settings writer the post-merge finish and the summary's settings fix share (migrate asks its own
@@ -1432,7 +1452,7 @@ class ToolkitGovernanceCli {
 
   // The answer applied: a setup step, or a change after setup.
   #applyView(view, state, chosen, found) {
-    if (view.kind === 'summary') return this.#applyChange(state, chosen, view.update, view.fix, view.table, view.left);
+    if (view.kind === 'summary') return this.#applyChange(state, chosen, view.update, view.fix, view.table, view.left, view.fixParts);
     if (view.kind === 'off') return this.#applyOff(view, state, chosen);
     return this.#applyJourney(view, state, chosen, found);
   }
@@ -1570,7 +1590,7 @@ class ToolkitGovernanceCli {
   // After an answer to one of the summary's questions or the auto-merge switch, the reply restates every
   // step still left (`left`, from the view), and a Toolkit pull request it prepared or named goes to its
   // merge card (#mergeNumber).
-  #applyChange(state, chosen, update = null, fix = null, table = null, left = null) {
+  #applyChange(state, chosen, update = null, fix = null, table = null, left = null, fixParts = {}) {
     if (chosen.governance === 'off') return this.#askOff(state);
     const stillLeft = adjust => (left ? ['', ...left(adjust)] : []);
     const without = key => facts => ({ ...facts, ...(key === 'fix' ? { settings: facts.settings ? { ...facts.settings, fix: null } : facts.settings } : { update: null }) });
@@ -1580,7 +1600,7 @@ class ToolkitGovernanceCli {
       return 0;
     }
     if (chosen.fix === 'yes') {
-      if (fix) this.#saveYes(state, fixIdentity(fix));
+      if (fix) this.#yes(state).say('settings', fix, fixParts);
       return Promise.resolve(this.#fixSettings(state, fix, table)).then(code => {
         if (left) this.#print(false, {}, stillLeft(without('fix')));
         return code;
@@ -1596,7 +1616,10 @@ class ToolkitGovernanceCli {
         this.#print(false, {}, [update?.open ? `A programme file update is already open: ${update.open.url}. Nothing else was prepared.` : 'The programme file is already up to date. Nothing was written.', ...stillLeft()]);
         return 0;
       }
+      // The yes stands until the update is prepared, so a run GitHub could not finish is not asked again.
+      this.#yes(state).say('update', [update.offer, update.raise?.url || null]);
       const prepared = this.#prepareProgrammeUpdate(state.root, update.offer, update.raise);
+      this.#yes(state).spend('update');
       const lands = Boolean(prepared.raise_only && update.task_auto_merge);
       this.#mergeNumber = lands ? null : numbered(prepared);
       const opened = { number: prepared.number, url: prepared.url, ...(lands ? { lands: true } : {}) };
@@ -1622,7 +1645,10 @@ class ToolkitGovernanceCli {
       return converted.ok ? 0 : 1;
     }
     if (chosen.cleanCopies) {
+      const found = this.#cleanup(state.root, false);
+      if (found.ok) this.#yes(state).say('copies', [state.root, found.offer]);
       const cleaned = this.#cleanup(state.root, true);
+      if (cleaned.ok) this.#yes(state).spend('copies');
       this.#print(false, {}, cleaned.lines);
       return cleaned.ok ? 0 : 1;
     }

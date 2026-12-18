@@ -346,30 +346,30 @@ function owedOf(registryOptions, repository) {
   return null;
 }
 
-// The owner's yes to one GitHub settings fix (#1546 row 162, INT-TK421-1768): `fix` is that fix's identity
-// (a hash of exactly what it changes), kept for the repository with `repositoryId` until the owner says no
-// or the fix changes; null `fix` removes it. Only an answer the owner gave, checked as every answer is,
+// The owner's yes answers that still stand (toolkit-governance-standing.cjs StandingYes), by kind ('settings',
+// 'update' or 'copies'): { of, parts }, hashes of exactly what was offered. A yes is kept until any part of it
+// is done or the offer changes; null removes it. Only an answer the owner gave, checked as every answer is,
 // records one. Returns the entry, or null where there is no repository.
-function recordYes(registryOptions, repositoryId, fix, { now = new Date() } = {}) {
-  if (typeof repositoryId !== 'string' || !repositoryId) return null;
+const YES_KINDS = Object.freeze(['settings', 'update', 'copies']);
+const YES_HASH = /^[0-9a-f]{16}$/;
+const cleanYes = yes => (yes && YES_HASH.test(String(yes.of)) && Number.isFinite(Date.parse(yes.at || '')) && yes.parts && typeof yes.parts === 'object' && Object.values(yes.parts).every(value => YES_HASH.test(String(value)))
+  ? { of: yes.of, parts: yes.parts, at: yes.at } : null);
+function recordYes(registryOptions, repositoryId, kind, yes, { now = new Date() } = {}) {
+  if (typeof repositoryId !== 'string' || !repositoryId || !YES_KINDS.includes(kind)) return null;
+  const kept = yes && cleanYes({ ...yes, at: now.toISOString() });
   return update(registryOptions, repositoryId, entry => {
-    if (fix === null) {
-      if (!entry?.fix_yes) return entry;
-      const { fix_yes: _yes, ...rest } = entry;
-      return rest;
-    }
-    if (!/^[0-9a-f]{16}$/.test(String(fix))) return entry;
-    return { ...(entry || {}), fix_yes: { fix, at: now.toISOString() } };
+    const { [kind]: before, ...others } = entry?.yes || {};
+    if (!kept && !before) return entry;
+    const { yes: _yes, ...rest } = entry || {};
+    const all = { ...others, ...(kept ? { [kind]: kept } : {}) };
+    return { ...rest, ...(Object.keys(all).length ? { yes: all } : {}) };
   });
 }
 
-// The yes saved for the repository with `repositoryId`: { fix, at } or null. Local read only; any failure is
-// null, so nothing is taken as yes that cannot be read.
-function yesOf(registryOptions, repositoryId) {
-  try {
-    const yes = read(registryOptions).repositories[repositoryId]?.fix_yes;
-    return yes && /^[0-9a-f]{16}$/.test(String(yes.fix)) && Number.isFinite(Date.parse(yes.at || '')) ? { fix: yes.fix, at: yes.at } : null;
-  } catch { return null; }
+// The yes of `kind` saved for the repository with `repositoryId`: { of, parts, at } or null. Local read
+// only; any failure is null, so nothing is taken as yes that cannot be read.
+function yesOf(registryOptions, repositoryId, kind) {
+  try { return cleanYes(read(registryOptions).repositories[repositoryId]?.yes?.[kind]); } catch { return null; }
 }
 
 // The settings as the governance summary reads them: { findings, fix } (whether it asks its settings question).
