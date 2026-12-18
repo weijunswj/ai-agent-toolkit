@@ -879,6 +879,19 @@ test('PR 2177 G2 L3: the "both are on it now" error never names another command\
   if (run.A.result) assert.deepEqual(run.A.result.numbers, [numberOf(github, mine)[0] ?? numberOf(github, `${mine} with tests`)[0]]);
 });
 
+// B said A's row anew on the number two adds had both given it, C's write then gave that newer wording another number, and A, finding no
+// row with its number, put its old wording back beside it and said DONE. Seed 32 of the review's real188 probe. Passes on c50af41.
+test('PR 2202 G2 M2: a row said anew is known by every number it had, so its old wording does not come back beside it as DONE', () => {
+  const github = pages({ 30: `${NUMBERED}\n${STAMP}` }), newer = `${fox} with tests`;
+  const run = replay(github, 'CSACACCABSSCBACBABCCBACABBCCACCCAAACACCACAACAAAAACCAC', {
+    A: rowCommand(github, { add: [fox] }), B: rowCommand(github, { reword: fox, text: newer }), C: rowCommand(github, { add: ['Seven C item blue sheep'] }), S: drawing(github, 34),
+  });
+  assert.equal(run.B.result?.outcome, 'DONE', 'the order still reaches the case');
+  const now = rows.doneWhenChecks(bodyOf(github)).map(row => row.text);
+  assert.ok(now.includes(newer), JSON.stringify(now));
+  if (now.includes(fox)) assert.match(run.A.error?.message || 'DONE', /both are on it now|newer text was kept/);
+});
+
 // PR 2177 G2 L8 (row 204): the sweep's write replaced B's new row, A then added its row on the sweep's page and said DONE, and the
 // sweep put B's page back with a plain write, so A's row was gone. Seed 537 of the review's fuzz-sweep probe. Red on 12d024d: A's
 // row is lost while A said DONE.

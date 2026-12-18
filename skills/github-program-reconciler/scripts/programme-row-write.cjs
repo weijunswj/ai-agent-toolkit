@@ -145,9 +145,9 @@ function changedRow({ wrote: texts, was }, known, now, seen, ours = [], { named 
     const beside = seen.filter(text => !ours.includes(text)).map(read).filter(list => list?.includes(wrote));
     const own = new Set(seen.flatMap(text => list(text).filter(row => row.number !== null && plain(row.text) === wrote).map(row => row.number)));
     const same = text => (own.size && numberOf.get(text) !== null ? own.has(numberOf.get(text)) && (!named || alike(wrote, text)) : alike(wrote, text));
-    // A like row with a number this row had is this row said anew, even when a page this one was drawn from or a page beside it holds
+    // A like row that has, or had, a number this row had is this row said anew, even when a page this one was drawn from or a page beside it holds
     // it: a number is never given twice, so where both stand, one writer put the newer wording back beside the older.
-    const renamed = text => own.has(numberOf.get(text)) && alike(wrote, text);
+    const renamed = text => alike(wrote, text) && [now, ...seen].some(page => list(page).some(row => own.has(row.number) && plain(row.text) === text));
     const row = here.find(text => renamed(text) || (!held.has(text) && same(text) && !beside.some(texts => texts.includes(text))));
     if (row || was !== undefined) return { row: row ?? null, unsure: was === undefined };
   }
