@@ -1065,11 +1065,11 @@ test('PR 2202 G2 M1: the sweep puts back every edit it replaced, also more than 
 
 // A change a command had said DONE for, then a page from before it with another row, then that writer putting the change back: the sweep,
 // drawn from the page in between, replaced the last one. What came back there first stood on the page after what it took the place of, so
-// it was put back on purpose (seeds 4128 and 2876 of the review's race probe). Passes on c50af41; a least-removing reading alone loses it.
-test('PR 2202 G2 M1: a tick or new wording another writer had just put back is not taken off by the sweep', () => {
+// it was put back on purpose, as is a row that only came back (seeds 4128, 2876 and 46677 of the review's race probe). Passes on c50af41; a least-removing reading alone loses it.
+test('PR 2202 G2 M1: a tick, new wording or row another writer had just put back is not taken off by the sweep', () => {
   const { replacePage } = require(path.join(SCRIPTS, 'programme-page-write.cjs'));
-  const start = `${NUMBERED}\n${STAMP}`, add = change('add')(['Row from B']);
-  for (const [name, edit, want] of [['tick', change('tick')(['Delta']), 'x Delta row'], ['wording', change('reword')('Delta', 'Delta row, said anew'), '  Delta row, said anew']]) {
+  const start = `${NUMBERED}\n${STAMP}`, add = change('add')(['Row from B', 'Second from B']);
+  for (const [name, edit, want] of [['tick', change('tick')(['Delta']), 'x Delta row'], ['wording', change('reword')('Delta', 'Delta row, said anew'), '  Delta row, said anew'], ['row', change('add')(['Row from A']), '  Row from A']]) {
     const github = pages({ 30: start });
     const put = body => { github.request('PATCH', `repos/${repository}/issues/30`, { body }); github.pageEdits(github.issues.get(30)); };
     put(edit(start));
@@ -1084,6 +1084,71 @@ test('PR 2202 G2 M1: a tick or new wording another writer had just put back is n
     replacePage({ transport: github, repository, issue: 30, before: between, next: between.replace('stamp 1', 'stamp 2'), pause: () => {}, stops: new Set() });
     const now = ticks(bodyOf(github));
     assert.ok(now.includes(want) && now.includes('  Row from B'), `${name}: ${JSON.stringify(now)}`);
+  }
+});
+
+// An older page that came back at the moment of the sweep's write takes no row off: not where two rows stood in one place in turn, and
+// not where it lacks a row beside a wording it brings back.
+test('PR 2202 G2 M1: an older page that comes back under the sweep takes no row off the page the sweep read', () => {
+  const { replacePage } = require(path.join(SCRIPTS, 'programme-page-write.cjs'));
+  const start = `${NUMBERED}\n${STAMP}`, [A, B] = [fox, dog].map(text => change('add')([text])(start)), anew = change('reword')('Delta', 'Delta row, said anew')(start);
+  for (const [name, edits, again, want] of [['two rows in turn', [A, B, A], B, [fox, dog]], ['a wording beside a row', [anew, A], anew, ['Delta row, said anew', fox]]]) {
+    const github = pages({ 30: start }), before = edits.at(-1);
+    const put = body => { github.request('PATCH', `repos/${repository}/issues/30`, { body }); github.pageEdits(github.issues.get(30)); };
+    for (const body of edits) put(body);
+    let busy = false, seen = 0;
+    github.intercept(call => {
+      if (busy || call.method !== 'PATCH' || (seen += 1) > 1) return null;
+      busy = true; put(again); busy = false;
+      return null;
+    });
+    replacePage({ transport: github, repository, issue: 30, before, next: before.replace('stamp 1', 'stamp 2'), pause: () => {}, stops: new Set() });
+    const now = ticks(bodyOf(github));
+    for (const text of want) assert.ok(now.includes(`  ${text}`), `${name}: ${JSON.stringify(now)}`);
+  }
+});
+
+// A's row, replaced by the sweep, came back by A itself, and B then said it anew: the sweep put A's old wording back beside B's. Seed 1309
+// of the review's real188 probe. Red on c50af41.
+test('PR 2202 G2 M1: the sweep leaves an edit that was back after its write and went again', () => {
+  const { replacePage } = require(path.join(SCRIPTS, 'programme-page-write.cjs'));
+  const start = `${NUMBERED}\n${STAMP}`, github = pages({ 30: start }), add = change('add')([fox]);
+  const put = body => { github.request('PATCH', `repos/${repository}/issues/30`, { body }); github.pageEdits(github.issues.get(30)); };
+  let busy = false, seen = 0;
+  github.intercept(call => {
+    if (busy) return null;
+    busy = true;
+    if (call.method === 'PATCH' && (seen += 1) === 1) put(add(start));
+    else if (call.method !== 'PATCH' && seen === 1) { seen = 2; put(add(bodyOf(github))); put(change('reword')(fox, `${fox}, said anew`)(bodyOf(github))); }
+    busy = false;
+    return null;
+  });
+  replacePage({ transport: github, repository, issue: 30, before: start, next: start.replace('stamp 1', 'stamp 2'), pause: () => {}, stops: new Set() });
+  assert.deepEqual(ticks(bodyOf(github)).slice(4), [`  ${fox}, said anew`]);
+});
+
+// A pass reads only the newest edits of a page, and the page the stale edit was made from stood before those: read that short, the stale
+// edit was B's own removal of the tick. Seeds 58977 and 806 of the review's race probe. Passes on c50af41 too.
+test('PR 2202 G2 M1: what the sweep replaced is read against the whole edit list, not only its newest edits', () => {
+  const { replacePage } = require(path.join(SCRIPTS, 'programme-page-write.cjs'));
+  const start = `${NUMBERED}\n${STAMP}`, ticked = change('tick')(['Delta'])(start), stale = change('add')(['Row from B'])(start);
+  for (const onTop of [false, true]) {
+    const github = pages({ 30: start });
+    const put = body => { github.request('PATCH', `repos/${repository}/issues/30`, { body }); github.pageEdits(github.issues.get(30)); };
+    put(ticked);
+    let busy = false, seen = 0;
+    github.intercept(call => {
+      if (busy) return null;
+      busy = true;
+      // B's page from before the tick, then B putting the tick back, both at the moment of the sweep's write; then B's last edit on top.
+      if (call.method === 'PATCH' && (seen += 1) === 1) { put(stale); put(change('tick')(['Delta'])(stale)); }
+      else if (onTop && call.method !== 'PATCH' && seen === 1) { seen = 2; put(change('add')(['Row from B'])(bodyOf(github))); }
+      busy = false;
+      return null;
+    });
+    replacePage({ transport: github, repository, issue: 30, before: ticked, next: ticked.replace('stamp 1', 'stamp 2'), pause: () => {}, stops: new Set() });
+    const now = ticks(bodyOf(github));
+    assert.ok(now.includes('x Delta row') && now.includes('  Row from B'), `${onTop}: ${JSON.stringify(now)}`);
   }
 });
 
