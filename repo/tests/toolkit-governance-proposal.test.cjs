@@ -725,7 +725,12 @@ test('the default renderer makes every default workflow, in a Toolkit source che
   fs.writeFileSync(path.join(f.cwd, ...sweep.split('/')), 'name: my own sweep\n');
   const refused = cloudWorkflowFiles(f.cwd, { commit });
   assert.deepEqual(refused.files, {});
-  assert.match(refused.warning, /cloud workflow copies were not refreshed in this pull request \(.*is not a Toolkit copy; move it aside first\)\. To fix it, run node repo\/scripts\/toolkit-cloud-workflows\.cjs --repo/);
+  assert.match(refused.warning, /cloud workflow copies were not refreshed in this pull request \(.*is not a Toolkit copy; move it aside first\)\. To fix it, /);
+  // PR 1994 G2 L5. Red on a02809d: a path that exists only inside a Toolkit checkout.
+  const { LandingCommands } = require('../scripts/toolkit-landing-commands.cjs');
+  const commands = new LandingCommands();
+  assert.ok(refused.warning.includes(`run ${commands.node('toolkit-cloud-workflows.cjs', `--repo "${f.cwd.replace(/\\/g, '/')}"`)}, commit the copies`), refused.warning);
+  assert.ok(refused.warning.includes(`(${commands.node('toolkit-governance.cjs', 'check')})`), refused.warning);
   // A folder that is not a git checkout stops it too.
   assert.match(cloudWorkflowFiles(path.join(f.root, 'empty'), { commit }).warning || '', /not refreshed/);
 });

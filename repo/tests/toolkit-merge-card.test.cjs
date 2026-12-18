@@ -105,6 +105,8 @@ test('who may approve a merge by card: only a chat the user started, fresh or re
         // The step after the tap names the exact shape the hold lets through, never "the same merge",
         // which could be a shape auto mode refused (red before: "Run the same merge again").
         assert.ok(answered.context.includes(`Run the merge again as exactly gh pr merge 618 --merge --match-head-commit ${SHA}, alone in owner/a's own folder`));
+        // And what to do if GitHub refuses it without a reason, before the owner is asked again.
+        assert.match(answered.context, new RegExp(`Then, if GitHub itself refuses the merge, .*toolkit-merge-retry\\.cjs" --pr 618 --head ${SHA} --refusal <file> as one background wait before telling the owner`));
         assert.deepEqual(stored(ctx).map(({ repository, pr, sha, card: byCard }) => [repository, pr, sha, byCard]), [['owner/a', 618, SHA, true]]);
         assert.equal(merge(ctx, session), null, 'the approved merge passes');
         assert.match(merge(ctx, session).deny, /no unused approval/, 'one tap is one merge');

@@ -173,6 +173,86 @@ test('M2 row 13 through assign: builds with no PR yet count toward the cap; one 
   assert.equal(fx.assign('G1', 'g1-a3').error, null, 'eight: assigned');
 });
 
+// INT-TK421-1759 (owner, 17 Dec 2026): a pull request whose task another open task blocks held a slot for three days
+// while its task waited. Red on the parent: both refusals below count 9 and name nothing left out.
+const WAITS_FOR_OTHER = { blockers: [`task #${OTHER}: the contract lands first`] };
+test('the pull request and the build of a task another open task blocks hold no slot, and are named', () => {
+  const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+  const fx = fixture();
+  fx.openPrs(OPEN_PR_CAP - 2);
+  fx.github.addPr(140, { head: sha(140), contexts: GREEN, branch: 'task/430', body: 'Refs #430' });
+  fx.setGate(431, { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-431', role: 'G1' } });
+  fx.refuses(fx.assign('G1', 'g1-a1'), 'OPEN_PR_CAP', 'seven PRs, #430\'s PR and #431\'s build');
+  fx.setGate(430, {}, WAITS_FOR_OTHER);
+  fx.setGate(431, {}, WAITS_FOR_OTHER);
+  const load = fx.load();
+  assert.deepEqual([load.count, load.waits], [7, [{ pr: 140, issue: 430, on: [OTHER] }, { pr: null, issue: 431, on: [OTHER] }]]);
+  assert.match(load.line, /7 of 9 .*; not counted while another task blocks it: PR #140 on #430, which waits for #425; the build on #431, which waits for #425\); new builds may start/);
+  assert.equal(fx.run(['attention'], { as: [] }).error, null);
+  const blocked = () => cache.readCache(REPOSITORY, { attentionDir: fx.attentionDir }).lanes.blocked;
+  assert.deepEqual(blocked(), [{ issue: 430, pr: null, on: [OTHER] }, { issue: 431, pr: null, on: [OTHER] }]);
+  assert.equal(fx.assign('G1', 'g1-a2').error, null, 'the freed slots take a new build');
+  // Unblocked, both count again: over the limit nothing running stops, and only a new build waits.
+  fx.setGate(430, {}, { blockers: [] });
+  fx.setGate(431, {}, { blockers: [] });
+  assert.equal(fx.load().count, 10);
+  fx.refuses(fx.assign('G1', 'g1-b1', { issue: 432 }), 'OPEN_PR_CAP', 'ten of nine');
+  assert.equal(fx.child(431).gate.state, 'ACTIVE');
+});
+
+// Any other wait still counts, and so does a pull request a task at work shares. Each case is one way a slot could be
+// freed by mistake.
+test('a slot is kept through every other wait, once the blocker is finished, and for a shared pull request', () => {
+  const held = (blockers, { body = 'Refs #430', done = false } = {}) => {
+    const fx = fixture();
+    fx.github.addPr(140, { head: sha(140), contexts: GREEN, branch: 'task/430', body });
+    fx.setGate(430, {}, { blockers });
+    if (done) fx.setGate(OTHER, {}, { lifecycle: 'DONE' });
+    return fx.load().count;
+  };
+  const other = WAITS_FOR_OTHER.blockers;
+  assert.equal(held(other), 0, 'another open task');
+  assert.equal(held(['pr #101: that pull request lands first']), 1, 'a pull request');
+  assert.equal(held(['toolkit 9.9.9: the release']), 1, 'a release');
+  assert.equal(held(['owner #430 after 2026-12-10: the owner decides']), 1, 'the owner');
+  assert.equal(held(['task #425: waits for a free build slot']), 1, 'a slot');
+  assert.equal(held(['task #430: its own next step']), 1, 'itself');
+  assert.equal(held(['waits for its review']), 1, 'free text');
+  assert.equal(held(other, { done: true }), 1, 'a finished task blocks nothing');
+  assert.equal(held(other, { body: 'Refs #430, #431' }), 1, 'another task shares the pull request');
+  const tracks = fixture();
+  tracks.github.addPr(140, { head: sha(140), contexts: GREEN, branch: 'task/430', body: 'Refs #430' });
+  tracks.setGate(430, {}, { blockers: other });
+  tracks.setGate(431, { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-431', role: 'G1' } }, { pr: { ...tracks.child(431).pr, number: 140, state: 'OPEN' } });
+  assert.equal(tracks.load().count, 1, 'a build at work tracks the pull request, though its body names only the blocked task');
+  // Its blockers met, the UNBLOCKED finding open or disposed: it counts again before anyone removes them.
+  const docs = new Map([[430, { lifecycle: 'ACTIVE', issue: 430, blockers: other, pr: { number: 140 } }]]);
+  const left = attention => state.blockedTasks({ parent_issue: 421, outcomes: [{ issue: 430 }, { issue: OTHER }], attention }, docs);
+  assert.deepEqual(left([]), [{ issue: 430, pr: 140, on: [OTHER] }]);
+  for (const [finding, count] of [['new', 0], ['disposed', 0], ['resolved', 1]]) assert.equal(left([{ code: 'UNBLOCKED', issue: 430, state: finding, changed_at: '2026-12-01T00:00:00Z' }]).length, count, finding);
+});
+
+// PR 2177 G2 M1: the turn-end count reads the cache, which each write on a task patches. Red on 7308961: a write on the blocked
+// task read its finished blocker as open, so the turn end offered a slot that assign then refused.
+test('after the blocker finishes, a write on the task it blocked leaves the turn-end count as assign counts', () => {
+  const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+  const fx = fixture();
+  const blocked = () => cache.readCache(REPOSITORY, { attentionDir: fx.attentionDir }).lanes.blocked;
+  const patch = path.join(tmp(), 'patch.json');
+  const update = change => { fs.writeFileSync(patch, JSON.stringify(change)); assert.equal(fx.run(['update', '--issue', '430', '--patch', patch]).error, null); };
+  fx.openPrs(OPEN_PR_CAP - 1);
+  fx.github.addPr(140, { head: sha(140), contexts: GREEN, branch: 'task/430', body: 'Refs #430' });
+  fx.setGate(430, {}, WAITS_FOR_OTHER);
+  assert.equal(fx.run(['attention'], { as: [] }).error, null);
+  update({ next_action: 'Controller: wait for the contract' });
+  assert.deepEqual([blocked(), fx.load().count], [[{ issue: 430, pr: null, on: [OTHER] }], 8], 'an open blocker keeps the task out of both counts');
+  fx.setGate(OTHER, {}, { lifecycle: 'DONE' });
+  assert.equal(fx.run(['attention'], { as: [] }).error, null);
+  update({ next_action: 'Controller: carry on' });
+  assert.deepEqual([blocked(), fx.load().count], [[], 9]);
+  fx.refuses(fx.assign('G1', 'g1-x'), 'OPEN_PR_CAP', 'nine of nine');
+});
+
 // A running build counts until its own pull request opens, whatever else its task has open. Red on the parent:
 // on 17 Dec 2026 two builds with no pull request were left out of the count, since an older pull request naming
 // the same task stood in for each, so a taken slot read as free and one build too many could start.

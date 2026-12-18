@@ -141,13 +141,39 @@ function rowTicks(body) {
   return { ticked, unticked: unticked + more, merged: [...new Set(merged)].sort((a, b) => a - b), done_when: { ticked: doneTicked, total: doneTotal + more } };
 }
 
-// The DONE WHEN checkbox rows rowTicks counts, in page order: [{ ticked, text, line, sure, top }], text after the box, the
-// 0-based line it stands on, whether GitHub certainly draws it there and whether it is in no other row. A row's place in this list is the id a PR's Rows line names.
-function doneWhenChecks(body) {
-  const rows = [];
-  walkRows(body, (line, index, { doneWhen, row }) => { if (doneWhen && row && !row.nested) rows.push({ ticked: row.ticked, text: row.text, line: index, sure: line.sure, top: line.depth <= 2 }); });
-  return rows;
+// A row's number, the id a PR's Rows line names, stands at the start of its text (`**12.** `), and one hidden line under the
+// DONE WHEN heading holds the highest number the page ever gave, so the number of a row that left the page is never given again.
+const ROW_NUMBER = /^\*\*([1-9][0-9]{0,3})\.\*\*[ \t]+(?=\S)/;
+const NUMBERS_LINE = /^<!-- programme-rows last=([1-9][0-9]{0,3}) -->[ \t]*$/;
+const ROW_NUMBER_MAX = 9999;
+const numbersLine = last => `<!-- programme-rows last=${last} -->`;
+
+// The DONE WHEN checkbox rows rowTicks counts and their numbers, the one place that says which row has which number:
+// { numbered, last, marks, heading, rows }. `rows` is in page order: { id, number, ticked, text, line, sure, top }, text after the box and the
+// number, the 0-based line it stands on, whether GitHub certainly draws it there and whether it is in no other row.
+//   - On a page with no number yet (`numbered` false) a row's id is its place.
+//   - On a numbered page it is the number the row shows. A row with none (added by hand) and rows that share one have the id null:
+//     no Rows line names them until row-write gives them a number, so a claim never lands on a row it did not mean.
+// `last` is the highest number given, `marks` the lines that hold it and `heading` the line of the first DONE WHEN heading (null: none).
+function doneWhenNumbers(body) {
+  const rows = [], marks = [];
+  let heading = null;
+  walkRows(body, (line, index, { doneWhen, row }) => {
+    if (!doneWhen) return;
+    heading ??= index;
+    const mark = line.opens ? NUMBERS_LINE.exec(line.text) : null;
+    if (mark) marks.push({ line: index, last: Number(mark[1]) });
+    if (!row || row.nested) return;
+    const number = ROW_NUMBER.exec(row.text);
+    rows.push({ id: null, number: number ? Number(number[1]) : null, ticked: row.ticked, text: number ? row.text.slice(number[0].length) : row.text, line: index, sure: line.sure, top: line.depth <= 2 });
+  });
+  const numbered = marks.length > 0 || rows.some(row => row.number !== null);
+  const held = new Map();
+  for (const { number } of rows) held.set(number, (held.get(number) || 0) + 1);
+  rows.forEach((row, index) => { row.id = !numbered ? index + 1 : row.number !== null && held.get(row.number) === 1 ? row.number : null; });
+  return { numbered, last: numbered ? Math.max(0, ...marks.map(mark => mark.last), ...rows.map(row => row.number || 0)) : rows.length, marks, heading, rows };
 }
+const doneWhenChecks = body => doneWhenNumbers(body).rows;
 
 // Why a page's rows cannot be read for certain, in plain words, or null.
 const unreadable = body => pageOf(body).doubtFrom();
@@ -323,4 +349,4 @@ function limitsText(open) {
   return `${open.length} accepted known limit${open.length === 1 ? '' : 's'} not holding: ${open.map(entry => `line ${entry.line}: ${entry.problem}`).join('; ')}`;
 }
 
-module.exports = Object.freeze({ POLISH_CAP, DONE_WHEN, LIMITS_TITLE, sectionOf, polishRows, uncheckedRows, rowTicks, doneWhenChecks, unreadable, doneWhenRows, knownLimits, openLimits, limitsNote, limitsText });
+module.exports = Object.freeze({ POLISH_CAP, DONE_WHEN, LIMITS_TITLE, sectionOf, polishRows, uncheckedRows, rowTicks, ROW_NUMBER, ROW_NUMBER_MAX, numbersLine, doneWhenNumbers, doneWhenChecks, unreadable, doneWhenRows, knownLimits, openLimits, limitsNote, limitsText });

@@ -282,6 +282,45 @@ test('the bump stops when the branch is behind its pull request, matched by name
   assert.equal(lone(f, facts(f, { heads: { 5: f.git('rev-parse', 'HEAD') }, ready: [5], waiting: [2], changed: { 2: ['src/change.cjs'] } })).bump('main'), null);
 });
 
+// PR 2125 G2 L7. Red on a02809d: with the newer commit already fetched and HEAD on no branch, or on one of another name
+// with no upstream, nothing matched the pull request by name, so --next printed a note and bumped.
+test('the bump stops when HEAD is inside an open pull request\'s newer head, whatever the branch is called', t => {
+  const f = fixture(t);
+  const before = f.branch('pr-2', { 'f2.txt': 'two\n' });
+  f.git('switch', '--quiet', 'pr-2');
+  f.write('f3.txt', 'three\n');
+  f.git('add', '--all');
+  f.git('commit', '--quiet', '-m', 'a newer commit');
+  const heads = { 2: f.git('rev-parse', 'HEAD') };
+  const bump = (extra = {}) => lone(f, facts(f, { heads, ready: [2], ...extra })).bump('main');
+  const BEHIND = new RegExp(`^this branch is behind pull request #2: it does not hold its head ${heads[2].slice(0, 12)} on GitHub, so what lands was not checked\\. Pull that branch \\(pr-2\\), then run this again\\.$`);
+  f.git('switch', '--quiet', '--detach', before);
+  assert.match(bump().refuse, BEHIND, 'on no branch');
+  f.git('switch', '--quiet', '-c', 'landing-2');
+  assert.match(bump().refuse, BEHIND, 'on a branch of another name with no upstream');
+  // The landing's own main merge on top of the older head, with main already merged into the newer one too.
+  f.git('switch', '--quiet', 'main');
+  f.write('main.txt', 'moved\n');
+  f.git('add', '--all');
+  f.git('commit', '--quiet', '-m', 'main moves on');
+  f.git('switch', '--quiet', 'landing-2');
+  f.git('merge', '--quiet', '--no-ff', '-m', 'Merge branch main', 'main');
+  assert.match(bump().refuse, BEHIND, 'main merged on top of the older head');
+  f.git('switch', '--quiet', '-C', 'newer', heads[2]);
+  f.git('merge', '--quiet', '--no-ff', '-m', 'Merge branch main', 'main');
+  heads[2] = f.git('rev-parse', 'HEAD');
+  f.git('switch', '--quiet', 'landing-2');
+  assert.match(bump().refuse, /^this branch is behind pull request #2: /, 'main merged on both');
+  // Only main's own commits shared, or a fork's pull request: not this branch's.
+  const fork = amend(facts(f, { heads, ready: [2] }), value => { value.pulls[0].head.repo.full_name = 'someone/repo'; });
+  assert.match(lone(f, fork).bump('main').note, /^No open pull request holds/);
+  f.git('switch', '--quiet', '-c', 'unrelated', 'main');
+  f.write('f9.txt', 'nine\n');
+  f.git('add', '--all');
+  f.git('commit', '--quiet', '-m', 'unrelated work');
+  assert.match(bump().note, /^No open pull request holds/);
+});
+
 test('bump-version.cjs --next reads the route through gh: two ready are refused, one ready and a train\'s own bump go on', t => {
   const f = fixture(t);
   const heads = { 2: bumpLane(f) };

@@ -38,7 +38,8 @@
 //   hold (`held`: issue numbers, lowest first, programme-state.cjs heldTasks: started, with rows
 //   left and no prerequisite, for the kept-through-compaction block), and the tasks the open-PR cap counts as builds (`builds`: each task number
 //   and the pull request number its document tracks or null, programme-state.cjs buildTasks; optional, an older cache
-//   holds none), for the turn-end free build slot check, and the chats with live work (`working`: each task number and
+//   holds none) and the tasks another open task blocks, whose work that cap leaves out (`blocked`, programme-state.cjs
+//   blockedTasks; optional as `builds` is), for the turn-end free build slot check, and the chats with live work (`working`: each task number and
 //   the host session as a hash only, programme-state.cjs workingGates), so the turn-end check asks for no close or archive
 //   of a chat that went on under a newer assignment; unknown reads as null, never none. With when they were read (`lanes_as_of`). Written with the owner steps; a list that could not be read
 //   is `lanes: null` with a reason code. Optional like `owner_steps`.
@@ -217,7 +218,7 @@ function decidedOf(value) {
 
 // The lanes in use, the reviews that go first, the tasks a lent lane goes back to, the next tasks for a free lane, the controller's chores, the held tasks and the builds: { in_use,
 // reviews: [issue] or null, returning: [issue] or null, picks: [{ issue, pr }], chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr, since, fix }] or null,
-// working: [{ issue, session }] or null }, when well formed, else null. A cache an older Toolkit wrote has no `held`, `builds` or
+// blocked: [{ issue, pr, on: [issue] }] or null, working: [{ issue, session }] or null }, when well formed, else null. A cache an older Toolkit wrote has no `held`, `builds`, `blocked` or
 // `working`, or no `since` and `fix` in a build; that and null read as null (unknown, never none).
 function lanesOf(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || !Number.isSafeInteger(value.in_use) || value.in_use < 0) return null;
@@ -254,6 +255,16 @@ function lanesOf(value) {
       builds.push({ issue: entry.issue, pr: entry.pr, since, fix });
     }
   }
+  let blocked = null;
+  if (Object.hasOwn(value, 'blocked') && value.blocked !== null) {
+    if (!Array.isArray(value.blocked) || value.blocked.length > BUILDER_LIMIT) return null;
+    blocked = [];
+    for (const entry of value.blocked) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !(entry.pr === null || positive(entry.pr)) || blocked.some(other => other.issue === entry.issue)
+        || !Array.isArray(entry.on) || !entry.on.length || entry.on.length > LANES_HELD_LIMIT || !entry.on.every(positive)) return null;
+      blocked.push({ issue: entry.issue, pr: entry.pr, on: [...entry.on] });
+    }
+  }
   let working = null;
   if (Object.hasOwn(value, 'working') && value.working !== null) {
     if (!Array.isArray(value.working) || value.working.length > BUILDER_LIMIT) return null;
@@ -263,7 +274,7 @@ function lanesOf(value) {
       working.push({ issue: entry.issue, session: entry.session });
     }
   }
-  return { in_use: value.in_use, reviews, returning, picks, chores: { items, count: chores.count }, held, builds, working };
+  return { in_use: value.in_use, reviews, returning, picks, chores: { items, count: chores.count }, held, builds, blocked, working };
 }
 
 // The lanes part of a cache file as read: { lanes, lanes_unknown, lanes_as_of }, as ownerStepsPart.
@@ -434,19 +445,22 @@ function patchBuilders(repository, issue, entries, deps = {}) {
 }
 
 // After an accepted controller write on one task, that task's part of the lanes: its build (`build`: its
-// buildTasks entry, or null when it is not a build), its chats with live work (`working`: session hashes), and,
+// buildTasks entry, or null when it is not a build), its chats with live work (`working`: session hashes), the tasks
+// that block it (`blocked`: its blockedTasks entry, null when none does, left out to keep what is held; once the task itself is `finished` it blocks no other), and,
 // once it has a live gate (`started`), it leaves the picks, so the turn-end free build slot check neither names
-// a task started this turn nor counts its slot as free. A builds or working list the cache does not hold stays
+// a task started this turn nor counts its slot as free. A builds, blocked or working list the cache does not hold stays
 // unknown, and nothing is written when it holds no readable lanes part: the next `attention` or refresh writes
 // a whole one. Never throws.
-function patchLanes(repository, issue, { build = null, started = false, working = [] } = {}, deps = {}) {
+function patchLanes(repository, issue, { build = null, blocked = undefined, finished = false, started = false, working = [] } = {}, deps = {}) {
   const file = cacheFile(repository, deps);
   const before = readCache(repository, deps);
-  if (!file || !before?.lanes || !positive(issue) || (build !== null && build?.issue !== issue)) return false;
+  if (!file || !before?.lanes || !positive(issue) || (build !== null && build?.issue !== issue) || (blocked && blocked.issue !== issue)) return false;
   const patched = (list, own) => (list ? [...list.filter(entry => entry.issue !== issue), ...own].sort((a, b) => a.issue - b.issue) : null);
   const builds = patched(before.lanes.builds, build ? [build] : []);
+  const waits = blocked === undefined ? before.lanes.blocked : patched(before.lanes.blocked, blocked ? [blocked] : [])
+    ?.map(entry => (finished ? { ...entry, on: entry.on.filter(number => number !== issue) } : entry)).filter(entry => entry.on.length) ?? null;
   const atWork = patched(before.lanes.working, [...new Set(working)].map(session => ({ issue, session })));
-  const lanes = lanesOf({ ...before.lanes, picks: started ? before.lanes.picks.filter(entry => entry.issue !== issue) : before.lanes.picks, builds, working: atWork });
+  const lanes = lanesOf({ ...before.lanes, picks: started ? before.lanes.picks.filter(entry => entry.issue !== issue) : before.lanes.picks, builds, blocked: waits, working: atWork });
   if (!lanes) return false;
   if (JSON.stringify(lanes) === JSON.stringify(before.lanes)) return true;
   try {

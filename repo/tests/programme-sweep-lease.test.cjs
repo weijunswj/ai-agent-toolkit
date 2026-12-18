@@ -691,7 +691,7 @@ test('cloud sweep: CLOUD_LAYOUT_STALE is raised while the copies are stale and r
   assert.equal(f.run({ cloud: true, cloudLayoutFindings }).code, 0);
   const finding = () => (f.store.read('parent', 421).doc.attention || []).find(entry => entry.code === 'CLOUD_LAYOUT_STALE');
   assert.deepEqual([finding()?.state, finding()?.issue], ['new', 421]);
-  assert.match(state.FINDING_CODES.CLOUD_LAYOUT_STALE.next_action, /This turn, without asking, [^.]*toolkit-cloud-workflows\.cjs --repo <any checkout of this repository> --refresh-pr/);
+  assert.match(state.FINDING_CODES.CLOUD_LAYOUT_STALE.next_action, /This turn, without asking, with this computer's Toolkit checkout on the latest main, run `node <Toolkit>\/repo\/scripts\/toolkit-cloud-workflows\.cjs --repo <any checkout of this repository> --refresh-pr`/);
   // A proved refresh lands on its own under task auto-merge; only an unproved one, or one where the
   // switch is off, goes to the owner (G2 round 1, M2: the line sent every refresh to the owner).
   assert.match(state.FINDING_CODES.CLOUD_LAYOUT_STALE.next_action, /Where task auto-merge is on, the pull request it opens or updates lands on its own: once its checks are green, `--land-refresh` proves every file and names the pinned merge to run; otherwise, or for an unproved one, the owner merges it\. Either way `--land-refresh` prints the bold line that ends your message to the owner/);

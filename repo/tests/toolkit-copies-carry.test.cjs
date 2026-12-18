@@ -211,7 +211,7 @@ test('closure matrix: a proved refresh lands pinned with a notice; everything el
   // that pull request and head, which the merge hold counts. Red before: no card, so an app that
   // refused the merge left the owner typing.
   const text = printed.join('');
-  const fallback = new RegExp(`gh pr merge 7 --merge --match-head-commit ${head}\\nIn Claude Code, if the app refuses that merge before Toolkit's merge hold answers, call AskUserQuestion once with exactly this input \\(Toolkit's merge card\\), then run the same merge after Toolkit says the tap was recorded; ask nothing else: (\\{.*\\})\\nAfter the merge, end your message to the owner with this line, on its own: \\*\\*Landed ${SLUG}#7: `).exec(text);
+  const fallback = new RegExp(`gh pr merge 7 --merge --match-head-commit ${head}\\nIn Claude Code, if the app refuses that merge before Toolkit's merge hold answers, call AskUserQuestion once with exactly this input \\(Toolkit's merge card\\), then run the same merge after Toolkit says the tap was recorded; ask nothing else: (\\{.*\\})\\nIf GitHub itself refuses the merge, [^\\n]*toolkit-merge-retry\\.cjs" --pr 7 --head ${head} --refusal <file> [^\\n]*\\nAfter the merge, end your message to the owner with this line, on its own: \\*\\*Landed ${SLUG}#7: `).exec(text);
   assert.ok(fallback, text);
   const card = JSON.parse(fallback[1]);
   assert.deepEqual(card, hold.mergeCard(SLUG, 7, head));
