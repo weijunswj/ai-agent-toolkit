@@ -149,14 +149,16 @@ class RowPainter {
   }
 
   // After ack or dispose: the attention line of the programme page's CURRENT block, from `parentDoc`
-  // (the parent document just written).
-  paintAttention({ parentDoc }) {
+  // (the parent document just written). The answer to a ready close also says whose close it is, so that task's
+  // row is drawn too.
+  paintAttention({ parentDoc, finding = null }) {
     const refused = this.refusal(parentDoc);
     if (refused) return { current: refused.task };
     const parentNumber = parentDoc.parent_issue;
     const pages = this.readPages([parentNumber]);
     const [current] = this.draw([{ number: parentNumber, mark: { kind: 'parent', number: parentNumber }, plan: page => this.currentPlan(page, parentDoc) }], pages, parentDoc);
-    return { current };
+    const child = finding?.code === 'READY_TO_CLOSE' ? this.store.read('child', finding.issue).doc : null;
+    return { current, ...(child ? this.paintTask({ issue: finding.issue, child, parentDoc }) : {}) };
   }
 
   // After the number command: the programme page's Queue # column and row order, from `parentDoc` (the parent

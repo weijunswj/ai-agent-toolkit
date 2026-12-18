@@ -1020,8 +1020,8 @@ function answer(args, context, deps, answerState) {
   const result = context.store.mutate('parent', context.binding.parent_issue, { writer,
     change: doc => state.answerFinding(doc, { id: args.finding, state: answerState, reason: args.reason || null, next: args.next || null, due: args.due || null, owner: Boolean(args.owner), now: nowText(deps) }) });
   if (!deps.rehearsal) cacheAttention(context, result.doc, true, deps);
-  const drawn = result.doc ? paint(context, deps, painter => painter.paintAttention({ parentDoc: result.doc })) : null;
   const entry = (result.doc?.attention || []).find(item => item.id === args.finding);
+  const drawn = result.doc ? paint(context, deps, painter => painter.paintAttention({ parentDoc: result.doc, finding: entry })) : null;
   const kept = result.outcome === 'NOOP' && answerState === 'acknowledged' && entry?.due
     ? { note: `Already acknowledged until ${entry.due} with this next step; nothing changed.` } : {};
   return { ...writeResult('parent', context.binding.parent_issue, result, writer), finding: args.finding, state: answerState, ...(entry?.due && answerState === 'acknowledged' ? { due: entry.due } : {}), ...kept,

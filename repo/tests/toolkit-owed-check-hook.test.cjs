@@ -1517,7 +1517,7 @@ const OWNER_MATRIX = [
   }]],
   ['decisions and close OKs name their pull request', fx => {
     owners(fx, [{ issue: 7, kind: 'decision', pr: 70, at_head: HEAD, needs: null }, { issue: 8, kind: 'close_ok', pr: 80, at_head: HEAD, needs: null }]); fx.run();
-  }, [r => assert.equal(r.output.systemMessage, 'Waiting on you: a decision on #7 (PR #70).\nWaiting on you: your OK to close #8 (PR #80 merged, agent test passed).')]],
+  }, [r => assert.equal(r.output.systemMessage, 'Waiting on you: a decision on #7 (PR #70).\nWaiting on you: your OK to close #8 (PR #80 merged).')]],
 ];
 for (const [name, setup, turns] of OWNER_MATRIX) test(`owner steps ${name}`, t => {
   const fx = ownerFx(t);
@@ -2332,6 +2332,11 @@ test('S4-7 an acknowledged finding whose next step is the owner\'s stops once fo
   // A fresh ack the next day is a new entry.
   fx.net([{ ...acked, changed_at: iso(NOW - 0.5 * HOUR), owner_next: 'the owner runs the UAT on the installed build' }]);
   assert.equal(fx.run().outcome, 'BLOCK');
+  // A close handed to the owner shows as its own owner step, so its ack is not listed beside it (#1808 row 145).
+  fx.net([{ ...acked, changed_at: iso(NOW - 0.25 * HOUR), owner_next: 'reply ok to close' }], [{ issue: 1390, kind: 'close_ok', pr: 80, at_head: HEAD, needs: null }]);
+  const close = fx.run();
+  assert.match(JSON.stringify(close.output), /your OK to close #1390 \(PR #80 merged\)/);
+  assert.doesNotMatch(JSON.stringify(close.output), /whose next step is the owner's/);
   // The controller's own step is not listed; nor is an owner ack past its due time (it is a finding due again).
   const own = fixture(t).controller().writeTranscript().desktop();
   own.net([acked]);

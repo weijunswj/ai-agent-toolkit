@@ -8,7 +8,8 @@
 //   kind     'decision': a gate or task waits on the owner's answer (a question, a card, a typed merge OK;
 //            with merge: true, the OK to merge the open PR at at_head);
 //            'uat': a test the owner owes, once the agent's UAT PASSED or found it owner-only;
-//            'close_ok': only the owner's OK to close is left (an open OWNER_OK_CLOSE finding).
+//            'close_ok': only the owner's OK to close is left (an open OWNER_OK_CLOSE finding, or a close the
+//            controller handed over with ack --owner).
 //   pr       the pull request number, or null: for uat and close_ok the PR that merged at at_head (owedPr).
 //   at_head  the head the UAT is owed at (uat, close_ok) or the PR head (decision), or null.
 //   needs    uat only: the Toolkit version in repo/contracts/toolkit-local-bridge/version.json at at_head,
@@ -74,6 +75,7 @@ function ownerSteps({ parent, docs, versionAt, carries = () => false }) {
     if (!wait || wait.after) return held;
     // ownerWaits gives a full SHA or null for head, and an owner's UAT always has its full uat_head.
     if (wait.ask === 'decision') return held.length ? held : [{ issue, kind: 'decision', pr: wait.pr, at_head: wait.head, needs: null }];
+    if (wait.close) return [...held, { issue, kind: 'close_ok', pr: owedPr(child, null), at_head: wait.head, needs: null }];
     const pr = owedPr(child, wait.uat_head);
     if (closeOk.has(issue)) return [...held, { issue, kind: 'close_ok', pr, at_head: wait.uat_head, needs: null }];
     return [...held, { issue, kind: 'uat', pr, at_head: wait.uat_head, needs: versionAt(wait.uat_head) }];

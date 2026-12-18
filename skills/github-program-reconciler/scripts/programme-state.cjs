@@ -438,6 +438,8 @@ const HEAD_BOUND_CODES = new Set(['PR_HEAD_MOVED', 'CHECKS_RED', 'AGENT_UAT_UNST
 //   ack_max_hours: n   the longest acknowledgement it takes, at most ACK_DUE_MAX_HOURS (the default);
 //   no_dispose: true   it clears only when its work is done or acknowledged, never by a reasoned dispose,
 //                      since a dispose would let that work hang;
+//   owner_ack: "ways"  only an ack that hands the step to the owner (ack --owner) is taken: a plain ack would
+//                      put off work that is due now, so its refusal names these ways on;
 //   callout_now: true  it is called out at once, not after NET_CALLOUT_HOURS: the work is due the same turn.
 //   catch_all: true    a member of the 24-hour catch-all net (INT-TK421-1492): called out once unanswered for
 //                      CATCH_ALL_HOURS. Every code is in the net (net, catch_all or the work queue) unless
@@ -450,7 +452,8 @@ const FINDING_CODES = Object.freeze({
   DEPENDENCY_IMPLIES_PARENT: { source: 'reconcile', catch_all: true, next_action: 'Controller: set the native parent on purpose; a dependency never sets one' },
   PR_HEAD_MOVED: { source: 'reconcile', catch_all: true, next_action: 'Controller: re-check review and UAT at the new head before accepting' },
   CHECKS_RED: { source: 'reconcile', catch_all: true, next_action: 'Controller: have the builder fix the failing checks' },
-  READY_TO_CLOSE: { source: 'reconcile', net: true, next_action:'Controller: close the issue as completed if every criterion is met' },
+  READY_TO_CLOSE: { source: 'reconcile', net: true, owner_ack: 'close the task as completed if every criterion is met, add the rows still owed, record what it waits on as a blocker (update --patch), or, when the close is the owner\'s, hand it over with ack --owner',
+    next_action: 'Controller: close the issue as completed if every criterion is met, or hand the close to the owner (ack --owner) when it is theirs' },
   CHILD_STATE_CONFLICT: { source: 'reconcile', catch_all: true, next_action: 'Controller: bring the state document and the issue in line' },
   CLOSED_WITHOUT_ACCEPTANCE: { source: 'reconcile', catch_all: true, next_action: 'Controller: record G2 and UAT, or confirm the close' },
   CHILD_REOPENED: { source: 'reconcile', catch_all: true, next_action: 'Controller: confirm the restored task lifecycle' },
@@ -663,7 +666,16 @@ const ACK_DUE_MAX_HOURS = 24;
 // An ack whose next step is the owner's (ack --owner) keeps its note as "Owner: <step>"; the turn-end
 // owed check lists it once for the owner's Needs-you list.
 const OWNER_NOTE = 'Owner: ';
+// The Waiting on cell of a task whose close is handed to the owner (closesHanded).
+const OWNER_CLOSE = 'Owner: OK to close';
 const ownerNext = note => typeof note === 'string' && note.startsWith(OWNER_NOTE) && note.length > OWNER_NOTE.length ? note.slice(OWNER_NOTE.length) : null;
+// The tasks whose close the controller handed to the owner (ack --owner on READY_TO_CLOSE), past its due time
+// too, when asking again is due; a later merge is a new finding, with no due time, and the controller's again.
+function closesHanded(parent) {
+  const notes = parent?.private?.attention_notes || {};
+  return new Set((parent?.attention || []).filter(entry => entry.code === 'READY_TO_CLOSE' && OPEN_FINDING_STATES.includes(entry.state)
+    && (entry.state === 'acknowledged' || entry.due) && ownerNext(notes[entry.id])).map(entry => entry.issue));
+}
 const HOUR_MS = 60 * 60 * 1000;
 // A due time is full ISO 8601 with Z or an offset, so text without a zone is never read as local time.
 const DUE_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/;
@@ -1062,8 +1074,9 @@ function foldList(current, { source, seen = [], complete, now, hold = [], finish
         changed = true;
       }
       // An answer answers the fact it saw: a report whose fact is newer (`fact_at`: a new close, a new
-      // merge) is a changed fact, so a disposal reopens and an acknowledgement's promise goes (always new).
-      const factChanged = ['disposed', 'acknowledged', 'resolved'].includes(existing.state) && Date.parse(factAt) > Date.parse(existing.changed_at);
+      // merge) is a changed fact, so a disposal reopens and an acknowledgement's promise goes, missed or not
+      // (always new).
+      const factChanged = (['disposed', 'acknowledged', 'resolved'].includes(existing.state) || existing.due) && Date.parse(factAt) > Date.parse(existing.changed_at);
       const reopens = (existing.state === 'resolved' && code === 'UNBLOCKED')
         || (fresh && (existing.state === 'resolved' || factChanged || (newEvent && ['acknowledged', 'disposed'].includes(existing.state))));
       if (reopens) {
@@ -1348,6 +1361,9 @@ function answerFinding(doc, { id, state, reason = null, next = null, due = null,
   const workOnly = () => `Finding ${id} (${entry.code}) is answered only by its work, not by ack or dispose: ${findingNextAction(entry, doc.attention)}. It clears by itself once that is done.`;
   if (state === 'acknowledged' && WORK_QUEUE_CODES.has(entry.code)) {
     throw new ProgrammeError('QUEUE_FINDING_NEEDS_ACTION', row.no_dispose === true ? workOnly() : `Finding ${id} (${entry.code}) is on the work queue: act on it (${row.next_action}), or dispose --finding ${id} --reason <text>. It clears by itself once the task moves.`);
+  }
+  if (state === 'acknowledged' && row.owner_ack && !owner) {
+    throw new ProgrammeError('FINDING_ACK_OWNER_ONLY', `Finding ${id} (${entry.code}) takes no plain ack, which would put off work that is due now: ${row.owner_ack}.`);
   }
   const maxHours = Math.min(row.ack_max_hours ?? ACK_DUE_MAX_HOURS, ACK_DUE_MAX_HOURS);
   if (state === 'disposed' && row.no_dispose === true) {
@@ -3425,6 +3441,7 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
     // the task's rows left are lane work again.
     rowsDue: new Set((parent?.attention || []).filter(entry => entry.code === 'ROWS_UNTICKED' && OPEN_FINDING_STATES.includes(entry.state)).map(entry => entry.issue)),
     finished: finishedTasks(parent, docs),
+    closesHanded: closesHanded(parent),
     // The pull request each unfinished task tracks, by number: Map<PR number, Set<issue>> (ownPrs).
     tracked,
     // The pull request heads whose newest G2 verdict a pass read is a PASS the round cap reads as a fix owed
@@ -3641,7 +3658,8 @@ function afterLiveGate(outcome, child, facts) {
 //   the owner owes a decision: BLOCKED `Owner: <the task's next action>`, or `Blocked: <blockers>`
 //   while a blocker holds it (waitsOnBlocker); every row done, no open
 //   task PR, no session at work, and only the owner's UAT, readable toolkit or owner
-//   blockers or nothing left: WORKING · AWAITING SIGN-OFF naming them, else `Kept open: <reason>` (keptOpen),
+//   blockers or nothing left: WORKING · AWAITING SIGN-OFF naming them, else `Owner: OK to close`
+//   (closesHanded), else `Kept open: <reason>` (keptOpen),
 //   else `Controller: close it`; a
 //   readable blocker with no open or disposed UNBLOCKED for its current blockers: BLOCKED; a quiet
 //   gate with no blocker, not on hold, and no fact it waits on first (waitFact): WORKING · IN PROGRESS
@@ -3685,8 +3703,9 @@ function taskBand(outcome, child, facts) {
     const left = [ower === 'owner' ? `Owner: ${owedUat(child)}` : null,
       ...(met ? [] : holding.map(entry => (entry.wait.kind === 'toolkit' ? `Release ${entry.wait.target}` : `Owner: ${publicText(entry.text)}`)))].filter(Boolean);
     if (left.length) return { status: NOW_SIGN_OFF, reason: left.join('; '), chore: null };
-    // Nothing owed on the state: the cell says the reason it is kept open on purpose, else an owner test
+    // Nothing owed on the state: the cell says the close is the owner's, else the reason it is kept open on purpose, else an owner test
     // its newest merged PR's `UAT:` line still owes with no record settling it, else the controller's close.
+    if (facts.closesHanded.has(outcome.issue)) return { status: NOW_SIGN_OFF, reason: OWNER_CLOSE, chore: null };
     if (keptOpen(child)) return { status: NOW_SIGN_OFF, reason: `Kept open: ${publicText(child.private.keep_open.reason)}`, chore: null };
     const owedPr = facts.owedMerged?.get(outcome.issue);
     if (owedPr) return { status: NOW_SIGN_OFF, reason: `Owner: UAT on PR #${owedPr} (its UAT line)`, chore: null };
@@ -4142,13 +4161,17 @@ function agentStep(outcome, child) {
 // the UAT is owed and the agent's result was recorded at (a train merge, say, not the PR head), and
 // `pr_state`. Decisions carry none. Every wait says whether a gate is live on the task (`gate_live`:
 // any gate but a RETIRED one, blocked or not), which `after` does not show for a gate on a task waiting on the
-// owner or a blocked gate; the stale-work net never offers the owner a close while one is.
+// owner or a blocked gate; the stale-work net never offers the owner a close while one is. A close handed to the
+// owner (closesHanded) is a wait too, marked `close`, on a task with every row done and no other owner step.
 function ownerWaits(parent, children) {
+  const handed = closesHanded(parent);
+  const closeStep = (outcome, child) => (handed.has(outcome.issue) && signOffCandidate(outcome, child) && !waitsOnBlocker(child, parent.parent_issue)
+    ? { ask: 'OK to close', after: gateAtWork(child) ? publicText(child.gate.role) : null, close: true } : null);
   return graphOrder(parent, children, new Map()).flatMap(outcome => {
     const child = children.get(outcome.issue);
-    const step = ownerStep(outcome, child, parent.parent_issue);
+    const step = ownerStep(outcome, child, parent.parent_issue) || closeStep(outcome, child);
     if (!step) return [];
-    const agentUat = step.ask !== 'decision' && uatOwer(child) === 'owner'
+    const agentUat = step.ask !== 'decision' && !step.close && uatOwer(child) === 'owner'
       ? { agent_uat: agentUatAt(child, child.uat.at_head), uat_head: child.uat.at_head, pr_state: child.pr?.state || null } : {};
     return [{ issue: outcome.issue, ...step, ...agentUat, gate_live: gateOpen(child), pr: child.pr?.number || null, head: isSha(child.pr?.head) ? child.pr.head : null }];
   });
@@ -10188,8 +10211,10 @@ class Reconciler {
         const closable = accepted && CLOSABLE_UAT.includes(uat) && reviewSettled && Boolean(pr.base) && pr.base === pr.default_branch && !openSubs;
         // A task with rows set is ready to close only once every row is done, dropped or moved; one with no
         // rows set, once no DONE WHEN row on its page is open (it fired on pages with 10 and 2 open, 3 Dec 2026).
-        // An accepted known limit that does not hold counts as an open row (INT-TK421-1583).
-        if ((desired.private?.rows ? !rowsReader().rowsLeft(desired.private.rows).length : !childRows().uncheckedRows(issue.body)) && !this.openLimitsOf(issueNumber, issue.body, observed).length) findings.push({ code: 'READY_TO_CLOSE', issue: issueNumber, pr: pr.number, head: pr.head, fact_at: pr.merged_at || null, gate, gate_accepted: gateAccepted, accepted, closable, uat, review,
+        // An accepted known limit that does not hold counts as an open row (INT-TK421-1583). A task that waits on
+        // a readable blocker that is not the owner's is not ready either: UNBLOCKED names it once that is met.
+        const waits = holdingWaits(desired, this.binding.parent_issue).some(entry => entry.wait && entry.wait.kind !== 'owner');
+        if (!waits && (desired.private?.rows ? !rowsReader().rowsLeft(desired.private.rows).length : !childRows().uncheckedRows(issue.body)) && !this.openLimitsOf(issueNumber, issue.body, observed).length) findings.push({ code: 'READY_TO_CLOSE', issue: issueNumber, pr: pr.number, head: pr.head, fact_at: pr.merged_at || null, gate, gate_accepted: gateAccepted, accepted, closable, uat, review,
           detail: `PR #${pr.number} merged, checks GREEN at ${shortSha(pr.head)}; ${gate || 'unassigned gate'} ${gateAccepted ? 'acceptance recorded' : 'not accepted'}${progressNote(desired, issue.body)}` });
       }
       if (desired.candidate.head && pr.state !== 'MERGED' && pr.state !== 'CLOSED' && desired.candidate.head !== pr.head) {
