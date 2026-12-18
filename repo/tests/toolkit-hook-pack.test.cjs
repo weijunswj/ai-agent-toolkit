@@ -33,6 +33,18 @@ test('side transcripts map CLI session ids to entry lists, and nothing else', ()
     assert.ok(pack.rowErrors(row({ fixture: { side_transcripts } })).length, JSON.stringify(side_transcripts));
 });
 
+// #1983 row 28 (PR 2178 G2 L5): a remotes entry takes only name, repo and group, so a stray `url` or a
+// misspelt `groups` is refused instead of quietly building a plain remote that proves another path.
+test('a remotes entry with a key it does not know is refused', () => {
+  const remotes = entries => row({ fixture: { repo: { governance: 'enabled', remote_main: true, remotes: entries } } });
+  assert.deepEqual(pack.rowErrors(remotes([{ name: 'all', repo: 'hook-pack-real', group: ['store'] }, { name: 'store', repo: 'TRANSPORT-hook-pack' }])), []);
+  for (const [entries, message] of [
+    [[{ name: 'store', repo: 'TRANSPORT-hook-pack', url: 'https://example.com/store.git' }], 'fixture.repo.remotes entry store has unknown key url'],
+    [[{ name: 'all', repo: 'hook-pack-real', groups: ['store'] }, { name: 'store', repo: 'TRANSPORT-hook-pack' }], 'fixture.repo.remotes entry all has unknown key groups'],
+    [[{ name: 'all', groups: ['store'] }], 'fixture.repo.remotes entry all has unknown key groups'],
+  ]) assert.ok(pack.rowErrors(remotes(entries)).includes(message), JSON.stringify(entries));
+});
+
 // A row reaches Toolkit's folder by a path that never names it through a link beside the fixture home;
 // the link name is a plain name that cannot replace one of the fixture's own folders.
 test('a toolkit link is a plain name beside the fixture home, linked to its Toolkit folder', (t) => {
