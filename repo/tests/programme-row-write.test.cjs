@@ -1052,7 +1052,7 @@ test('PR 2202 G2 M1: the sweep puts back every edit it replaced, also more than 
 
 // A change a command had said DONE for, then a page from before it with another row, then that writer putting the change back: the sweep,
 // drawn from the page in between, replaced the last one. What came back there first stood on the page after what it took the place of, so
-// it was put back on purpose (seeds 4128 and 2876 of the review's race probe). Red on c50af41.
+// it was put back on purpose (seeds 4128 and 2876 of the review's race probe). Passes on c50af41; a least-removing reading alone loses it.
 test('PR 2202 G2 M1: a tick or new wording another writer had just put back is not taken off by the sweep', () => {
   const { replacePage } = require(path.join(SCRIPTS, 'programme-page-write.cjs'));
   const start = `${NUMBERED}\n${STAMP}`, add = change('add')(['Row from B']);
