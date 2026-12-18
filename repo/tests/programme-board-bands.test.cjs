@@ -57,9 +57,9 @@ function shape(issue, { lifecycle = 'ACTIVE', gate = null, pr = null, prs = unde
 
 // The board facts for one task, built as the reader gives them: the clock, the journal time of the
 // current assignment, the UNBLOCKED tasks and the finished ones.
-function factsFor({ outcome, doc }, { now = T0, journal, unblocked = false, finished = [], fixOwed = null, owedMerged = new Map(), reviewHeld = new Map(), rowsDue = false } = {}) {
+function factsFor({ outcome, doc }, { now = T0, journal, unblocked = false, finished = [], fixOwed = null, owedMerged = new Map(), reviewHeld = new Map(), rowsDue = false, closeHanded = false } = {}) {
   const journals = new Map(journal !== undefined ? [[outcome.issue, { assignment: doc.gate.assignment.id, at: journal === null ? null : iso(journal) }]] : []);
-  return { now, journals, unblocked: new Set(unblocked ? [outcome.issue] : []), finished: new Set(finished), fixOwed, owedMerged, reviewHeld, rowsDue: new Set(rowsDue ? [outcome.issue] : []) };
+  return { now, journals, unblocked: new Set(unblocked ? [outcome.issue] : []), finished: new Set(finished), fixOwed, owedMerged, reviewHeld, rowsDue: new Set(rowsDue ? [outcome.issue] : []), closesHanded: new Set(closeHanded ? [outcome.issue] : []) };
 }
 
 const MATRIX = [
@@ -153,6 +153,8 @@ const MATRIX = [
     status: 'COMPLETED', waiting: '-' },
   { name: 'rows 3 of 3, task PR merged, nothing owed (#1390, SQAG #442)', task: () => shape(442, { gate: { role: 'G2', id: 'g2-442-450', state: 'RETIRED', session: 'closed' }, pr: { number: 450, state: 'MERGED', head: SHA }, rows: { ticked: 3, total: 3 } }),
     status: 'WORKING · AWAITING SIGN-OFF', waiting: 'Controller: close it' },
+  { name: 'rows 3 of 3, task PR merged, the close handed to the owner (#1808 row 145)', task: () => shape(9, { pr: { number: 90, state: 'MERGED', head: SHA }, rows: { ticked: 3, total: 3 } }),
+    closeHanded: true, status: 'WORKING · AWAITING SIGN-OFF', waiting: 'Owner: OK to close' },
   { name: 'rows 3 of 3, task PR merged, a leftover G1 whose session closed (#1390 on 3 Dec)', task: () => shape(1390, { gate: { role: 'G1', id: 'g1-1390-build', state: 'ACTIVE', session: 'closed' },
     pr: { number: 1400, state: 'MERGED', head: SHA }, rows: { ticked: 3, total: 3 } }), journal: T0 - 30 * HOUR,
     status: 'WORKING · AWAITING SIGN-OFF', waiting: 'Controller: close it' },
@@ -214,7 +216,7 @@ const MATRIX = [
 
 for (const row of MATRIX) test(`closure matrix: ${row.name} reads ${row.status} / ${row.waiting}`, () => {
   const task = row.task();
-  const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished, owedMerged: row.owedMerged, reviewHeld: row.reviewHeld, rowsDue: row.rowsDue });
+  const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished, owedMerged: row.owedMerged, reviewHeld: row.reviewHeld, rowsDue: row.rowsDue, closeHanded: row.closeHanded });
   assert.equal(state.statusCell(task.outcome, task.doc, facts), row.status);
   assert.equal(state.waitingCell(task.outcome, task.doc, facts), row.waiting);
 });
@@ -222,7 +224,7 @@ for (const row of MATRIX) test(`closure matrix: ${row.name} reads ${row.status} 
 test('every started open task reads exactly one started status with a reason; a month on, IN PROGRESS only as a quiet gate the controller is to confirm', () => {
   for (const row of MATRIX) {
     const task = row.task();
-    const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished, owedMerged: row.owedMerged, reviewHeld: row.reviewHeld, rowsDue: row.rowsDue });
+    const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished, owedMerged: row.owedMerged, reviewHeld: row.reviewHeld, rowsDue: row.rowsDue, closeHanded: row.closeHanded });
     const status = state.statusCell(task.outcome, task.doc, facts);
     if (!state.isFinished(task.outcome, task.doc) && state.taskStarted(task.doc)) {
       assert.ok(['WORKING · IN PROGRESS', 'WORKING · NEXT UP', 'WORKING · AWAITING SIGN-OFF', 'BLOCKED', 'WORKING · ON HOLD'].includes(status), `${row.name}: ${status}`);
@@ -273,7 +275,7 @@ test('red-first (INT-TK421-1529): controllerChore names the chore a task\'s next
   assert.deepEqual([...new Set(CHORES.values())].sort(), Object.keys(state.CONTROLLER_CHORES).sort(), 'every chore kind is shown by a real shape');
   for (const row of MATRIX) {
     const task = row.task();
-    const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished, owedMerged: row.owedMerged, reviewHeld: row.reviewHeld, rowsDue: row.rowsDue });
+    const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished, owedMerged: row.owedMerged, reviewHeld: row.reviewHeld, rowsDue: row.rowsDue, closeHanded: row.closeHanded });
     const chore = state.controllerChore(task.outcome, task.doc, facts);
     assert.equal(chore?.kind ?? null, CHORES.get(row.name) ?? null, row.name);
     if (chore) assert.equal(chore.step, state.CONTROLLER_CHORES[chore.kind], row.name);
