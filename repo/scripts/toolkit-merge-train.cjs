@@ -211,6 +211,7 @@ const finder = require('./toolkit-merge-train-finder.cjs');
 const requiredChecks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
 const protection = require('./toolkit-governance-protection.cjs');
 const closure = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
+const { ClosingWords } = require('./toolkit-merge-train-closing.cjs');
 const residue = require('./workspace-residue-report.cjs');
 const regen = require('./toolkit-merge-train-regen.cjs');
 const { levelAt } = require('./toolkit-version-at-merge.cjs');
@@ -1227,56 +1228,13 @@ function memberOverlap(cwd, members, main) {
   return [...owners].filter(([, prs]) => prs.length > 1).map(([file, prs]) => ({ file, members: prs })).sort((a, b) => a.file.localeCompare(b.file));
 }
 
-// GitHub closes the task a closing word names (close, fix, resolve and their forms, a colon or not, across
-// any white space, a line break included: issue-closure.cjs closingReferences) in every commit message that
-// reaches the default branch and in the body of a pull request it marks merged. On 18 Dec 2026 a member's
-// commit subject ended "the same fix", its body began "#1808 row 132", and #1808 closed when train PR 2195
-// landed, though no member closed it. So a closing word on a task that no landing member's own Closes,
-// Fixes or Resolves line names refuses, wherever the train would carry it to main.
-class ClosingWords {
-  constructor(manifest) {
-    this.repository = String(manifest.repository || 'local/repository').toLowerCase();
-    this.closed = new Set(landing(manifest).flatMap(member => (member.links || []).map(line => /^(?:Closes|Fixes|Resolves) #(\d+)$/.exec(line.trim())).filter(Boolean).map(match => `${this.repository}#${match[1]}`)));
-  }
-
-  // One problem for each task `text` closes that no member closes. `where` names the text, `when` the moment it
-  // closes, and `fix` the remedy; a text the reader refuses (too long, too many closing words) refuses too.
-  problems(text, { where, when, fix }) {
-    let refs;
-    try { refs = closure.closingReferences(text, this.repository); } catch (error) { return [`${where} could not be read for closing words (${error.message}), so the tasks it closes ${when} are not known: ${fix('#<n>')}`]; }
-    const lines = text.split(/\r?\n/);
-    const seen = new Set();
-    return refs.filter(ref => !this.closed.has(`${ref.repository}#${ref.number}`)).flatMap(ref => {
-      const target = ref.repository === this.repository ? `#${ref.number}` : `${ref.repository}#${ref.number}`;
-      if (seen.has(`${target}:${ref.line}`)) return [];
-      seen.add(`${target}:${ref.line}`);
-      const quote = lines.slice(ref.wordLine - 1, ref.line).map(line => line.trim()).filter(Boolean).join(' / ');
-      const at = ref.wordLine === ref.line ? `line ${ref.line}` : `lines ${ref.wordLine}-${ref.line}`;
-      return [`${where}, ${at} ("${quote.length > 160 ? `${quote.slice(0, 157)}...` : quote}"), closes ${target} ${when} (GitHub reads a closing word before a task number, across a line break too), but no member's Closes line names ${target}: ${fix(target)}`];
-    });
-  }
-}
-
-// Every commit message the train would carry to main, read for closing words (ClosingWords), each named by
-// the pull request whose head holds it.
+// Every commit message the train would carry to main, read for closing words (toolkit-merge-train-closing.cjs).
 function commitClosings(cwd, manifest, main, head) {
-  const words = new ClosingWords(manifest);
   // A carried pull request's own commits are also inside its carrier's head: it is named first, as their author.
   const owners = [...(manifest.carried || []), ...manifest.members, ...boardedThenEjected(manifest).map(entry => ({ ...entry, ejected: true }))];
-  const log = git(cwd, ['log', '--format=%x1e%H%x00%B', `${main}..${head}`]).stdout;
-  const when = 'when it reaches main';
-  return log.split('\x1e').filter(Boolean).flatMap(record => {
-    const [commit, message = ''] = record.split('\0');
-    const sha = commit.trim();
-    // Whose commit it is costs a git read per pull request, so it is asked only of a commit that refuses.
-    if (!words.problems(message, { where: '', when, fix: () => '' }).length) return [];
-    const owner = owners.find(entry => isAncestor(cwd, sha, entry.head));
-    const whose = owner ? `#${owner.pr}${owner.ejected ? ' (ejected)' : ''}` : 'the train';
-    const fix = target => (owner
-      ? `reword that commit on ${whose}'s branch so no closing word comes right before the number (Refs ${target}), then board its new head once its review passes, or ${owner.ejected ? 'rebuild the train without it' : `eject #${owner.pr}`}`
-      : 'rebuild the train');
-    return words.problems(message, { where: `commit ${sha.slice(0, 12)} of ${whose}`, when, fix });
-  });
+  const commits = git(cwd, ['log', '--format=%x1e%H%x00%B', `${main}..${head}`]).stdout.split('\x1e').filter(Boolean)
+    .map(record => { const [sha, message = ''] = record.split('\0'); return { sha: sha.trim(), message }; });
+  return new ClosingWords(manifest.repository, landing(manifest)).commits(commits, sha => owners.find(entry => isAncestor(cwd, sha, entry.head)));
 }
 
 // The manifest's ejected rows as plain table cells (a pull request number, a full SHA, a fixed reason).
@@ -1480,14 +1438,6 @@ function memberUatProblem(member, facts) {
   return null;
 }
 
-// The closing words in a pull request's live title and body (ClosingWords), which GitHub acts on once it
-// marks that pull request merged. A title or body GitHub gave none of reads as empty.
-function liveClosings(words, who, facts) {
-  const fix = target => `edit it so no closing word comes right before the number (Refs ${target}), then land again`;
-  return [['title', facts.title], ['body', facts.body]].filter(([, text]) => typeof text === 'string')
-    .flatMap(([part, text]) => words.problems(text, { where: `${who}'s live ${part}`, when: 'when the train lands', fix }));
-}
-
 function land(cwd, manifest, options) {
   if (!Number.isInteger(options.pr) || options.pr <= 0) throw new TrainError('--pr must be the train pull request number');
   if (!SHA.test(options.head || '')) throw new TrainError('--head must be the train pull request head as a full SHA');
@@ -1506,7 +1456,7 @@ function land(cwd, manifest, options) {
   if (checksProblem) problems.push(checksProblem);
   // A carried pull request is checked as a member is: GitHub marks it
   // merged with the train.
-  const words = new ClosingWords(manifest);
+  const words = new ClosingWords(manifest.repository, landing(manifest));
   for (const member of landing(manifest)) {
     const facts = livePr(manifest.repository, member.pr, options.live);
     if (facts.state !== 'OPEN') problems.push(`#${member.pr} is ${facts.state}`);
@@ -1517,9 +1467,9 @@ function land(cwd, manifest, options) {
     if (member.tier === 'RISKY' && !member.owner_ok) problems.push(`#${member.pr} is RISKY and has no owner merge OK recorded`);
     const uat = memberUatProblem(member, facts);
     if (uat) problems.push(uat);
-    problems.push(...liveClosings(words, `#${member.pr}`, facts));
+    problems.push(...words.live(`#${member.pr}`, facts));
   }
-  problems.push(...liveClosings(words, 'the train pull request', train));
+  problems.push(...words.live('the train pull request', train));
   // An ejected member's commits stay in the train, reverted: GitHub marks its pull request merged
   // when the train lands if its live head is any commit the train holds.
   for (const entry of boardedThenEjected(manifest)) {
