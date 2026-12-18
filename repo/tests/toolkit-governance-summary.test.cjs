@@ -864,7 +864,7 @@ test('a repository whose governance cannot be read gets one more read, then the 
     assert.match(shown.out, /Run no other governance command, and never show a status or check in place of it\./);
     agentsLast(shown.out);
     const answered = await run(ctx, ['setup', '--answers', 'ABCD-EFGH-JKMN-PQRS: turn off governance', '--ticket', 'a'.repeat(32)]);
-    assert.equal(answered.code, 1);
+    assert.equal(answered.code, lasting ? 1 : 2, error);
     // A cause that stays until it is fixed refuses the answer; a passing one needs the owner's own live reply to keep.
     if (lasting) assert.match(answered.out, /^Nothing changed, and this answer was not used: the settings merged for this repository could not be read: .*This does not clear on its own: fix that/m, error);
     else assert.match(answered.err, /No live reply ticket from the owner for this session and repository, so nothing was written\./);
