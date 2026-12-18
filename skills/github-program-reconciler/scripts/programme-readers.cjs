@@ -34,7 +34,7 @@ const GATE_COMPUTER_READERS_SINCE = '3.316.0';
 // doneWhenNumbers, INT-TK421-1755); an older copy counts rows by their place. A page gets its first numbers (row-write, and
 // file for a new task) only once the binding's min_toolkit is at or above it; the merge bump sets it to the release that
 // ships those readers.
-const ROW_NUMBERS_READERS_SINCE = '3.328.0';
+const ROW_NUMBERS_READERS_SINCE = '3.330.0';
 
 // True when every Toolkit copy the binding lets run here reads what `since` added: the binding's
 // min_toolkit is at or above it.
