@@ -5,9 +5,11 @@
 //   UserPromptSubmit  in an undecided repository, attaches the governance question once per session
 //                     (toolkit-governance-gate.cjs) and lets the message through. It also
 //                     keeps each "merge N" the user types, for the merge hold, adds one line for a
-//                     typed Toolkit command, read by intent (toolkit-commands.cjs), and gives the
-//                     new governed rules and stale-copy notes once when Toolkit moved since the
-//                     session start gave them (rulesRefresh below). When the owner's own message
+//                     typed Toolkit command, read by intent (toolkit-commands.cjs), gives the chat
+//                     its governed rules with the first message after it starts or resumes, since the
+//                     desktop app sends that message without waiting for a slow session start
+//                     (firstRules below), and gives the new rules and stale-copy notes once when
+//                     Toolkit moved since then (rulesRefresh below). When the owner's own message
 //                     opens a turn in a governed repository (read from the transcript row the app
 //                     wrote for it, #2069 S1), it first lists the session starts the app refused
 //                     earlier, to start before any other tool call
@@ -31,7 +33,7 @@
 //   SessionStart      runs as a reader of the Toolkit checkout (toolkit-update-marker.cjs): it
 //                     waits (up to 15 s) for a move the bridge hook is making, and no move starts
 //                     until it is done. It adds context stating the effective
-//                     governance state, after a line from the local default-branch catch-up
+//                     governance state (with the governed rules only after a compaction), after a line from the local default-branch catch-up
 //                     (toolkit-repo-catchup.cjs) when it moved or could not move, exports the session's
 //                     id to its shell commands (CLAUDE_ENV_FILE), so a session an agent starts from
 //                     one of them is known not to be the user typing, and records the run's session
@@ -150,8 +152,18 @@ function exportHostSession(input, environment, gate) {
   try { fs.appendFileSync(file, `export ${gate.HOST_SESSION_VARIABLE}=${id}\n`); return true; } catch { return false; }
 }
 
-// The hook's stdout for one event. Never throws.
+// The hook's answer for one event, with what is recorded as told once it is out. Never throws.
 function respond(event, input, options = {}) {
+  const afterAnswer = [];
+  const output = answer(event, input, { ...options, afterAnswer });
+  settle(afterAnswer);
+  return output;
+}
+function settle(afterAnswer) {
+  for (const step of afterAnswer) { try { step(); } catch { /* unrecorded: told again at the next message */ } }
+}
+
+function answer(event, input, options) {
   options = { ...options, deadline: options.deadline ?? require('node:perf_hooks').performance.now() + eventDeadlineMs(event) };
 
   // Cloud sessions run the merge hold as local ones do (local Toolkit is the base). Differences: a
@@ -185,9 +197,13 @@ function respond(event, input, options = {}) {
     // that gives up waiting forgets it without loading files from a tree that is still moving.
     let rules = null;
     try { rules = sessionRules(options); } catch { rules = null; }
+    // The rules come with the next message, which may be sent before this start is done: what an earlier
+    // run was given is forgotten now, never after that message. A compaction's start gives them itself.
+    const gives = givesRules(input);
+    if (!gives && rules) { try { rules.forget(input && input.session_id); } catch { /* at worst given later */ } }
     const read = whileReading(environment, () => respondSteady(event, input, { ...options, ...(rules ? { sessionRules: rules } : {}) }));
-    // A start that could not read gave no rules, and its line promises nothing until the next start.
-    if (!read.steady && rules) { try { rules.forget(input && input.session_id); } catch { /* the record only decides a later refresh */ } }
+    // A compaction's start that could not read gave no rules: forgotten, so the next message gives them.
+    if (!read.steady && gives && rules) { try { rules.forget(input && input.session_id); } catch { /* the record only decides a later refresh */ } }
     return withAskingLine(read.steady ? read.value : { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: TREE_MOVING } }, environment);
   }
   return respondSteady(event, input, options);
@@ -262,7 +278,9 @@ function respondSteady(event, input, options) {
       } catch { approvalNote = 'Toolkit could not record merge approvals from this message. A later merge still needs an unused recorded approval.'; }
       // Cloud override (Projects base-overrides list): the governance question is not asked in
       // cloud sessions, which cannot keep the owner's answer; nothing is held either way.
-      const decision = cloud ? { action: 'pass' } : new gate.PromptHold(options).decide({ cwd: input.cwd, prompt: sent.prompt, sessionId: gate.sessionIdOf(input), author: sent.author, sender: sent.sender });
+      // The repository state the question check reads, kept for the rules step, so it costs no second read.
+      const states = stateMemo(options);
+      const decision = cloud ? { action: 'pass' } : new gate.PromptHold({ ...options, stateReader: states.read }).decide({ cwd: input.cwd, prompt: sent.prompt, sessionId: gate.sessionIdOf(input), author: sent.author, sender: sent.sender });
       if (decision.action === 'block') return { decision: 'block', reason: [decision.reason, approvalNote].filter(Boolean).join('\n') };
       // A typed Toolkit command, read by intent, gets its one line (toolkit-commands.cjs), unless the
       // gate read this message itself (the governance question, a reply to it): the gate comes first.
@@ -271,8 +289,8 @@ function respondSteady(event, input, options) {
       const room = () => options.deadline === undefined || options.deadline - require('node:perf_hooks').performance.now() >= OPTIONAL_READ_MS;
       const said = [cloud || !room() ? '' : waitingStarts(input, options), decision.context, approvalNote, typed,
         cloud ? '' : openQuestions(input, sent, options, { governance: Boolean(decision.context), room: room() })].filter(Boolean).join('\n');
-      // Toolkit moved since this chat's session start gave its governed rules: the new ones, once.
-      const refresh = cloud ? null : rulesRefresh(input, gate, options, HOST_TEXT_LIMIT - (said ? Buffer.byteLength(`${said}\n\n`, 'utf8') : 0));
+      // The chat's governed rules: whole with its first message, or the new ones once Toolkit moved.
+      const refresh = cloud ? null : messageRules(input, gate, options, HOST_TEXT_LIMIT - (said ? Buffer.byteLength(`${said}\n\n`, 'utf8') : 0), states);
       const text = [said, refresh].filter(Boolean).join('\n\n');
       return text ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: text } } : {};
     }
@@ -339,8 +357,8 @@ function respondSteady(event, input, options) {
       const limit = gate.SESSION_TEXT_LIMIT - Buffer.byteLength(beside, 'utf8') - (slow ? Buffer.byteLength(`\n\n${slow.text}`, 'utf8') : 0);
       // Claude Code's turn-end owed check shows the owner the out-of-date permissions line directly
       // (toolkit-owed-check-hook.cjs permissionsNote), so the session start leaves it out.
-      const governance = gate.sessionLine(input.cwd, { ...options, sessionId: gate.sessionIdOf(input), refresh: fresh, host: 'claude', limit, localCopy: caughtUp, permissionsAtStart: false });
-      noteRulesGiven(input, governance, gate, options);
+      const governance = gate.sessionLine(input.cwd, { ...options, sessionId: gate.sessionIdOf(input), refresh: fresh, host: 'claude', limit, localCopy: caughtUp, rulesAtStart: givesRules(input), permissionsAtStart: false });
+      if (givesRules(input)) noteRulesGiven(input, governance, gate, options);
       text = [governance, slow && slow.markShown() ? slow.text : null].filter(Boolean).join('\n\n');
     }
     // After a compaction, the owner's reply to a question Toolkit showed is still waited for.
@@ -430,12 +448,18 @@ function whileReading(environment, fn, readOptions = {}) {
   return marker.whileReading(marker.defaultControlRoot(environment), fn, readOptions);
 }
 
-// ---- same-chat rules refresh (toolkit-session-rules.cjs) ----------------------------------------
-// A chat's governed rules and stale-copy notes come at its session start, from the Toolkit copy its
-// hooks run. When that copy moves on during the chat (in place, as the Claude Code CLI runs the managed
+// ---- governed rules in a chat (toolkit-session-rules.cjs) ---------------------------------------
+// A chat in an ENABLED repository gets the governed rules with the first message after it starts or
+// resumes (firstRules). The failure this prevents: the Claude desktop app sends that message about
+// 5 seconds after the session-start hooks begin and holds later start text back until the next message,
+// so chats whose start was still reading GitHub worked their first turn, often their only one, without
+// the rules. The message hook is waited for and reads local files only. A compaction removes the rules in
+// the middle of a turn and its start is waited for, so that start gives them itself (givesRules).
+//
+// Stale-copy notes come at the session start, from the Toolkit copy its hooks run. When that copy moves on during the chat (in place, as the Claude Code CLI runs the managed
 // checkout: this chat's own start, or another chat's start mid-conversation), the next message gets
 // the new rules and notes once. Local sessions only. Accepted gaps: a start that found the tree moving
-// is not healed mid-chat (its line promises nothing until the next start); other session-start lines
+// gave no governance state or notes, and the next message brings only the rules; other session-start lines
 // whose wording changed (the held block, permissions, checkpoints) stay as given; a desktop app chat's
 // hooks run the account copy, which no start moves, so it never refreshes here; Codex is not covered.
 // Any failure adds nothing and never holds the message.
@@ -444,6 +468,48 @@ function whileReading(environment, fn, readOptions = {}) {
 const REFRESH_MIN_MS = 3000;
 // The stale-copy read's hard timeout, within what is left of the deadline.
 const NOTES_MAX_MS = 4000;
+// Kept free of a wait for a moving tree, so the message's answer still comes out in time.
+const ANSWER_MS = 1500;
+
+const givesRules = input => Boolean(input) && input.source === 'compact';
+
+// The default state read, or the caller's, keeping the last answer.
+function stateMemo(options) {
+  const read = options.stateReader || (cwd => require('./toolkit-governance-state.cjs').governanceState(cwd, options.registryOptions || {}));
+  const memo = { last: null, read: cwd => { memo.last = read(cwd); return memo.last; } };
+  return memo;
+}
+
+// The governed rules this message carries, or null: all of them for a chat with none on record, the new
+// ones after a Toolkit move.
+function messageRules(input, gate, options, room, states) {
+  try {
+    const sessionId = gate.sessionIdOf(input);
+    if (!sessionId || typeof gate.governedRulesCopy !== 'function') return null;
+    return sessionRules(options).given(sessionId) ? rulesRefresh(input, gate, options, room) : firstRules(input, gate, options, room, states);
+  } catch { return null; }
+}
+
+// The rules for a chat that has none on record, in an ENABLED repository. When they cannot come with this
+// message (Toolkit's files are being updated, or no room is left), one line names their file instead, and the
+// next message tries again. The record is saved once the answer is printed (options.afterAnswer): an answer
+// the host cut off was never given.
+function firstRules(input, gate, options, room, states) {
+  const state = states.last || states.read(input.cwd);
+  if (state?.state !== 'ENABLED') return null;
+  const { performance } = require('node:perf_hooks');
+  const read = whileReading(options.environment || process.env, () => gate.governedRulesCopy(), { timeoutMs: Math.max(0, options.deadline - performance.now() - ANSWER_MS) });
+  // Rules this copy cannot read: the session start says so, with the repair.
+  if (read.steady && !read.value) return null;
+  const text = read.steady ? gate.rulesText(state, read.value) : '';
+  if (read.steady && Buffer.byteLength(text, 'utf8') <= room) {
+    options.afterAnswer.push(() => sessionRules(options).record(gate.sessionIdOf(input), read.value.key));
+    return text;
+  }
+  const why = read.steady ? 'there was no room for them in this message' : "an update was still writing Toolkit's files";
+  const line = `Toolkit governance: ENABLED for this repository, but the Toolkit-governed rules could not be added here (${why}). Read ${require('./toolkit-governance-unavailable.cjs').RULES_FILE} now and follow it.`;
+  return Buffer.byteLength(line, 'utf8') <= room ? line : null;
+}
 
 function sessionRules(options) {
   if (options.sessionRules) return options.sessionRules;
@@ -660,7 +726,7 @@ function failed(event, input, gate, error, options = {}) {
   // A failed session start blocks nothing, but says so: the governed rules arrive only through this
   // check, so it names their file inside a repository (toolkit-governance-unavailable.cjs).
   if (event === 'SessionStart') {
-    if (options.cloud !== true) forgetRules(input, options);
+    if (options.cloud !== true && givesRules(input)) forgetRules(input, options);
     return sessionStartFailure(input, error);
   }
   // A failed PostToolUse records nothing, which leaves the repository waiting.
@@ -707,8 +773,10 @@ function main(argv = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'ut
   // process started), so a computer slow to load the scripts leaves less time for GitHub reads, never
   // an answer the host has already stopped.
   const deadline = options.processStart ? { deadline: eventDeadlineMs(event) } : {};
-  const output = EVENTS.includes(event) ? respond(event, input, { ...options, ...deadline }) : unknownEvent(input);
+  const afterAnswer = [];
+  const output = EVENTS.includes(event) ? answer(event, input, { ...options, ...deadline, afterAnswer }) : unknownEvent(input);
   process.stdout.write(`${JSON.stringify(output)}\n`);
+  settle(afterAnswer);
   return 0;
 }
 

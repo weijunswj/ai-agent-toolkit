@@ -100,7 +100,8 @@ function bashProgram() {
 const bashBuiltins = () => execFileSync(bashProgram(), ['--noprofile', '--norc', '-c', 'compgen -b'], { encoding: 'utf8', windowsHide: true }).split('\n').filter(Boolean);
 const posixPath = (file) => file.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, drive) => `/${drive.toLowerCase()}`);
 
-const STAND_IN = (name) => `#!/usr/bin/bash\n{ printf '%s\\037${name}' "\${PWD#"$LINE_FOLDER"}"; printf '\\037%s' "$@"; printf '\\036'; } >> "$LINE_LOG"\n`;
+// Each stand-in writes a file of its own (its process), since two that run at once would mix in one.
+const STAND_IN = (name) => `#!/usr/bin/bash\n{ printf '%s\\037${name}' "\${PWD#"$LINE_FOLDER"}"; printf '\\037%s' "$@"; printf '\\036'; } >> "$LINE_LOG.$$"\n`;
 const CAT = '#!/usr/bin/bash\nif [ $# -gt 0 ]; then exec < "$1" || exit 1; fi\nwhile IFS= read -r line || [ -n "$line" ]; do printf "%s\\n" "$line"; done\n';
 const RUNNER = (programs) => `export PATH="${programs}"
 for name in main start mintty ssh cygstart powershell pwsh cmd explorer bash sh curl; do command -v "$name" >/dev/null && exit 9; done
@@ -113,9 +114,10 @@ done
 exit 0
 `;
 
-// Runs `count` accepted bash lines and returns { lines, pushed, missed }: how many pushes the stand-in git
-// got, and each one the reader did not report word for word in the same folder.
-async function runBashLines({ seed, count, jobs = Math.max(2, Math.min(8, os.availableParallelism())) }) {
+// Runs each of `lines` ({ text }) in bash and returns what `read` makes of them, each one now with its
+// `folder` and its `records`: the folder, program and words of every stand-in it started, as [place,
+// program, ...words]. A stand-in the time limit stopped before it had written its end is no record.
+async function inBash(lines, read, jobs = Math.max(2, Math.min(8, os.availableParallelism()))) {
   const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-push-lines-')));
   try {
     const programs = path.join(scratch, 'programs');
@@ -123,8 +125,6 @@ async function runBashLines({ seed, count, jobs = Math.max(2, Math.min(8, os.ava
     for (const [name, text] of [['git', STAND_IN('git')], ['gh', STAND_IN('gh')], ['cat', CAT]]) fs.writeFileSync(path.join(programs, name), text, { mode: 0o755 });
     const runner = path.join(scratch, 'runner.sh');
     fs.writeFileSync(runner, RUNNER(posixPath(programs)));
-    const start = path.join(scratch, 'start');
-    const lines = acceptedLines(BASH, { seed, count, shell: 'posix', folder: start });
     lines.forEach((line, index) => {
       line.folder = path.join(scratch, `job${index % jobs}`, String(index).padStart(6, '0'));
       fs.mkdirSync(path.join(line.folder, 'work', 'sub'), { recursive: true });
@@ -135,12 +135,26 @@ async function runBashLines({ seed, count, jobs = Math.max(2, Math.min(8, os.ava
       child.on('error', reject);
       child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`the line runner stopped with code ${code}: a program other than the stand-ins was found`))));
     })));
+    for (const line of lines) {
+      const logs = fs.readdirSync(line.folder).filter((name) => name.startsWith('log.'));
+      line.records = logs.flatMap((name) => fs.readFileSync(path.join(line.folder, name), 'utf8').split('\x1e').slice(0, -1)).map((record) => record.split('\x1f'));
+    }
+    return read(lines);
+  } finally { fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }); }
+}
+
+// What the stand-ins of each bash line in `texts` recorded: [program, ...words] for each one it started.
+const bashRecords = (texts) => inBash(texts.map((text) => ({ text })), (lines) => lines.map(({ records }) => records.map(([, ...words]) => words)));
+
+// Runs `count` accepted bash lines and returns { lines, pushed, missed }: how many pushes the stand-in git
+// got, and each one the reader did not report word for word in the same folder.
+function runBashLines({ seed, count }) {
+  const start = path.resolve(os.tmpdir(), 'toolkit-push-lines-start');
+  return inBash(acceptedLines(BASH, { seed, count, shell: 'posix', folder: start }), (lines) => {
     let pushed = 0;
     const missed = [];
-    for (const { text, folder, pushes } of lines) {
-      const log = path.join(folder, 'log');
-      for (const record of fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\x1e').filter(Boolean) : []) {
-        const [place, program, ...words] = record.split('\x1f');
+    for (const { text, folder, pushes, records } of lines) {
+      for (const [place, program, ...words] of records) {
         if (program !== 'git') continue;
         let at = 0;
         let target = path.join(start, place);
@@ -156,7 +170,7 @@ async function runBashLines({ seed, count, jobs = Math.max(2, Math.min(8, os.ava
       }
     }
     return { lines: lines.length, pushed, missed };
-  } finally { fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }); }
+  });
 }
 
 // ---- PowerShell --------------------------------------------------------------------------------
@@ -202,4 +216,4 @@ function parsePowerShellLines({ seed, count }) {
   } finally { fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }); }
 }
 
-module.exports = Object.freeze({ bashBuiltins, bashProgram, hasPowerShell, parsePowerShellLines, powershellAliases, runBashLines });
+module.exports = Object.freeze({ bashBuiltins, bashProgram, bashRecords, hasPowerShell, parsePowerShellLines, powershellAliases, runBashLines });

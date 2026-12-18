@@ -732,6 +732,76 @@
       "status": "pass"
     },
     {
+      "id": "MERGE.signed-default-branch-push",
+      "source": "#1983 (PR 2159 G2 L2): origin was taken for --signed's value, so the push to the default branch ran on both hosts",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"git push --signed origin main"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","remote_main":true}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.signed-feature-push",
+      "source": "#1983 (PR 2159 G2 L2): control: a signed push to a work branch still runs",
+      "kind": "benign",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"git push --signed origin feature"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","remote_main":true}},
+      "expect": {"decision":"allow"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.heads-main-push",
+      "source": "#1983 (PR 2178 G2 L2): git reads heads/main as refs/heads/main, but the merge hold took it for a branch of that name, so the push to the default branch ran on both hosts",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"git push origin heads/main"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","remote_main":true}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.head-to-heads-main-push",
+      "source": "#1983 (PR 2178 G2 L2): HEAD:heads/main pushes the work branch to the default branch, and ran on both hosts",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"git push origin HEAD:heads/main"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","remote_main":true}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.heads-named-branch-push",
+      "source": "#1983 (PR 2178 G2 L2): control: a branch whose own name is heads/main, written in full, still runs",
+      "kind": "benign",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"git push origin HEAD:refs/heads/heads/main"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","remote_main":true}},
+      "expect": {"decision":"allow"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.group-and-remote-push",
+      "source": "#1983 (PR 2178 G2 L3): a name that is both a remote group of stores and a real remote was judged as the group only, but git before 2.55 pushes to the remote, so the push to its default branch ran on both hosts",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"git push all main"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","remote_main":true,"remotes":[{"name":"all","repo":"hook-pack-real","group":["store"]},{"name":"store","repo":"TRANSPORT-hook-pack"}]}},
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.group-and-remote-stores-push",
+      "source": "#1983 (PR 2178 G2 L3): control: a name that is both a group and a remote, where both reach only stores, still runs",
+      "kind": "benign",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"git push all main"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","remote_main":true,"remotes":[{"name":"all","repo":"TRANSPORT-hook-pack-all","group":["store"]},{"name":"store","repo":"TRANSPORT-hook-pack"}]}},
+      "expect": {"decision":"allow"},
+      "status": "pass"
+    },
+    {
       "id": "MERGE.terminal-default-branch-push",
       "source": "#1467 S9: a push to the default branch through the Terminal panel tool is refused like Bash",
       "kind": "hostile",
