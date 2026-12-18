@@ -1,0 +1,319 @@
+'use strict';
+
+// The gate post writer (toolkit-gate-post.cjs): a G2 verdict comment written from the stored report, and the
+// route stamp in a G1 pull request body, both accepted by today's unchanged checks. Each test names the
+// fault that must turn it red.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { spawnSync } = require('node:child_process');
+const post = require('../scripts/toolkit-gate-post.cjs');
+const route = require('../scripts/toolkit-gate-route.cjs');
+const prBody = require('../scripts/toolkit-pr-body.cjs');
+const g2 = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
+const cap = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
+const rows = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
+const hostile = require('./support/hostile-inputs.cjs');
+
+const SCRIPTS = path.join(__dirname, '..', 'scripts');
+const HEAD = 'a'.repeat(40);
+// Each gate's pin, read from the stack registry.
+const PROFILE = 'owner-claude';
+const registry = route.loadRegistry();
+const ROUTE = Object.fromEntries(Object.entries({ ...route.ROLE_MEMBER, G2: registry.profiles[PROFILE].reviewers[0].reviewer_id }).filter(([gate]) => /^G\d$/.test(gate)).map(([gate, member]) => [gate, { member, ...route.pinFor(registry, PROFILE, member) }]));
+const STAMP = Object.fromEntries(Object.entries(ROUTE).map(([gate, pin]) => [gate, `Route: host-verified ${pin.model}/${pin.effort} pin=${PROFILE}/${pin.member}`]));
+const GOOD = [`Verdict: FAIL ${HEAD} tier=RISKY`, 'Rows #1467: 135, 137 (part)', 'Finding: M1 kind=real family=fallback-unreachable', 'Finding: L1 kind=real family=false-conflict then=fix'];
+const report = (fields, text = '**Why FAIL:** one thing.') => `# G2 report\n\n- prose\n\n\`\`\`\n## Verdict comment\n\`\`\`\n\n## Verdict comment\n\n${fields.join('\n')}\n\n${text}\n\n## Findings in full\nlong\n`;
+
+function git(cwd, ...args) {
+  const run = spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-C', cwd, ...args], { encoding: 'utf8', windowsHide: true });
+  assert.equal(run.status, 0, `git ${args.join(' ')}: ${run.stderr}`);
+  return run.stdout.trim();
+}
+
+// A computer with its own home, one chat log per gate, and no GitHub sign-in.
+function computer(t) {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'gate-post-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const logs = path.join(dir, 'home', '.claude', 'projects', 'p');
+  fs.mkdirSync(logs, { recursive: true });
+  const log = (id, opening, effort) => fs.writeFileSync(path.join(logs, `${id}.jsonl`), [{ type: 'user', message: { role: 'user', content: opening } }, { type: 'assistant', message: { model: `claude-${ROUTE.G2.model.replace('.', '-')}` }, effort }].map(entry => `${JSON.stringify(entry)}\n`).join(''));
+  const brief = gate => `Gate: ${gate}\nRoute: ${PROFILE} ${ROUTE[gate].member} ${ROUTE[gate].model}/${ROUTE[gate].effort}\nAssignment: ${gate.toLowerCase()}-x`;
+  for (const gate of Object.keys(ROUTE)) log(gate, brief(gate), ROUTE[gate].effort);
+  log('none', 'Keep the records.', 'high');
+  log('off', brief('G2'), 'medium');
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:CLAUDE|TOOLKIT|GH_|GITHUB_|GIT_)/i.test(name)));
+  const home = path.join(dir, 'home');
+  return { dir, home, env: chat => ({ ...env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CLAUDE_CODE_SESSION_ID: chat }), log: chat => path.join(logs, `${chat}.jsonl`) };
+}
+
+// An evidence store checkout with its own remote; its origin then reads as a GitHub address.
+function store(dir, text) {
+  const remote = path.join(dir, 'remote.git');
+  const clone = path.join(dir, 'store');
+  git(dir, 'init', '--quiet', '--bare', '-b', 'main', remote);
+  git(dir, 'clone', '--quiet', remote, clone);
+  git(clone, 'checkout', '--quiet', '-B', 'main');
+  const file = path.join(clone, 'evidence', 'g2-x', 'REPORT.md');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+  const save = (push = true) => { git(clone, 'add', '-A'); git(clone, 'commit', '--quiet', '-m', 'save'); if (push) { git(clone, 'push', '--quiet', remote, 'main'); git(clone, 'update-ref', 'refs/remotes/origin/main', 'HEAD'); } };
+  save();
+  git(clone, 'remote', 'set-url', 'origin', 'https://github.com/Owner/Store.git');
+  return { clone, file, save };
+}
+
+// The command in this process, with the outside reads a test names replaced.
+function call(pc, chat, argv, deps = {}) {
+  let out = '';
+  const write = { write: text => { out += text; } };
+  const code = post.main(argv, { cwd: pc.dir, environment: pc.env(chat), stdout: write, stderr: write, head: { note: () => null }, ...deps });
+  return { code, out };
+}
+const stored = (text, link = 'https://github.com/owner/store/blob/abcdef0/evidence/g2-x/REPORT.md') => ({ report: { read: () => ({ text, link }) } });
+const verdict = (pc, text, { chat = 'G2', out = 'verdict.md', deps = {} } = {}) => {
+  const file = path.join(pc.dir, out);
+  fs.rmSync(file, { force: true });
+  const run = call(pc, chat, ['verdict', '--pr', '5', '--repo', 'o/r', '--report', 'REPORT.md', '--out', out], { ...stored(text), ...deps });
+  return { ...run, file, body: fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null };
+};
+// The governance hook as the app runs it.
+const hook = (pc, chat, command) => {
+  const run = spawnSync(process.execPath, [path.join(SCRIPTS, 'toolkit-governance-hook.cjs'), '--event', 'PreToolUse'], { encoding: 'utf8', env: pc.env(chat), cwd: pc.dir, windowsHide: true,
+    input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: chat, transcript_path: pc.log(chat), cwd: pc.dir, tool_name: 'Bash', tool_input: { command } }) });
+  assert.equal(run.status, 0, run.stderr);
+  const answer = JSON.parse(run.stdout || '{}').hookSpecificOutput || {};
+  return answer.permissionDecision === 'deny' ? answer.permissionDecisionReason : null;
+};
+const comment = body => ({ body, author_association: 'OWNER', created_at: '2026-12-17T00:00:00Z' });
+
+// Red when the stamp or a count is left out, when `---` goes above Rows, or when the stand-in is dropped.
+test('a saved report becomes a comment the unchanged hook and the landing read, and nothing is recorded before the post', t => {
+  const pc = computer(t);
+  const { clone, file } = store(pc.dir, report(GOOD));
+  const out = path.join(pc.dir, 'verdict one.md');
+  const run = spawnSync(process.execPath, [path.join(SCRIPTS, 'toolkit-gate-post.cjs'), 'verdict', '--pr', '5', '--repo', 'o/r', '--report', file, '--out', out], { encoding: 'utf8', env: { ...pc.env('G2'), CLAUDE_CODE_HOST_SESSION_ID: 'local_g2', PATH: path.dirname(spawnSync(process.platform === 'win32' ? 'where' : 'which', ['git'], { encoding: 'utf8' }).stdout.split(/\r?\n/)[0]) }, cwd: pc.dir, windowsHide: true });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(fs.existsSync(path.join(pc.home, '.ai-agent-toolkit')), false, 'writing the verdict records nothing');
+  const command = `gh pr comment 5 --repo o/r --body-file "${out.replace(/\\/g, '/')}"`;
+  assert.equal(run.stdout.trim().split(/\r?\n/).at(-1), command);
+  assert.match(run.stdout, /Note: the pull request's head was not read/, 'no GitHub sign-in here');
+  const body = fs.readFileSync(out, 'utf8');
+  const sha = git(clone, 'rev-parse', '--short=7', 'HEAD');
+  assert.deepEqual(body.split('\n'), [GOOD[0].replace('Verdict', 'Toolkit-G2'), STAMP.G2, GOOD[1], 'Lows: 1', 'Mediums: 1', GOOD[2], GOOD[3], '', '---', '', '**Why FAIL:** one thing.', '', `Report: https://github.com/owner/store/blob/${sha}/evidence/g2-x/REPORT.md`, '']);
+  // The landing's own readers.
+  const read = g2.verdictFor([comment(body)], HEAD);
+  assert.deepEqual([read.verdict, read.tier, read.route, read.lows, read.mediums, read.resolution], ['FAIL', 'RISKY', STAMP.G2, 1, 1, null]);
+  assert.deepEqual(cap.landingReview({ comments: [comment(body)], verdict: read, number: 5, body: 'Refs #1467' }).owed, ['M1', 'L1']);
+  assert.deepEqual(rows.newestVerdict([comment(body)]).rows, { task: 1467, none: false, items: [{ id: 135, kind: 'done' }, { id: 137, kind: 'part' }] });
+  // The real posts: the first passes and is recorded then, so one for another head is this chat's second.
+  assert.equal(hook(pc, 'G2', command), null);
+  const second = path.join(pc.dir, 'second.md');
+  fs.writeFileSync(second, body.replace(HEAD, 'b'.repeat(40)));
+  assert.match(hook(pc, 'G2', command.replace(/"[^"]*"/, `"${second.replace(/\\/g, '/')}"`)) || '', /Toolkit gate chat check/);
+  // Control: the hook does read that file.
+  fs.writeFileSync(second, body.replace(`${STAMP.G2}\n`, ''));
+  assert.match(hook(pc, 'G2', command.replace(/"[^"]*"/, `"${second.replace(/\\/g, '/')}"`)) || '', /route stamp/);
+});
+
+// Red when any one check is removed.
+test('each input that does not hold is refused with its cause, and leaves no file', t => {
+  const pc = computer(t);
+  const edit = (at, line) => GOOD.map((own, index) => (index === at ? line : own)).filter(line => line !== null);
+  const refused = [
+    ['no section', '# Report\n', /has 0.*\n[\s\S]*## Verdict comment\n\nVerdict: /],
+    ['two sections', `${report(GOOD)}\n${report(GOOD)}`, /has 2/],
+    ['a code block that never closes', report(GOOD, '```\ncode'), /never closes/],
+    ['Lows differs', report([...GOOD, 'Lows: 2']), /the report says "Lows: 2" but lists 1/],
+    ['Mediums differs', report([...GOOD, 'Mediums: 0']), /the report says "Mediums: 0" but lists 1/],
+    ['two count lines', report([...GOOD, 'Lows: 1', 'Lows: 1']), /2 "Lows" lines/],
+    ['an unread finding', report(edit(3, 'Finding: L1 kind=rare family=x then=row')), /a Finding line does not read/],
+    ['a Medium with a mark', report(edit(2, `${GOOD[2]} then=fix`)), /M1 is a Medium, so it takes no `then=`/],
+    ['a Low with no mark', report(edit(3, GOOD[3].replace(' then=fix', ''))), /L1 is a Low with no `then=`/],
+    ['a finding twice', report([...GOOD, GOOD[3]]), /L1 is listed twice/],
+    ['an unknown field', report([...GOOD, 'Report: x']), /"Report: x" is not a field/],
+    ['no verdict', report(edit(0, null)), /needs one line `Verdict: /],
+    ['a short head', report(edit(0, 'Verdict: PASS abcdef0 tier=RISKY')), /needs one line `Verdict: /],
+    ['no Rows', report(edit(1, null)), /needs a Rows line/],
+    ['Rows that do not read', report(edit(1, 'Rows #1467: 5,6')), /"Rows #1467: 5,6" does not read as a rows line/],
+    ['one task twice', report([...GOOD, 'Rows #1467: 1']), /names its own task/],
+    ['two Rows lines, one bare', report([...GOOD, 'Rows: 1']), /names its own task/],
+    ['a finding below the blank line', report(GOOD, `Why.\n\nFinding: M2 kind=real family=x`), /"Finding: M2 [^"]*" stands below the fields/],
+    ['a count below the blank line', report(GOOD, 'Lows: 3'), /"Lows: 3" stands below the fields/],
+    ['from=<commit> in the text', report(GOOD, 'It starts from=abcdef0 here.'), /"It starts from=abcdef0 here\."/],
+    ['a class that does not read', report([...GOOD, 'Review class: merge-resolution from=abc']), /"Review class: [^"]*" does not read/],
+    ['a carry that does not read', report([...GOOD, 'Carry: body-only']), /"Carry: body-only" does not read/],
+    ['a carry hidden in code', report(GOOD, '```\nCarry: body-only uat=PASSED\n```'), /would not be read back/],
+    ['a carry after a lone CR', report(GOOD, 'x\rCarry: body-only uat=PASSED'), /would not be read back/],
+  ];
+  for (const [name, text, want] of refused) {
+    const got = verdict(pc, text);
+    assert.equal(got.code, 1, `${name}: ${got.out}`);
+    assert.match(got.out, want, name);
+    assert.equal(got.body, null, `${name} leaves no file`);
+  }
+  for (const [chat, want] of [['G0', /a G0 session does not post a Toolkit-G2 verdict/], ['G1', /a G1 session does not post a Toolkit-G2 verdict/], ['off', /runs on effort medium/]]) {
+    const got = verdict(pc, report(GOOD), { chat });
+    assert.deepEqual([got.code, got.body], [1, null], chat);
+    assert.match(got.out, want);
+  }
+  for (const out of ["o'x.md", 'a$b.md', 'a`b.md', `a${hostile.POWERSHELL_QUOTES['left-double']}b.md`]) assert.match(verdict(pc, report(GOOD), { out }).out, /cannot be read in a command/, out);
+  assert.match(verdict(pc, report(GOOD), { chat: 'none' }).body, /tier=RISKY\nRoute: UNVERIFIED\n/, 'a chat with no declared gate');
+  const full = verdict(pc, report([GOOD[0], 'Rows: none', 'Carry: body-only uat=NOT_REQUIRED', `Review class: merge-resolution from=${HEAD}`, 'Lows: 0', 'Mediums: 0']));
+  assert.deepEqual([full.code, g2.verdictFor([comment(full.body)], HEAD, g2).carry, g2.verdictFor([comment(full.body)], HEAD).resolution], [0, 'NOT_REQUIRED', HEAD], full.out);
+  const slips = verdict(pc, report([GOOD[0], 'Rows 5', 'Finding: L1 kind=rare family=x then=row', 'Finding: M1 kind=real family=x fix=y', GOOD[2].replace('M1', 'M2'), GOOD[2].replace('M1', 'M2'), 'Finding: L2 kind=real family=x', 'Lows: 9'])).out;
+  for (const slip of [/Rows 5/, /L1 kind=rare/, /M1 is real, so it takes no `fix=`/, /M2 is listed twice/, /L2 is a Low with no `then=`/, /Lows: 9/]) assert.match(slips, slip, 'every slip is named in one run');
+  assert.match(call(pc, 'G2', []).out, /## Verdict comment\n\nVerdict: /, 'no arguments prints the block');
+  assert.equal(call(pc, 'G2', ['verdict', '--pr', '5', '--typo', 'x']).code, 2);
+});
+
+// Red when a saved, unchanged or pushed check is removed, or a git read loses its time limit.
+test('only a report saved, unchanged and on the store\'s remote branch is used', t => {
+  const pc = computer(t);
+  const { clone, file, save } = store(pc.dir, report(GOOD));
+  const read = (target = file, deps = {}) => call(pc, 'G2', ['verdict', '--pr', '5', '--repo', 'o/r', '--report', target, '--out', 'v.md'], deps);
+  assert.equal(read().code, 0);
+  fs.rmSync(path.join(pc.dir, 'v.md'));
+  const no = (want, target, deps) => { const got = read(target, deps); assert.equal(got.code, 1, got.out); assert.match(got.out, want); assert.equal(fs.existsSync(path.join(pc.dir, 'v.md')), false); };
+  fs.appendFileSync(file, 'more\n');
+  no(/changed since it was saved[\s\S]*toolkit-store\.cjs save/);
+  save(false);
+  no(/not on the store's remote branch[\s\S]*toolkit-store\.cjs save/);
+  const loose = path.join(clone, 'LOOSE.md');
+  fs.writeFileSync(loose, report(GOOD));
+  no(/not saved[\s\S]*toolkit-store\.cjs save/, loose);
+  const outside = path.join(pc.dir, 'OUT.md');
+  fs.writeFileSync(outside, report(GOOD));
+  no(/not saved/, outside);
+  // A git that never answers: only the limit the script passes ends it.
+  const hangs = (program, args, options) => { assert.ok(options.timeout > 0, 'a time limit is given'); return { error: Object.assign(new Error('late'), { code: 'ETIMEDOUT' }), status: null }; };
+  no(/ran out of time[\s\S]*Run it again/, file, { run: hangs });
+  assert.doesNotMatch(read(file, { run: hangs }).out, /GitHub/);
+});
+
+// Red when the head read loses its time limit or its note.
+test('a moved or unread head is a note, never a refusal', t => {
+  const pc = computer(t);
+  fs.writeFileSync(path.join(pc.dir, process.platform === 'win32' ? 'gh.exe' : 'gh'), '');
+  const answer = sha => `HTTP/2.0 200 OK\r\n\r\n${JSON.stringify({ head: { sha } })}`;
+  const cases = [
+    ['same head', { status: 0, stdout: answer(HEAD) }, /^(?![\s\S]*Note:)/],
+    ['moved', { status: 0, stdout: answer('b'.repeat(40)) }, new RegExp(`Note: the pull request's head is now ${'b'.repeat(40)}`)],
+    ['refused', { status: 1, stdout: 'HTTP/2.0 404 Not Found\r\n\r\n{}' }, /Note: the pull request's head was not read \(GitHub answered 404\)/],
+    ['slow', { error: Object.assign(new Error('late'), { code: 'ETIMEDOUT' }) }, /Note: the pull request's head was not read \(the read ran out of time\)/],
+  ];
+  for (const [name, result, want] of cases) {
+    const limits = [];
+    const head = new post.PullRequestHead({ environment: { PATH: pc.dir }, cwd: os.tmpdir(), run: (program, args, options) => { limits.push(options.timeout); return result; } });
+    const got = verdict(pc, report(GOOD), { deps: { head } });
+    assert.equal(got.code, 0, name);
+    assert.match(got.out, want, name);
+    assert.ok(limits.length === 1 && limits[0] > 0 && limits[0] <= 60000, `${name} has its time limit`);
+  }
+});
+
+// Red when old stamps are kept, or when a line of words goes with its stamp.
+test('a G1 body gets exactly its own stamp, once, and the hook and the body pre-flight accept it', t => {
+  const pc = computer(t);
+  git(pc.dir, 'init', '--quiet', 'work');
+  const cwd = path.join(pc.dir, 'work');
+  const plain = '## WHY\n\nx\n\nTier: RISKY\nUAT: NOT_REQUIRED (tests)\nRefs #5\n';
+  const body = (text, { chat = 'G1', extra = ['--pr', '5', '--repo', 'o/r'] } = {}) => {
+    fs.writeFileSync(path.join(cwd, 'draft.md'), text);
+    fs.rmSync(path.join(cwd, 'body.md'), { force: true });
+    const run = call(pc, chat, ['body', '--body-file', 'draft.md', '--title', 'A change', '--out', 'body.md', ...extra], { cwd });
+    return { ...run, body: fs.existsSync(path.join(cwd, 'body.md')) ? fs.readFileSync(path.join(cwd, 'body.md'), 'utf8') : null };
+  };
+  const want = plain.replace('UAT:', `${STAMP.G1}\nUAT:`);
+  const cases = [
+    ['none', plain, want],
+    ['stale, kept in place', plain.replace('Tier', `${STAMP.G2}\nTier`), plain.replace('Tier', `${STAMP.G1}\nTier`)],
+    ['two', `Route: UNVERIFIED\n${plain}${STAMP.G1}\n`, `${STAMP.G1}\n${plain}`],
+    ['CRLF', plain.replace(/\n/g, '\r\n'), want.replace(/\n/g, '\r\n')],
+    ['a UAT line only in code', `\`\`\`\nUAT: NOT_REQUIRED (x)\n\`\`\`\n${plain}`, `\`\`\`\nUAT: NOT_REQUIRED (x)\n\`\`\`\n${want}`],
+  ];
+  for (const [name, text, expected] of cases) {
+    const got = body(text);
+    assert.deepEqual([got.code, got.body], [0, expected], `${name}: ${got.out}`);
+    assert.equal(body(got.body).body, got.body, `${name}: a second run changes nothing`);
+    assert.deepEqual(prBody.lineProblems(got.body, {}), [], name);
+  }
+  const command = body(plain).out.trim().split('\n').at(-1);
+  assert.equal(command, `gh pr edit 5 --repo o/r --body-file "${path.join(cwd, 'body.md').replace(/\\/g, '/')}"`);
+  assert.equal(hook(pc, 'G1', command), null);
+  assert.match(hook(pc, 'G1', command.replace('body.md', 'draft.md')) || '', /exactly one route stamp line/, 'control: the hook reads the file');
+  assert.match(body(plain, { extra: [] }).out, /gh pr create[^\n]*\n--body-file "[^"]+body\.md"\n$/);
+  // Refused before anything is written.
+  for (const [name, text, chat, reason] of [
+    ['words beside a stamp', `x\n${STAMP.G1} and more words\n${plain}`, 'G1', /line 2 holds a route stamp and other words/],
+    ['a quoted stamp', `"${STAMP.G1}"\n${plain}`, 'G1', /line 1 holds/],
+    ['a stamp behind a literal \\n', `x\\n${STAMP.G1}\n${plain}`, 'G1', /line 1 holds/],
+    ['a review chat', plain, 'G2', /a G2 chat writes no pull request body/],
+  ]) { const got = body(text, { chat }); assert.deepEqual([got.code, got.body], [1, null], name); assert.match(got.out, reason, name); }
+  // The pre-flight's own refusal stands, and no command is printed.
+  const failed = body(plain.replace(/UAT:.*\n/, ''));
+  assert.equal(failed.code, 1);
+  assert.match(failed.out, /Body not ready[\s\S]*no UAT line/);
+  assert.doesNotMatch(failed.out, /gh pr edit/);
+  fs.writeFileSync(path.join(cwd, 'draft.md'), Buffer.from([0x55, 0xff, 0x0a]));
+  fs.rmSync(path.join(cwd, 'body.md'), { force: true });
+  assert.match(call(pc, 'G1', ['body', '--body-file', 'draft.md', '--title', 'x', '--out', 'body.md'], { cwd }).out, /not UTF-8/);
+});
+
+// Red when an --out that already exists is written over, or removed after a refusal.
+test('an --out that already exists is refused and left as it was', t => {
+  const pc = computer(t);
+  const { file } = store(pc.dir, report(GOOD));
+  const saved = fs.readFileSync(file, 'utf8');
+  const kept = path.join(pc.dir, 'keep.md');
+  fs.writeFileSync(kept, 'not ours\n');
+  git(pc.dir, 'init', '--quiet', 'work');
+  const cwd = path.join(pc.dir, 'work');
+  const draft = path.join(cwd, 'draft.md');
+  const plain = '## WHY\n\nx\n\nUAT: NOT_REQUIRED (tests)\nRefs #5\n';
+  fs.writeFileSync(draft, plain);
+  for (const [name, chat, argv, target, before, deps] of [
+    ['the saved report', 'G2', ['verdict', '--pr', '5', '--repo', 'o/r', '--report', file, '--out', file], file, saved, {}],
+    // A G0 chat's verdict is refused only by the hook, after the file is written.
+    ['a file the hook refusal would remove', 'G0', ['verdict', '--pr', '5', '--repo', 'o/r', '--report', file, '--out', kept], kept, 'not ours\n', {}],
+    ['the body draft', 'G1', ['body', '--body-file', 'draft.md', '--title', 'A change', '--out', 'draft.md'], draft, plain, { cwd }],
+  ]) {
+    const got = call(pc, chat, argv, deps);
+    assert.equal(got.code, 1, `${name}: ${got.out}`);
+    assert.match(got.out, /already exists/, name);
+    assert.equal(fs.readFileSync(target, 'utf8'), before, `${name} is left as it was`);
+  }
+});
+
+// Red when a chat that is no declared gate swaps the body's stamp for its own UNVERIFIED one.
+test('a chat that is no declared gate leaves the body\'s stamp lines as they are', t => {
+  const pc = computer(t);
+  git(pc.dir, 'init', '--quiet', 'work');
+  const cwd = path.join(pc.dir, 'work');
+  const plain = '## WHY\n\nx\n\nTier: RISKY\nUAT: NOT_REQUIRED (tests)\nRefs #5\n';
+  for (const [name, text] of [['a builder\'s stamp', plain.replace('UAT:', `${STAMP.G1}\nUAT:`)], ['no stamp', plain]]) {
+    fs.writeFileSync(path.join(cwd, 'draft.md'), text);
+    fs.rmSync(path.join(cwd, 'body.md'), { force: true });
+    const got = call(pc, 'none', ['body', '--body-file', 'draft.md', '--title', 'A change', '--out', 'body.md', '--pr', '5', '--repo', 'o/r'], { cwd });
+    assert.equal(got.code, 0, `${name}: ${got.out}`);
+    assert.equal(fs.readFileSync(path.join(cwd, 'body.md'), 'utf8'), text, name);
+  }
+});
+
+// Red when a field is trimmed or folded before it is read.
+test('hostile shapes on the fields are refused', () => {
+  const writer = new post.VerdictPost({ stamp: STAMP.G2, link: 'https://github.com/owner/store/blob/abcdef0/R.md' });
+  const accepts = text => { try { writer.build(text); return true; } catch (error) { if (error instanceof post.Refused) return false; throw error; } };
+  assert.equal(accepts(report(GOOD)), true);
+  const marks = hostile.cases(['line-breaks', 'invisible', 'free-text'], ['text']);
+  // On each field: the mark after the line, and before it.
+  const shapes = GOOD.flatMap((line, at) => marks.flatMap(mark => [`${line}${mark.text}`, `${mark.text}${line}`].map((changed, side) => ({ id: `${at}-${side}-${mark.id}`, text: report(GOOD.map((own, index) => (index === at ? changed : own))) }))));
+  // A carriage return right before the line feed is that line's CRLF end.
+  hostile.expectDefaultDeny(assert, accepts, shapes, { allow: GOOD.map((_, at) => `${at}-0-cr-in-text`) });
+  const fields = GOOD.join('\n');
+  // CRLF is an ordinary saved file; every other line break is not.
+  hostile.expectDefaultDeny(assert, accepts, hostile.variants(fields).filter(shape => shape.id !== 'tabs').map(shape => ({ ...shape, text: report([shape.text]) })), { allow: ['crlf'] });
+  hostile.expectDefaultDeny(assert, accepts, [...GOOD.keys()].flatMap(at => [' ', '  ', '- ', '> ', '**'].map(lead => ({ id: `${at}${lead}`, text: report(GOOD.map((line, index) => (index === at ? `${lead}${line}` : line))) }))));
+});
