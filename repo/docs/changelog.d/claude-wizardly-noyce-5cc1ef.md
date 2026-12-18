@@ -1,0 +1,6 @@
+### Fixed
+
+- **A closing word before a line break is read as GitHub reads it:** the issue closure check, the merge hold and the closing-comment check now see a closing word (close, fix, resolve and their forms) whose task number starts the next line, a blank line between included. GitHub closed a task this way from a commit whose subject ended "the same fix" and whose body began with that task's number.
+- **A merge train refuses a closing word on a task no member closes:** `verify` reads every commit message the train carries to main, and `land` each member's and the train's own live title and body, and refuses a closing word on a task that no member's own `Closes`, `Fixes` or `Resolves` line names, giving the commit or body, its pull request and the lines.
+- **The merge retry asks the owner after two unread results in a row:** when GitHub cannot be read twice in a row for the same pull request head, the retry stops and says to tell the owner, with GitHub's own words, instead of asking to be run again with no end. A read that answers starts the count over.
+- **The unknown-load message names the right cause:** where governance is ERROR (an invalid merged binding, or one that asks for a newer Toolkit), the merge train's `load` and `find`'s load line no longer blame a stale binding read; they name the status step that says why.

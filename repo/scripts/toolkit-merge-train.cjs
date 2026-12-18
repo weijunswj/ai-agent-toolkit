@@ -153,6 +153,9 @@
 // and governance's up-to-date check (P6, toolkit-governance-protection.cjs) makes GitHub refuse the
 // merge once main has moved, since a commit the train holds reaching main moves the merge base and
 // lets an eject revert delete it.
+// verify also reads every commit message the train carries to main: a closing word (close, fix, resolve and
+// their forms, across a line break too) on a task no landing member's Closes, Fixes or Resolves line names
+// refuses, naming the commit, its pull request and the lines (ClosingWords).
 // It also lists every file two or more members change ("overlap") and the review the train needs:
 // none when there is no overlap, else a delta review of the shared files.
 // Trains run only where governance is ENABLED and the merged binding's merge train switch
@@ -173,7 +176,8 @@
 // NOT_REQUIRED or PASSED while the body says OWNER_TEST_NEEDED), so a stale or hand-built manifest
 // never drops an owner test; a stricter manifest line only keeps a test owed. An owner-test member also
 // needs its agent_uat in the manifest and its Agent UAT: PASSED (<evidence>) line still in its live body
-// (read as agentUatVerdict reads it), or land refuses. Each carried pull request is checked as a
+// (read as agentUatVerdict reads it), or land refuses. A closing word in a member's or the train's own
+// live title or body on a task no member closes refuses too, as in verify's commit messages. Each carried pull request is checked as a
 // member is, and an open pull request the train holds but does not list refuses, as at build, also
 // one inside a member ejected after boarding, whose commits stay in the train under the eject revert,
 // and one listed as ejected before boarding whose live head moved inside a member (the open list is
@@ -183,7 +187,7 @@
 // toolkit-auto-merge-eligible.cjs at the train head, no member is RISKY and the merge hold's own check of the
 // pull request (toolkit-standing-merge.cjs) finds nothing that waits; else `owner` (a merge
 // card), with the reasons. --live reads those pull request facts from a JSON file
-// ({"<number>": {"state": "OPEN", "head": "<sha>", "body": "<live body>", "base": "<branch>"}}, with "default_branch" and "pulls" in find's format) instead of `gh api`
+// ({"<number>": {"state": "OPEN", "head": "<sha>", "body": "<live body>", "base": "<branch>", "title": "<title, optional>"}}, with "default_branch" and "pulls" in find's format) instead of `gh api`
 // (REST); a member entry with no body is refused, never read as NOT_REQUIRED. A ready land says the
 // merge step plainly (merge_step). Route owner, where the merge guard asks: the agent runs the named
 // merge after giving its external effects, and the guard refuses it and shows its card (with task
@@ -1199,6 +1203,7 @@ function verify(cwd, manifest, options) {
     problems.push('the train has no bump commit: build it on main, or run catchup on a stacked train, before verify');
   }
   if (commits.length && isAncestor(cwd, main, head)) problems.push(...landingEquivalence(cwd, manifest, main, head));
+  if (commits.length) problems.push(...commitClosings(cwd, manifest, main, head));
   const overlap = memberOverlap(cwd, manifest.members, main);
   const review = overlap.length ? 'delta review of the shared files' : 'none: verify and green CI suffice';
   return { ok: problems.length === 0, head, main, members: manifest.members.map(member => member.pr), carried: (manifest.carried || []).map(entry => entry.pr), level, overlap, review, problems };
@@ -1220,6 +1225,58 @@ function memberOverlap(cwd, members, main) {
     }
   }
   return [...owners].filter(([, prs]) => prs.length > 1).map(([file, prs]) => ({ file, members: prs })).sort((a, b) => a.file.localeCompare(b.file));
+}
+
+// GitHub closes the task a closing word names (close, fix, resolve and their forms, a colon or not, across
+// any white space, a line break included: issue-closure.cjs closingReferences) in every commit message that
+// reaches the default branch and in the body of a pull request it marks merged. On 18 Dec 2026 a member's
+// commit subject ended "the same fix", its body began "#1808 row 132", and #1808 closed when train PR 2195
+// landed, though no member closed it. So a closing word on a task that no landing member's own Closes,
+// Fixes or Resolves line names refuses, wherever the train would carry it to main.
+class ClosingWords {
+  constructor(manifest) {
+    this.repository = String(manifest.repository || 'local/repository').toLowerCase();
+    this.closed = new Set(landing(manifest).flatMap(member => (member.links || []).map(line => /^(?:Closes|Fixes|Resolves) #(\d+)$/.exec(line.trim())).filter(Boolean).map(match => `${this.repository}#${match[1]}`)));
+  }
+
+  // One problem for each task `text` closes that no member closes. `where` names the text, `when` the moment it
+  // closes, and `fix` the remedy; a text the reader refuses (too long, too many closing words) refuses too.
+  problems(text, { where, when, fix }) {
+    let refs;
+    try { refs = closure.closingReferences(text, this.repository); } catch (error) { return [`${where} could not be read for closing words (${error.message}), so the tasks it closes ${when} are not known: ${fix('#<n>')}`]; }
+    const lines = text.split(/\r?\n/);
+    const seen = new Set();
+    return refs.filter(ref => !this.closed.has(`${ref.repository}#${ref.number}`)).flatMap(ref => {
+      const target = ref.repository === this.repository ? `#${ref.number}` : `${ref.repository}#${ref.number}`;
+      if (seen.has(`${target}:${ref.line}`)) return [];
+      seen.add(`${target}:${ref.line}`);
+      const quote = lines.slice(ref.wordLine - 1, ref.line).map(line => line.trim()).filter(Boolean).join(' / ');
+      const at = ref.wordLine === ref.line ? `line ${ref.line}` : `lines ${ref.wordLine}-${ref.line}`;
+      return [`${where}, ${at} ("${quote.length > 160 ? `${quote.slice(0, 157)}...` : quote}"), closes ${target} ${when} (GitHub reads a closing word before a task number, across a line break too), but no member's Closes line names ${target}: ${fix(target)}`];
+    });
+  }
+}
+
+// Every commit message the train would carry to main, read for closing words (ClosingWords), each named by
+// the pull request whose head holds it.
+function commitClosings(cwd, manifest, main, head) {
+  const words = new ClosingWords(manifest);
+  // A carried pull request's own commits are also inside its carrier's head: it is named first, as their author.
+  const owners = [...(manifest.carried || []), ...manifest.members, ...boardedThenEjected(manifest).map(entry => ({ ...entry, ejected: true }))];
+  const log = git(cwd, ['log', '--format=%x1e%H%x00%B', `${main}..${head}`]).stdout;
+  const when = 'when it reaches main';
+  return log.split('\x1e').filter(Boolean).flatMap(record => {
+    const [commit, message = ''] = record.split('\0');
+    const sha = commit.trim();
+    // Whose commit it is costs a git read per pull request, so it is asked only of a commit that refuses.
+    if (!words.problems(message, { where: '', when, fix: () => '' }).length) return [];
+    const owner = owners.find(entry => isAncestor(cwd, sha, entry.head));
+    const whose = owner ? `#${owner.pr}${owner.ejected ? ' (ejected)' : ''}` : 'the train';
+    const fix = target => (owner
+      ? `reword that commit on ${whose}'s branch so no closing word comes right before the number (Refs ${target}), then board its new head once its review passes, or ${owner.ejected ? 'rebuild the train without it' : `eject #${owner.pr}`}`
+      : 'rebuild the train');
+    return words.problems(message, { where: `commit ${sha.slice(0, 12)} of ${whose}`, when, fix });
+  });
 }
 
 // The manifest's ejected rows as plain table cells (a pull request number, a full SHA, a fixed reason).
@@ -1339,14 +1396,14 @@ function livePr(repository, number, liveFile) {
   if (liveFile) {
     const facts = JSON.parse(fs.readFileSync(liveFile, 'utf8'))[String(number)];
     if (!facts) throw new TrainError(`--live has no entry for #${number}`);
-    return { state: facts.state, head: facts.head, body: facts.body, base: facts.base };
+    return { state: facts.state, head: facts.head, body: facts.body, base: facts.base, title: facts.title };
   }
   if (!repository) throw new TrainError('land needs "repository" in the manifest to read pull requests');
   // REST, not `gh pr view`: some hosts (cloud sessions among them) refuse GitHub's GraphQL API.
   const result = spawnSync('gh', ['api', `repos/${repository}/pulls/${number}`], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
   if (result.error || result.status !== 0) throw new TrainError(`could not read #${number}: ${result.error ? result.error.message : (result.stderr || '').trim()}`);
   const value = JSON.parse(result.stdout);
-  return { state: value.merged ? 'MERGED' : String(value.state || '').toUpperCase(), head: value.head && value.head.sha, body: typeof value.body === 'string' ? value.body : '', base: value.base && value.base.ref };
+  return { state: value.merged ? 'MERGED' : String(value.state || '').toUpperCase(), head: value.head && value.head.sha, body: typeof value.body === 'string' ? value.body : '', base: value.base && value.base.ref, title: typeof value.title === 'string' ? value.title : '' };
 }
 
 // The check contexts at `sha` (required-checks.cjs): --live's "checks", "workflow_runs" and "statuses"
@@ -1423,6 +1480,14 @@ function memberUatProblem(member, facts) {
   return null;
 }
 
+// The closing words in a pull request's live title and body (ClosingWords), which GitHub acts on once it
+// marks that pull request merged. A title or body GitHub gave none of reads as empty.
+function liveClosings(words, who, facts) {
+  const fix = target => `edit it so no closing word comes right before the number (Refs ${target}), then land again`;
+  return [['title', facts.title], ['body', facts.body]].filter(([, text]) => typeof text === 'string')
+    .flatMap(([part, text]) => words.problems(text, { where: `${who}'s live ${part}`, when: 'when the train lands', fix }));
+}
+
 function land(cwd, manifest, options) {
   if (!Number.isInteger(options.pr) || options.pr <= 0) throw new TrainError('--pr must be the train pull request number');
   if (!SHA.test(options.head || '')) throw new TrainError('--head must be the train pull request head as a full SHA');
@@ -1441,6 +1506,7 @@ function land(cwd, manifest, options) {
   if (checksProblem) problems.push(checksProblem);
   // A carried pull request is checked as a member is: GitHub marks it
   // merged with the train.
+  const words = new ClosingWords(manifest);
   for (const member of landing(manifest)) {
     const facts = livePr(manifest.repository, member.pr, options.live);
     if (facts.state !== 'OPEN') problems.push(`#${member.pr} is ${facts.state}`);
@@ -1451,7 +1517,9 @@ function land(cwd, manifest, options) {
     if (member.tier === 'RISKY' && !member.owner_ok) problems.push(`#${member.pr} is RISKY and has no owner merge OK recorded`);
     const uat = memberUatProblem(member, facts);
     if (uat) problems.push(uat);
+    problems.push(...liveClosings(words, `#${member.pr}`, facts));
   }
+  problems.push(...liveClosings(words, 'the train pull request', train));
   // An ejected member's commits stay in the train, reverted: GitHub marks its pull request merged
   // when the train lands if its live head is any commit the train holds.
   for (const entry of boardedThenEjected(manifest)) {
@@ -1651,7 +1719,8 @@ function parseArgs(argv) {
 // or { governance: 'off', wait: false, line } where Toolkit's GitHub governance is off (DISABLED or
 // UNDECIDED, as requireTrains decides), since no cap holds there. Governance that is ENABLED but whose
 // merged binding read is stale or incomplete is no "off": assign refuses there, so the load is unknown and
-// this throws, naming the governance status step. Any other read that fails throws, naming why.
+// this throws, naming the governance status step; ERROR governance throws too, naming that step without the
+// stale-read reason, which is not its cause. Any other read that fails throws, naming why.
 // `programmeDeps` is only for tests (programme.cjs openContext's).
 function readLoad(cwd, options) {
   const programme = require('../../skills/github-program-reconciler/scripts/programme.cjs');
@@ -1661,8 +1730,13 @@ function readLoad(cwd, options) {
     if (error.code === 'GITHUB_GOVERNANCE_OFF' && ['DISABLED', 'UNDECIDED'].includes(error.details?.governance)) {
       return { governance: 'off', wait: false, line: "Open task work: no open-PR cap here, since Toolkit's GitHub governance is off; new builds may start" };
     }
+    // Only ENABLED governance waits on a fresh binding read; any other state (ERROR: an invalid merged binding,
+    // or one that asks for a newer Toolkit) has a reason the status step names.
+    if (error.code === 'GITHUB_GOVERNANCE_OFF' && error.details?.governance === 'ENABLED') {
+      throw new TrainError(`governance is ENABLED here but programme commands cannot run yet (the merged binding read is stale or incomplete), so the open-PR cap's load is unknown and assign refuses new builds: read it again online with ${governance.governanceCommand('status')}, then retry`);
+    }
     if (error.code === 'GITHUB_GOVERNANCE_OFF') {
-      throw new TrainError(`governance is ${error.details?.governance || 'not readable'} here but programme commands cannot run yet (the merged binding read is stale or incomplete), so the open-PR cap's load is unknown and assign refuses new builds: read it again online with ${governance.governanceCommand('status')}, then retry`);
+      throw new TrainError(`governance is ${error.details?.governance || 'not readable'} here, so programme commands cannot run and the open-PR cap's load is unknown; assign refuses new builds: run ${governance.governanceCommand('status')} to see why (such as an invalid merged binding, or one that asks for a newer Toolkit), fix that, then retry`);
     }
     throw new TrainError(`the open PRs and task states could not be read (${error.code || error.message}), so the open-PR cap's load is unknown; run it again`);
   }

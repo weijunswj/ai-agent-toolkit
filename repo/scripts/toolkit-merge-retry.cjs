@@ -21,7 +21,8 @@
 //   5. Still no reason: it names the same merge command, once for each head (kept for a day with the merge
 //      approvals). The approval the refused merge used counts once more for that head (the merge hold's
 //      MergeApprovals.tryAgain). A second refusal goes to the owner, with GitHub's words.
-// A read that fails or runs out of time decides nothing: it says so, and the same command is run again.
+// A read that fails or runs out of time decides nothing: it says so, and the same command is run again. A
+// second such run in a row for the same head goes to the owner with GitHub's words (kept with the approvals).
 //
 // --live reads GitHub facts from a JSON file instead of `gh`, read again on each read:
 //   { "<pr>": { "state": "OPEN", "isDraft": false, "headRefOid": "<sha>", "baseRefName": "main",
@@ -116,7 +117,16 @@ class MergeRetry {
     Object.assign(this, { reader, approvals, repository, required, producers, now, sleep });
   }
 
+  // A read that gives no answer decides nothing once; a second in a row for the same head goes to the owner, so a
+  // computer whose reads keep failing never loops the retry with the owner unaware (MergeApprovals.unreadBefore).
   async run({ pr, head, words }) {
+    const result = await this.#decide({ pr, head, words });
+    const unread = result.state === 'unread';
+    if (!this.approvals.unreadBefore(this.repository, pr, head, unread) || !unread) return result;
+    return this.#owner(pr, head, `"${oneLine(words)}"`, result, { twice: true });
+  }
+
+  async #decide({ pr, head, words }) {
     const said = readWords(words);
     const quote = `"${oneLine(words)}"`;
     if (!said.github) return this.#stop('not-github', `these words do not read as GitHub refusing the merge, so it is not tried again: ${quote}. A refusal by Toolkit's merge hold, another hook or the app is never retried this way: do what it says`);
@@ -165,11 +175,12 @@ class MergeRetry {
     return null;
   }
 
-  #owner(pr, head, quote, unread) {
-    return this.#stop('owner', `GitHub refused #${pr} at ${head.slice(0, 12)} again after the one retry, so it is not tried a third time. Tell the owner now, with GitHub's own words: ${quote}.${unread ? ' Say too that the pull request could not be read just now, so its state is not known.' : ' Nothing on the pull request explains it.'} The owner decides what happens next`);
+  #owner(pr, head, quote, unread, { twice = false } = {}) {
+    const why = twice ? `#${pr} at ${head.slice(0, 12)} could not be read twice in a row (${oneLine(unread.why)}), so the merge is not tried again from here` : `GitHub refused #${pr} at ${head.slice(0, 12)} again after the one retry, so it is not tried a third time`;
+    return this.#stop('owner', `${why}. Tell the owner now, with GitHub's own words: ${quote}.${unread ? ' Say too that the pull request could not be read just now, so its state is not known.' : ' Nothing on the pull request explains it.'} The owner decides what happens next`);
   }
 
-  #unread(pr, why) { return this.#result('unread', 2, `#${pr} could not be read in full (${oneLine(why)}), so nothing was decided: run this command again before any merge`); }
+  #unread(pr, why) { return { ...this.#result('unread', 2, `#${pr} could not be read in full (${oneLine(why)}), so nothing was decided: run this command again before any merge (a second read like this goes to the owner)`), why }; }
 
   #stop(state, summary) { return this.#result(state, 1, summary); }
 

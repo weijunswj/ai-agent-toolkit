@@ -139,6 +139,34 @@ test('body says Agent UAT: PASSED only from each owner-test member\'s own line (
   }
 });
 
+// #1030 row 116: a member's live body (or title), or the train's own, whose closing word names a task no member
+// closes would close that task when the train lands, so land refuses it and names the line.
+test('land refuses a live title or body whose closing word names a task no member closes', t => {
+  const f = fixture(t);
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' });
+  const { result, out } = built(f, [f.member(1, one, { links: ['Refs #1808'] }), f.member(2, two, { links: ['Closes #34'] })]);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  const live = path.join(f.root, 'live.json');
+  const land = (oneFacts, trainFacts = {}) => {
+    fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', ...checkFacts.live(result.head, checkFacts.GREEN), 50: { state: 'OPEN', base: 'main', head: result.head, ...trainFacts },
+      1: { state: 'OPEN', head: one, body: MEMBER_BODY, ...oneFacts }, 2: { state: 'OPEN', head: two, body: `${MEMBER_BODY}\nCloses #34\n` } }));
+    return train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
+  };
+  const said = landing => landing.problems.filter(problem => / closes /.test(problem));
+  const tail = (target, when) => `closes ${target} ${when} (GitHub reads a closing word before a task number, across a line break too), but no member's Closes line names ${target}: edit it so no closing word comes right before the number (Refs ${target}), then land again`;
+  assert.deepEqual(said(land({ body: `Change for the same fix\n\n#1808 row 132: more.\n\n${MEMBER_BODY}Refs #1808\n` })),
+    [`#1's live body, lines 1-3 ("Change for the same fix / #1808 row 132: more."), ${tail('#1808', 'when the train lands')}`]);
+  assert.deepEqual(said(land({ title: 'Fixes #77: the reader' }, { body: 'Merge train.\n\nresolved:\n#78\n' })), [
+    `#1's live title, line 1 ("Fixes #77: the reader"), ${tail('#77', 'when the train lands')}`,
+    `the train pull request's live body, lines 3-4 ("resolved: / #78"), ${tail('#78', 'when the train lands')}`,
+  ]);
+  // #2 closes #34 itself, and a closing word apart from its number (a full stop between) closes nothing.
+  const clean = land({ title: 'Read #34 again', body: `The same fix.\n\n#1808 row 132.\n\n${MEMBER_BODY}` }, { body: 'Merge train.\n\nCloses #34 (member #2, UAT: NOT_REQUIRED)\n' });
+  assert.deepEqual(said(clean), []);
+  assert.equal(clean.ok, true, clean.problems.join('\n'));
+});
+
 test('body names each owner-test member\'s own evidence on one line, and the manifest takes only a PASSED line with evidence', t => {
   const f = fixture(t);
   const owed = (pr, evidence, extra = {}) => f.member(pr, String(pr).repeat(40), { uat: OWED, agent_uat: `Agent UAT: PASSED (${evidence})`, ...extra });
