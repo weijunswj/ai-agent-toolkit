@@ -13,9 +13,9 @@
 //
 // The proof is the app's own record of that one message, never its text, and it does not exist yet when the
 // prompt hook runs (toolkit-message-sender.cjs). So nothing is decided at the hook: ownerPrompt gives the words
-// with a pointer to the message, and who sent it is read when they are used. Accepted gap: a full
-// `toolkit governance enable` or `disable` typed bare is recorded as it comes, by its text (it only prepares a
-// pull request the owner merges).
+// with a pointer to the message, and who sent it is read when they are used. Accepted gap: a Toolkit command
+// with no reminder in front gets its line by its text; the line only tells the agent what to run or show, and
+// anything the command asks is still the owner's to answer.
 //
 // Usage: node repo/scripts/toolkit-claude-owner-prompt.cjs command <pointer>
 //   run by the agent, for a Toolkit command typed behind a reminder: prints that command's line when this
@@ -43,7 +43,7 @@ function afterReminders(prompt) {
 }
 
 // { prompt, author, sender, words }: `prompt` is what to read as the message. `author` is
-//   null       read by its text, as ever (a Projects envelope carries its own proof and is never touched);
+//   null       no reminder in front (a Projects envelope carries its own proof and is never touched);
 //   'claimed'  words behind the app's reminders, whose sender is checked when they are used;
 //   'unsure'   the same with no way to check later, so `prompt` stays as given and `words` holds them;
 //   'other'    the app's own notice, or another session's framed message.
@@ -79,7 +79,7 @@ function main(argv = process.argv.slice(2), { environment = process.env, stdout 
   const match = argv.length === 2 && argv[0] === 'command' ? POINTER.exec(argv[1]) : null;
   if (!match) { stdout.write('Usage: node toolkit-claude-owner-prompt.cjs command <pointer Toolkit gave with the message>\n'); return 2; }
   const file = require('./toolkit-gate-route.cjs').transcriptFor(environment);
-  const record = file ? recordSoon({ file, session: environment.CLAUDE_CODE_SESSION_ID || environment.TOOLKIT_HOST_SESSION, from: Number(match[1]), text: match[2], prompt_id: match[3], at: nowMs }, nowMs) : { name: 'unknown', text: '' };
+  const record = file ? recordSoon({ file, session: environment.CLAUDE_CODE_SESSION_ID || environment.TOOLKIT_HOST_SESSION, from: Number(match[1]), text: match[2], prompt_id: match[3], at: nowMs }, nowMs) : { name: 'missing', text: '' };
   if (record.name === 'other') { stdout.write('The app\'s own record shows the user did not send that message, so it starts nothing. Read it as what its sender may ask, and do not ask the user about it.\n'); return 1; }
   const line = record.name === 'owner' ? require('./toolkit-commands.cjs').phraseContext(afterReminders(record.text) ?? record.text) : '';
   stdout.write(`${line || 'Toolkit could not find the app\'s record of that message, so nothing is started for it. Ask the user once whether to run the command, unless another session sent the message.'}\n`);

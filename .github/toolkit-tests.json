@@ -589,10 +589,6 @@
       "windows": 120
     },
     "raised": {
-      "windows:repo/tests/toolkit-governance-summary.test.cjs": {
-        "seconds": 140,
-        "reason": "measured p99 124.8 s over 152 passing CI shard runs, 2026-12-08 to 2026-12-09 (repo/contracts/ci/test-duration-spread.json)"
-      },
       "windows:repo/tests/toolkit-push-matrix.test.cjs": {
         "seconds": 150,
         "reason": "measured p99 127.7 s over 149 passing CI shard runs, 2026-12-08 to 2026-12-09 (repo/contracts/ci/test-duration-spread.json)"
@@ -869,10 +865,11 @@
       "repo/tests/toolkit-governance-refresh-freshness.test.cjs": 3.3,
       "repo/tests/toolkit-governance-ruleset.test.cjs": 0.4,
       "repo/tests/toolkit-governance-security.test.cjs": 4,
+      "repo/tests/toolkit-governance-settings-fix.test.cjs": 3.2,
       "repo/tests/toolkit-governance-start-block.test.cjs": 0.2,
       "repo/tests/toolkit-governance-state-ruleset.test.cjs": 0.2,
       "repo/tests/toolkit-governance-state.test.cjs": 0.6,
-      "repo/tests/toolkit-governance-summary.test.cjs": 6.6,
+      "repo/tests/toolkit-governance-summary.test.cjs": 3.4,
       "repo/tests/toolkit-governance-switch.test.cjs": 1.8,
       "repo/tests/toolkit-governance-turn-off.test.cjs": 1.3,
       "repo/tests/toolkit-governance-unavailable.test.cjs": 0,
@@ -1369,10 +1366,11 @@
       "repo/tests/toolkit-governance-refresh-freshness.test.cjs": 6.2,
       "repo/tests/toolkit-governance-ruleset.test.cjs": 11.2,
       "repo/tests/toolkit-governance-security.test.cjs": 11.2,
+      "repo/tests/toolkit-governance-settings-fix.test.cjs": 46.5,
       "repo/tests/toolkit-governance-start-block.test.cjs": 3.4,
       "repo/tests/toolkit-governance-state-ruleset.test.cjs": 2,
       "repo/tests/toolkit-governance-state.test.cjs": 5,
-      "repo/tests/toolkit-governance-summary.test.cjs": 96.6,
+      "repo/tests/toolkit-governance-summary.test.cjs": 50.1,
       "repo/tests/toolkit-governance-switch.test.cjs": 30.1,
       "repo/tests/toolkit-governance-turn-off.test.cjs": 10,
       "repo/tests/toolkit-governance-unavailable.test.cjs": 0,

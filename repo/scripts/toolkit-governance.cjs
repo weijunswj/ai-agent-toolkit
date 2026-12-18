@@ -131,7 +131,7 @@ const USAGE = `Usage: ${governance.governanceCommand('<status|discover|enable|di
   + `       ${governance.governanceCommand('finish')} (right after the setup pull request merges; a later session start runs it otherwise)\n`
   + `       ${governance.governanceCommand('programme-update')} (the controller, when its turn-end check says the programme file is behind: prepares the update pull request with no question)\n`
   + `       ${governance.governanceCommand('visibility [--expect public|private|internal] [--json]')} (the controller, when the sweep reports a visibility change: writes what the visibility allows, each read back, with no question)\n`
-  + `       ${governance.governanceCommand('takeover-check')} (the controller takeover's read of every table row, or, where governance is off, of whether off is real; JSON)\n`;
+  + `       ${governance.governanceCommand('takeover-check [--file-tasks]')} (the controller takeover's read of every table row, or, where governance is off, of whether off is real; JSON; it writes nothing to GitHub, but --file-tasks, for a takeover that has claimed, files each CI weakness as the controller's task)\n`;
 
 const RULES_TEXT = Object.freeze({
   ENABLED: 'Global rules and coding gates, plus GitHub governance: programme records, decision traces and evidence custody.',
@@ -272,6 +272,8 @@ class ToolkitGovernanceCli {
     if (rest[0] === 'publish' && rest.length === 3 && rest[1] === '--run' && /^[a-f0-9]{32}$/.test(rest[2])) {
       requestedRun = rest[2]; rest = ['publish'];
     }
+    let fileTasks = false;
+    if (rest.length === 2 && rest[0] === 'takeover-check' && rest[1] === '--file-tasks') { fileTasks = true; rest = ['takeover-check']; }
     const command = ALIASES[rest[0]] || rest[0];
     const roots = [];
     if (command === 'migrate') {
@@ -299,7 +301,7 @@ class ToolkitGovernanceCli {
       if (command === 'publish') return this.#publishPending(json, requestedRun);
       if (command === 'off') return await this.#offCommand(json);
       if (command === 'programme-update') return this.#programmeUpdateCommand(json);
-      if (command === 'takeover-check') return this.#takeoverCheck();
+      if (command === 'takeover-check') return this.#takeoverCheck({ file: fileTasks });
       if (command === 'visibility') return await this.#visibility(json, expected);
       if (command === 'setup' || command === 'refresh') {
         this.#turnOnNumber = null;
@@ -853,12 +855,13 @@ class ToolkitGovernanceCli {
     // The summary's text, made once, when a run first shows it to the owner: it files each weakness
     // it lists for the repository's controller as a child task (owner decision INT-TK421-1399), once,
     // and a task still open is named again. A run that shows no summary (a --json read, an answer
-    // that shows nothing) never makes it, so it files nothing.
+    // that shows nothing) never makes it, so it files nothing, and neither does a takeover's check that
+    // claims nothing (`file` false).
     let text = null;
-    const shown = () => {
+    const shown = ({ file = true } = {}) => {
       if (text !== null) return text;
       const weaknesses = state.root ? facts.settings?.controller || [] : [];
-      const filed = weaknesses.length ? this.#maintenance({ write: () => true }, null).fileWeaknesses({ root: state.root, slug: state.repository }, weaknesses) : [];
+      const filed = weaknesses.length ? this.#maintenance({ write: () => true }, null).fileWeaknesses({ root: state.root, slug: state.repository }, weaknesses, { file }) : [];
       text = summary.renderSummary({ ...facts, settings: summary.withTasks(facts.settings, filed) }, { held, finished });
       return text;
     };
@@ -1474,8 +1477,10 @@ class ToolkitGovernanceCli {
   // What a controller takeover says about governance here (toolkit-governance-takeover.cjs): one line of JSON.
   // On: every table row read live as `toolkit governance` reads it, once more where a row was not read; with
   // anything to say, the table and its own questions, noted for the owner's reply as any showing of them is.
-  // Off: only whether off is real. Nothing is changed and no setup is offered or carried on.
-  #takeoverCheck() {
+  // Off: only whether off is real. Nothing is changed and no setup is offered or carried on. Only the takeover
+  // that has just claimed (`--file-tasks`) files a workflow weakness as the controller's task, as `toolkit
+  // governance` does; any other run writes nothing to GitHub and names the tasks already open.
+  #takeoverCheck({ file }) {
     const { state, refreshed, unread } = this.#freshState({ live: true });
     const print = value => { this.#stdout.write(`${JSON.stringify(value)}\n`); return 0; };
     if (state.state !== 'ENABLED') return print(takeoverCheck.offCheck(state, { unread, ...this.#offReaders }));
@@ -1489,7 +1494,7 @@ class ToolkitGovernanceCli {
     if (takeoverCheck.inOrder(standing)) return print(takeoverCheck.fine());
     const cloud = this.#cloud();
     const noted = !cloud && this.#note(state, reference, parts);
-    return print(takeoverCheck.behind(standing, { text: view.show(), agents: view.agents, answer: cloud ? CLOUD_BANK : noted ? null : NOT_NOTED }));
+    return print(takeoverCheck.behind(standing, { text: view.show({ file }), agents: view.agents, answer: cloud ? CLOUD_BANK : noted ? null : NOT_NOTED }));
   }
 
   #storeCheck(state, store, app) {
