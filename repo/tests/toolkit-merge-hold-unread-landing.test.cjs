@@ -270,6 +270,15 @@ const REF_WRITES = [
   `G=git; gh api -X PATCH repos/owner/a/$G/refs/heads/main -f sha=${SHA}`, `gh api -X PATCH "repos/owner/a/git/refs/$(cat ref)" -f sha=${SHA}`, `gh api -X PATCH repos/owner/a/git/refs/\`cat ref\` -f sha=${SHA}`,
   `gh api -X PATCH repos/owner/a/git/refs/heads%2Fmain -f sha=${SHA}`, `gh api -X PATCH repos/owner/a/gi%74/refs%2fheads/main -f sha=${SHA}`, `cmd /c "gh api -X PATCH repos/owner/a/git/refs/%R% -f sha=${SHA}"`,
 ];
+// Each hook keeps its own copy of that screen, since a module they share may be what failed to load: a copy changed
+// alone would leave one host narrower than the other.
+test('both hooks screen a merge hold that cannot load with the same lines', () => {
+  const copied = file => ['^const LANDS = .*$', '^const FILLED_REF = .*$', '^const FILLED_FIELD = .*$', '^const landsIn = .*$', '^function mentionsMergeOrPush\\(input\\) \\{\\n[\\s\\S]*?\\n\\}$']
+    .map(line => new RegExp(line, 'm').exec(fs.readFileSync(path.join(__dirname, '..', 'scripts', file), 'utf8').replace(/\r\n/g, '\n'))?.[0]);
+  assert.ok(copied('toolkit-governance-hook.cjs').every(Boolean));
+  assert.deepEqual(copied('toolkit-codex-helper-hook.cjs'), copied('toolkit-governance-hook.cjs'));
+});
+
 test('with the merge hold unable to load, a write to a branch\'s ref is refused on both hosts, and ordinary reads pass', async t => {
   const ctx = context(t);
   assert.deepEqual(passing(ctx, [BASH[0], BASH[2]], REF_WRITES), [], 'the hold itself refuses each');
