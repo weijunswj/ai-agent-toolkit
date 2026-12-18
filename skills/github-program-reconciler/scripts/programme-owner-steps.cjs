@@ -55,7 +55,7 @@ function mergeHeld(outcome, child, carries) {
   return reviewed === pr.head || carries(reviewed, pr.head) !== false;
 }
 
-// The owner steps of the tasks in `docs` (a Map of child documents), in the stored board order (storedOrder).
+// The owner steps of the tasks in `docs` (a Map of child documents), in the graph's order (graphOrder).
 // `versionAt(head)` gives a UAT's needs and `carries(from, to)` whether a passed review at `from` still
 // holds at the PR head `to` (carryReader; without it, only a verdict at the PR head counts). A held
 // merge is its own step (a decision with `merge: true`), first on its task, and never folded into a test
@@ -64,7 +64,7 @@ function mergeHeld(outcome, child, carries) {
 function ownerSteps({ parent, docs, versionAt, carries = () => false }) {
   const closeOk = new Set(state.openFindings(parent.attention).filter(entry => entry.code === 'OWNER_OK_CLOSE').map(entry => entry.issue));
   const waits = new Map(state.ownerWaits(parent, docs).map(wait => [wait.issue, wait]));
-  return state.storedOrder(parent, docs, new Map()).flatMap(outcome => {
+  return state.graphOrder(parent, docs, new Map()).flatMap(outcome => {
     const { issue } = outcome;
     const child = docs.get(issue);
     // ownerWaits already leaves out what a blocker holds; a held merge reads it here (state.waitsOnBlocker).

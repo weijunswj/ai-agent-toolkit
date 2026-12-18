@@ -29,8 +29,10 @@ const ROW = /^\|((?:\\\||[^|])*)\|#([1-9][0-9]*)\|((?:\\\||[^|])*)\|((?:\\\||[^|
 const REVISION_LINE = /^<!-- programme-state parent=(\d+)@(\d+) children=((?:\d+:\d+)?(?:,\d+:\d+)*) -->$/;
 const ATTENTION_LINE = /^\*\*.*\*\* · (Holds: \d+ · Full list: `programme\.cjs attention`)$/;
 const GENERATED_LINE = /^_Generated from the programme state \(revision \d+\)\./;
-// The order of the graph's bands (graphOrder): the NOW bands, the queue, then finished rows.
-const BAND_ORDER = Object.freeze([...state.GRAPH_BANDS, 'COMPLETED', 'RETIRED']);
+// The finished rows' statuses, in the order the graph lists them after the open rows (graphOrder). Any other
+// status is an open task's, a word of another Toolkit release included, so a page that release drew keeps its
+// numbers and its order.
+const FINISHED = Object.freeze(['COMPLETED', 'RETIRED']);
 // The answers GitHub gives an edit it refuses under its content and secondary rate limits.
 const REFUSED_EDIT = new Set([403, 429]);
 const sameText = (a, b) => String(a ?? '').replace(/\r\n/g, '\n') === String(b ?? '').replace(/\r\n/g, '\n');
@@ -52,17 +54,17 @@ function graphRows(lines) {
 }
 
 // The graph block body drawn from `parentDoc`: every open row's Queue # (programme-state.cjs queueCell), and
-// the rows in graphOrder's order, by status and then by queue number; finished rows keep theirs, after the open
-// ones. With `task` ({ issue, row: { status, text }, revision }) that task's row and revision are replaced too, a
-// task just finished going last in its band. The revision line names the parent revision drawn, so a writer
+// the open rows by queue number, whatever their status (graphOrder); finished rows keep their order, after the
+// open ones. With `task` ({ issue, row: { status, text }, revision }) that task's row and revision are replaced too, a
+// task just finished going last among the rows of its status. The revision line names the parent revision drawn, so a writer
 // holding an older one leaves the page alone (pageAhead). Null when the block has no row for the task.
 function redrawRows(blockBody, parentDoc, task = null) {
   const lines = String(blockBody).split('\n');
   const rows = graphRows(lines);
   if (task && !rows.some(entry => entry.issue === task.issue)) return null;
   const catalogued = new Map((parentDoc.outcomes || []).map(outcome => [outcome.issue, outcome]));
-  const rank = entry => { const at = BAND_ORDER.indexOf(entry.status); return at === -1 ? BAND_ORDER.length : at; };
-  const open = entry => state.GRAPH_BANDS.includes(entry.status);
+  const rank = entry => FINISHED.indexOf(entry.status);
+  const open = entry => rank(entry) === -1;
   const drawn = rows.map(entry => {
     if (entry.issue === task?.issue) return { ...entry, ...task.row, last: entry.status !== task.row.status };
     const outcome = catalogued.get(entry.issue);
@@ -229,7 +231,7 @@ class RowPainter {
     // A task's `after` waits: finished in the catalogue, or shown finished (or archived off) on the page.
     const shown = new Map(graphRows(lines).map(entry => [entry.issue, entry.status]));
     const finished = new Set((parentDoc.outcomes || []).filter(entry => state.isFinished(entry, entry.issue === issue ? child : null)
-      || ['COMPLETED', 'RETIRED'].includes(shown.get(entry.issue)) || !shown.has(entry.issue)).map(entry => entry.issue));
+      || FINISHED.includes(shown.get(entry.issue)) || !shown.has(entry.issue)).map(entry => entry.issue));
     const read = { ...state.boardFacts(parentDoc, docs, { now: this.now(), journals }), finished };
     const taskIssue = { number: issue, title: taskPage.title, closed_at: taskPage.closed_at };
     // The row's update time: the document's, or the time the page already shows when that is later

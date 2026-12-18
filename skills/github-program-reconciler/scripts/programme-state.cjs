@@ -3063,19 +3063,14 @@ function revisionLine(parent, children) {
 // only the owner's UAT, a release, an owner step or the close is left, `BLOCKED` while a readable
 // prerequisite is unmet or the owner owes a decision, `WORKING · ON HOLD` only while parked on purpose
 // (INT-TK421-1679), else `WORKING · NEXT UP` (INT-TK421-1760), each with its reason. A finished outcome is
-// COMPLETED or RETIRED. PRs, review and UAT are on the task's own page. Rows sort by GRAPH_BANDS, each in
-// queue number order, then COMPLETED, then RETIRED (graphOrder).
+// COMPLETED or RETIRED. PRs, review and UAT are on the task's own page. The status never orders the rows:
+// every open task is listed by its queue number (graphOrder, INT-TK421-1783).
 const NOW_IN_PROGRESS = 'WORKING · IN PROGRESS';
 const NOW_NEXT_UP = 'WORKING · NEXT UP';
 const NOW_SIGN_OFF = 'WORKING · AWAITING SIGN-OFF';
 const NOW_ON_HOLD = 'WORKING · ON HOLD';
 const NOW_BLOCKED = 'BLOCKED';
 const QUEUED = 'QUEUED';
-// CURRENT's "In progress" list; every other started row counts in CURRENT's holds.
-const IN_FLIGHT_BANDS = Object.freeze([NOW_IN_PROGRESS]);
-// The started bands, and the page's order (INT-TK421-1760), ON HOLD below the queue (INT-TK421-1679).
-const NOW_BANDS = Object.freeze([NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_SIGN_OFF, NOW_BLOCKED, NOW_ON_HOLD]);
-const GRAPH_BANDS = Object.freeze([NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_SIGN_OFF, NOW_BLOCKED, QUEUED, NOW_ON_HOLD]);
 // The status rule's windows. A gate session is at work while its current assignment wrote a checkpoint
 // journal in the last LIVE_WINDOW_HOURS (a usage-limit stop fits inside it), or for its first
 // LIVE_WINDOW_HOURS after launch before its first checkpoint; a returned gate is the lane's hand-off for
@@ -3194,22 +3189,11 @@ function sgtMinute(ms) {
   return new Date(ms + 8 * HOUR_MS).toISOString().slice(0, 16).replace('T', ' ');
 }
 
-// The programme graph's rows: by status (GRAPH_BANDS), and inside each status by queue number, lowest
-// first (programme-queue-numbers.cjs byNumber: tasks with none last, then by issue), so no status ever shows its
-// numbers out of order. Then every finished row, oldest completion first and the most recent last (unknown
-// times last). Nested children sort like any other row. The bands come from taskBand with the board facts
-// (`facts`), so the same documents and facts always give the same order.
-function graphOrder(parent, children, issues, facts) {
-  const finished = parent.outcomes.filter(outcome => isFinished(outcome, children.get(outcome.issue)));
-  const active = parent.outcomes.filter(outcome => !finished.includes(outcome));
-  const bands = new Map(active.map(outcome => [outcome.issue, GRAPH_BANDS.indexOf(statusCell(outcome, children.get(outcome.issue), facts))]));
-  return [...active.sort((a, b) => bands.get(a.issue) - bands.get(b.issue) || queueNumbers.byNumber(a, b)), ...finishedOrder(finished, children, issues)];
-}
-
-// The catalogue without the board's session-dependent statuses: the open tasks by queue number, then the
-// finished rows. Owner waits and owner steps list in it: what they show is read from stored state alone, so
-// they need no journal read.
-function storedOrder(parent, children, issues) {
+// The one order of the programme's tasks (INT-TK421-1783): every open task by queue number, lowest first,
+// whatever its status (programme-queue-numbers.cjs byNumber: tasks with none last, then by issue), then the
+// finished rows (finishedOrder). The graph, CURRENT's In progress list, the native sub-issues, the archive
+// parts, the owner waits and the owner steps all list in it. Nested children sort like any other row.
+function graphOrder(parent, children, issues) {
   const finished = parent.outcomes.filter(outcome => isFinished(outcome, children.get(outcome.issue)));
   return [...parent.outcomes.filter(outcome => !finished.includes(outcome)).sort(queueNumbers.byNumber), ...finishedOrder(finished, children, issues)];
 }
@@ -4152,7 +4136,7 @@ function agentStep(outcome, child) {
   return { ask, after: gateAtWork(child) ? publicText(child.gate.role) : null };
 }
 
-// The tasks waiting on the owner, in the stored board order (storedOrder), each with its step, PR and head. A step
+// The tasks waiting on the owner, in the graph's order (graphOrder), each with its step, PR and head. A step
 // that is the owner's UAT also says why it is the owner's: `agent_uat` PASSED (the owner's look, or
 // close OK, is all that is left) or OWNER_ONLY (the owner must still test), with `uat_head`, the head
 // the UAT is owed and the agent's result was recorded at (a train merge, say, not the PR head), and
@@ -4160,7 +4144,7 @@ function agentStep(outcome, child) {
 // any gate but a RETIRED one, blocked or not), which `after` does not show for a gate on a task waiting on the
 // owner or a blocked gate; the stale-work net never offers the owner a close while one is.
 function ownerWaits(parent, children) {
-  return storedOrder(parent, children, new Map()).flatMap(outcome => {
+  return graphOrder(parent, children, new Map()).flatMap(outcome => {
     const child = children.get(outcome.issue);
     const step = ownerStep(outcome, child, parent.parent_issue);
     if (!step) return [];
@@ -4229,13 +4213,13 @@ function queueCell(outcome, finished) {
 // `facts` are the board facts of this read (boardFacts).
 function renderParentBlockBody(parent, children, issues, comments, facts) {
   const updated = outcome => lastUpdatedAt(outcome, children.get(outcome.issue), issues.get(outcome.issue), comments.get(outcome.issue) || []);
-  const rows = graphOrder(parent, children, issues, facts)
+  const rows = graphOrder(parent, children, issues)
     .map(outcome => graphRow(outcome, children.get(outcome.issue), issues.get(outcome.issue), facts, updated(outcome)).text);
   return [
     revisionLine(parent, children),
     '# PROGRAMME GRAPH',
     '',
-    `State revision ${parent.revision}. Order: ${GRAPH_BANDS.join(', ')}, each by Queue #, lowest first, then the latest ${GRAPH_COMPLETED_SHOWN} COMPLETED (most recent last). Queue # is each open task's own number: it keeps it until it closes, only the controller gives or changes one, and a free slot takes the lowest number that can start (a task that cannot is skipped and keeps its number; \`-\` is a task not placed yet, or finished). PRs, review and UAT are on each task page.`,
+    `State revision ${parent.revision}. Order: every open task by Queue #, lowest first, whatever its status, then the latest ${GRAPH_COMPLETED_SHOWN} COMPLETED (most recent last). Queue # is each open task's own number: it keeps it until it closes, only the controller gives or changes one, and a free slot takes the lowest number that can start (a task that cannot is skipped and keeps its number; \`-\` is a task not placed yet, or finished). PRs, review and UAT are on each task page.`,
     '',
     ...GRAPH_HEADER,
     ...rows,
@@ -4265,21 +4249,21 @@ function renderTraceBlockBody(number, comments = [], repository = '', handover =
     `${handover ? `Handover: [handover file](${handover}) · ` : ''}Decisions: \`programme.cjs trace ${number}\` · ${latest ? `Newest: [${latest.id}](${commentLink(issueUrl(repository, number), latest.id)})` : 'None yet.'}`].join('\n');
 }
 
-// The generated CURRENT summary, kept slim: the board line, the tasks in flight (IN_FLIGHT_BANDS: a
-// session at work on them) in Programme Graph order, each with its PR and what the session does, then
-// one line with the attention counts and the holds (every other started task, and queued ones listing
+// The generated CURRENT summary, kept slim: the board line, the `WORKING · IN PROGRESS` tasks (a session at
+// work, a quiet live gate or the task's own open pull request; idleBand) in Programme Graph order, each with
+// its Waiting on reason and, while that PR is open, the task's PR, then one line with the attention counts and the holds (every other started task, and queued ones listing
 // a blocker), then any open PASS_STOPPED finding in full, since a stopped pass means the page itself may
 // be behind. What starts next is the graph's queue; every other finding is in `programme.cjs
 // attention`. `facts` are the board facts of this read (boardFacts).
 function renderCurrentBlockBody(parent, children, issues, now, board, facts) {
-  const rows = graphOrder(parent, children, issues, facts).map(outcome => ({ outcome, child: children.get(outcome.issue), band: taskBand(outcome, children.get(outcome.issue), facts) }));
+  const rows = graphOrder(parent, children, issues).map(outcome => ({ outcome, child: children.get(outcome.issue), band: taskBand(outcome, children.get(outcome.issue), facts) }));
   // Only an open pull request is named, and not twice when nobody is at work and the reason names it.
   const named = reason => new Set([...String(reason).matchAll(/PR #(\d+)/g)].map(match => Number(match[1])));
   const openPr = row => (row.child.pr.number && ['OPEN', 'DRAFT'].includes(row.child.pr.state)
     && (row.band.atWork || !named(row.band.reason).has(row.child.pr.number)) ? `PR #${row.child.pr.number}` : null);
-  const working = rows.filter(row => IN_FLIGHT_BANDS.includes(row.band.status)).map(row => `- ${[`#${row.outcome.issue} ${taskName(row.outcome, issues.get(row.outcome.issue), facts.titles)}`,
+  const working = rows.filter(row => row.band.status === NOW_IN_PROGRESS).map(row => `- ${[`#${row.outcome.issue} ${taskName(row.outcome, issues.get(row.outcome.issue), facts.titles)}`,
     openPr(row), row.band.reason].filter(Boolean).join(' · ')}`);
-  const holds = rows.filter(row => row.child && !isFinished(row.outcome, row.child) && !IN_FLIGHT_BANDS.includes(row.band.status)
+  const holds = rows.filter(row => row.child && !isFinished(row.outcome, row.child) && row.band.status !== NOW_IN_PROGRESS
     && (row.band.status !== QUEUED || row.child.blockers.length)).length;
   return [
     '# CURRENT',
@@ -10233,7 +10217,7 @@ class Reconciler {
 
   // Native siblings follow the Programme Graph order.
   diffOrder(parent, observed, effects, findings, plannedParents, docs) {
-    const graph = graphOrder(parent, docs, observed.issues, this.boardFactsFor(parent, docs, observed));
+    const graph = graphOrder(parent, docs, observed.issues);
     const catalogued = new Set(parent.outcomes.map(outcome => outcome.issue));
     for (const [parentNumber, list] of observed.subIssues) {
       for (const sub of list) {
@@ -10412,10 +10396,12 @@ class Reconciler {
       || `Notes archived ${date} (part ${part.key.split('-').at(-1)} of ${notes.parts.length})` }));
     const rowLines = stateBody.split('\n').filter(line => graphRowIssue(line) !== null);
     const rows = rowLines.map(text => ({ text, issue: graphRowIssue(text), group: archiveTools().statusGroup(graphRowCells(text)[2]) }));
-    const candidates = archiveTools().GROUPS.flatMap(group => {
-      const list = rows.filter(row => row.group === group);
-      return ['RETIRED', 'COMPLETED'].includes(group) ? list : list.sort((a, b) => a.issue - b.issue);
-    });
+    // What leaves the page, in this order: retired rows, completed rows oldest first, then open rows from the
+    // end of the list, the highest queue number first whatever its status, so the page keeps its top.
+    const inGroup = group => rows.filter(row => row.group === group);
+    const finishedRows = [...inGroup('RETIRED'), ...inGroup('COMPLETED')];
+    const openRows = inGroup(archiveTools().OPEN_GROUP).reverse();
+    const candidates = [...finishedRows, ...openRows];
     const moved = [];
     let tracePaging = false;
     const safe = Math.min(SAFE_LIMIT, this.threshold);
@@ -10425,19 +10411,18 @@ class Reconciler {
       // Empty parts remain registered and are updated in place, never deleted or linked as rows.
       for (const entry of archive.filter(entry => entry.kind === 'graph' && !graphs.some(part => part.key === entry.key))) {
         graphs.push({ key: entry.key, kind: 'graph', group: entry.group, title: entry.group,
-          body: `${archiveTools().marker(entry.key)}\n# Programme graph: ${entry.group}\n\nNo rows are archived in this part.\n`, count: 0 });
+          body: `${archiveTools().marker(entry.key)}\n# Programme graph: ${archiveTools().groupHeading(entry.group)}\n\nNo rows are archived in this part.\n`, count: 0 });
       }
       const parts = [...graphs, ...noteParts];
       const posts = parts.filter(part => !archive.some(entry => entry.key === part.key && entry.comment_id)).length;
       const entryFor = part => archive.find(entry => entry.key === part.key);
       const commentId = part => entryFor(part)?.comment_id || '9'.repeat(19);
       const link = part => commentLink(issueUrl(this.binding.repository, number), commentId(part));
-      // One link line under the table: earlier completed rows, retired rows, then any active group
-      // moved for size, each with its count and further parts.
-      const summary = ['COMPLETED', 'RETIRED', 'NOW', QUEUED].map(group => {
+      // One link line under the table: earlier completed rows, retired rows, then the open rows moved for
+      // size, each with its count and further parts.
+      const summary = [['COMPLETED', 'Earlier completed'], ['RETIRED', 'Retired'], [archiveTools().OPEN_GROUP, 'More open tasks']].map(([group, label]) => {
         const parts = graphs.filter(part => part.group === group && part.count);
         const count = parts.reduce((sum, part) => sum + part.count, 0);
-        const label = { COMPLETED: 'Earlier completed', RETIRED: 'Retired', NOW: 'Started' }[group] || group;
         return count ? `[${label} (${count})](${link(parts[0])})${parts.slice(1).map((part, i) => ` [part ${i + 2}](${link(part)})`).join('')}` : null;
       }).filter(Boolean);
       const hidden = new Set(moved.map(row => row.issue));
@@ -10486,15 +10471,15 @@ class Reconciler {
     }
     let hard = projected.body.length < this.threshold && projected.budgetFits ? projected : null;
     if (projected.body.length < safe && projected.budgetFits) return projected;
-    for (const group of archiveTools().GROUPS) {
+    for (const list of [finishedRows, openRows]) {
       // Trace pages go before any live row moves.
-      if (group === QUEUED) {
+      if (list === openRows) {
         tracePaging = true; projected = build();
         rememberFeasible();
         if (!hard && projected.body.length < this.threshold && projected.budgetFits) hard = projected;
         if (projected.body.length < safe && projected.budgetFits) return projected;
       }
-      for (const row of candidates.filter(row => row.group === group && !moved.includes(row))) {
+      for (const row of list.filter(row => !moved.includes(row))) {
         moved.push(row); projected = build();
         rememberFeasible();
         if (!hard && projected.body.length < this.threshold && projected.budgetFits) hard = projected;
@@ -12282,7 +12267,7 @@ class Reconciler {
     phase('order', plan.effects.filter(entry => entry.kind === 'reorder').length);
     // 3. Order, recomputed from a fresh list for each parent just before moving.
     const reorderParents = [...new Set(plan.effects.filter(entry => entry.kind === 'reorder').map(entry => entry.target.parent))];
-    const graph = graphOrder(parentDoc, settledChildren, plan.observed.issues, this.boardFactsFor(parentDoc, settledChildren, plan.observed));
+    const graph = graphOrder(parentDoc, settledChildren, plan.observed.issues);
     for (const parentIssue of reorderParents) {
       if (this.pass.stop()) break;
       const desired = graph.filter(outcome => outcome.parent === parentIssue).map(outcome => outcome.issue);
@@ -12734,7 +12719,7 @@ module.exports = Object.freeze({
   quietGate,
   recordReturn, consumeReturn, readyTasks, blockedTask, blockedTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, pickOrder, gatesWorking, lanesInUse, reviewsDue, freeLanePick, heldTasks, laneHeld, laneHome, laneVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_SIGN_OFF, NOW_ON_HOLD, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
   graphRow, queueCell, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
-  evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
+  evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
   RELEASE_UPDATES, runReleaseUpdates, SECRET_SHAPES, screenSecrets, keyNames, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, settleQueueFinding, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ownerNext, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, cacheNet, findingText, attentionDigest, bodySizeDiagnostics,
   RefreshBudget, REFRESH_BUDGET_MS, PASS_BUDGETS, PAGE_RESERVE_MS, END_RESERVE_MS, AGAIN_RESERVE_MS, validatePassDiagnostics,
