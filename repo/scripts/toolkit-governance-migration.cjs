@@ -302,8 +302,9 @@ class GovernanceMaintenance {
   // (toolkit-governance-weakness.cjs, owner decision INT-TK421-1399): [{ note, task }], where task says
   // whether it was filed, is already open, or why it was not filed. `row` is { root, slug }. The finish,
   // the settings fix and the governance summary the owner is shown all file here, so a weakness is
-  // filed whether or not any setting changed.
-  fileWeaknesses(row, findings) {
+  // filed whether or not any setting changed. `file` false only names the tasks already open: a takeover that
+  // claims nothing writes nothing.
+  fileWeaknesses(row, findings, { file = true } = {}) {
     if (!findings.length) return [];
     // A merged programme file that cannot be read (mergedBinding gives null) is said as that, never as
     // one that names no parent issue (governance review, 28 November 2026).
@@ -311,7 +312,7 @@ class GovernanceMaintenance {
     if (!binding) return findings.map(finding => ({ note: finding.detail, task: { state: 'not-filed', parent: null, why: 'the programme file could not be read' } }));
     const parent = binding.parents?.[0]?.issue ?? null;
     let tasks;
-    try { tasks = this.#weaknessTasks ? this.#weaknessTasks.file(row.slug, parent, findings) : null; } catch { tasks = null; }
+    try { tasks = !this.#weaknessTasks ? null : file ? this.#weaknessTasks.file(row.slug, parent, findings) : this.#weaknessTasks.find(row.slug, findings); } catch { tasks = null; }
     const why = this.#weaknessTasks ? 'the GitHub request failed' : 'this run does not write to GitHub';
     return findings.map(finding => ({ note: finding.detail, ...(finding.waits ? { waits: finding.waits } : {}), task: tasks?.find(entry => entry.finding.detail === finding.detail) || { state: 'not-filed', parent, why } }));
   }

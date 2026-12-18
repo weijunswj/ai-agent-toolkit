@@ -1061,9 +1061,12 @@ function renderSummary(facts, { held = false, finished = false } = {}) {
   const left = `${waiting.length} ${waiting.length === 1 ? 'step' : 'steps'} left`;
   // A part that was not read is never called ready.
   const blind = rows.some(row => wordOf(row.status) === NOT_READ);
-  const top = finished ? (waiting.length ? `**Governance is on for ${facts.repository}, but setup is not finished: ${left}.**` : blind ? `**Governance is on for ${facts.repository}, but not every part could be read just now.**` : `**Governance is set up for ${facts.repository}.**`)
+  // Nor is one that is out of date where nothing waits for the owner, such as one the controller fixes.
+  const old = standing(facts).outdated.length;
+  const short = [...(old ? [`${old} ${old === 1 ? 'part is' : 'parts are'} still outdated`] : []), ...(blind ? ['not every part could be read just now'] : [])].join(', and ');
+  const top = finished ? (waiting.length ? `**Governance is on for ${facts.repository}, but setup is not finished: ${left}.**` : short ? `**Governance is on for ${facts.repository}, but ${short}.**` : `**Governance is set up for ${facts.repository}.**`)
     : waiting.length ? `**Governance: on, not ready: ${left}.**${held ? ' Programme records, gate records and task auto-merge are held until then.' : ''}`
-    : blind ? '**Governance: on, but not every part could be read just now.**' : '**Governance: on and ready.**';
+    : short ? `**Governance: on, but ${short}.**` : '**Governance: on and ready.**';
   const numbers = questionNumbers(facts);
   const next = nextLines(facts);
   // The table comes right under the status line, and everything the owner has to do is the last thing shown,

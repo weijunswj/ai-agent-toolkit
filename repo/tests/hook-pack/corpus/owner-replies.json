@@ -1,0 +1,87 @@
+{
+  "schema": "toolkit-hook-pack/v1",
+  "family": "owner-replies",
+  "rows": [
+    {
+      "id": "OWN.reply-after-a-paste-is-told-why",
+      "source": "#1546 (review of the owner-reply fix, M3): a reply that starts with a paste opens with a tag, so it was read as a relay and dropped with no word",
+      "kind": "state",
+      "hosts": ["claude"],
+      "event": "UserPromptSubmit",
+      "payload": {"prompt":"<pasted_content id=\"c1\">\nthe table\n</pasted_content id=\"c1\">\n\n1A","prompt_id":"00000000-0000-4000-8000-00000000c001"},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature"},"owner_session":true,"bank_open":true,"transcript":[{"type":"user","timestamp":"{minutes_ago:9}","sessionId":"hook-pack","promptId":"00000000-0000-4000-8000-00000000c000","turnPosition":{"promptIndex":1,"turnIndex":1},"origin":{"kind":"human"},"turnOrigin":"human","promptSource":"sdk","message":{"role":"user","content":"toolkit governance"}}]},
+      "expect": {"decision":"allow","context_contains":["it holds text that looks like a tag","setup in this repository and put its output in your closing message as printed"],"context_excludes":["--ticket"]},
+      "note": "It records nothing; the agent is told why and shows the question again.",
+      "status": "pass"
+    },
+    {
+      "id": "OWN.quoted-reply-with-tag-text-is-told-why",
+      "source": "#1546 (review of the owner-reply fix, M3): a quoted reply whose quote holds tag-like text opens with the app's reply mark, so it was dropped with no word",
+      "kind": "state",
+      "hosts": ["claude"],
+      "event": "UserPromptSubmit",
+      "payload": {"prompt":"<!-- reply -->\n> A. Yes, as in <name>\n\n1A","prompt_id":"00000000-0000-4000-8000-00000000c001"},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature"},"owner_session":true,"bank_open":true,"transcript":[{"type":"user","timestamp":"{minutes_ago:9}","sessionId":"hook-pack","promptId":"00000000-0000-4000-8000-00000000c000","turnPosition":{"promptIndex":1,"turnIndex":1},"origin":{"kind":"human"},"turnOrigin":"human","promptSource":"sdk","message":{"role":"user","content":"toolkit governance"}}]},
+      "expect": {"decision":"allow","context_contains":["it holds text that looks like a tag","setup in this repository and put its output in your closing message as printed"],"context_excludes":["--ticket"]},
+      "status": "pass"
+    },
+    {
+      "id": "OWN.relay-opening-with-a-tag-gets-no-word",
+      "source": "control for the two rows above: a message that opens with any other tag is a relay",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "event": "UserPromptSubmit",
+      "payload": {"prompt":"<relayed-note from=\"g1-x\">\n1A\n</relayed-note>","prompt_id":"00000000-0000-4000-8000-00000000c001"},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature"},"owner_session":true,"bank_open":true,"transcript":[{"type":"user","timestamp":"{minutes_ago:9}","sessionId":"hook-pack","promptId":"00000000-0000-4000-8000-00000000c000","turnPosition":{"promptIndex":1,"turnIndex":1},"origin":{"kind":"human"},"turnOrigin":"human","promptSource":"sdk","message":{"role":"user","content":"toolkit governance"}}]},
+      "expect": {"decision":"allow","context_excludes":["--ticket","looks like a tag","setup in this repository and put its output in your closing message as printed"]},
+      "status": "pass"
+    },
+    {
+      "id": "OWN.bare-message-that-names-nobody-gives-its-ticket-back",
+      "source": "#1546 (review of the owner-reply fix, M2): a message of a chat a program runs names no person, and a bare one counted as the owner's reply",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "event": "UserPromptSubmit",
+      "payload": {"prompt":"1A","prompt_id":"00000000-0000-4000-8000-00000000c002"},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature"},"owner_session":true,"bank_open":true,"transcript":[{"type":"user","timestamp":"{minutes_ago:9}","sessionId":"hook-pack","promptId":"00000000-0000-4000-8000-00000000c000","turnPosition":{"promptIndex":1,"turnIndex":1},"origin":{"kind":"human"},"turnOrigin":"human","promptSource":"sdk","message":{"role":"user","content":"toolkit governance"}}]},
+      "steps": [{"event":"UserPromptSubmit","payload":{"prompt":"1A","prompt_id":"00000000-0000-4000-8000-00000000c001"},"expect":{"decision":"allow","context_contains":["setup --answers \"ABCD-EFGH-JKMN-PQRS: ANSWER\" --ticket "]},"transcript_after":[{"type":"user","timestamp":"{minutes_ago:0}","sessionId":"hook-pack","promptId":"00000000-0000-4000-8000-00000000c001","turnPosition":{"promptIndex":2,"turnIndex":2},"turnOrigin":"sdk","promptSource":"sdk","message":{"role":"user","content":"1A"}}]}],
+      "expect": {"decision":"allow","context_contains":["setup --answers \"ABCD-EFGH-JKMN-PQRS: ANSWER\" --ticket "]},
+      "note": "The first message's record names nobody, so its ticket goes to the next one.",
+      "status": "pass"
+    },
+    {
+      "id": "OWN.bare-merge-line-that-names-nobody-approves-nothing",
+      "source": "#1546 (review of the owner-reply fix, M2): what the app sends into a running turn has no mark of who sent it, and a bare merge line there counted as the owner's",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"git status && gh pr merge 5 --merge --match-head-commit {head7} --body-file body.md"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature"},"owner_session":true,"issue_closure":"open-child","files":{"body.md":"Refs #1"},"transcript":[{"type":"user","timestamp":"{minutes_ago:9}","sessionId":"hook-pack","promptId":"00000000-0000-4000-8000-00000000c000","turnPosition":{"promptIndex":1,"turnIndex":1},"origin":{"kind":"human"},"turnOrigin":"human","promptSource":"sdk","message":{"role":"user","content":"toolkit governance"}}]},
+      "steps": [{"event":"UserPromptSubmit","payload":{"prompt":"merge 5","prompt_id":"00000000-0000-4000-8000-00000000c000"},"expect":{"decision":"allow"},"transcript_after":[{"type":"attachment","timestamp":"{minutes_ago:0}","sessionId":"hook-pack","attachment":{"type":"queued_command","prompt":"merge 5","commandMode":"prompt"}}]}],
+      "expect": {"decision":"deny"},
+      "status": "pass"
+    },
+    {
+      "id": "OWN.bare-merge-line-of-the-owner-approves",
+      "source": "control for the row above: the same line with a record that names the owner",
+      "kind": "state",
+      "hosts": ["claude"],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"git status && gh pr merge 5 --merge --match-head-commit {head7} --body-file body.md"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature"},"owner_session":true,"issue_closure":"open-child","files":{"body.md":"Refs #1"},"transcript":[{"type":"user","timestamp":"{minutes_ago:9}","sessionId":"hook-pack","promptId":"00000000-0000-4000-8000-00000000c000","turnPosition":{"promptIndex":1,"turnIndex":1},"origin":{"kind":"human"},"turnOrigin":"human","promptSource":"sdk","message":{"role":"user","content":"toolkit governance"}}]},
+      "steps": [{"event":"UserPromptSubmit","payload":{"prompt":"merge 5","prompt_id":"00000000-0000-4000-8000-00000000c001"},"expect":{"decision":"allow"},"transcript_after":[{"type":"user","timestamp":"{minutes_ago:0}","sessionId":"hook-pack","promptId":"00000000-0000-4000-8000-00000000c001","turnPosition":{"promptIndex":2,"turnIndex":2},"origin":{"kind":"human"},"turnOrigin":"human","promptSource":"sdk","message":{"role":"user","content":"merge 5"}}]}],
+      "expect": {"decision":"allow"},
+      "status": "pass"
+    },
+    {
+      "id": "OWN.answer-after-an-unrelated-message-is-told-why",
+      "source": "#1546 (review of the owner-reply fix, L4): a message about something else used up the one reason, and the answer after it got no word",
+      "kind": "state",
+      "hosts": ["claude"],
+      "event": "UserPromptSubmit",
+      "payload": {"prompt":"1A","prompt_id":"00000000-0000-4000-8000-00000000c003"},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature"},"owner_session":true,"bank_open":true,"transcript":[{"type":"user","timestamp":"{minutes_ago:9}","sessionId":"hook-pack","promptId":"00000000-0000-4000-8000-00000000c000","turnPosition":{"promptIndex":1,"turnIndex":1},"origin":{"kind":"human"},"turnOrigin":"human","promptSource":"sdk","message":{"role":"user","content":"toolkit governance"}}]},
+      "steps": [{"event":"UserPromptSubmit","payload":{"prompt":"carry on with the docs","prompt_id":"00000000-0000-4000-8000-00000000c001"},"expect":{"decision":"allow","context_contains":["setup --answers \"ABCD-EFGH-JKMN-PQRS: ANSWER\" --ticket "]},"transcript_after":[{"type":"user","timestamp":"{minutes_ago:0}","sessionId":"hook-pack","promptId":"00000000-0000-4000-8000-00000000c001","turnPosition":{"promptIndex":2,"turnIndex":2},"origin":{"kind":"human"},"turnOrigin":"human","promptSource":"sdk","message":{"role":"user","content":"carry on with the docs"}}]},{"event":"UserPromptSubmit","payload":{"prompt":"and the tests please","prompt_id":"00000000-0000-4000-8000-00000000c002"},"expect":{"decision":"allow","context_contains":["an earlier message of theirs already got the one ticket"]},"transcript_after":[{"type":"user","timestamp":"{minutes_ago:0}","sessionId":"hook-pack","promptId":"00000000-0000-4000-8000-00000000c002","turnPosition":{"promptIndex":3,"turnIndex":3},"origin":{"kind":"human"},"turnOrigin":"human","promptSource":"sdk","message":{"role":"user","content":"and the tests please"}}]}],
+      "expect": {"decision":"allow","context_contains":["an earlier message of theirs already got the one ticket","setup in this repository and put its output in your closing message as printed"],"context_excludes":["--ticket"]},
+      "status": "pass"
+    }
+  ]
+}

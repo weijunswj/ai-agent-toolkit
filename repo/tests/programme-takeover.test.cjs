@@ -876,7 +876,7 @@ test('10 once it has claimed, the takeover reads the governance table: its own r
   ]) {
     const fx = fixture();
     const epochs = [];
-    const took = fx.takeover(['--owner-stop', 'the old chat is closed'], { deps: { governanceCheck: () => { epochs.push(fx.fence().epoch); return table; } } });
+    const took = fx.takeover(['--owner-stop', 'the old chat is closed'], { deps: { governanceCheck: (root, options) => { epochs.push(fx.fence().epoch); assert.deepEqual(options, { fileTasks: true }, 'only a takeover that has claimed files tasks'); return table; } } });
     assert.equal(took.error, null, took.error?.message);
     assert.deepEqual(epochs, [2], `${label}: read once, after the claim`);
     assert.deepEqual(took.result.table, table, label);

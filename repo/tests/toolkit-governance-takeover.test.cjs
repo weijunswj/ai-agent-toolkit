@@ -54,6 +54,32 @@ test('on, with what the controller fixes: named as the controller\'s, not asked 
   assert.doesNotMatch(said.text, /\*\*Question: /, 'nothing here is the owner\'s');
 });
 
+// Red before (3.327.0): a takeover's run without --apply runs this check too, and it filed the task below while
+// its answer said "Nothing was written."
+test('on, with a CI weakness: the check files nothing unless the takeover has claimed, then files it once, and names it after that', async t => {
+  const ctx = healthy(t, 'name: Our own auto-merge\non: pull_request\njobs:\n  merge:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ours\n');
+  const { WeaknessTasks } = require(path.join(scripts, 'toolkit-governance-weakness.cjs'));
+  const issues = [], writes = [];
+  ctx.cli = { ...ctx.cli, weaknessTasks: new WeaknessTasks({ request: (method, endpoint, input) => {
+    if (method === 'GET' && endpoint.endsWith('/parent')) return { ok: true, value: { number: 1 } };
+    if (method === 'GET') return { ok: true, value: issues };
+    writes.push(`${method} ${endpoint}`);
+    if (endpoint.endsWith('/sub_issues')) return { ok: true, value: {} };
+    issues.push({ number: 42, id: 4200, ...input });
+    return { ok: true, value: { number: 42, id: 4200 } };
+  } }) };
+  const unfiled = await check(ctx);
+  assert.match(unfiled.text, /Not filed as a task \(this check files nothing\); your controller files it\./);
+  assert.deepEqual(writes, [], 'nothing is written on GitHub');
+  const run = { holds: [{ code: 'ALREADY_HOLDER', detail: 'This session holds the parent.' }], owed: [], work: { gates: [], unreadable: [], slots: null, unread: { slots: 'offline' } }, parent: { issue: 1, epoch: 2 }, table: unfiled };
+  assert.match(takeoverRun.formatTakeover(run), /Nothing was written\./, 'and that is what the run says');
+  const claimed = await check(ctx, '--file-tasks');
+  assert.match(claimed.text, /Filed as #42 under #1\./);
+  assert.equal(writes.length, 2, 'one task, linked under the parent');
+  assert.match((await check(ctx)).text, /Already filed as #42, still open\./, 'the next check names it');
+  assert.equal(writes.length, 2, 'and files nothing');
+});
+
 test('on, with a row not read: read once more, then named, never shown as fine', async t => {
   const ctx = healthy(t);
   let reads = 0;
@@ -175,6 +201,7 @@ test('the takeover runs the check as its own process; one that does not finish i
   t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
   const said = takeoverRun.governanceCheck(folder);
   assert.deepEqual([said.state, said.in_order], ['off', true], said.text);
+  assert.equal(takeoverRun.governanceCheck(folder, { fileTasks: true }).state, 'off', 'the takeover that has claimed runs the same check');
   const missing = takeoverRun.governanceCheck(path.join(folder, 'gone'));
   assert.deepEqual([missing.state, missing.in_order], ['not-read', false]);
 });

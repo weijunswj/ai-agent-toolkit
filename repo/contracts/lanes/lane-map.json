@@ -19,6 +19,7 @@
       "repo/scripts/toolkit-claude-owner-prompt.cjs",
       "repo/scripts/toolkit-claude-owner-questions.cjs",
       "repo/scripts/toolkit-claude-plugin-registry.cjs",
+      "repo/scripts/toolkit-claude-session-waiter.cjs",
       "repo/scripts/toolkit-claude-subagent-depth.cjs",
       "repo/scripts/toolkit-claude-task-session.cjs",
       "repo/scripts/toolkit-claude-user-settings.cjs",
