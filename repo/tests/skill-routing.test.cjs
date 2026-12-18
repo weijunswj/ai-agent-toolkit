@@ -613,16 +613,10 @@ test('every skill description keeps its trigger phrases where Codex shows them',
   const commands = [...new Set([...COMMANDS.flatMap(command => command.type), ...PHRASES])]
     .map(phrase => new RegExp(`(?<![\\w-])${phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`));
   const problems = (name, text) => {
-    // The description as hosts show it, without the YAML quotes some descriptions need; a block
-    // scalar (`description: >` or `|`) is its indented lines, which the one-line reader leaves out.
-    let description = validator.parseFrontMatter(text)?.description;
-    if (/^[>|][+-]?\d*$/.test(description || '')) {
-      const block = text.replace(/\r\n/g, '\n').match(/^description:[^\n]*\n((?:[ \t]+[^\n]*(?:\n|$))+)/m);
-      description = block ? block[1].split('\n').map(line => line.trim()).filter(Boolean).join(' ') : '';
-    }
+    // The description as hosts show it (its length against the apps' limits: startup-text-limits.test.cjs).
+    const description = require('./support/startup-text.cjs').frontmatterField(text, 'description');
     if (!description) return [`${name} has no description`];
     const found = [];
-    if (description.length > 1024) found.push(`${name} description ${description.length} characters`);
     const ends = [...description.matchAll(/"[^"]*"|`[^`]*`/g)].map(match => ({ text: match[0], end: match.index + match[0].length }));
     for (const command of commands) {
       const match = command.exec(description);

@@ -1,5 +1,11 @@
 # Toolkit Changelog
 
+## 3.331.1
+
+### Changed
+
+- **CI checks Toolkit's startup text against the apps' own limits:** a new test measures each part Toolkit adds at session start (the global rules in the user CLAUDE.md and Codex AGENTS.md, the governed rules and the session-start hook text, and every skill's name, description and Codex interface fields) and fails when a part passes a limit the app itself sets: Claude Code's 10,000-character hook text and 1,536-character skill listing entry, Codex's 10,000-byte hook text, 64-character names and 1,024-character interface fields, and the Claude apps' 1,024-character skill description. Each limit is cited beside its number, and the failure names the app, the part, its size and what it is made of. Toolkit sets no size budget of its own. `node repo/tests/support/startup-text.cjs` prints the measurement.
+
 ## 3.331.0
 
 ### Added
