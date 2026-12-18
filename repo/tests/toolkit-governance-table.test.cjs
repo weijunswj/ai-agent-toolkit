@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const { ALL_FILES, CHECKS_OK, CONFORMANT_BRANCH, CONFORMANT_SECURITY, settingsOf, tableOf, cellsOf, rowOf, lastLine, running, SLUG, fixture, QUIET, run, reply } = require('./support/governance-summary-fixture.cjs');
+const { ALL_FILES, CHECKS_OK, CONFORMANT_BRANCH, CONFORMANT_SECURITY, settingsOf, tableOf, cellsOf, rowOf, lastLine, running, SLUG, fixture, QUIET, run, reply, askAgain } = require('./support/governance-summary-fixture.cjs');
 
 const scripts = path.join(__dirname, '..', 'scripts');
 const governance = require(path.join(scripts, 'toolkit-governance-state.cjs'));
@@ -193,6 +193,7 @@ test('Live lanes is changed from the table on a computer with no settings file y
   assert.match(done.out, /^Live lanes: 3 from now on\. The controller's next gate start follows it, and nothing running is stopped\.$/m);
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.deepEqual([saved.live_lanes, saved.said.live_lanes.owner_said], [3, 'change 1.7 to 3'], 'the owner\'s own words are kept beside the value');
+  askAgain(ctx);
   assert.equal(rowOf((await run(ctx, ['setup'])).out, 'Live lanes'), '| 1.7 | Live lanes | Max gate chats working at once (open PRs are capped at 9) | ON - 3 | A. CURRENT | B. NO CAP |');
   assert.match((await reply(ctx, '1.7 B')).out, /^Live lanes: no cap from now on\./m);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).live_lanes, 'uncapped');

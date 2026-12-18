@@ -41,7 +41,7 @@ const governance = require('./toolkit-governance-state.cjs');
 const bindingCache = require('./toolkit-governance-binding.cjs');
 const { normaliseHost } = governance;
 const { MAX_DELIVERIES, deliveryHash, currentReceipts, deliveryReceipt } = require('./toolkit-projects-delivery.cjs');
-const { BEHIND_NOTE, BankTickets, REMOVE_TURN_OFF, UNHEARD_REPLY, bankTicketContext, bankTicketCommand, removeTicketCommand } = require('./toolkit-governance-bank.cjs');
+const { BEHIND_NOTE, BankTickets, REMOVE_QUESTION, REMOVE_TURN_OFF, UNHEARD_REPLY, bankTicketContext, bankTicketCommand, removeTicketCommand } = require('./toolkit-governance-bank.cjs');
 const { NEVER_OWNER, UNHEARD, answersLike, refusedText, unreadReason } = require('./toolkit-governance-unheard.cjs');
 const { AskedRuns, EPOCH, NOT_NOW_BASENAME } = require('./toolkit-governance-asked-runs.cjs');
 const { notOwner, refusal, sayOnce, unrecorded } = require('./toolkit-message-sender.cjs');
@@ -1293,7 +1293,13 @@ class PromptHold {
       // Where no ticket can be given, a typed Toolkit command is that command, never a late answer.
       if ((standing.state !== 'waits' || moved) && commands.commandIntent(message.text)) return null;
     }
-    if (standing.state !== 'waits') {
+    // An answer to questions shown over half an hour ago (and within the day) still gets its ticket: the
+    // answer is read against GitHub again and used only if nothing shown changed (#1546 row 160: SQAG's
+    // owner answered "A", then "c", and both were refused for the time alone). Other late messages are
+    // ordinary work. The remove toolkit list is still refused when late: it reads nothing again.
+    const late = standing.state === 'late' && standing.noted && shown.repository_id !== REMOVE_QUESTION;
+    if (late && !card && !answers) return null;
+    if (standing.state !== 'waits' && !late) {
       // Said once for a question that can no longer be answered, with that reason before any in the words. Where an
       // earlier message was already taken as the reply, only one that reads like an answer is told; a ticket still
       // out stays for the message it was given with.
@@ -1308,8 +1314,8 @@ class PromptHold {
       if (!accepted) { drop(); return told('repeated', shown); }
     }
     let ticket = null;
-    try { ticket = this.#bank.issue(sessionId, epoch, sender); } catch { ticket = null; }
-    return ticket ? { action: 'pass', context: bankTicketContext(shown, ticket, card, author === 'claimed') } : told('lost', shown);
+    try { ticket = this.#bank.issue(sessionId, epoch, sender, { late }); } catch { ticket = null; }
+    return ticket ? { action: 'pass', context: bankTicketContext(shown, ticket, card, author === 'claimed', late) } : told('lost', shown);
   }
 
   // The message with the host entry's proof that the owner did not send it, when it has one.

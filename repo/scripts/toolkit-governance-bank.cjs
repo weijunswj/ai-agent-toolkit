@@ -379,6 +379,19 @@ class BankTickets {
     return this.#fresh(entry) && entry.epoch === epoch && entry.repository_id === repositoryId && (entry.repository_mark ?? null) === (repositoryMark ?? null);
   }
 
+  // Whether this run (this chat, `epoch`) was last shown, open or answered and within the day a late reply
+  // is still told about, these same questions (`reference`) with every part as it stands now (`parts`, as
+  // shown() takes them: hashes by part name). A note with no parts, or any part changed, added or gone, is not
+  // the same. Read only.
+  sameAsShown(sessionId, epoch, reference, parts) {
+    const data = this.#read();
+    const of = record => (typeof sessionId === 'string' && Object.hasOwn(record, sessionId) && this.#fresh(record[sessionId], LATE_MS) ? record[sessionId] : null);
+    const entry = of(data.shown) || of(data.tickets);
+    if (!entry || entry.epoch !== epoch || entry.bank_reference !== reference || !validParts(parts) || !validParts(entry.shown_parts)) return false;
+    const names = Object.keys(parts);
+    return names.length === Object.keys(entry.shown_parts).length && names.every(name => entry.shown_parts[name] === parts[name]);
+  }
+
   // What this run was shown and not yet replied to, or null. Read only.
   pendingFor(sessionId, epoch) {
     const data = this.#read();
@@ -397,7 +410,7 @@ class BankTickets {
     const shown = of(data.shown), entry = shown || of(data.tickets);
     if (!entry) return { state: 'none', entry: null, done: false };
     const state = entry.epoch !== epoch ? 'reopened' : !this.#fresh(entry) ? 'late' : shown ? 'waits' : 'answered';
-    return { state, entry, done: entry.used === true || (!shown && state !== 'answered') };
+    return { state, entry, noted: Boolean(shown), done: entry.used === true || (!shown && state !== 'answered') };
   }
 
   // Removes a note file whose content is damaged, so the questions can be shown and answered again: it holds
@@ -428,11 +441,13 @@ class BankTickets {
 
   // Turns the shown note into a ticket for the reply that just arrived: the note is spent, so only
   // the first own reply after it gets one. `sender` points at the message (toolkit-message-sender.cjs),
-  // where the host records who sent it. Returns the ticket, or null.
-  issue(sessionId, epoch, sender = null) {
+  // where the host records who sent it. Returns the ticket, or null. `late` takes a note shown over half an
+  // hour ago (within the day a late reply is still heard): the answer command reads GitHub again and uses
+  // the answer only if what was shown is unchanged, as for any answer (#1546 row 160).
+  issue(sessionId, epoch, sender = null, { late = false } = {}) {
     const data = this.#read();
     const entry = Object.hasOwn(data.shown, sessionId) ? data.shown[sessionId] : null;
-    if (!this.#fresh(entry) || entry.epoch !== epoch) return null;
+    if (!this.#fresh(entry, late ? LATE_MS : MAX_AGE_MS) || entry.epoch !== epoch) return null;
     const ticket = crypto.randomBytes(16).toString('hex');
     delete data.shown[sessionId];
     data.tickets[sessionId] = { hash: hash(ticket), epoch, repository_mark: entry.repository_mark ?? null, repository_id: entry.repository_id, root: entry.root, bank_reference: entry.bank_reference, ...(validParts(entry.shown_parts) ? { shown_parts: entry.shown_parts } : {}), ...(entry.used === true ? { used: true } : {}), ...(sender ? { sender } : {}), shown_at: entry.at, at: this.#now().toISOString() };
@@ -510,10 +525,11 @@ const BEHIND_NOTE = 'the message above, after the note the app put in front of i
 // the agent, checks the reply: anything that may answer is sent as it is, and the command prints what
 // was wrong. `card` is the owner's tap on a question card the app chose to show (question and the
 // labels they picked), or null for their typed message above.
-function bankTicketContext(entry, ticket, card = null, behind = false) {
+function bankTicketContext(entry, ticket, card = null, behind = false, late = false) {
   const what = card ? `the user answered a question card: ${card}.` : behind ? BEHIND_NOTE : 'the user\'s message above is their own reply.';
   if (entry.repository_id === REMOVE_QUESTION) return removeTicketContext(entry, ticket, what);
   return [
+    ...(late ? ['Toolkit governance: this reply came more than 30 minutes after the questions were shown, so Toolkit reads GitHub again and uses it only if nothing it showed has changed; anything changed is shown as it stands now, with nothing written.'] : []),
     entry.used === true
       ? `Toolkit governance: ${what} It is their first since their earlier governance answer was used; that answer is done, not open. It may ask for a change, or be ordinary work. Read what they mean first.`
       : `Toolkit governance: ${what} It is their first since Toolkit's governance questions were shown or Toolkit asked them to reply again. It may answer them, or be ordinary work. Read what they mean first.`,

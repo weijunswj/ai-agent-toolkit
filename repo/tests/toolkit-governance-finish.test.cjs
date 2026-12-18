@@ -372,7 +372,7 @@ test('a write GitHub refuses for this account (forbidden) is held with the admin
   const entry = finishing.entryFor(ctx.registryOptions, state.repository_id);
   assert.equal(entry.status, 'done');
   // GitHub settings steps for the admin role, then the agent asks again: never a command for the owner.
-  assert.match(entry.line, /Waiting for you, the no-force-push ruleset: GitHub refused the write for the account this computer's GitHub sign-in uses \(forbidden\): that account needs admin rights on [^ ]+\. On GitHub, an admin of the repository gives it the Admin role under Settings, then Collaborators and teams \(Collaborators on a personal account\); then say refresh governance and answer yes again\./);
+  assert.match(entry.line, /Waiting for you, the no-force-push ruleset: GitHub refused the write for the account this computer's GitHub sign-in uses \(forbidden\): that account needs admin rights on [^ ]+\. On GitHub, an admin of the repository gives it the Admin role under Settings, then Collaborators and teams \(Collaborators on a personal account\); then say refresh governance, and a yes already given to this same fix is used again \(it is asked only if the fix changed\)\./);
   assert.match(entry.line, /Waiting for you, default-branch protection: GitHub refused the write for the account this computer's GitHub sign-in uses \(forbidden\)/);
   assert.doesNotMatch(entry.line, /migrate|own terminal/);
 });

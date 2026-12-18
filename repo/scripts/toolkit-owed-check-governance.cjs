@@ -15,6 +15,24 @@ function unreadRows(repository, deps) {
     text: `${names.join(', ')} on ${repository}: ${whys}${found.since ? ` (since ${found.since.slice(0, 16)}Z)` : ''}` }];
 }
 
+// The items a governance table here handed to the controller (#1808 row 132): one entry each, naming
+// its task where the table did, until a table reads the row current; a new stop when one changes.
+// Local read only; none saved or unreadable lists nothing.
+function controllerItems(repository, deps) {
+  const found = require('./toolkit-governance-parts.cjs').owedOf(deps.home ? { userHome: deps.home, testOnly: true } : {}, repository);
+  if (!found) return [];
+  return found.owed.map(item => ({ key: `controllerfix:${item.label}:${item.who}`, section: 'controllerfix', daily: true, text: `${item.label} on ${repository}: ${item.who}` }));
+}
+
+// The tasks those items name (`task #n`), lowest first: work a governance row waits on takes the next lane
+// and build slot before any queue pick (#1546 row 161: a task governance filed has no queue number, so the
+// pick order never reached it).
+function governanceTasks(repository, deps) {
+  const found = require('./toolkit-governance-parts.cjs').owedOf(deps.home ? { userHome: deps.home, testOnly: true } : {}, repository);
+  if (!found) return [];
+  return [...new Set(found.owed.flatMap(item => [...item.who.matchAll(/#(\d+)\b/g)].map(match => Number(match[1]))))].filter(issue => Number.isSafeInteger(issue) && issue > 0).sort((a, b) => a - b);
+}
+
 // The programme file behind this Toolkit (INT-TK421-1531): the merged programme file, from this
 // computer's cache of it, compared with the release this check runs from, with setup's own rule
 // (toolkit-governance-summary.cjs programmeUpdate) moving min_toolkit up to the newest release older
@@ -54,4 +72,4 @@ function programmeBehind(root, deps) {
   } catch { return []; }
 }
 
-module.exports = Object.freeze({ unreadRows, programmeBehind });
+module.exports = Object.freeze({ unreadRows, controllerItems, governanceTasks, programmeBehind });

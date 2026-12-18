@@ -1047,6 +1047,24 @@ function standing(facts) {
     controller: left.filter(item => item.who.some(text => text.startsWith('your controller'))).map(item => ({ label: item.label, who: item.who.filter(text => text.startsWith('your controller')).join('; ') })) };
 }
 
+// The summary in one line, for a table unchanged since it was shown in this chat (#1546 row 159): what is
+// owed and by whom (the controller's with their tasks, the owner's, the agent's) and why rows were not
+// read. The failure this prevents: SQAG's controller was shown the same table many times and acted on none.
+function unchangedLine(facts) {
+  const now = standing(facts);
+  const { unread } = summaryRows(facts);
+  const owner = now.outdated.filter(item => item.who.some(text => /^(you\b|your yes\b)/.test(text || '')));
+  const agent = now.outdated.filter(item => !owner.includes(item) && !now.controller.some(entry => entry.label === item.label) && item.who.some(text => /^your agent\b/.test(text || '')));
+  const tasks = [...new Set(now.controller.flatMap(item => item.who.match(/#\d+/g) || []))];
+  const owed = [
+    now.controller.length ? `${now.controller.length} owed by your controller (${tasks.length ? tasks.join(', ') : now.controller.map(item => item.label).join(', ')})` : '',
+    owner.length ? `${owner.length} waiting for you (${owner.map(item => item.label).join(', ')})` : '',
+    agent.length ? `${agent.length} for your agent (${agent.map(item => item.label).join(', ')})` : '',
+    now.unread.length ? `${now.unread.length} not read (${[...new Set(unread.map(entry => entry.why).filter(Boolean))].join('; ') || now.unread.join(', ')})` : '',
+  ].filter(Boolean);
+  return `Governance here is as shown earlier in this chat, so the table is not shown again: ${owed.length ? owed.join('; ') : 'nothing owed'}. Say toolkit governance to see the table.`;
+}
+
 // The reply after an answer restates every step still left, from the facts as that answer leaves them.
 // A question still open is asked by the summary, with its own reply ticket, so its step says to ask
 // for it. The failure this prevents (owner UAT, 4 December): the reply named only what the answer did,
@@ -1187,4 +1205,4 @@ function parseChange(text, { table = [], copies = false, rows = false, update = 
   throw refused();
 }
 
-module.exports = Object.freeze({ CHANGE_LATER, namedMerge, stepsLeftLines, standing, NOT_READ, UNREAD_PART, unreadAgentLine, DOES, FILES_TASKS, TABLE_HEADER, proposalTable, tableLines, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, plainTextReady, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderSummary, rowConversionOffered, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });
+module.exports = Object.freeze({ CHANGE_LATER, namedMerge, stepsLeftLines, standing, unchangedLine, NOT_READ, UNREAD_PART, unreadAgentLine, DOES, FILES_TASKS, TABLE_HEADER, proposalTable, tableLines, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, plainTextReady, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderSummary, rowConversionOffered, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });

@@ -117,6 +117,9 @@ const CHANGE_ANOTHER = summary.CHANGE_LATER;
 const CHOSEN_PART = 'Programme file as merged';
 // Parts that tell a reply how to read a change, never named to the owner as what changed.
 const QUIET_PARTS = new Set([summary.UNREAD_PART, CHOSEN_PART]);
+// A settings fix's identity: exactly what it changes, so a yes to it stands only for that same fix (#1546 row 162).
+const fixIdentity = fix => crypto.createHash('sha256').update(JSON.stringify(fix)).digest('hex').slice(0, 16);
+const STANDING_YES = 'GitHub settings: your earlier yes to this same fix stands (it changes nothing else), so Toolkit applies it now and does not ask again. A fix that changes is asked once.';
 // The reference the agent puts in front of the owner's answer, read off before the answer is parsed.
 const REFERENCE_PREFIX = /^\s*[0-9A-Za-z-]{16,19}\s*:\s*/;
 // A plain word that answers only the first time: yes, no or later on its own.
@@ -656,6 +659,15 @@ class ToolkitGovernanceCli {
     // let: an answer whose first read did not match what was shown reads once more (below).
     let { view, found, reference, referenceOf, parts, specs } = this.#readView(state);
     if (answers === null) {
+      // A row not read is read once more before anything is shown, as a takeover's check does (#1546
+      // row 159: "Your agent finds out why and reads them again" was shown and never done).
+      if (view.kind === 'summary' && view.standing().unread.length) ({ view, found, reference, referenceOf, parts, specs } = this.#readView(state));
+      if (!json && view.kind === 'summary' && view.standingFix && !this.#cloud()) {
+        this.#print(false, {}, [STANDING_YES]);
+        await this.#fixSettings(state, view.standingFix);
+        this.#stdout.write('\n');
+        ({ view, found, reference, referenceOf, parts, specs } = this.#readView(state));
+      }
       if (json) { this.#print(true, { state: state.state, bank_reference: reference, questions: specs }, []); return BANK_SHOWN; }
       if (view.kind === 'line') { this.#print(false, {}, [...view.lines, '', view.agents || BANK_UNREAD_AGENTS]); return view.code; }
       if (view.kind !== 'journey-run') return this.#askOwner(view, state, reference, parts, found);
@@ -883,6 +895,10 @@ class ToolkitGovernanceCli {
 
   // The governance summary as a view (#view), from the `facts` read for it; `finished` is setup's last step.
   #summaryView({ state, merged, read, copies, facts, finished = false }) {
+    // An owner's yes stands for this same settings fix until it changes (#1546 row 162: SQAG's owner was asked
+    // the same fix again after saying yes): it is not asked again but applied under that yes (#bank).
+    const standingFix = this.#standingFix(state, facts.settings?.fix || null);
+    if (standingFix) facts = { ...facts, settings: { ...facts.settings, fix: null } };
     let held = false;
     try { const result = require('./toolkit-governance-ready.cjs').readiness(state, this.#registryOptions); held = result.applies && !result.ready; } catch { held = false; }
     // The summary's text, made once, when a run first shows it to the owner: it files each weakness
@@ -891,13 +907,19 @@ class ToolkitGovernanceCli {
     // that shows nothing) never makes it, so it files nothing, and neither does a takeover's check that
     // claims nothing (`file` false).
     let text = null;
+    let shownFacts = null;
     const shown = ({ file = true } = {}) => {
       if (text !== null) return text;
       const weaknesses = state.root ? facts.settings?.controller || [] : [];
       const filed = weaknesses.length ? this.#maintenance({ write: () => true }, null).fileWeaknesses({ root: state.root, slug: state.repository }, weaknesses, { file }) : [];
-      text = summary.renderSummary({ ...facts, settings: summary.withTasks(facts.settings, filed) }, { held, finished });
+      shownFacts = { ...facts, settings: summary.withTasks(facts.settings, filed) };
+      this.#recordOwed(state, shownFacts);
+      text = summary.renderSummary(shownFacts, { held, finished });
       return text;
     };
+    // The same summary as one line, made as the table would be (its tasks filed and named), for a table
+    // this chat was already shown unchanged (#1546 row 159).
+    const unchanged = () => { shown(); return summary.unchangedLine(shownFacts); };
     const cleanable = Boolean(copies && copies.ok && copiesRow(copies)?.files > 0);
     const asked = summary.questionNumbers(facts);
     const fix = facts.settings?.fix || null;
@@ -910,7 +932,7 @@ class ToolkitGovernanceCli {
     const agents = [named ? governanceBank.agentsMerge(named.number, governanceBank.MERGE_TICKET.summary) : governanceBank.agentsSummary(), this.#unreadRows(state, facts)].filter(Boolean).join(' ');
     // The steps still left once an answer is applied, from the facts as that answer leaves them.
     const left = (adjust = value => value) => summary.stepsLeftLines(adjust(facts));
-    return { kind: 'summary', show: shown, parts: [...summary.summaryParts(facts), [CHOSEN_PART, merged || null]], agents, update: facts.update, fix, table, left, standing: () => summary.standing(facts), parse: reply => summary.parseChange(reply, { table: summary.summaryRows(facts).rows, copies: cleanable, rows: summary.rowConversionOffered(facts), update: Boolean(asked.update), fix: Boolean(asked.fix) }) };
+    return { kind: 'summary', standingFix, show: shown, unchanged, parts: [...summary.summaryParts(facts), [CHOSEN_PART, merged || null]], agents, update: facts.update, fix, table, left, standing: () => summary.standing(facts), parse: reply => summary.parseChange(reply, { table: summary.summaryRows(facts).rows, copies: cleanable, rows: summary.rowConversionOffered(facts), update: Boolean(asked.update), fix: Boolean(asked.fix) }) };
   }
 
   // The setup step that is not done yet (toolkit-governance-journey.cjs), from the answers this
@@ -1204,6 +1226,18 @@ class ToolkitGovernanceCli {
     return summary.unreadAgentLine(unread);
   }
 
+  // The items a shown table hands to the controller, with the tasks it filed for them: saved for this
+  // repository where governance is on, so the controller's turn end names each until a table reads its
+  // row current (#1808 row 132: the table's words alone were read and passed over); a row this table
+  // could not read keeps its item. A run offline by design read nothing and leaves them as they are.
+  #recordOwed(state, facts) {
+    if (state.state !== 'ENABLED' || !state.repository_id || facts.offline) return;
+    try {
+      const standing = summary.standing(facts);
+      require('./toolkit-governance-parts.cjs').recordOwed(this.#registryOptions, state.repository_id, standing.controller, { repository: state.repository, unread: standing.unread });
+    } catch { /* not saved: the table still names them */ }
+  }
+
   // The readiness parent part (toolkit-governance-ready.cjs), saved from a read of the parent document:
   // present once one exists, missing with none; a read that failed saves nothing.
   #saveParent(state, parentDoc) {
@@ -1336,6 +1370,24 @@ class ToolkitGovernanceCli {
     }
     this.#print(false, {}, [...summary.fixResultLines(outcome), ...(after ? ['', ...after] : [])]);
     return outcome.result === 'done' ? 0 : 2;
+  }
+
+  // The fix the owner's saved yes covers, when it is this same `fix`; a fix that changed drops the yes, so it
+  // is asked once. Null for no fix, no yes, or a yes that cannot be read.
+  #standingFix(state, fix) {
+    if (!fix || !state.repository_id) return null;
+    const parts = require('./toolkit-governance-parts.cjs');
+    const yes = parts.yesOf(this.#registryOptions, state.repository_id);
+    if (!yes) return null;
+    if (yes.fix === fixIdentity(fix)) return fix;
+    this.#saveYes(state, null);
+    return null;
+  }
+
+  // Saves the owner's yes to the settings fix with identity `fix` for this repository, or (null) removes it.
+  #saveYes(state, fix) {
+    if (!state.repository_id) return;
+    try { require('./toolkit-governance-parts.cjs').recordYes(this.#registryOptions, state.repository_id, fix); } catch { /* not saved: the same fix is asked again */ }
   }
 
   // The settings writer the post-merge finish and the summary's settings fix share (migrate asks its own
@@ -1483,15 +1535,27 @@ class ToolkitGovernanceCli {
 
   // Prints the setup step or the summary and notes it for this run, so the owner's next own
   // reply (typed, or tapped on a card the app chose to show) can answer them.
+  // A summary this chat was already shown, unchanged, is one line naming what is owed and by whom, and
+  // stays open for the owner's reply as shown (#1546 row 159: the same table shown again and again was
+  // read past).
   #showBank(view, state, reference, parts = null) {
     if (this.#cloud()) {
       this.#stdout.write(`${view.show()}\n\n${CLOUD_BANK}\n`);
       return BANK_SHOWN;
     }
+    const seen = view.kind === 'summary' && view.unchanged && this.#sameAsShown(reference, parts);
     const noted = this.#note(state, reference, parts);
-    this.#stdout.write(`${view.show()}\n\n${view.agents}\n`);
+    this.#stdout.write(`${seen ? view.unchanged() : view.show()}\n\n${view.agents}\n`);
     if (!noted) this.#stdout.write(`\n${NOT_NOTED}\n`);
     return BANK_SHOWN;
+  }
+
+  // Whether this chat was last shown these questions with every part as it stands now; false where that
+  // cannot be read.
+  #sameAsShown(reference, parts) {
+    const sessionId = this.#hostSession();
+    if (!sessionId) return false;
+    try { return new governanceBank.BankTickets({ registryOptions: this.#registryOptions }).sameAsShown(sessionId, new gate.SessionEpochs({ registryOptions: this.#registryOptions }).get(sessionId), reference, parts); } catch { return false; }
   }
 
   // Notes what is shown for this session, so the owner's next own reply can answer it. False where it
@@ -1556,10 +1620,12 @@ class ToolkitGovernanceCli {
     const without = key => facts => ({ ...facts, ...(key === 'fix' ? { settings: facts.settings ? { ...facts.settings, fix: null } : facts.settings } : { update: null }) });
     const numbered = pull => (Number.isSafeInteger(pull?.number) && pull.number > 0 ? pull.number : null);
     if (chosen.fix === 'no') {
+      this.#saveYes(state, null);
       this.#print(false, {}, ['GitHub settings: not changed. Nothing was written; Toolkit asks again next time.', ...stillLeft(without('fix'))]);
       return 0;
     }
     if (chosen.fix === 'yes') {
+      if (fix) this.#saveYes(state, fixIdentity(fix));
       return Promise.resolve(this.#fixSettings(state, fix, table)).then(code => {
         if (left) this.#print(false, {}, stillLeft(without('fix')));
         return code;

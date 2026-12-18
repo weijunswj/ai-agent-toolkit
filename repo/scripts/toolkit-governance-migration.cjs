@@ -248,7 +248,7 @@ class GovernanceMaintenance {
     const forbidden = reasons => reasons.length > 0 && reasons.every(reason => reason === 'forbidden');
     // What only the owner can change is said as GitHub settings steps, never a command to run: the
     // agent runs Toolkit's own check again when the owner says refresh governance.
-    const admin = `GitHub refused the write for the account this computer's GitHub sign-in uses (forbidden): that account needs admin rights on ${slug}. On GitHub, an admin of the repository gives it the Admin role under Settings, then Collaborators and teams (Collaborators on a personal account); then say refresh governance and answer yes again.`;
+    const admin = `GitHub refused the write for the account this computer's GitHub sign-in uses (forbidden): that account needs admin rights on ${slug}. On GitHub, an admin of the repository gives it the Admin role under Settings, then Collaborators and teams (Collaborators on a personal account); then say refresh governance, and a yes already given to this same fix is used again (it is asked only if the fix changed).`;
     const rulesetEnd = (name, read, entries) => {
       if (read.status === 'present') on.push(name);
       else if (read.status === 'not-enforceable') unavailable.push(name);

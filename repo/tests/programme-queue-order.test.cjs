@@ -570,3 +570,17 @@ test('show --queue lists every open task by its number with whether it can start
   assert.throws(() => cli.parseArgs(['show', '--queue', '--issue', '2']), { code: 'USAGE' });
   assert.throws(() => cli.parseArgs(['refresh', '--queue']), { code: 'USAGE' });
 });
+
+// #1546 row 161: the turn end names the working lane with the highest queue number to pause for governance work,
+// so the cache keeps each working chat's queue number, and a task with none keeps null (never a guess).
+test('red-first: the cache keeps each working chat with its task\'s queue number', () => {
+  const f = fixture([{ issue: 2 }, { issue: 3, lifecycle: 'ACTIVE' }, { issue: 4, lifecycle: 'ACTIVE', order: 0 }]);
+  const bind = (issue, n) => f.mutate(issue, doc => ({ gate: { ...doc.gate, role: 'G1', state: 'ACTIVE', assignment: { id: `g1-${issue}-x`, role: 'G1' } },
+    private: { ...doc.private, gate_sessions: [{ assignment: `g1-${issue}-x`, host: 'claude-code', session: `local_00000000-0000-4000-8000-00000000000${n}`, role: 'G1', at: new Date(epoch).toISOString(), closed_at: null }] } }));
+  bind(3, 3);
+  bind(4, 4);
+  const { error, dir } = f.command(['attention'], { writer: null });
+  assert.equal(error, undefined, error?.message);
+  const cache = attentionCache.readCache(f.binding.repository, { attentionDir: path.join(dir, 'attention'), now: () => new Date(epoch).toISOString() });
+  assert.deepEqual(cache.lanes.working.map(({ issue, queue }) => [issue, queue]), [[3, 2], [4, null]], cache.lanes_unknown);
+});

@@ -16,7 +16,7 @@ const governance = require(path.join(scripts, 'toolkit-governance-state.cjs'));
 const gate = require(path.join(scripts, 'toolkit-governance-gate.cjs'));
 const summary = require(path.join(scripts, 'toolkit-governance-summary.cjs'));
 const journey = require(path.join(scripts, 'toolkit-governance-journey.cjs'));
-const { CI, ownRulesetGitHub, CI_SKIPPABLE, CI_LINE, RULESET_CHECK, protectedBy, agentsLast, tableOf, cellsOf, rowOf, SESSION, SLUG, fixture, QUIET, run, PLAIN_TEXT, DEPENDABOT, OWN_SQAG_RULES, reply, fakeGitHub, governedSince } = require('./support/governance-summary-fixture.cjs');
+const { CI, ownRulesetGitHub, CI_SKIPPABLE, CI_LINE, RULESET_CHECK, protectedBy, agentsLast, tableOf, cellsOf, rowOf, SESSION, SLUG, fixture, QUIET, run, PLAIN_TEXT, DEPENDABOT, OWN_SQAG_RULES, reply, askAgain, fakeGitHub, governedSince } = require('./support/governance-summary-fixture.cjs');
 
 // ---- the GitHub settings in an already-governed repository ------------------------------------------
 // The SQAG shape of 28 Nov: governed long before this Toolkit (no finish record), an active ruleset
@@ -49,6 +49,7 @@ test('an already-governed repository with squash and rebase allowed beside an ac
   assert.match(yes.out, /^Status now: Branch protection and rulesets ON; Security settings ON\.$/m);
   assert.doesNotMatch(yes.out, /^\| What \|/m, 'no second table after the fix');
   assert.doesNotMatch(yes.out, /Left to do/, 'nothing is left');
+  askAgain(ctx);
   const after = await run(ctx, ['setup']);
   assert.equal(rowOf(after.out, 'Branch protection and rulesets'), '| 1.5 | Branch protection and rulesets | Set up with governance, as the visibility allows | ON | A. CURRENT | - |');
   assert.equal(after.out.split('\n')[0], '**Governance: on and ready.**');
@@ -392,6 +393,7 @@ test('a repository\'s own ruleset that allows squash and rebase gets its exact c
   assert.match(yes.out, /^\*\*Changed and read back:\*\*\n- The repository's own ruleset "protect-main", changed\n- The "Toolkit: protected default branch" ruleset on the default branch, added\n\nStatus now: /m);
   assert.doesNotMatch(yes.out, /^- toolkit-test-fixture\/card:/m, 'no step log');
   assert.doesNotMatch(yes.out, /by hand/, 'nothing the yes changed is left to change by hand');
+  askAgain(ctx);
   const after = await run(ctx, ['setup']);
   assert.equal(rowOf(after.out, 'Branch protection and rulesets'), '| 1.5 | Branch protection and rulesets | Set up with governance, as the visibility allows | ON | A. CURRENT | - |');
   assert.equal(after.out.split('\n')[0], '**Governance: on and ready.**');
@@ -477,6 +479,10 @@ test('after the yes, the SQAG shape shows each change once, hands the CI job to 
   const shown = await run(ctx, ['setup']);
   assert.equal(shown.code, 0, shown.err);
   assert.ok(shown.out.includes(`\n- Your controller fixes this in a pull request: ${CI_LINE}. Filed as #41 under #1.\n`), shown.out);
+  // #1808 row 132: the item the table hands to the controller is saved for its turn-end check, task named.
+  const parts = require(path.join(scripts, 'toolkit-governance-parts.cjs'));
+  const owed = parts.owedOf(ctx.registryOptions, SLUG);
+  assert.ok(owed?.owed.some(item => /^1\.\d+ Branch protection and rulesets$/.test(item.label) && item.who === 'your controller, task #41'), JSON.stringify(owed));
   const yes = await reply(ctx, '1A');
   assert.deepEqual(issues.map(issue => [issue.number, issue.parent, issue.title]), [[41, 1, 'CI: Required check "validate" can be skipped and still count as passed (.github/workflows/ci.yml)']]);
   assert.equal(yes.code, 0, yes.err);
