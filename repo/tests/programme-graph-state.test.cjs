@@ -654,7 +654,7 @@ test('owed UAT T1 (SQAG #334): a UAT owed at merged PR #374\'s head stays on #37
   assert.deepEqual(f.child(2).private.pr_heads,[{pr:357,head:NEW},{pr:374,head:UAT_HEAD}],'the refresh keeps the head of every task PR it read');
   const seen=owedOn(f);
   assert.equal(seen.waiting,'Owner: UAT on PR #374 owed');
-  assert.equal(seen.current,'- #2 Issue 2 · PR #357 · Owner: UAT on PR #374 owed','its open PR #357 is live work, so CURRENT lists it (INT-TK1808-1)');
+  assert.equal(seen.current,undefined,'nobody is at work on it, so CURRENT counts it as a hold');
   assert.deepEqual(seen.prRows,['#357 OPEN','#374 MERGED · Owner UAT owed'],'the task page puts the owed UAT on #374, not on the tracked #357');
   assert.deepEqual(seen.under,[]);
   const writesBefore=writes(f); f.run();
@@ -667,7 +667,7 @@ test('owed UAT T2: a head no known PR has shows as the short head SHA, with no P
   f.run();
   const seen=owedOn(f);
   assert.equal(seen.waiting,'Owner: UAT at ccccccc owed');
-  assert.equal(seen.current,'- #2 Issue 2 · PR #357 · Owner: UAT at ccccccc owed');
+  assert.equal(seen.current,undefined);
   assert.deepEqual(seen.prRows,['#357 OPEN']);
   assert.deepEqual(seen.under,['Task: Owner UAT owed at ccccccc']);
 });
@@ -678,7 +678,7 @@ test('owed UAT T3: with no replacement (the tracked PR is the UAT\'s PR) the pag
   f.run();
   const seen=owedOn(f);
   assert.equal(seen.waiting,'Owner: UAT on PR #22 owed','a stored G2 with no checkpoint is nobody at work');
-  assert.equal(seen.current,'- #2 Issue 2 · Owner: UAT on PR #22 owed','its open PR and live gate assignment are live work; the reason names the PR');
+  assert.equal(seen.current,undefined);
   assert.deepEqual(seen.prRows,['#22 OPEN · G2 ACTIVE · Owner UAT owed']);
   assert.deepEqual(seen.under,[]);
 });
@@ -858,46 +858,45 @@ test('red-first: when the read after a page write fails, it is tried again, and 
 const OTHER_HEAD = 'd'.repeat(40);
 const agentRecord = (agentState, head = UAT_HEAD) => ({state:agentState,at_head:head,evidence:'evidence/uat-2-agent/REPORT.md'});
 const AGENT_MATRIX = [
-  // [row, uat, agent_uat, gate, lifecycle, waiting, CURRENT line, owner waits, PR row]
-  // No session is at work on any of these (no checkpoint journal), but each has its open PR #22, live work
-  // (INT-TK1808-1): IN PROGRESS and on CURRENT, but for the one the owner owes a decision on (BLOCKED, a hold).
-  // The Waiting on cell says whose step it is; CURRENT leaves out the PR number a reason already names.
-  ['1 settled', {state:'NOT_REQUIRED',at_head:null}, agentRecord('FAILED'), null, 'ACTIVE', 'PR #22 open: checks or review', '- #2 Issue 2 · PR #22 open: checks or review', [], '#22 OPEN'],
-  ['2 owed, no agent result', null, null, null, 'ACTIVE', 'Agent: UAT on PR #22 owed', '- #2 Issue 2 · Agent: UAT on PR #22 owed', [], '#22 OPEN · Agent UAT owed'],
-  ['3 owed, agent PASSED', null, agentRecord('PASSED'), null, 'ACTIVE', 'Owner: UAT on PR #22 owed', '- #2 Issue 2 · Owner: UAT on PR #22 owed', [2], '#22 OPEN · Owner UAT owed'],
-  ['4 owed, OWNER_ONLY', null, agentRecord('OWNER_ONLY'), null, 'ACTIVE', 'Owner: UAT on PR #22 owed', '- #2 Issue 2 · Owner: UAT on PR #22 owed', [2], '#22 OPEN · Owner UAT owed'],
-  ['5 owed, agent FAILED', null, agentRecord('FAILED'), null, 'ACTIVE', 'Agent: UAT failed on PR #22', '- #2 Issue 2 · Agent: UAT failed on PR #22', [], '#22 OPEN · Agent UAT owed'],
-  ['6 owed again at a new head', null, agentRecord('PASSED', OTHER_HEAD), null, 'ACTIVE', 'Agent: UAT on PR #22 owed', '- #2 Issue 2 · Agent: UAT on PR #22 owed', [], '#22 OPEN · Agent UAT owed'],
+  // [row, uat, agent_uat, gate, lifecycle, waiting, CURRENT tail, owner waits, PR row]
+  // No session is at work on any of these (no checkpoint journal), so each is a hold, off CURRENT; the
+  // Waiting on cell says whose step it is. An open PR with nothing owed and nobody on it: WORKING · LANE HELD.
+  ['1 settled', {state:'NOT_REQUIRED',at_head:null}, agentRecord('FAILED'), null, 'ACTIVE', 'Nobody on it', null, [], '#22 OPEN'],
+  ['2 owed, no agent result', null, null, null, 'ACTIVE', 'Agent: UAT on PR #22 owed', null, [], '#22 OPEN · Agent UAT owed'],
+  ['3 owed, agent PASSED', null, agentRecord('PASSED'), null, 'ACTIVE', 'Owner: UAT on PR #22 owed', null, [2], '#22 OPEN · Owner UAT owed'],
+  ['4 owed, OWNER_ONLY', null, agentRecord('OWNER_ONLY'), null, 'ACTIVE', 'Owner: UAT on PR #22 owed', null, [2], '#22 OPEN · Owner UAT owed'],
+  ['5 owed, agent FAILED', null, agentRecord('FAILED'), null, 'ACTIVE', 'Agent: UAT failed on PR #22', null, [], '#22 OPEN · Agent UAT owed'],
+  ['6 owed again at a new head', null, agentRecord('PASSED', OTHER_HEAD), null, 'ACTIVE', 'Agent: UAT on PR #22 owed', null, [], '#22 OPEN · Agent UAT owed'],
   ['7 gate waiting on the owner', null, null, {role:'G2',state:'WAITING_OWNER'}, 'ACTIVE', 'Owner: decision', null, [2], '#22 OPEN · G2 WAITING_OWNER · Agent UAT owed'],
-  ['8 gate active with no checkpoint, no agent result', null, null, {role:'G2',state:'ACTIVE'}, 'ACTIVE', 'Agent: UAT on PR #22 owed', '- #2 Issue 2 · Agent: UAT on PR #22 owed', [], '#22 OPEN · G2 ACTIVE · Agent UAT owed'],
-  ['8b gate active with no checkpoint, agent PASSED', null, agentRecord('PASSED'), {role:'G2',state:'ACTIVE'}, 'ACTIVE', 'Owner: UAT on PR #22 owed', '- #2 Issue 2 · Owner: UAT on PR #22 owed', [2], '#22 OPEN · G2 ACTIVE · Owner UAT owed'],
-  ['I1 task waiting on the owner, no agent result', null, null, null, 'WAITING_OWNER', 'Agent: UAT on PR #22 owed', '- #2 Issue 2 · Agent: UAT on PR #22 owed', [], '#22 OPEN · Agent UAT owed'],
-  ['I1 task waiting on the owner, agent PASSED', null, agentRecord('PASSED'), null, 'WAITING_OWNER', 'Owner: UAT on PR #22 owed', '- #2 Issue 2 · Owner: UAT on PR #22 owed', [2], '#22 OPEN · Owner UAT owed'],
+  ['8 gate active with no checkpoint, no agent result', null, null, {role:'G2',state:'ACTIVE'}, 'ACTIVE', 'Agent: UAT on PR #22 owed', null, [], '#22 OPEN · G2 ACTIVE · Agent UAT owed'],
+  ['8b gate active with no checkpoint, agent PASSED', null, agentRecord('PASSED'), {role:'G2',state:'ACTIVE'}, 'ACTIVE', 'Owner: UAT on PR #22 owed', null, [2], '#22 OPEN · G2 ACTIVE · Owner UAT owed'],
+  ['I1 task waiting on the owner, no agent result', null, null, null, 'WAITING_OWNER', 'Agent: UAT on PR #22 owed', null, [], '#22 OPEN · Agent UAT owed'],
+  ['I1 task waiting on the owner, agent PASSED', null, agentRecord('PASSED'), null, 'WAITING_OWNER', 'Owner: UAT on PR #22 owed', null, [2], '#22 OPEN · Owner UAT owed'],
 ];
-for (const [row, uat, agent, gate, lifecycle, waiting, line, waits, prRow] of AGENT_MATRIX) test(`agent UAT first row ${row}: ${waiting}`,()=>{
+for (const [row, uat, agent, gate, lifecycle, waiting, tail, waits, prRow] of AGENT_MATRIX) test(`agent UAT first row ${row}: ${waiting}`,()=>{
   const f=fixture(); pr(f,22,{head:UAT_HEAD,body:'Refs #2'});
   owing(f, doc=>({pr:{...doc.pr,number:22},lifecycle,...(uat ? {uat} : {}),...(gate ? {gate:{...doc.gate,...gate}} : {}),...(agent ? {private:{...doc.private,agent_uat:agent}} : {})}));
   f.run();
   const seen=owedOn(f);
   assert.equal(seen.waiting,waiting,'the Waiting on cell');
-  assert.equal(seen.current,line === null ? undefined : line,'CURRENT agrees with the cell');
+  assert.equal(seen.current,tail === null ? undefined : `- #2 Issue 2 · PR #22${tail}`,'CURRENT agrees with the cell');
   assert.deepEqual(seen.prRows,[prRow],'the PR GRAPH says whose UAT is owed');
   assert.deepEqual(state.ownerWaits(f.parent(),new Map([[2,f.child(2)]])).map(entry=>entry.issue),waits,'attention lists an owner wait only for the owner\'s step');
   assert.deepEqual(state.validateChild(f.child(2)),[]);
 });
 
 const statusOf = (f, n = 2) => f.github.issues.get(1).body.split('\n').find(line => line.startsWith('|') && line.includes(`|#${n}|`)).slice(1, -1).split('|')[2];
-test('agent UAT first (#1405): a merged task with a UAT owed and no agent result reads WORKING · NEXT UP on the agent\'s UAT and never waits on the owner',()=>{
+test('agent UAT first (#1405): a merged task with a UAT owed and no agent result reads WORKING · PAUSED on the agent\'s UAT and never waits on the owner',()=>{
   const f=fixture(); pr(f,22,merged('2026-11-07T00:00:00Z','Refs #2',{head:UAT_HEAD}));
   owing(f, doc=>({pr:{...doc.pr,number:22},uat:{state:'PENDING',at_head:UAT_HEAD}}));
   f.run();
-  assert.deepEqual([statusOf(f),owedOn(f).waiting],['WORKING · NEXT UP','Agent: UAT on PR #22 owed, not started']);
+  assert.deepEqual([statusOf(f),owedOn(f).waiting],['WORKING · PAUSED','Agent: UAT on PR #22 owed, not started']);
   assert.equal(owedOn(f).current,undefined,'agent work owed is a hold until its session starts');
   assert.doesNotMatch(f.github.issues.get(1).body,/waiting on you/);
   assert.deepEqual(state.ownerWaits(f.parent(),new Map([[2,f.child(2)]])),[]);
   // The agent's FAILED result keeps it the agent's; its PASS hands the UAT to the owner.
   f.store.mutate('child',2,{writer:holder,parentDoc:f.parent(),change:doc=>({...doc,private:{...doc.private,agent_uat:agentRecord('FAILED')}})}); f.run();
-  assert.deepEqual([statusOf(f),owedOn(f).waiting],['WORKING · NEXT UP','Agent: UAT failed on PR #22']);
+  assert.deepEqual([statusOf(f),owedOn(f).waiting],['WORKING · PAUSED','Agent: UAT failed on PR #22']);
   f.store.mutate('child',2,{writer:holder,parentDoc:f.parent(),change:doc=>({...doc,private:{...doc.private,agent_uat:agentRecord('PASSED')}})}); f.run();
   assert.deepEqual([statusOf(f),owedOn(f).waiting],['WORKING · AWAITING SIGN-OFF','Owner: UAT on PR #22']);
   const waitOf = () => state.ownerWaits(f.parent(),new Map([[2,f.child(2)]])).map(entry=>[entry.issue,entry.agent_uat,entry.uat_head,entry.pr_state,entry.head]);
@@ -948,7 +947,7 @@ test('agent UAT first: a readable blocker makes a merged task BLOCKED and shows 
   assert.equal(owedOn(f).current,undefined,'a BLOCKED task leaves CURRENT');
 });
 
-test('agent UAT first: a task owing the agent\'s UAT is next up, after work in progress and before a task awaiting sign-off',()=>{
+test('agent UAT first: a task owing the agent\'s UAT sorts after work in progress and after a task awaiting sign-off',()=>{
   const f=fixture([2,3,4]);
   pr(f,22,merged('2026-11-07T00:00:00Z','Refs #2',{head:UAT_HEAD})); pr(f,33,{head:NEW,body:'Refs #3'}); pr(f,44,merged('2026-11-07T00:00:00Z','Refs #4',{head:OTHER_HEAD}));
   owing(f, doc=>({pr:{...doc.pr,number:22},uat:{state:'PENDING',at_head:UAT_HEAD}}));
@@ -956,8 +955,8 @@ test('agent UAT first: a task owing the agent\'s UAT is next up, after work in p
   f.store.mutate('child',4,{writer:holder,parentDoc:f.parent(),change:doc=>({...doc,pr:{...doc.pr,number:44}})});
   f.run();
   const rows=f.github.issues.get(1).body.split('\n').filter(line=>/^\|[^|]*\|#\d+\|/.test(line)).map(line=>line.split('|').slice(2,4).join(' '));
-  assert.deepEqual(rows,['#3 WORKING · IN PROGRESS','#2 WORKING · NEXT UP','#4 WORKING · AWAITING SIGN-OFF'],'#3 was just assigned, so its G1 is starting');
-  assert.match(f.github.issues.get(1).body,/Order: WORKING · IN PROGRESS, WORKING · NEXT UP, WORKING · AWAITING SIGN-OFF, BLOCKED, QUEUED, WORKING · ON HOLD, each by Queue #, lowest first/);
+  assert.deepEqual(rows,['#3 WORKING · IN PROGRESS','#4 WORKING · AWAITING SIGN-OFF','#2 WORKING · PAUSED'],'#3 was just assigned, so its G1 is starting');
+  assert.match(f.github.issues.get(1).body,/Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED, QUEUED, each by Queue #, lowest first/);
 });
 
 const OWNER_PASS = {uat:{state:'PASSED',at_head:UAT_HEAD}};
