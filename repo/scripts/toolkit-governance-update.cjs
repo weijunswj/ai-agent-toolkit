@@ -130,11 +130,11 @@ class ProgrammeUpdateWriter {
     const identity = governance.readIdentity(root);
     const entry = bindingCache.readBindingCache(identity, governance.userStateDirectory(this.#registryOptions));
     let parsed;
-    try { parsed = JSON.parse(String(entry?.text).replace(/^﻿/, '')); } catch { parsed = null; }
+    try { parsed = JSON.parse(String(entry?.text).replace(/^\uFEFF/, '')); } catch { parsed = null; }
     if (!parsed || parsed.schema !== 'toolkit.programme-binding.v2' || parsed.governance !== 'enabled') throw this.#refuse('The merged binding is not an enabled version 2 binding, so it cannot be updated yet. Nothing was written.');
     const text = summary.programmeUpdateText(entry.text, parsed, update);
     let proposal;
-    try { proposal = JSON.parse(text.replace(/^﻿/, '')); } catch { proposal = null; }
+    try { proposal = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { proposal = null; }
     if (!proposal || governance.bindingProblems(proposal, identity).length) throw this.#refuse('The updated binding would not be valid, so no pull request was prepared. Nothing was written.');
     // Whether task auto-merge may land it: the merge hold's own rule on the same two texts.
     const raiseOnly = require('./toolkit-auto-merge-eligible.cjs').minToolkitRaise(entry.text, text) !== null;

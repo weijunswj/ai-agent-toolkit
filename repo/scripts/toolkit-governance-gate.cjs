@@ -1325,7 +1325,10 @@ class PromptHold {
   // Whether the owner typed toolkit governance (or another phrase for it), noted so the next showing here is in
   // full (BankTickets.ask). False where the message is not theirs, or is anything else.
   #askedAfresh(message, sessionId, epoch, { keep = false } = {}) {
-    if (!ownTyped(message) || require('./toolkit-commands.cjs').typedCommand(message.text)?.action !== 'guide') return false;
+    let typed;
+    // A command reader that cannot load, as in a half-finished update, leaves the note out: it never holds the message.
+    try { typed = ownTyped(message) && require('./toolkit-commands.cjs').typedCommand(message.text); } catch { return false; }
+    if (typed?.action !== 'guide') return false;
     try { this.#bank.ask(sessionId, epoch, { keep }); } catch { /* the note lapses by itself */ }
     return true;
   }
