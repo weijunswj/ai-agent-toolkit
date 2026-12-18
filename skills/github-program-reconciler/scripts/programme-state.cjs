@@ -42,6 +42,10 @@ function archiveTools() {
 function laneHomes() {
   return require('./programme-lane-home.cjs');
 }
+// A task's own pull requests and the next step on them, for the status rule.
+function ownPrSteps() {
+  return require('./programme-own-prs.cjs');
+}
 // Drift checks run in reconcile passes and child writes only.
 function drift() {
   return require('./programme-drift.cjs');
@@ -3267,7 +3271,7 @@ function pickOrder(parent, children, facts) {
     const working = Boolean(read.atWork);
     const queuedWaits = () => Boolean(child && holdingWaits(child, parent.parent_issue).length)
       || (outcome.after || []).some(number => open.has(number) && !loopOf.get(outcome.issue)?.includes(number));
-    const ownWaits = () => !facts.unblocked.has(outcome.issue) && blockerWaits(child).some(ownPrWait(child, facts));
+    const ownWaits = () => !facts.unblocked.has(outcome.issue) && blockerWaits(child).some(ownPrSteps().ownPrWait(child, facts));
     // An ON HOLD task is parked on purpose: the pick never takes it, and it keeps its number (INT-TK421-1679).
     const waits = !working && ([NOW_BLOCKED, NOW_SIGN_OFF, NOW_ON_HOLD].includes(band) || (band === QUEUED ? queuedWaits() : ownWaits()));
     return { outcome, number: queueNumbers.numbered(outcome) ? outcome.order : null, band, waits, chore: working || waits ? null : controllerChore(outcome, child, facts), working };
@@ -3673,17 +3677,17 @@ function taskBand(outcome, child, facts) {
   if (live && live.kind !== 'quiet') {
     const chore = live.kind === 'returned' && child.gate.state === 'SUBMITTED' ? 'returned' : null;
     if (blockingTasks(outcome, child, facts).length) {
-      return { status: NOW_BLOCKED, reason: `Blocked: ${holdingWaits(child, facts.parent).map(entry => publicText(entry.text)).join('; ')}; ${live.kind === 'gate' ? `${live.reason} still at work` : live.reason}${laneNote(outcome, facts)}${mergeNote(child, facts)}`, chore };
+      return { status: NOW_BLOCKED, reason: `Blocked: ${holdingWaits(child, facts.parent).map(entry => publicText(entry.text)).join('; ')}; ${live.kind === 'gate' ? `${live.reason} still at work` : live.reason}${laneNote(outcome, facts)}${ownPrSteps().mergeNote(child, facts)}`, chore };
     }
     const then = live.kind === 'gate' ? afterLiveGate(outcome, child, facts) : null;
     return { status: NOW_IN_PROGRESS, reason: then ? `${live.reason}, then ${then}` : live.reason, chore, atWork: true };
   }
   if (ownerAsk(child) === 'decision') {
-    if (!waitsOnBlocker(child, facts.parent)) return { status: NOW_BLOCKED, reason: `Owner: ${ownerDecision(child)}${mergeNote(child, facts)}` };
+    if (!waitsOnBlocker(child, facts.parent)) return { status: NOW_BLOCKED, reason: `Owner: ${ownerDecision(child)}${ownPrSteps().mergeNote(child, facts)}` };
     // A blocker holds the owner's decision (waitsOnBlocker): the task stays blocked on it, never a free
     // lane's pick, even once the blocker is met or its gate stopped; free text is the controller's note.
     const holding = holdingWaits(child, facts.parent);
-    return { status: NOW_BLOCKED, reason: `Blocked: ${holding.map(entry => publicText(entry.text)).join('; ')}${mergeNote(child, facts)}`, chore: holding.some(entry => !entry.wait) ? 'note' : null };
+    return { status: NOW_BLOCKED, reason: `Blocked: ${holding.map(entry => publicText(entry.text)).join('; ')}${ownPrSteps().mergeNote(child, facts)}`, chore: holding.some(entry => !entry.wait) ? 'note' : null };
   }
   const waits = blockerWaits(child, facts.parent);
   // The lane's own waits (a build slot, a lane, its own gate or a handover) never block (INT-TK421-1675, -1702).
@@ -3709,8 +3713,8 @@ function taskBand(outcome, child, facts) {
   // A blocker that is the lane's own wait (a `task #<n>` naming the task itself or the parent, or a wait for a
   // build slot, a free lane or the pick order) is the same (INT-TK421-1675, -1702): the task is not blocked, with that wait
   // as its own reason, and its band is idleBand's.
-  const ownWait = ownPrWait(child, facts);
-  if (!met && holding.some(entry => entry.wait && !ownWait(entry))) return { status: NOW_BLOCKED, reason: `Blocked: ${holding.map(entry => publicText(entry.text)).join('; ')}${laneNote(outcome, facts)}${mergeNote(child, facts)}` };
+  const ownWait = ownPrSteps().ownPrWait(child, facts);
+  if (!met && holding.some(entry => entry.wait && !ownWait(entry))) return { status: NOW_BLOCKED, reason: `Blocked: ${holding.map(entry => publicText(entry.text)).join('; ')}${laneNote(outcome, facts)}${ownPrSteps().mergeNote(child, facts)}` };
   if (!met && waits.some(entry => ownWait(entry) || entry.lane) && laneHeld(outcome, child, facts)) {
     // A free-text note beside them shows too (PR 1823 G2 L5): it is the controller's to clear. A free-text
     // lane wait (a slot wait written without a clause) shows once, as a lane wait, never as a note.
@@ -3732,20 +3736,7 @@ function taskBand(outcome, child, facts) {
 // parked on purpose (laneParked), IN PROGRESS with a live gate assignment (`live`) or an open pull request of
 // its own (ownOpenPr), else NEXT UP: it waits only for a free slot or its next step.
 function idleBand(child, facts, live) {
-  return laneParked(child) ? NOW_ON_HOLD : (live || ownOpenPr(child, facts) !== null ? NOW_IN_PROGRESS : NOW_NEXT_UP);
-}
-
-// The task's own open or draft pull request (ownPrs), or null: its tracked one, else the lowest its page lists.
-function ownOpenPr(child, facts) {
-  const own = ownPrs(child, facts);
-  const open = [child?.pr, ...(Array.isArray(child?.prs) ? child.prs : [])].filter(pr => own.has(pr?.number) && ['OPEN', 'DRAFT'].includes(pr?.state)).map(pr => pr.number);
-  return open.includes(child?.pr?.number) ? child.pr.number : (open.length ? Math.min(...open) : null);
-}
-
-// What a BLOCKED row adds when its open pull request is due to merge (prStep), else ''.
-function mergeNote(child, facts) {
-  const step = prStep(child, facts);
-  return step?.chore === 'merge' ? `; ${step.text}` : '';
+  return laneParked(child) ? NOW_ON_HOLD : (live || ownPrSteps().ownOpenPr(child, facts) !== null ? NOW_IN_PROGRESS : NOW_NEXT_UP);
 }
 
 // The lane note a row's reason ends with (programme-lane-home.cjs): a lent home names its borrower, and a
@@ -3833,36 +3824,8 @@ function laneHome(outcome, child) {
 // or a `pr #n` blocker naming another task's pull request, with no open or disposed UNBLOCKED.
 function prerequisiteHolds(outcome, child, facts) {
   if (!child || facts?.unblocked?.has(outcome.issue)) return false;
-  const own = ownPrWait(child, facts);
+  const own = ownPrSteps().ownPrWait(child, facts);
   return holdingWaits(child, facts?.parent).some(entry => entry.wait?.kind === 'task' || (entry.wait?.kind === 'pr' && !own(entry)));
-}
-
-// The task's own pull requests: the one it tracks, and each its page lists that no other unfinished task
-// tracks (`facts.tracked`, boardFacts). A page lists every PR that names the task, and a PR may name two or
-// more tasks, so a PR another task tracks is that task's, and a wait on it a prerequisite (PR 1823 G2 L4).
-function ownPrs(child, facts) {
-  const tracked = facts?.tracked instanceof Map ? facts.tracked : new Map();
-  const others = number => [...(tracked.get(number) || [])].some(issue => issue !== child?.issue);
-  const listed = (Array.isArray(child?.prs) ? child.prs.map(entry => entry?.number) : []).filter(number => !others(number));
-  return new Set([child?.pr?.number, ...listed].filter(Number.isSafeInteger));
-}
-
-// Whether a blocker entry (blockerWaits) is a readable `pr #n` naming one of the task's own pull requests
-// (ownPrs). A wait on it (its CI, review or merge card) is the lane's own work.
-function ownPrWait(child, facts) {
-  const own = ownPrs(child, facts);
-  return entry => entry.wait?.kind === 'pr' && own.has(Number(entry.wait.target));
-}
-
-// What a held review's rows still need, for the board: the findings with no row need DONE WHEN rows, and
-// a `then=text` Low whose row is there unticked needs its body or wording fix and the tick, naming those an
-// earlier round's verdict listed (review-cap.cjs).
-function rowsDue(held) {
-  const unticked = held.unticked || [];
-  const missing = held.unrowed.filter(id => !unticked.includes(id));
-  const earlier = held.unrowed.filter(id => (held.carried || []).includes(id));
-  return [missing.length ? `${missing.join(', ')} need DONE WHEN rows` : null, unticked.length ? `${unticked.join(', ')} need the body or wording fix and a ticked row` : null].filter(Boolean).join(' and ')
-    + (earlier.length ? ` (${earlier.join(', ')} from an earlier round's verdict)` : '');
 }
 
 // What a started task waits on before anything about its gate, or null: its prerequisites met (an
@@ -3880,20 +3843,7 @@ function waitFact(outcome, child, facts, { waits, met, ower }) {
   }
   // A UAT the owner owes while a blocker holds it is not theirs yet (waitsOnBlocker): its note comes first.
   if (ower === 'owner' && !waitsOnBlocker(child, facts.parent)) return lane(`Owner: ${owedUat(child)} owed`);
-  return prStep(child, facts);
-}
-
-// The next step on the task's open tracked pull request once its G2 PASS is at its head, or null: a fix due
-// (lane work), rows due or a review held (the findings chore), or a merge due (the merge chore).
-function prStep(child, facts) {
-  const pr = child.pr || {};
-  if (!['OPEN', 'DRAFT'].includes(pr.state) || child.review?.state !== 'PASSED' || !(child.review.verdicts || []).some(verdict => verdict.head === pr.head)) return null;
-  if (facts.fixOwed?.has(`${pr.number}:${pr.head}`)) return { text: `Fix due: PR #${pr.number} (its G2 PASS lists fixes)`, chore: null };
-  const held = facts.reviewHeld?.get(`${pr.number}:${pr.head}`);
-  if (held?.state === 'rows') return { text: `Rows due: PR #${pr.number} (its round-${held.round} G2 findings ${rowsDue(held)}; no fix round)`, chore: 'findings' };
-  if (held) return { text: `Review held: PR #${pr.number} (${held.state === 'unread' ? 'a task page for its G2 findings was not read' : 'its G2 verdict cannot land: the reviewer posts it again'})`, chore: 'findings' };
-  if (facts.verdictsUnread) return { text: `Merge or fix due: PR #${pr.number} (G2 verdict not read: ${facts.verdictsUnread})`, chore: 'merge' };
-  return { text: `Merge due: PR #${pr.number}`, chore: 'merge' };
+  return ownPrSteps().prStep(child, facts);
 }
 
 // Why a started task nobody is on waits, the first that applies: what it waits on (waitFact), a
@@ -3932,7 +3882,7 @@ function waitReason(outcome, child, facts, { waits, met, ower }) {
   if (left && facts.rowsDue?.has(outcome.issue)) return chore(`Merged; ${left} of ${count.total} rows not ticked`, 'rows');
   // A planned task with its task PR open has not been set back: it is started by that PR.
   if (child.lifecycle === 'PLANNED' && !['OPEN', 'DRAFT'].includes(pr.state)) return lane('Set back to planned');
-  const open = ownOpenPr(child, facts); // Its own open PR with no step read yet (prStep): checks or review.
+  const open = ownPrSteps().ownOpenPr(child, facts); // Its own open PR with no step read yet (prStep): checks or review.
   if (open !== null) return lane(`PR #${open} open: checks or review`);
   // A `You` row is the owner's own test, never build work (G2 M2 on PR 1888): rows set with only those left
   // stay the controller's rows chore. A page row cannot be told apart as the owner's.
@@ -4020,7 +3970,7 @@ function prerequisiteWaits(parent, docs, { now, limit = 20 } = {}) {
     const waits = holdingWaits(child, parent.parent_issue).map(entry => entry.wait);
     if (waits.some(wait => !wait || !['task', 'pr'].includes(wait.kind))) continue;
     const after = taskStarted(child) ? [] : (outcome.after || []).filter(number => number !== outcome.issue && catalogued.has(number) && !facts.finished.has(number));
-    const own = ownPrs(child, facts);
+    const own = ownPrSteps().ownPrs(child, facts);
     const on = [...waits.map(wait => ({ kind: wait.kind, number: wait.target, ...(wait.kind === 'pr' && own.has(wait.target) ? { own: true } : {}) })), ...after.map(number => ({ kind: 'task', number }))]
       .filter((wait, index, list) => list.findIndex(other => other.kind === wait.kind && other.number === wait.number) === index);
     if (on.length && on.length <= limit) out.push({ issue: outcome.issue, on });
@@ -9256,7 +9206,7 @@ class Reconciler {
       }
       // An idle row waiting on its own PR: a note keeps UNBLOCKED from being raised once it merges (PR 1823 G2 L5).
       if (!atWork && [NOW_IN_PROGRESS, NOW_NEXT_UP].includes(status) && !unblocked.has(outcome.issue)) {
-        const own = ownPrWait(doc, facts);
+        const own = ownPrSteps().ownPrWait(doc, facts);
         for (const text of doc.blockers || []) {
           const wait = blockerWait(text);
           if (!own({ wait })) continue;
