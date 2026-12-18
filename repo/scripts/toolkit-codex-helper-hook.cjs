@@ -176,10 +176,13 @@ function spellingReadings(text) {
   if (spelled.includes('{')) readings.push(braceReading(spelled, ' '), braceReading(spelled, ''));
   return readings;
 }
+// A landing with neither word in it counts too: a repository sync, a write to a branch's ref, and gh given its
+// words by xargs or parallel, which stand nowhere in the text.
+const LANDS = /merge|push|\brepo\s[^;|&]{0,200}\bsync\b|\bgit\/refs\/heads\/|\b(?:xargs|parallel)\b[^;|&]{0,200}\bgh\b/i;
 function mentionsMergeOrPush(input) {
   let text;
   try { text = JSON.stringify(input || {}); } catch { return true; }
-  return /merge|push/i.test(text) || spellingReadings(text).some((reading) => /merge|push/i.test(reading));
+  return LANDS.test(text) || spellingReadings(text).some((reading) => LANDS.test(reading));
 }
 
 // The UserPromptSubmit decision: { block: reason } or { context } or {}.
@@ -297,11 +300,14 @@ const HOLD_ROUTES = [
   (text) => POSITIONAL.test(text) && (/g\$|\$\{?[0-9@*]\}?h/i.test(text) || GH_PIECE_WORD.test(text)),
 ];
 const LANDING_WORD = /(?:\b|\\[nrt])(?:merge|sync|api|alias)(?![\w.-])/i;
-// A landing with a word filled in (`gh pr $V`, `$G pr merge`, `& ('g'+'h') pr merge`) or another name for gh
-// (`hub pr merge 5`). One spelling may show a word and another keep the mark beside it (`g"h" pr $V`), so each
-// fact is looked for in all of the text's readings. A redirection's & or | (`pr <&0 merge`) ends no command.
+// A landing with a word filled in (`gh pr $V`, `$G pr merge`, `& ('g'+'h') pr merge`, `cat words | xargs gh pr`)
+// or another name for gh (`hub pr merge 5`, `hub repo sync`, `hub api ...`). One spelling may show a word and
+// another keep the mark beside it (`g"h" pr $V`), so each fact is looked for in all of the text's readings. A
+// redirection's & or | (`pr <&0 merge`) ends no command.
 function filledLanding(readings) {
   const some = (pattern) => readings.some((reading) => pattern.test(reading));
+  if (some(/\b(?:xargs|parallel)\b/) && some(/\bgh\b/i) && some(/\b(?:pr|repo|api|alias)\b/i)) return true;
+  if (some(/\brepo\s[^;|&\n]{0,200}\bsync\b/i) || (some(/\bapi\s/i) && some(/\brepos(?:itories)?\/|\bgraphql\b/i))) return true;
   return (/[$@(`%!]/.test(readings[0]) && (some(/\bgh\b/i) || (some(LANDING_WORD) && some(/\b(?:pr|repo|api|alias)(?![\w.-])/i)))) || readings.some((reading) => /\bpr\s[^;|&\n]{0,200}\bmerge\b/i.test(reading.replace(/[<>][&|]|&>/g, '>')));
 }
 const RUNNER_WORDS = /\b(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|iex|invoke-expression)\b/gi;
@@ -330,8 +336,11 @@ function braceGroup(text) {
 // for twice (built and scanned). Quoted and backslash-escaped braces are not expanded, as in bash, but a
 // `$(...)` or backtick span is a command of its own, also inside double quotes (`"$(echo {a,b})"`), and
 // the word around it goes on after it. A `#` at a word's start opens a comment, whose quote marks and
-// brackets mean nothing, but cmd.exe has no comments. The checks read a command with its spans as text and
-// with them as commands, so the cost is the highest over those readings, with comments read and skipped.
+// brackets mean nothing, but cmd.exe has no comments. The shell reader takes a heredoc's body, and a
+// PowerShell here-string's, out of the command before it reads words (toolkit-shell-call.cjs readScript),
+// so a quote mark in a body opens nothing there. The checks read a command with its spans as text and
+// with them as commands, so the cost is the highest over those readings, with comments read and skipped,
+// and with heredoc bodies read and skipped.
 // A command whose words may spend more than half the reader's brace budget floor (braceBudget's 65,536,
 // with the rest of the budget left for the words without groups) may be refused by the merge hold or
 // the closure check as unreadable, whatever its words, so it is flagged (BRACE_COST_LIMIT).
@@ -340,12 +349,39 @@ const SEQUENCE_ITEMS = 64;
 function braceCost(text) {
   const spanReadings = /`|\$\(/.test(text) ? [false, true] : [false];
   const commentReadings = text.includes('#') ? [false, true] : [false];
-  return Math.max(...spanReadings.flatMap((spans) => commentReadings.map((comments) => braceReadingCost(text, spans, comments))));
+  const documentReadings = /<<|@['"]/.test(text) ? [null, documentLines(text)] : [null];
+  return Math.max(...spanReadings.flatMap((spans) => commentReadings.flatMap((comments) => documentReadings.map((documents) => braceReadingCost(text, spans, comments, documents)))));
 }
-// The cost of one reading: `spans` reads each `$(...)` and backtick span as commands, and `comments` skips
-// each comment, to its line's end or the backtick that ends the span it stands in.
-function braceReadingCost(text, spans, comments) {
+// The text's lines as the shell reader splits them (on LF or CRLF), with where each starts, and the last
+// line each text stands on, as written and with leading tabs taken off (for `<<-`).
+function documentLines(text) {
+  const lines = text.split(/\r?\n/);
+  const starts = [0];
+  for (let at = text.indexOf('\n'); at !== -1; at = text.indexOf('\n', at + 1)) starts.push(at + 1);
+  const last = new Map(); const lastTabbed = new Map();
+  lines.forEach((line, index) => { last.set(line, index); lastTabbed.set(line.replace(/^\t+/, ''), index); });
+  const lineAt = (at) => { let low = 0; let high = starts.length - 1; while (low < high) { const middle = (low + high + 1) >> 1; if (starts[middle] <= at) low = middle; else high = middle - 1; } return low; };
+  return { lines, starts, last, lastTabbed, lineAt };
+}
+// A heredoc opener as the shell reader reads one (documentOpening), and the rest of a here-string's line.
+const HEREDOC_OPENER = /<<(-?)[^\S\n]*(?:(['"])([^'"\n]+)\2|(\\?)([A-Za-z_][\w.-]*))/y;
+const LINE_REST_BLANK = /[^\S\n]*(?:\n|$)/y;
+// The cost of one reading: `spans` reads each `$(...)` and backtick span as commands, `comments` skips
+// each comment, to its line's end or the backtick that ends the span it stands in, and `documents` (the
+// text's documentLines) skips each heredoc or here-string body, as the shell reader does: from the line
+// after the first opener on a line to the first later line that ends it, when one does.
+function braceReadingCost(text, spans, comments, documents) {
   let total = 0; let start = 0; let groups = 0; let product = 1; let quote = ''; let open = [];
+  let skipFrom = -1; let skipTo = -1; let openedLine = -1;
+  // The body of the document an opener at `at` opens, on the lines after `line`, ending at `marker`.
+  const openDocument = (line, marker, tabbed) => {
+    if (((tabbed ? documents.lastTabbed : documents.last).get(marker) ?? -1) <= line) return false;
+    let end = line + 1;
+    while ((tabbed ? documents.lines[end].replace(/^\t+/, '') : documents.lines[end]) !== marker) end += 1;
+    skipFrom = documents.starts[line + 1];
+    skipTo = end + 1 < documents.starts.length ? documents.starts[end + 1] : text.length;
+    return true;
+  };
   const endWord = (at) => {
     if (groups) total += 2 * (groups + 1) * product * (at - start + 1);
     groups = 0; product = 1; open = []; start = at + 1;
@@ -355,6 +391,8 @@ function braceReadingCost(text, spans, comments) {
   const enter = (end, at) => { inside.push({ end, parens: 0, start, groups, product, quote, open }); groups = 0; product = 1; quote = ''; open = []; start = at + 1; };
   const leave = (at) => { endWord(at); ({ start, groups, product, quote, open } = inside.pop()); };
   for (let at = 0; at < text.length; at += 1) {
+    // A document's body, and the line that ends it, are not read.
+    if (skipFrom !== -1 && at >= skipFrom) { at = skipTo - 1; skipFrom = -1; continue; }
     const char = text[at];
     if (quote === "'") { if (char === "'") quote = ''; continue; }
     if (comments && char === '#' && !quote && at === start) {
@@ -373,10 +411,29 @@ function braceReadingCost(text, spans, comments) {
     if (quote) { if (char === '\\') at += 1; else if (char === (quote === '$' ? "'" : '"')) quote = ''; continue; }
     if (char === '\\') {
       // A line continuation at a word start is removed before the shell reads words, so with comments read
-      // the word, and a comment, may start after it.
-      const lineEnd = text[at + 1] === '\n' ? 1 : (text[at + 1] === '\r' && text[at + 2] === '\n' ? 2 : 0);
-      if (comments && lineEnd && at === start) { at += lineEnd; start = at + 1; continue; }
+      // the word, and a comment, may start after it. (Before CRLF the backslash escapes the `\r` and the
+      // `\n` ends the word, which leaves the same state.)
+      if (comments && text[at + 1] === '\n' && at === start) { at += 1; start = at + 1; continue; }
       at += 1; continue;
+    }
+    if (documents && (char === '<' || char === '@')) {
+      const line = documents.lineAt(at);
+      if (line !== openedLine) {
+        if (char === '<' && text[at + 1] === '<' && text[at - 1] !== '<' && text[at + 2] !== '<') {
+          HEREDOC_OPENER.lastIndex = at;
+          const opener = HEREDOC_OPENER.exec(text);
+          if (opener) {
+            openedLine = line;
+            if (openDocument(line, opener[3] ?? opener[5], Boolean(opener[1]))) { endWord(at); at += opener[0].length - 1; start = at + 1; continue; }
+          }
+        } else if (char === '@' && (text[at + 1] === "'" || text[at + 1] === '"')) {
+          LINE_REST_BLANK.lastIndex = at + 2;
+          if (LINE_REST_BLANK.test(text)) {
+            openedLine = line;
+            if (openDocument(line, `${text[at + 1]}@`, false)) { at += 1; continue; }
+          }
+        }
+      }
     }
     if (char === "'" || char === '"') { quote = char; continue; }
     if (char === '$' && text[at + 1] === "'") { quote = '$'; at += 1; continue; }
