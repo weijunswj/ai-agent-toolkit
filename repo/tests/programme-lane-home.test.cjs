@@ -96,11 +96,11 @@ test('red-first (row 41): a start on a blocked home\'s lent lane records the bor
   assert.equal(fx.assign(OTHER, 'G0', 'g0-other').error?.code, 'LANE_CAP', 'the lent lane is in use: nothing else starts');
   // The home's prerequisite clears while the borrowed gate still runs: the home is held again and the first pick.
   ok(fx.patch(HOME, { blockers: [] }), 'the controller removes the met blocker');
-  assert.equal(fx.band(HOME).status, state.NOW_LANE_HELD);
+  assert.equal(fx.band(HOME).status, state.NOW_NEXT_UP);
   assert.equal(fx.band(BORROW).status, state.NOW_IN_PROGRESS, 'a running gate is never stopped');
   // The borrowed gate ends: the lane goes back to the home, and the borrower waits as the first pick for a free lane.
   ok(fx.run(['interrupt', '--issue', String(BORROW), '--reason', 'G1 returned']), 'the borrowed gate ends');
-  assert.deepEqual(fx.band(BORROW), { status: state.NOW_PAUSED, reason: `Lane went back to #${HOME}; waits for a free lane`, chore: null });
+  assert.deepEqual(fx.band(BORROW), { status: state.NOW_NEXT_UP, reason: `Lane went back to #${HOME}; waits for a free lane`, chore: null });
   assert.equal(fx.inUse(), 0, 'no gate chat is working, so no lane is in use');
   const queue = fx.queue();
   assert.deepEqual(queue.rows.map(row => [row.number, row.issue]), [[1, BORROW], [2, OTHER], [3, HOME], [4, PREREQ]], 'every task keeps its number and its place');
@@ -172,7 +172,7 @@ test('row 41: while its home stays blocked, a borrower between gates keeps its p
   const fx = fixture({ live: 1 });
   ok(fx.assign(BORROW, 'G1', 'g1-borrow'), 'borrows');
   ok(fx.run(['interrupt', '--issue', String(BORROW), '--reason', 'G1 returned']), 'gate ends');
-  assert.equal(fx.band(BORROW).status, state.NOW_LANE_HELD);
+  assert.equal(fx.band(BORROW).status, state.NOW_NEXT_UP);
   assert.match(fx.band(BORROW).reason, new RegExp(`; lane borrowed from #${HOME}$`));
   assert.equal(fx.inUse(), 0, 'between gates it takes no lane');
   ok(fx.assign(BORROW, 'G2', 'g2-borrow'), 'the borrower\'s next gate');
@@ -207,10 +207,10 @@ test('red-first (row 42): the programme graph leads every row with one plain sta
   assert.equal(status(PREREQ), 'QUEUED');
   assert.equal(status(OTHER), 'COMPLETED');
   for (const line of rows) assert.match(line.split('|')[3], /^(?:WORKING · [A-Z -]+|BLOCKED|QUEUED|COMPLETED|RETIRED)$/, line);
-  assert.match(body, /Order: WORKING · IN PROGRESS, WORKING · AWAITING SIGN-OFF, WORKING · LANE HELD, WORKING · PAUSED, BLOCKED, QUEUED, each by Queue #, lowest first/);
+  assert.match(body, /Order: WORKING · IN PROGRESS, WORKING · NEXT UP, WORKING · AWAITING SIGN-OFF, BLOCKED, QUEUED, WORKING · ON HOLD, each by Queue #, lowest first/);
   assert.doesNotMatch(body, /NOW ·/);
   // The archive keeps its groups: every started row, WORKING or BLOCKED, still archives as NOW, so no part is posted again.
-  assert.deepEqual(['WORKING · LANE HELD', 'BLOCKED', 'QUEUED', 'COMPLETED', 'RETIRED'].map(archive.statusGroup), ['NOW', 'NOW', 'QUEUED', 'COMPLETED', 'RETIRED']);
+  assert.deepEqual(['WORKING · NEXT UP', 'WORKING · ON HOLD', 'BLOCKED', 'QUEUED', 'COMPLETED', 'RETIRED'].map(archive.statusGroup), ['NOW', 'NOW', 'NOW', 'QUEUED', 'COMPLETED', 'RETIRED']);
 });
 
 // G2 round 1 on PR 2031 (M2): a borrower that got a prerequisite of its own lends nothing on: a second start
@@ -227,7 +227,7 @@ test('row 41: a borrower blocked itself lends nothing on; a start beside it borr
   assert.equal(fx.child(PREREQ).private?.lane_borrow, undefined);
   // The home unblocks: the lane is its again, and the blocked borrower holds none.
   ok(fx.patch(HOME, { blockers: [] }), 'the home unblocks');
-  assert.equal(fx.band(HOME).status, state.NOW_LANE_HELD);
+  assert.equal(fx.band(HOME).status, state.NOW_NEXT_UP);
   assert.equal(fx.band(BORROW).reason, `Blocked: task #${OTHER}: lands first`);
   assert.equal(fx.inUse(), 1, 'the one gate working');
 });
@@ -257,7 +257,7 @@ test('row 41: a borrower whose home finished or retired says so, and waits for a
     ok(fx.assign(BORROW, 'G1', 'g1-borrow'), 'borrows');
     ok(fx.run(['interrupt', '--issue', String(BORROW), '--reason', 'G1 returned']), 'gate ends');
     fx.store.mutate('child', HOME, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle, completed_at: new Date(fx.github.clock).toISOString() }) });
-    assert.deepEqual(fx.band(BORROW), { status: state.NOW_PAUSED, reason: `Home task #${HOME} ${word}; waits for a free lane`, chore: null }, lifecycle);
+    assert.deepEqual(fx.band(BORROW), { status: state.NOW_NEXT_UP, reason: `Home task #${HOME} ${word}; waits for a free lane`, chore: null }, lifecycle);
     const queue = fx.queue();
     assert.equal(queue.next, BORROW, lifecycle);
     ok(fx.assign(BORROW, 'G1', 'g1-borrow-2'), `${lifecycle}: the borrower takes the free lane`);
@@ -300,7 +300,7 @@ test('row 41: the row painter leaves a borrower\'s row to the pass, which draws 
   assert.equal(painted.result.paint.parent.marked, true, 'marked for the next pass');
   assert.doesNotMatch(row(BORROW), /Lane went back/);
   pass();
-  assert.match(row(BORROW), new RegExp(`\\|WORKING · LANE HELD\\|[^|]*; lane borrowed from #${HOME}\\|`));
+  assert.match(row(BORROW), new RegExp(`\\|WORKING · NEXT UP\\|[^|]*; lane borrowed from #${HOME}\\|`));
   assert.match(row(HOME), new RegExp(`\\|BLOCKED\\|[^|]*; lane lent to #${BORROW}\\|`));
 });
 
@@ -313,7 +313,7 @@ test('row 41: a borrower whose home is put on hold or set back to planned says s
     ok(fx.run(['interrupt', '--issue', String(BORROW), '--reason', 'G1 returned']), 'gate ends');
     fx.store.mutate('child', HOME, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle }) });
     assert.equal(fx.inUse(), 0, `${lifecycle}: neither task holds a lane`);
-    assert.deepEqual(fx.band(BORROW), { status: state.NOW_PAUSED, reason: `Home task #${HOME} ${words}; waits for a free lane`, chore: null }, lifecycle);
+    assert.deepEqual(fx.band(BORROW), { status: state.NOW_NEXT_UP, reason: `Home task #${HOME} ${words}; waits for a free lane`, chore: null }, lifecycle);
     const queue = fx.queue();
     assert.equal(queue.next, BORROW, lifecycle);
   }
@@ -328,7 +328,7 @@ test('row 54: a borrower whose blocked home has every row done says so, and wait
   fx.store.mutate('child', HOME, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, private: { ...doc.private, done_when: { ticked: 3, total: 3 } } }) });
   assert.equal(fx.band(HOME).status, state.NOW_BLOCKED, 'the home is still blocked');
   assert.equal(fx.inUse(), 0, 'neither task holds a lane');
-  assert.deepEqual(fx.band(BORROW), { status: state.NOW_PAUSED, reason: `Home task #${HOME} has every row done; waits for a free lane`, chore: null });
+  assert.deepEqual(fx.band(BORROW), { status: state.NOW_NEXT_UP, reason: `Home task #${HOME} has every row done; waits for a free lane`, chore: null });
   const queue = fx.queue();
   assert.equal(queue.next, BORROW);
 });
@@ -395,7 +395,7 @@ test('the programme graph\'s Queue # column matches show --queue, and a start mo
   const cells = n => cellsOf(body.split('\n').find(line => line.includes(`|#${n}|`)));
   for (const row of queue.rows) assert.equal(cells(row.issue)[5], String(row.number), `#${row.issue}`);
   assert.equal(cells(PREREQ)[5], '-', 'a finished task shows no number');
-  assert.equal(cells(HOME)[2], state.NOW_LANE_HELD, 'Status stays the third cell');
+  assert.equal(cells(HOME)[2], state.NOW_NEXT_UP, 'Status stays the third cell');
   // A task at work keeps its number, and the pick skips it.
   ok(fx.assign(HOME, 'G1', 'g1-home'), 'the home starts');
   const again = fx.board();
@@ -434,7 +434,7 @@ test('the row painter keeps a task\'s Queue # when the task moves to another ban
   fx.store.mutate('child', OTHER, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE', private: { ...doc.private, done_when: { ticked: 1, total: 2 } } }) });
   drawn(fx);
   const place = issue => cellsOf(fx.row(issue))[5];
-  assert.match(fx.row(OTHER), /\|WORKING · LANE HELD\|/);
+  assert.match(fx.row(OTHER), /\|WORKING · NEXT UP\|/);
   assert.equal(place(OTHER), '2', fx.row(OTHER));
   fx.store.mutate('child', OTHER, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, private: { ...doc.private, done_when: { ticked: 2, total: 2 } } }) });
   const painted = fx.patch(OTHER, { next_action: 'Controller: close it' });
@@ -458,7 +458,7 @@ test('row 56: the row painter puts a row that changes band where the queue order
   ok(ended, 'gate ends');
   assert.equal(ended.result.paint?.parent?.outcome, 'DONE', JSON.stringify(ended.result.paint));
   const painted = order();
-  assert.deepEqual(painted.filter(line => line.endsWith(state.NOW_LANE_HELD)), [`#${BORROW} ${state.NOW_LANE_HELD}`, `#${OTHER} ${state.NOW_LANE_HELD}`, `#${PREREQ} ${state.NOW_LANE_HELD}`]);
+  assert.deepEqual(painted.filter(line => line.endsWith(state.NOW_NEXT_UP)), [`#${BORROW} ${state.NOW_NEXT_UP}`, `#${OTHER} ${state.NOW_NEXT_UP}`, `#${PREREQ} ${state.NOW_NEXT_UP}`]);
   fx.pass();
   assert.deepEqual(order(), painted, 'the pass draws the same order');
 });
