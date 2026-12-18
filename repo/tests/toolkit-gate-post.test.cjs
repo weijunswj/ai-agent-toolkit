@@ -107,7 +107,10 @@ test('a saved report becomes a comment the unchanged hook and the landing read, 
   const read = g2.verdictFor([comment(body)], HEAD);
   assert.deepEqual([read.verdict, read.tier, read.route, read.lows, read.mediums, read.resolution], ['FAIL', 'RISKY', STAMP.G2, 1, 1, null]);
   assert.deepEqual(cap.landingReview({ comments: [comment(body)], verdict: read, number: 5, body: 'Refs #1467' }).owed, ['M1', 'L1']);
-  assert.deepEqual(rows.newestVerdict([comment(body)]).rows, { task: 1467, none: false, items: [{ id: 135, kind: 'done' }, { id: 137, kind: 'part' }] });
+  // As the row ticking reads it for task 1467 (programme-state.cjs), and for each task a pull request names.
+  assert.deepEqual(rows.newestVerdict([comment(body)], { task: 1467, alone: true }).rows, { task: 1467, none: false, items: [{ id: 135, kind: 'done' }, { id: 137, kind: 'part' }] });
+  const both = new post.VerdictPost({ stamp: STAMP.G2, link: 'https://github.com/owner/store/blob/abcdef0/R.md' }).build(report([...GOOD, 'Rows #2000: 4'])).body;
+  assert.deepEqual([1467, 2000].map(task => rows.newestVerdict([comment(both)], { task, alone: false }).rows.task), [1467, 2000]);
   // The real posts: the first passes and is recorded then, so one for another head is this chat's second.
   assert.equal(hook(pc, 'G2', command), null);
   const second = path.join(pc.dir, 'second.md');

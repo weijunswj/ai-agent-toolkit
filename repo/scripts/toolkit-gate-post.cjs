@@ -120,19 +120,20 @@ class VerdictPost {
     if (problems.length) throw new Refused(`the report's \`${SECTION}\` section does not hold:\n${problems.map(problem => `- ${problem}`).join('\n')}`);
     const text = below.map(line => line.text).join('\n').trim();
     const body = [first, this.#stamp, ...by('Rows'), ...[review, carry].filter(Boolean), ...counts, ...findings, '', '---', '', ...(text ? [text, ''] : []), `Report: ${this.#link}`, ''].join('\n');
-    this.#readBack(body, { head, findings, claim: claims[0], from, carry: carry && g2.CARRY.exec(carry)[1] });
+    this.#readBack(body, { head, findings, claims, from, carry: carry && g2.CARRY.exec(carry)[1] });
     return { body, head };
   }
 
-  // The finished comment, read as the landing and the row ticking read it.
-  #readBack(body, { head, findings, claim, from, carry }) {
+  // The finished comment, read as the landing and the row ticking read it: each Rows line by its own task,
+  // and a bare one as the only task the pull request names.
+  #readBack(body, { head, findings, claims, from, carry }) {
     const comments = [{ body, author_association: g2.WRITERS[0], created_at: new Date(0).toISOString() }];
     const read = g2.verdictFor(comments, head, g2);
     const block = cap.readBlock(read ? read.header : []);
-    const ticked = rows.newestVerdict(comments, g2);
+    const ticked = claims.map(claim => rows.newestVerdict(comments, { carryFloor: g2.carryFloor, task: claim.task, alone: true }));
     const same = read && block.ok && block.findings.length === findings.length
-      && isDeepStrictEqual([read.route, read.resolution, read.carry, ticked.carry, ticked.rows], [this.#stamp, from, carry, carry, claim]);
-    if (!same) throw new Refused(`the finished comment would not be read back as written: ${block.problem || 'a line in its text reads as a Carry or Review class line'}.`);
+      && isDeepStrictEqual([read.route, read.resolution, read.carry, ...ticked.flatMap(one => [one.carry, one.rows])], [this.#stamp, from, carry, ...claims.flatMap(claim => [carry, claim])]);
+    if (!same) throw new Refused(`the finished comment would not be read back as written: ${block.problem || 'its Rows, Carry or Review class line would not be read as it stands'}.`);
   }
 }
 
