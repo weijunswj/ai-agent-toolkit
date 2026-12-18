@@ -648,7 +648,8 @@ class ToolkitGovernanceCli {
       this.#print(json, { state: state.state, writes: 0 }, answers === null ? [bankUnreadLine(cause, refreshed), '', BANK_UNREAD_AGENTS] : [ANSWER_UNREAD]);
       return 1;
     }
-    const { view, found, reference, referenceOf, parts, specs } = this.#readView(state);
+    // let: an answer whose first read did not match what was shown reads once more (below).
+    let { view, found, reference, referenceOf, parts, specs } = this.#readView(state);
     if (answers === null) {
       if (json) { this.#print(true, { state: state.state, bank_reference: reference, questions: specs }, []); return BANK_SHOWN; }
       if (view.kind === 'line') { this.#print(false, {}, [...view.lines, '', view.agents || BANK_UNREAD_AGENTS]); return view.code; }
@@ -677,6 +678,22 @@ class ToolkitGovernanceCli {
     if (view.kind === 'line' || view.kind === 'journey-run') {
       this.#print(false, {}, [...(view.lines || ['Setup is carrying on with its own steps here, which take no answer: say toolkit governance to see them.']), 'The answer was not used.']);
       return 0;
+    }
+    // A row this read could not make (on a computer at full load, a GitHub read that ran out of time) is
+    // read once more, and never counts as a change: Toolkit cannot tell, so the answer is not used and
+    // stays open for what was shown, never for the half-read table (SQAG takeover review A2, 18 December
+    // 2026: the owner's answers were refused over and over with "What Toolkit showed has changed").
+    if (entry.bank_reference !== reference && view.kind === 'summary' && view.standing().unread.length) {
+      const reread = this.#readView(state);
+      if (reread.view.kind === 'summary') ({ view, reference, parts } = reread);
+    }
+    if (entry.bank_reference !== reference && view.kind === 'summary') {
+      const notRead = view.standing().unread;
+      const changed = governanceBank.changedParts(entry.shown_parts, parts);
+      const unknown = !changed.length || changed.some(name => notRead.some(label => label.endsWith(` ${name}`)));
+      if (notRead.length && unknown) {
+        return this.#again(sessionId, entry, entry.bank_reference, [`Toolkit could not read ${notRead.length > 1 ? `${notRead.slice(0, -1).join(', ')} and ${notRead.at(-1)}` : notRead[0]} just now (a read ran out of time, as on a busy computer, or failed), so it cannot tell whether what it showed has changed, and a read it could not make never counts as a change. The answer was not used and nothing was written. It stays open for what was shown: say it again in a moment.`], CHANGE_ANOTHER, entry.shown_parts || null);
+      }
     }
     if (entry.bank_reference !== reference) {
       // What was shown changed since (another session, or GitHub): the answer is not used, what changed
@@ -711,7 +728,15 @@ class ToolkitGovernanceCli {
       try {
         const tickets = new governanceBank.BankTickets({ registryOptions: this.#registryOptions });
         if (next && code === 0) tickets.shown(sessionId, { epoch: entry.epoch, repositoryMark: entry.repository_mark ?? null, repositoryId: entry.repository_id, root: entry.root, bankReference: next.reference, parts: governanceBank.shownParts(next.parts) });
-        else tickets.rearm(sessionId, entry, { bankReference: reference, used: code === 0, parts });
+        else if (code === 0 && view.kind === 'summary') {
+          // What this answer changed is not a change since: the summary is read again and, where it
+          // moved, shown again, and the owner's next reply answers it (SQAG takeover review A2: applying
+          // 1A changed the ruleset, and the next answer was refused as "changed").
+          const after = this.#readView(state);
+          const moved = after.view.kind === 'summary' && after.reference !== reference;
+          if (moved) this.#print(false, {}, ['', 'With that change, here it is as it stands now:', '', after.view.show()]);
+          tickets.rearm(sessionId, entry, moved ? { bankReference: after.reference, used: true, parts: after.parts } : { bankReference: reference, used: true, parts });
+        } else tickets.rearm(sessionId, entry, { bankReference: reference, used: code === 0, parts });
       } catch { /* the owner can type toolkit governance */ }
     }
   }
