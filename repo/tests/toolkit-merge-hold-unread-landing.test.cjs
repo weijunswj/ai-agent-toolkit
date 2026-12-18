@@ -362,6 +362,41 @@ test('an ordinary command that only mentions merging passes', t => {
   ]), []);
 });
 
+// How a read's work grows with the text, as the processor time this process spent on it, so a read that waits for
+// its turn on a busy computer costs no more (#1807 row 74: timed by the clock, a linear read showed 13 times the
+// time for four times the text beside a run of the hook pack). Four reads of a text are set against one of a text
+// four times as long, turn about: a linear read spends the same on both, one that reads the text again for each of
+// its words four times as much on the longer. Processor time comes in ticks of up to 16 ms, so the rounds are added
+// up until the ticks no longer decide. A longer text read in under MIN_WORK_MS is fast enough whatever the growth.
+const MIN_WORK_MS = 20;
+const MOST_GROWTH = 10;
+const worked = () => { const { user, system } = (process.threadCpuUsage || process.cpuUsage).call(process); return (user + system) / 1000; };
+function growth(read, build, { startSize = 1024, maxSize, clock = worked } = {}) {
+  const cost = (text, calls) => { const started = clock(); for (let call = 0; call < calls; call += 1) read(text); return clock() - started; };
+  let size = startSize;
+  read(build(size));
+  while (size * 16 <= maxSize && cost(build(size), 1) < MIN_WORK_MS) size *= 4;
+  const short = build(size); const long = build(size * 4);
+  let four = 0; let one = 0; let rounds = 0;
+  do { four += cost(short, 4); one += cost(long, 1); rounds += 1; } while (rounds < 3 || (rounds < 40 && one < 200 && one >= rounds * MIN_WORK_MS / 2));
+  const grew = 4 * one / Math.max(four, 1);
+  return { ok: one / rounds < MIN_WORK_MS || grew <= MOST_GROWTH, message: `${size * 4} characters took ${(one / rounds).toFixed(1)} ms of work, ${grew.toFixed(1)} times that of ${size} (limit ${MOST_GROWTH}, ${rounds} rounds)` };
+}
+
+// Red with hostile.timing, which reads the clock: the first read failed.
+test('the growth check counts work: waiting is none, and a read that goes back over its text still fails', () => {
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  const text = size => 'a'.repeat(size);
+  const waits = growth(given => Atomics.wait(pause, 0, 0, (given.length / 64) ** 2 / 64), text, { maxSize: 1 << 12 });
+  assert.ok(waits.ok, waits.message);
+  // The work a read does, counted by a clock of its own: each read of the text once, and once for each word of it.
+  const counted = steps => { let ms = 0; return growth(given => { ms += steps(given.length); }, text, { maxSize: 1 << 17, clock: () => ms }); };
+  assert.ok(counted(length => length / 1000).ok);
+  assert.ok(counted(length => 30 + length / 1000).ok);
+  assert.match(counted(length => (length / 5000) ** 2).message, /16\.0 times/);
+  assert.equal(counted(length => (length / 5000) ** 2).ok, false);
+});
+
 // Invisible, look-alike and broken-line shapes put inside a merge whose gh is a variable never make it
 // pass: the shape may stop it being a merge at all, but the plain form around it is refused as ever.
 test('hostile shapes beside an unread landing never let it through, and the read stays linear', t => {
@@ -374,20 +409,20 @@ test('hostile shapes beside an unread landing never let it through, and the read
     // long for twice the text.
     '1', '-R gh ', '-R $a ', '> gh ', '< gh ', '--repo gh ', '> ', '>"', '<(', 'alias a=gh ', 'f() gh f ', 'alias.a=gh a ', 'xargs -I% ', 'gh api repos/$a/$b ', 'gh pr -x ',
     // What the later rules look for: a function's body, a renamed gh, a git alias and a fed name with {} in it.
-    'f() { echo ', 'f() { echo "', 'f() { echo "$a0', 'f() { echo a; ', 'x api -X PUT ', 'x repo sync ', 'api ', 'Alias.m= git m ', 'xargs -I {}x ']) {
-    const result = hostile.timing(text => decide(ctx, BASH[0], text), size => piece.repeat(Math.floor(size / piece.length)), { maxSize: 1 << 17, runs: 1 });
+    'f() { echo ', 'f() { echo "', 'f() { echo "$a0', 'f() { echo a; ', 'x api -X PUT ', 'x repo sync ', 'api ', 'Alias.m= git m ', 'xargs -I {}x ', 'x api -X PUT $U;', 'x gh;']) {
+    const result = growth(text => decide(ctx, BASH[0], text), size => piece.repeat(Math.floor(size / piece.length)), { maxSize: 1 << 17 });
     assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
   }
   // The same beside what makes the reader look for a hidden word: a write to a filled-in path, or a command
   // that is all holes. Red before: these took four times as long for twice the text, since each git or gh
   // read every option after it again (only long commands show it, so the sizes start large).
   for (const [lead, piece] of [['W=merge; gh api -X PUT repos/o/a/$W ', 'git -x;'], ['$G $P $V ', 'gh -x;']]) {
-    const result = hostile.timing(text => decide(ctx, BASH[0], text), size => lead + piece.repeat(Math.floor(size / piece.length)), { startSize: 1 << 16, maxSize: 1 << 18, runs: 1 });
+    const result = growth(text => decide(ctx, BASH[0], text), size => lead + piece.repeat(Math.floor(size / piece.length)), { startSize: 1 << 16, maxSize: 1 << 18 });
     assert.ok(result.ok, `${JSON.stringify(lead + piece)}: ${result.message}`);
   }
   // The screens read it too. Red before: a run of redirections after pr took twice as long for each one more.
   for (const screen of [landing.landingWords, command => codex.flagged({ tool_name: 'Bash', tool_input: { command } })]) for (const piece of ['<&>', '>|', 'pr ', 'pr >&1 ', '1']) {
-    const result = hostile.timing(screen, size => `merge pr ${piece.repeat(Math.floor(size / piece.length))}`, { maxSize: 1 << 17, runs: 1 });
+    const result = growth(screen, size => `merge pr ${piece.repeat(Math.floor(size / piece.length))}`, { maxSize: 1 << 17 });
     assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
   }
 });
