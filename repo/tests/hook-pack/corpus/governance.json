@@ -11575,6 +11575,203 @@
     {"id":"GOV.owed-check-waiter-asked-once","source":"#1808 (INT-TK421-1756): a quiet controller is woken when a session it waits for returns; on 7, 8 and 17 Dec 2026 ready builders sat for hours","note":"Asked at one turn end, it does not stop the next one for the same sessions.","hosts":["claude"],"event":"Stop","payload":{"stop_hook_active":false},"kind":"benign","steps":[{"event":"Stop","payload":{"stop_hook_active":false},"expect":{"decision":"deny","reason":"toolkit-owed-check-hook","context_contains":["Sessions still at work, with nothing set to wake this chat when one returns (1):"]}}],"fixture":{"repo":{"governance":"enabled","name":"owed"},"attention_net":[],"transcript":[{"type":"assistant","timestamp":"{now}","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_owed_1","name":"Bash","input":{"command":"node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"}}]}}],"desktop_sessions":[{"isArchived":false,"prs":[],"completedTurns":1,"lastTurnEdgeAt":"{minutes_ago:30}","latestUserFrameAt":"{minutes_ago:5}"}]},"expect":{"decision":"allow"},"status":"pass"},
     {"id":"GOV.owed-check-question-shape-not-kept-stops","source":"#1808 (PR 2160 G2 M5 and L7): a question the open-questions list cannot keep is said to the controller, never dropped in silence","note":"No number, and its choices are not nested under it.","hosts":["claude"],"event":"Stop","payload":{"stop_hook_active":false,"last_assistant_message":"**Which region?**\n\n- **A.** Near\n- **B.** Far"},"kind":"hostile","fixture":{"repo":{"governance":"enabled","name":"owed"},"transcript":[{"type":"assistant","timestamp":"{now}","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_owed_1","name":"Bash","input":{"command":"node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"}}]}}],"attention_net":[]},"expect":{"decision":"deny","reason":"toolkit-owed-check-hook","context_contains":["your question \"Which region?\" was not kept on the list of open questions"]},"status":"pass"},
     {"id":"GOV.owed-check-question-no-question-mark-stops","source":"#1808 (PR 2172 G2 M1): lettered choices with no question mark were dropped in silence, so a bare letter could answer another question","note":"A plain line with \"Reply A or B\" and nested choices, a pick mark and no \"?\".","hosts":["claude"],"event":"Stop","payload":{"stop_hook_active":false,"last_assistant_message":"1. **Region:** it can run in one of two. Reply A or B.\n   - **A.** Near (my pick)\n   - **B.** Far"},"kind":"hostile","fixture":{"repo":{"governance":"enabled","name":"owed"},"transcript":[{"type":"assistant","timestamp":"{now}","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_owed_1","name":"Bash","input":{"command":"node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"}}]}}],"attention_net":[]},"expect":{"decision":"deny","reason":"toolkit-owed-check-hook","context_contains":["your question \"Region: it can run in one of two. Reply A or B.\" was not kept on the list of open questions"]},"status":"pass"},
-    {"id":"GOV.owed-check-question-without-choices-silent","source":"#1808 (PR 2160 G2 M5 and L7): only a question that asks for a choice belongs on the list","hosts":["claude"],"event":"Stop","payload":{"stop_hook_active":false,"last_assistant_message":"**Why now?** Because it is due."},"kind":"benign","fixture":{"repo":{"governance":"enabled","name":"owed"},"transcript":[{"type":"assistant","timestamp":"{now}","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_owed_1","name":"Bash","input":{"command":"node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"}}]}}],"attention_net":[]},"expect":{"decision":"allow"},"status":"pass"}
+    {"id":"GOV.owed-check-question-without-choices-silent","source":"#1808 (PR 2160 G2 M5 and L7): only a question that asks for a choice belongs on the list","hosts":["claude"],"event":"Stop","payload":{"stop_hook_active":false,"last_assistant_message":"**Why now?** Because it is due."},"kind":"benign","fixture":{"repo":{"governance":"enabled","name":"owed"},"transcript":[{"type":"assistant","timestamp":"{now}","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_owed_1","name":"Bash","input":{"command":"node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"}}]}}],"attention_net":[]},"expect":{"decision":"allow"},"status":"pass"},
+    {
+      "id": "GOV.owed-check-names-the-governance-items-for-the-controller",
+      "source": "#1808 row 132 (G2 round 1 on PR 2186 (M3)): a governance table's \"your controller fixes this\" items were words in the table only, and the controller passed over them",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [],
+        "governance_parts": {
+          "owed": [
+            {
+              "label": "Dependabot auto-merge",
+              "who": "your controller fixes this: task #41"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "Governance items for your controller",
+          "Dependabot auto-merge on toolkit-test-fixture/hook-pack-owed: your controller fixes this: task #41"
+        ]
+      },
+      "note": "A table here handed the controller one item naming task #41; it stops the controller's turn until a table reads that row current.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-governance-task-goes-before-queue-picks",
+      "source": "#1546 row 161 (G2 round 1 on PR 2186 (M3)): a task a governance row waits on had no queue number, so the free-slot pick never reached it",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [],
+        "governance_parts": {
+          "owed": [
+            {
+              "label": "Dependabot auto-merge",
+              "who": "your controller fixes this: task #41"
+            }
+          ]
+        },
+        "lanes": {
+          "in_use": 0,
+          "picks": [
+            6,
+            9
+          ],
+          "builds": [],
+          "working": [],
+          "live": "uncapped"
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "#41 first, as governance waits on it (it goes before any queue pick)"
+        ]
+      },
+      "note": "Task #41 is not at work and has no build: the free build slot names it ahead of the queue picks #6 and #9.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-pauses-the-highest-queue-lane-for-governance",
+      "source": "#1546 row 161 (G2 round 1 on PR 2186 (M3)): with every lane in use, governance work waited behind the queue",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [],
+        "governance_parts": {
+          "owed": [
+            {
+              "label": "Dependabot auto-merge",
+              "who": "your controller fixes this: task #41"
+            }
+          ]
+        },
+        "lanes": {
+          "in_use": 2,
+          "picks": [
+            6
+          ],
+          "builds": [
+            5,
+            8
+          ],
+          "working": [
+            {
+              "issue": 5,
+              "session": "fixture-chat-a",
+              "queue": 7
+            },
+            {
+              "issue": 8,
+              "session": "fixture-chat-b",
+              "queue": 3
+            }
+          ],
+          "live": 2
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "Governance work waits for a lane",
+          "every lane is in use (2 of 2) while governance waits on #41: pause #5's chat, the working lane with the highest queue number (7)"
+        ]
+      },
+      "note": "Both lanes work (#5 at queue number 7, #8 at 3): the lane with the higher number, #5, is named to pause for #41.",
+      "status": "pass"
+    }
   ]
 }

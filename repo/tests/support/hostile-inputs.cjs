@@ -188,6 +188,8 @@ const structure = [
   yaml('yaml-structure', 'tag-directive', '%TAG ! tag:example.test,2026:\n---\n', { place: 'start' }),
   yaml('yaml-structure', 'explicit-key', '? continue-on-error\n: true'),
   yaml('yaml-structure', 'flow-mapping', 'with: {A: b}'),
+  // An empty mapping as a list item: the reader reads its lists as values or steps, never empty mappings.
+  yaml('yaml-structure', 'empty-mapping-item', 'needs:\n  - {}'),
   yaml('yaml-structure', 'flow-list-comma-first', 'with: [\n  , a]'),
   yaml('yaml-structure', 'flow-list-comment-between', 'with: [a, # c\n  b]'),
   ...['>-', '|-', '|2-', '>2-'].map(header => yaml('yaml-structure', `block-scalar-${header}`, `id: ${header}\n  x`)),

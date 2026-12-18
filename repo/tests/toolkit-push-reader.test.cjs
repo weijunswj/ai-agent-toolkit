@@ -12,7 +12,7 @@ const test = require('node:test');
 const { outgoingChanges } = require('../scripts/toolkit-attribution-guard.cjs');
 const { readPushes } = require('../scripts/toolkit-push-reader.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
-const { bashBuiltins, hasPowerShell, parsePowerShellLines, powershellAliases, runBashLines } = require('./support/push-lines.cjs');
+const { bashBuiltins, bashRecords, hasPowerShell, parsePowerShellLines, powershellAliases, runBashLines } = require('./support/push-lines.cjs');
 
 const HOME = path.resolve(os.tmpdir(), 'push-reader-start');
 const B = '`';
@@ -548,6 +548,15 @@ test('random bash lines: every push a real bash makes of a line that is read was
   const { lines, pushed, missed } = await runBashLines({ seed: SEED, count: LINES || 250 });
   assert.ok(pushed > lines / 3, `${pushed} pushes in ${lines} lines`);
   assert.deepEqual(missed, []);
+});
+
+// Both halves of a piped line push at the same moment. Failure it guards: with one log for the line their
+// records mixed on a busy computer, and the random lines above named a push nobody wrote (#1983). A slow
+// printf, which the stand-ins take from the line, makes both write at once on a quiet computer too.
+test('pushes a line makes at the same moment are each recorded whole', async () => {
+  const slow = 'printf() { builtin printf "$@"; /usr/bin/sleep 0.3; }; export -f printf; ';
+  const records = (await bashRecords(Array(16).fill(`${slow}git push origin one | git push origin two`))).flat().map((words) => words.join(' '));
+  assert.deepEqual([...new Set(records)].sort(), ['git push origin one', 'git push origin two']);
 });
 
 test('random PowerShell lines: every push PowerShell\'s own parser finds in a line that is read was reported', { skip: !process.env.CI && !hasPowerShell() && 'PowerShell 7 (pwsh) is not installed here' }, () => {

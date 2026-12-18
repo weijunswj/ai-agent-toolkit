@@ -424,21 +424,28 @@ test('a reply with text that looks like a tag says so once, and the question sti
   }
 });
 
-test('a reply in a chat that was reopened since, or over 30 minutes later, says so once with that reason, and is never recorded', t => {
+test('a reply in a chat that was reopened since says so once with that reason, and is never recorded; one over 30 minutes later gets its ticket, to be read again', t => {
   const reopened = chat(t);
   reopened.start('resume');
   assertTold(reopened.opens('1A'), /this chat was reopened after the question was shown/, 'reopened');
   assert.doesNotMatch(reopened.opens('carry on with the next task'), TOLD, 'said once');
 
-  for (const words of [LONG, 'A, see <div class="x">this</div>']) {
+  // #1546 row 160: an answer over 30 minutes later is not refused for the time alone; the governance
+  // command reads GitHub again and uses it only if nothing shown changed.
+  for (const words of [LONG, '1A']) {
     const late = chat(t);
     late.tick(31 * MINUTE);
-    assertTold(late.opens(words), /more than 30 minutes after the question was shown/, 'late');
-    assert.doesNotMatch(late.opens(words), TOLD, 'said once');
+    const context = late.opens(words);
+    assert.match(context, /more than 30 minutes after the questions were shown, so Toolkit reads GitHub again and uses it only if nothing it showed has changed/);
+    assert.equal(late.use(context), 'used');
   }
+  // Other late messages are ordinary work.
+  const quiet = chat(t);
+  quiet.tick(31 * MINUTE);
+  assert.equal(quiet.opens('please tidy the docs first'), '');
 
   // Said to a message the app or another session sent, it is said again with the owner's own.
-  for (const [name, reach, why] of [['late', own => own.tick(31 * MINUTE), /more than 30 minutes/], ['reopened', own => own.start('resume'), /this chat was reopened/]]) {
+  for (const [name, reach, why] of [['reopened', own => own.start('resume'), /this chat was reopened/]]) {
     for (const parts of [['1A'], [NOTE, '1A']]) {
       const eaten = chat(t);
       reach(eaten);
@@ -448,11 +455,11 @@ test('a reply in a chat that was reopened since, or over 30 minutes later, says 
     }
   }
 
-  // Another chat saving its own question meanwhile does not wipe the late one before it is told.
+  // Another chat saving its own question meanwhile does not wipe the late one before it is answered.
   const pruned = chat(t);
   pruned.tick(31 * MINUTE);
   pruned.tickets.shown('another-chat', { epoch: 'a'.repeat(32), repositoryId: pruned.repositoryId, root: pruned.repo, bankReference: REFERENCE });
-  assertTold(pruned.opens('1A'), /more than 30 minutes after/, 'late after another save');
+  assert.ok(ticketIn(pruned.opens('1A')), 'late after another save');
 
   const days = chat(t);
   days.tick(25 * 60 * MINUTE);
@@ -484,7 +491,6 @@ test('a reply after the owner\'s earlier message got the ticket says so once', t
 
 test('an unrelated message never uses up the reason: the owner\'s answer after it is told why, once', t => {
   for (const [name, reach, why] of [
-    ['late', own => own.tick(31 * MINUTE), /more than 30 minutes after/],
     ['reopened', own => own.start('resume'), /this chat was reopened/],
     ['answered', own => assert.ok(ticketIn(own.opens('carry on with the docs'))), /an earlier message of theirs already got the one ticket/],
   ]) {
@@ -506,12 +512,17 @@ test('a second answer more than 30 minutes after the first says why, whether the
   const reopened = chat(t);
   assert.ok(ticketIn(reopened.opens(LONG)));
   reopened.start('resume');
-  for (const [name, own, why] of [['used', used, /more than 30 minutes/], ['left', left, /more than 30 minutes/], ['reopened', reopened, /this chat was reopened/]]) {
+  for (const [name, own, why] of [['left', left, /more than 30 minutes/], ['reopened', reopened, /this chat was reopened/]]) {
     own.tick(45 * MINUTE);
     assert.equal(own.opens('thanks, carry on with the docs'), '', `${name}: an unrelated message`);
     assertTold(own.opens('1B'), why, `${name}: the second answer`);
     assert.equal(own.opens('1B'), '', `${name}: said once`);
   }
+  // After a used answer the summary was noted again: a later answer to it gets its ticket, to be read
+  // again against GitHub (#1546 row 160).
+  used.tick(45 * MINUTE);
+  assert.equal(used.opens('thanks, carry on with the docs'), '', 'used: an unrelated message');
+  assert.ok(ticketIn(used.opens('1B')), 'used: the second answer');
   const days = chat(t);
   assert.ok(ticketIn(days.opens(LONG)));
   days.tick(25 * 60 * MINUTE);

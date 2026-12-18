@@ -1323,3 +1323,83 @@ test('P-25b: P4 trusts a repository\'s own repo/scripts/run-tests.cjs aggregate 
   const toolkit = repo(t, { 'ci.yml': AGGREGATE }, 'https://github.com/weijunswj/ai-agent-toolkit.git');
   assert.equal(check(toolkit).checks.P4.status, 'ok');
 });
+
+// `permissions: {}` is common GitHub hardening (no token scopes at all). An empty flow mapping holds
+// no structure, so it is read as an empty mapping wherever the reader reads a mapping, and anywhere it
+// never reads; `[]` is read as an empty list. Every other flow mapping, and `{}` where the reader reads
+// a list or a value, stays outside the subset.
+const WEEKLY = [
+  'name: Weekly helper check',
+  '',
+  '# Once a week: is a newer helper out? Opens or updates one tracking issue.',
+  'on:',
+  '  schedule:',
+  '    - cron: "17 1 * * 1"  # Mondays 01:17 UTC',
+  '  workflow_dispatch: {}',
+  '',
+  'permissions: {}',
+  '',
+  'jobs:',
+  '  check:',
+  '    name: Weekly helper check',
+  '    runs-on: ubuntu-24.04',
+  '    needs: []',
+  '    env: {}',
+  '    permissions:',
+  '      contents: read',
+  '      issues: write',
+  '    steps:',
+  '      - name: Check out repository',
+  '        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
+  '        with: {}',
+  '      - name: Check',
+  '        env: { }',
+  '        run: python scripts/check_helper_updates.py',
+  '',
+].join('\n');
+
+test('P-26: empty `{}` and `[]` values read as empty, so a permissions: {} workflow stays conformant', (t) => {
+  const result = check(repo(t, { 'ci.yml': AGGREGATE, 'weekly.yml': WEEKLY }));
+  assert.equal(result.status, 'conformant', JSON.stringify(result.checks, null, 1));
+  assert.deepEqual(statuses(result), { P1: 'ok', P2: 'ok', P3: 'ok', P4: 'ok', P5: 'ok', P6: 'ok', P7: 'ok' });
+  const read = protection.readWorkflow(WEEKLY);
+  assert.deepEqual(read.problems, []);
+  assert.deepEqual([...read.triggers.keys()].sort(), ['schedule', 'workflow_dispatch']);
+  assert.deepEqual(read.jobs[0].needs, []);
+  assert.deepEqual(read.jobs[0].unreadable, []);
+  assert.deepEqual(read.jobs[0].env, {});
+  assert.deepEqual(read.jobs[0].steps.map(step => [step.with, step.env]), [[{}, {}], [{}, {}]]);
+  // `{}` where the reader reads a list or a value, or any flow mapping with something in it, is
+  // still outside the subset, with the line named.
+  const outside = {
+    'non-empty permissions': WEEKLY.replace('permissions: {}', 'permissions: {contents: read}'),
+    'steps as {}': WEEKLY.replace(/    steps:\n[\s\S]*$/, '    steps: {}\n'),
+    'needs as {}': WEEKLY.replace('    needs: []', '    needs: {}'),
+    'name as {}': WEEKLY.replace('    name: Weekly helper check', '    name: {}'),
+    'if as {}': WEEKLY.replace('    needs: []', '    if: {}'),
+    'branches as {}': WEEKLY.replace('  workflow_dispatch: {}', '  push:\n    branches: {}'),
+    'env value as {}': WEEKLY.replace('    env: {}', '    env:\n      MODE: {}'),
+    'run as {}': WEEKLY.replace('        run: python scripts/check_helper_updates.py', '        run: {}'),
+    'empty mapping then children': WEEKLY.replace('permissions: {}', 'permissions: {}\n  contents: write'),
+    // A list item the reader reads is a scalar or a step, never an empty mapping (G2 round 1 M2: these read
+    // as the text {} and could turn a file it cannot read into a conformant one).
+    'needs item {}': WEEKLY.replace('    needs: []', '    needs:\n      - {}'),
+    'step {}': WEEKLY.replace('    steps:\n', '    steps:\n      - {}\n'),
+    'event item {}': WEEKLY.replace(/^on:\n[\s\S]*?workflow_dispatch: \{\}\n/m, 'on:\n  - {}\n'),
+    'schedule item {}': WEEKLY.replace('    - cron: "17 1 * * 1"  # Mondays 01:17 UTC', '    - {}'),
+    'branches item {}': WEEKLY.replace('  workflow_dispatch: {}', '  push:\n    branches:\n      - {}'),
+    'branches-ignore item {}': WEEKLY.replace('  workflow_dispatch: {}', '  push:\n    branches-ignore:\n      - {}'),
+    'paths item {}': WEEKLY.replace('  workflow_dispatch: {}', '  pull_request:\n    paths:\n      - {}'),
+    'types item {}': WEEKLY.replace('  workflow_dispatch: {}', '  pull_request:\n    types:\n      - {}'),
+  };
+  const verdicts = text => protection.producerVerdict(['validate'], [{ file: 'ci.yml', workflow: protection.readWorkflow(AGGREGATE) }, { file: 'weekly.yml', workflow: protection.readWorkflow(text) }], 'main');
+  assert.deepEqual(Object.values(verdicts(WEEKLY)).map(entry => entry.status), ['ok', 'ok', 'ok']);
+  for (const [name, text] of Object.entries(outside)) {
+    assert.notEqual(text, WEEKLY, `${name} changes the workflow`);
+    const unread = verdicts(text);
+    assert.equal(unread.P3.status, 'unverified', name);
+    assert.match(unread.P3.details.join('\n'), /weekly\.yml: it is outside the YAML subset this check follows \(line \d+ /, name);
+  }
+  assert.match(verdicts(outside['steps as {}']).P3.details.join('\n'), /gives "steps" an empty mapping \(\{\}\) where this check reads a list or a value/);
+  assert.match(verdicts(outside['needs item {}']).P3.details.join('\n'), /gives a list item an empty mapping \(\{\}\), which this check never reads as a list item/);
+});

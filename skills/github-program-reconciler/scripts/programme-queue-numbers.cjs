@@ -20,6 +20,8 @@
 // The stored value of a task nobody has placed yet.
 const NO_NUMBER = 0;
 const numbered = outcome => Number.isSafeInteger(outcome?.order) && outcome.order > NO_NUMBER;
+// A task's queue number in the parent document, or null where it has none (the attention cache's working chats, #1546 row 161).
+const numberOf = (doc, issue) => { const outcome = (doc.outcomes || []).find(entry => entry.issue === issue); return numbered(outcome) ? outcome.order : null; };
 
 // Two catalogue entries in queue order: the lowest number first, then those with none; the issue number
 // settles two that share one until the controller does.
@@ -183,4 +185,4 @@ function keepNumbers(previous, outcomes) {
   return { outcomes: outcomes.map(outcome => (outcome && typeof outcome === 'object' ? { ...outcome, order: numberOf(outcome) } : outcome)) };
 }
 
-module.exports = Object.freeze({ NO_NUMBER, RETIRED_FIELDS, WHY_LIMIT, byNumber, clearAutomatic, dueText, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, startPicks });
+module.exports = Object.freeze({ NO_NUMBER, RETIRED_FIELDS, WHY_LIMIT, byNumber, numberOf, clearAutomatic, dueText, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, startPicks });

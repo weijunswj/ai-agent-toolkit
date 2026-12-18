@@ -1,5 +1,35 @@
 # Toolkit Changelog
 
+## 3.331.0
+
+### Added
+
+- **One command writes a review verdict:** `repo/scripts/toolkit-gate-post.cjs verdict` turns the `## Verdict comment` section of a report saved in the evidence store into the whole comment (verdict line, route stamp, rows, counts, finding lines and report link) and prints the one command that posts it. It names every slip in one run, works the counts out from the finding lines, and refuses a finding written below the fields, where nobody would count it.
+- **The same command stamps a build chat's pull request body:** `toolkit-gate-post.cjs body` puts in exactly one route stamp, the chat's own, in place of any older one, then runs the pull request body pre-flight. Run by a chat that is not a declared gate, it leaves the body's stamp lines as they are.
+- **No check changes:** both ask today's own checks about the file and the exact command before printing it, and neither posts anything. Both write only a new file, so a saved report or draft is never written over.
+- **The rules name the command:** the gate rules, the gates controller page, two playbooks and the Projects skill point to it, so a review brief names the command instead of spelling out the verdict form.
+
+### Fixed
+
+- **Workflows with an empty `{}` or `[]` value no longer block protection:** the default-branch protection check reads `permissions: {}`, `workflow_dispatch: {}`, `env: {}`, `with: {}` and `needs: []` as empty values instead of refusing the file. A `{}` where the check reads a list or a value, or as a list item, still refuses, naming its line.
+- **The real cause of unconfirmed protection is named:** when only the repository's own workflow files leave protection unconfirmed, dependency auto-merge (S7) and the governance table's security and auto-merge rows name that file and line, instead of telling you to check sign-in or the network, and the session-start note no longer lists those rows as not read.
+- **A slow or failed read never voids your governance answer:** when a part of the governance table could not be read just now (a read ran out of time on a busy computer, or failed), your answer is kept open for what was shown and nothing is written, instead of being refused as changed. After a change Toolkit applied for you, the table is shown again as it stands, and your next answer is used.
+- **Governance items for your controller stay on its list:** each item the governance table hands to the controller, with the task filed for it, stops the controller's turn end until the table reads that row current, instead of being a line nobody acted on.
+- **The same governance table is not shown twice in one chat:** a table unchanged since it was shown in that chat is one line saying what is owed and by whom; say toolkit governance to see it in full. A row that could not be read is read once more before anything is shown.
+- **A late governance answer is still used:** an answer more than 30 minutes after the table was shown reads GitHub again and is used if nothing shown has changed; if anything changed, it is refused as before and the table is shown as it stands.
+- **Governance setup goes first:** a task a governance row waits on takes the next lane and build slot before any queue pick, and with every lane in use the controller is told to pause the lane with the highest queue number for it and resume it afterwards.
+- **Your yes to a GitHub settings fix stands:** the same fix is applied under that yes and not asked again while it is still owed; once the settings read back with nothing to fix, the yes is spent, so drift that comes back later is asked again. A fix that changed is asked once.
+- **The queue-number finding settles with the number command:** `number --set` that gives the last open task its number settles `QUEUE_NUMBER_DUE` in the same write, and one that leaves some tasks still missing or shared narrows it to those. `ack` and `dispose` no longer point at each other: both name the number command and the tasks still missing.
+
+## 3.330.1
+
+### Fixed
+
+- **Governed rules reach a chat's first turn (Claude Code):** the rules now come with the first message after a chat starts or resumes, not from the session start, whose text the desktop app holds back when it takes longer than about five seconds. After a compaction they still come from the session start. When Toolkit's files are being updated at that moment, the message names the rules file and the next message brings the rules.
+- **More pushes to a default branch are read as one:** a push to a remote this checkout never fetched, to an address, to a remote group that holds a real repository, with an option cut short such as `--rep=<remote>`, with no remote named where there is no `origin`, after `--signed`, or to a branch written as `heads/main`, is now refused when it reaches a real repository's default branch. The first push of `main` to a new, empty second repository is refused too, and the message says how to make it. Pushes that reach only evidence stores still pass, remote groups of stores now included, and so does the first push of a new repository.
+- **Steadier tests:** the governance refresh wait test runs on its own clock, and the random push line test keeps each push in a record of its own, so neither fails on a busy computer with nothing wrong.
+- **Codex quick screen reads comments:** a `#` comment holding a quote mark or a closing bracket no longer hides the brace expansions after it, also when it follows a line continuation, so such a command is still refused when a check behind the screen never finishes loading. The screen also keeps its old reading, so it only adds flags.
+
 ## 3.330.0
 
 ### Fixed

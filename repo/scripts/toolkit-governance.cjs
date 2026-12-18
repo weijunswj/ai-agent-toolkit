@@ -14,7 +14,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const util = require('node:util');
-const { GovernanceProposals, GitHubProposalTransport, BANK_ONLY } = require('./toolkit-governance-proposal.cjs');
+const { GovernanceProposals, GitHubProposalTransport, BANK_ONLY, PROPOSAL_ERRORS, adoptionNotReady, publishStopped, publishError } = require('./toolkit-governance-proposal.cjs');
 const governance = require('./toolkit-governance-state.cjs');
 const { withoutRetiredKeys, withoutRetiredKeysText } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const conformance = require('./toolkit-governance-conformance.cjs');
@@ -33,7 +33,7 @@ const { AnswerError } = journey;
 const summary = require('./toolkit-governance-summary.cjs');
 const takeoverCheck = require('./toolkit-governance-takeover.cjs');
 const cleanupRoute = require('./toolkit-governance-cleanup.cjs');
-const { mergedUpdate } = require('./toolkit-governance-update.cjs');
+const { mergedUpdate, UPDATE_LANDS, RAISE_LANDS, RAISE_LANDS_OWNER } = require('./toolkit-governance-update.cjs');
 const { LiveLanes, MAX_LANES } = require('./toolkit-governance-lanes.cjs');
 const adopt = require('./toolkit-governance-adopt.cjs');
 const { GovernanceMaintenance, appendRunRecord } = require('./toolkit-governance-migration.cjs');
@@ -43,48 +43,11 @@ const { DoneWhenBackfillStep } = require('./toolkit-governance-done-when.cjs');
 const { managedToolkitFile } = require('./toolkit-user-state.cjs');
 
 const CMD = subcommand => `\`${governance.governanceCommand(subcommand)}\``;
-const PROPOSAL_ERRORS = Object.freeze({
-  PROPOSAL_WRITE_REQUIRED: 'This GitHub account cannot write to this repository, so work continues under the global rules, without governance effects or standing task auto-merge. An owner with write access can publish the proposal.',
-  PROPOSAL_CONFLICT: 'Conflicting governance proposals are open. Show their links and ask the owner which to keep before publishing again. None decides governance.',
-  PROPOSAL_RECEIPT_REQUIRED: 'No live pending owner answer remains for this run. Check the existing decision pull request; if it closed, ask the owner again in this chat before preparing another.',
-});
-// The not-ready line: what stopped the turn-on pull request, the fix for exactly that, and that running
-// setup again before the fix stops the same way, so it never sends an agent back into the same step.
-function adoptionNotReady(error) {
-  const [cause, fix] = error.problems?.length ? [`the programme file would not be valid (${error.problems.join('; ')})`, 'Fix .github/toolkit-programme.json (a key it names can be deleted)']
-    : error.unusable ? [`${error.unusable} is a link, a folder or too large to read`, 'Replace it with a plain file']
-      : error.missing?.length ? [`${error.missing.join(' and ')} ${error.missing.length === 1 ? 'is' : 'are'} missing`, `Add ${error.missing.length === 1 ? 'it' : 'them'} back to this checkout`]
-        : ['it has no programme file that turns governance on, because setup could not search GitHub for the evidence store and parent issue to put in one', 'Wait until GitHub can be read (gh signed in, with access to this repository)'];
-  return `The turn-on pull request is not ready: ${cause}. ${fix}, then run toolkit governance again. Until then it stops here again, so do not repeat it or build the pull request by hand.`;
-}
-// Whether publishing stopped with the proposal code's own reason, and not with an unexpected error.
-const publishStopped = error => /^PROPOSAL_[A-Z_]+$/.test(String(error.code));
-// The one line for a decision pull request that was not published.
-function publishError(error) {
-  return PROPOSAL_ERRORS[error.code] || (error.code === 'PROPOSAL_ADOPTION_INCOMPLETE' ? adoptionNotReady(error)
-    : `Proposal publication is unverified (${error.code || 'PROPOSAL_UNAVAILABLE'}), so check GitHub access and matching open proposals before retrying. No local governance decision was written.`);
-}
-
+const { stateLabel: label, stateLines: describe, UNREADABLE_STEP } = governance;
+const { copiesRow } = cleanupRoute;
 // The visibilities GitHub gives a repository.
 const VISIBILITIES = Object.freeze(['public', 'private', 'internal']);
 const COMMANDS = Object.freeze(['status', 'discover', 'enable', 'disable', 'check', 'publish', 'security', 'migrate', 'setup', 'refresh', 'finish', 'off', 'programme-update', 'visibility', 'takeover-check']);
-// How a programme file update lands: the merge hold lets one that only raises min_toolkit through on
-// task auto-merge; any other waits for the owner's merge card.
-// How a programme file update that only raises min_toolkit lands under task auto-merge: the eligibility
-// check for its exact head first, alone, then the merge only on exit 0 (the owner's auto mode rule lets
-// the merge through only after that check answered ready in the session; 10 Dec 2026, an update merged
-// without it was refused). `pull` is { number, head, base } when known.
-function landsLine(pull) {
-  const { LandingCommands } = require('./toolkit-landing-commands.cjs');
-  const commands = new LandingCommands();
-  const head = pull?.head || '<its full head>';
-  const number = pull?.number || '<n>';
-  return `run ${commands.eligibility({ base: `origin/${pull?.base || '<default branch>'}`, head })} alone (its body saved to that file first) and, on exit 0 only, ${LandingCommands.merge(number, head)} (${LandingCommands.unread}; ${commands.refused(number, head)})`;
-}
-const RAISE_LANDS = pull => `It only raises min_toolkit, so with task auto-merge on it lands once its checks pass: ${landsLine(pull)}, with one notice to the owner after and no merge card; with it off, the owner merges it with the merge card.`;
-const UPDATE_LANDS = pull => `With task auto-merge on, an update that only raises min_toolkit lands once its checks pass: ${landsLine(pull)}, with one notice to the owner after; any other goes to the owner's merge card.`;
-// The owner's own words for the same, in the governance setup's summary: what happens, not the commands.
-const RAISE_LANDS_OWNER = 'It only raises min_toolkit, so with task auto-merge on it lands once its checks pass, with one notice to the owner after and no merge card; with it off, the owner merges it with the merge card.';
 // The exit code that means "the questions or summary are shown; stop and wait for the owner's reply",
 // as in setup toolkit. A shown step is finished, not a failure: the app would label any other exit Failed.
 const BANK_SHOWN = 0;
@@ -112,6 +75,14 @@ const REPLY_AGAIN = 'Reply again with one answer for this step.';
 const ANSWER_USED = 'Your earlier answer was already used, and this reply changes nothing. Nothing more was written.';
 const LOCAL_NO_LINE = governance.LOCAL_NO_LINE;
 const CHANGE_ANOTHER = summary.CHANGE_LATER;
+// The merged programme file as the summary read it, kept with what was shown: a reply after it changed
+// meets a change, even where that change makes a row need a read that cannot be made.
+const CHOSEN_PART = 'Programme file as merged';
+// Parts that tell a reply how to read a change, never named to the owner as what changed.
+const QUIET_PARTS = new Set([summary.UNREAD_PART, CHOSEN_PART]);
+// A settings fix's identity: exactly what it changes, so a yes to it stands only for that same fix until it is applied (#1546 row 162).
+const fixIdentity = fix => crypto.createHash('sha256').update(JSON.stringify(fix)).digest('hex').slice(0, 16);
+const STANDING_YES = 'GitHub settings: your earlier yes to this same fix stands (it changes nothing else), so Toolkit applies it now and does not ask again. A fix that changes is asked once.';
 // The reference the agent puts in front of the owner's answer, read off before the answer is parsed.
 const REFERENCE_PREFIX = /^\s*[0-9A-Za-z-]{16,19}\s*:\s*/;
 // A plain word that answers only the first time: yes, no or later on its own.
@@ -132,17 +103,6 @@ const USAGE = `Usage: ${governance.governanceCommand('<status|discover|enable|di
   + `       ${governance.governanceCommand('programme-update')} (the controller, when its turn-end check says the programme file is behind: prepares the update pull request with no question)\n`
   + `       ${governance.governanceCommand('visibility [--expect public|private|internal] [--json]')} (the controller, when the sweep reports a visibility change: writes what the visibility allows, each read back, with no question)\n`
   + `       ${governance.governanceCommand('takeover-check [--file-tasks]')} (the controller takeover's read of every table row, or, where governance is off, of whether off is real; JSON; it writes nothing to GitHub, but --file-tasks, for a takeover that has claimed, files each CI weakness as the controller's task)\n`;
-
-const RULES_TEXT = Object.freeze({
-  ENABLED: 'Global rules and coding gates, plus GitHub governance: programme records, decision traces and evidence custody.',
-  UNAVAILABLE: "Couldn't check governance. Continue with global rules and coding gates; no governance effects or standing task auto-merge until it can be checked.",
-  ERROR: 'Global rules and coding gates. The binding merged on the default branch cannot be used, so governed records, gate admission and finality hold until a pull request fixes it.',
-  REPOSITORY_UNREADABLE: 'Global rules and coding gates. Git cannot read this repository here, so governance cannot be read: governed records, gate admission and finality hold until git can read it. Never treat this as ENABLED or as DISABLED.',
-  DISABLED: 'Global rules and coding gates, without GitHub governance. Any governed block in AGENTS.md is an old copy and is not followed.',
-  UNDECIDED: `GitHub governance is not decided yet, so it counts as off: work continues under the global rules, without governance effects or standing task auto-merge, and nothing waits on the answer, and Toolkit asks once per session. An account that can write decides by answering yes, no or later when Toolkit asks, or by saying toolkit governance and following its steps.`,
-});
-// The step for a repository git cannot read (rule E1), wherever a command names it.
-const UNREADABLE_STEP = "`git status` names what it cannot read; restore that file from a good copy (a backup, or a fresh clone's).";
 
 class GovernanceCliError extends Error {
   constructor(message, exitCode = 2) {
@@ -348,12 +308,12 @@ class ToolkitGovernanceCli {
     if (reason) lines.push(`Refresh held: ${reason}. The last read on this computer is kept.`);
     const task = state.state === 'ENABLED' && state.root ? this.#taskSwitch(state.root) : null;
     if (task) lines.push(...task.lines);
-    // A chat the session-start hook did not reach (hooks off or untrusted, a host without hooks) gets
+    // A chat Toolkit's hooks did not reach (hooks off or untrusted, a host without hooks) gets
     // the line that names the file's path here. A copy missing its rules file is named as broken, as a
     // session start in the same install says, never as a path that is not there.
     const governedPath = state.state === 'ENABLED' ? managedToolkitFile('repo/contracts/agent-rules/toolkit-governed-rules.md') : null;
     const governedRules = governedPath && fs.existsSync(governedPath) ? governedPath : null;
-    if (governedRules) lines.push(`Governed rules: ${governedRules}. Each new chat gets them from the session-start hook; where no hook ran, read this file.`);
+    if (governedRules) lines.push(`Governed rules: ${governedRules}. Toolkit's hooks give them to each new chat, at its start or with its first message; where no hook ran, read this file.`);
     else if (governedPath) lines.push('Governed rules: this Toolkit copy has no governed rules file. Run `setup toolkit` to repair the plugin; until then hold programme records, gate admission and finality.');
     let hooks = null;
     try { hooks = this.#hookReader(); } catch { hooks = null; }
@@ -648,8 +608,18 @@ class ToolkitGovernanceCli {
       this.#print(json, { state: state.state, writes: 0 }, answers === null ? [bankUnreadLine(cause, refreshed), '', BANK_UNREAD_AGENTS] : [ANSWER_UNREAD]);
       return 1;
     }
-    const { view, found, reference, referenceOf, parts, specs } = this.#readView(state);
+    // let: an answer whose first read did not match what was shown reads once more (below).
+    let { view, found, reference, referenceOf, parts, specs } = this.#readView(state);
     if (answers === null) {
+      // A row not read is read once more before anything is shown, as a takeover's check does (#1546
+      // row 159: "Your agent finds out why and reads them again" was shown and never done).
+      if (view.kind === 'summary' && view.standing().unread.length) ({ view, found, reference, referenceOf, parts, specs } = this.#readView(state));
+      if (!json && view.kind === 'summary' && view.standingFix && !this.#cloud()) {
+        this.#print(false, {}, [STANDING_YES]);
+        await this.#fixSettings(state, view.standingFix);
+        this.#stdout.write('\n');
+        ({ view, found, reference, referenceOf, parts, specs } = this.#readView(state));
+      }
       if (json) { this.#print(true, { state: state.state, bank_reference: reference, questions: specs }, []); return BANK_SHOWN; }
       if (view.kind === 'line') { this.#print(false, {}, [...view.lines, '', view.agents || BANK_UNREAD_AGENTS]); return view.code; }
       if (view.kind !== 'journey-run') return this.#askOwner(view, state, reference, parts, found);
@@ -678,11 +648,30 @@ class ToolkitGovernanceCli {
       this.#print(false, {}, [...(view.lines || ['Setup is carrying on with its own steps here, which take no answer: say toolkit governance to see them.']), 'The answer was not used.']);
       return 0;
     }
+    // A row this read could not make though the one shown could (on a computer at full load, a GitHub
+    // read that ran out of time) is read once more, and never counts as a change: Toolkit cannot tell, so
+    // the answer is not used and stays open for what was shown, never for the half-read table (SQAG
+    // takeover review A2, 18 December 2026: the owner's answers were refused over and over with "What
+    // Toolkit showed has changed"). A row unread both times that changed for what was read, or any change
+    // with the programme file changed too, is a change.
+    const readFailed = () => {
+      if (entry.bank_reference === reference || view.kind !== 'summary' || !view.standing().unread.length) return false;
+      const changed = governanceBank.changedParts(entry.shown_parts, parts);
+      return changed.includes(summary.UNREAD_PART) && !changed.includes(CHOSEN_PART);
+    };
+    if (readFailed()) {
+      const reread = this.#readView(state);
+      if (reread.view.kind === 'summary') ({ view, reference, parts } = reread);
+      if (readFailed()) {
+        const notRead = view.standing().unread;
+        return this.#again(sessionId, entry, entry.bank_reference, [`Toolkit could not read ${notRead.length > 1 ? `${notRead.slice(0, -1).join(', ')} and ${notRead.at(-1)}` : notRead[0]} just now (a read ran out of time, as on a busy computer, or failed), so it cannot tell whether what it showed has changed, and a read it could not make never counts as a change. The answer was not used and nothing was written. It stays open for what was shown: say it again in a moment.`], CHANGE_ANOTHER, entry.shown_parts || null);
+      }
+    }
     if (entry.bank_reference !== reference) {
       // What was shown changed since (another session, or GitHub): the answer is not used, what changed
       // is named where the note says, and what stands now is shown in its place, open for the owner's
       // next reply.
-      const changed = governanceBank.changedParts(entry.shown_parts, parts);
+      const changed = governanceBank.changedParts(entry.shown_parts, parts).filter(name => !QUIET_PARTS.has(name));
       const what = changed.length ? ` What changed: ${changed.length > 1 ? `${changed.slice(0, -1).join(', ')} and ${changed.at(-1)}` : changed[0]}.` : '';
       return again([`What Toolkit showed has changed since, so the answer was not used and nothing was written.${what} Here it is as it stands now:`, '', view.show()], view.kind === 'summary' ? CHANGE_ANOTHER : REPLY_AGAIN);
     }
@@ -711,7 +700,15 @@ class ToolkitGovernanceCli {
       try {
         const tickets = new governanceBank.BankTickets({ registryOptions: this.#registryOptions });
         if (next && code === 0) tickets.shown(sessionId, { epoch: entry.epoch, repositoryMark: entry.repository_mark ?? null, repositoryId: entry.repository_id, root: entry.root, bankReference: next.reference, parts: governanceBank.shownParts(next.parts) });
-        else tickets.rearm(sessionId, entry, { bankReference: reference, used: code === 0, parts });
+        else if (code === 0 && view.kind === 'summary') {
+          // What this answer changed is not a change since: the summary is read again and, where it
+          // moved, shown again, and the owner's next reply answers it (SQAG takeover review A2: applying
+          // 1A changed the ruleset, and the next answer was refused as "changed").
+          const after = this.#readView(state);
+          const moved = after.view.kind === 'summary' && after.reference !== reference;
+          if (moved) this.#print(false, {}, ['', 'With that change, here it is as it stands now:', '', after.view.show()]);
+          tickets.rearm(sessionId, entry, moved ? { bankReference: after.reference, used: true, parts: after.parts } : { bankReference: reference, used: true, parts });
+        } else tickets.rearm(sessionId, entry, { bankReference: reference, used: code === 0, parts });
       } catch { /* the owner can type toolkit governance */ }
     }
   }
@@ -850,6 +847,10 @@ class ToolkitGovernanceCli {
 
   // The governance summary as a view (#view), from the `facts` read for it; `finished` is setup's last step.
   #summaryView({ state, merged, read, copies, facts, finished = false }) {
+    // An owner's yes stands for this same settings fix until it changes (#1546 row 162: SQAG's owner was asked
+    // the same fix again after saying yes): it is not asked again but applied under that yes (#bank).
+    const standingFix = this.#standingFix(state, facts.settings?.fix || null);
+    if (standingFix) facts = { ...facts, settings: { ...facts.settings, fix: null } };
     let held = false;
     try { const result = require('./toolkit-governance-ready.cjs').readiness(state, this.#registryOptions); held = result.applies && !result.ready; } catch { held = false; }
     // The summary's text, made once, when a run first shows it to the owner: it files each weakness
@@ -858,13 +859,19 @@ class ToolkitGovernanceCli {
     // that shows nothing) never makes it, so it files nothing, and neither does a takeover's check that
     // claims nothing (`file` false).
     let text = null;
+    let shownFacts = null;
     const shown = ({ file = true } = {}) => {
       if (text !== null) return text;
       const weaknesses = state.root ? facts.settings?.controller || [] : [];
       const filed = weaknesses.length ? this.#maintenance({ write: () => true }, null).fileWeaknesses({ root: state.root, slug: state.repository }, weaknesses, { file }) : [];
-      text = summary.renderSummary({ ...facts, settings: summary.withTasks(facts.settings, filed) }, { held, finished });
+      shownFacts = { ...facts, settings: summary.withTasks(facts.settings, filed) };
+      this.#recordOwed(state, shownFacts);
+      text = summary.renderSummary(shownFacts, { held, finished });
       return text;
     };
+    // The same summary as one line, made as the table would be (its tasks filed and named), for a table
+    // this chat was already shown unchanged (#1546 row 159).
+    const unchanged = () => { shown(); return summary.unchangedLine(shownFacts); };
     const cleanable = Boolean(copies && copies.ok && copiesRow(copies)?.files > 0);
     const asked = summary.questionNumbers(facts);
     const fix = facts.settings?.fix || null;
@@ -877,7 +884,7 @@ class ToolkitGovernanceCli {
     const agents = [named ? governanceBank.agentsMerge(named.number, governanceBank.MERGE_TICKET.summary) : governanceBank.agentsSummary(), this.#unreadRows(state, facts)].filter(Boolean).join(' ');
     // The steps still left once an answer is applied, from the facts as that answer leaves them.
     const left = (adjust = value => value) => summary.stepsLeftLines(adjust(facts));
-    return { kind: 'summary', show: shown, parts: summary.summaryParts(facts), agents, update: facts.update, fix, table, left, standing: () => summary.standing(facts), parse: reply => summary.parseChange(reply, { table: summary.summaryRows(facts).rows, copies: cleanable, rows: summary.rowConversionOffered(facts), update: Boolean(asked.update), fix: Boolean(asked.fix) }) };
+    return { kind: 'summary', standingFix, show: shown, unchanged, parts: [...summary.summaryParts(facts), [CHOSEN_PART, merged || null]], agents, update: facts.update, fix, table, left, standing: () => summary.standing(facts), parse: reply => summary.parseChange(reply, { table: summary.summaryRows(facts).rows, copies: cleanable, rows: summary.rowConversionOffered(facts), update: Boolean(asked.update), fix: Boolean(asked.fix) }) };
   }
 
   // The setup step that is not done yet (toolkit-governance-journey.cjs), from the answers this
@@ -1171,6 +1178,18 @@ class ToolkitGovernanceCli {
     return summary.unreadAgentLine(unread);
   }
 
+  // The items a shown table hands to the controller, with the tasks it filed for them: saved for this
+  // repository where governance is on, so the controller's turn end names each until a table reads its
+  // row current (#1808 row 132: the table's words alone were read and passed over); a row this table
+  // could not read keeps its item. A run offline by design read nothing and leaves them as they are.
+  #recordOwed(state, facts) {
+    if (state.state !== 'ENABLED' || !state.repository_id || facts.offline) return;
+    try {
+      const standing = summary.standing(facts);
+      require('./toolkit-governance-parts.cjs').recordOwed(this.#registryOptions, state.repository_id, standing.controller, { repository: state.repository, unread: standing.unread });
+    } catch { /* not saved: the table still names them */ }
+  }
+
   // The readiness parent part (toolkit-governance-ready.cjs), saved from a read of the parent document:
   // present once one exists, missing with none; a read that failed saves nothing.
   #saveParent(state, parentDoc) {
@@ -1279,6 +1298,8 @@ class ToolkitGovernanceCli {
     // the owner's yes only where it is asked.
     if (!reads.findings.some(item => item.severity === 'unverified')) {
       try { require('./toolkit-governance-parts.cjs').record(this.#registryOptions, state.repository_id, { settings: reads.findings, settingsFix: Boolean(rows.fix) }); } catch { /* not saved: the background check catches up */ }
+      // A yes covers one pending fix: a full read with nothing to fix spends it, so drift coming back later is asked again.
+      if (!rows.fix) this.#saveYes(state, null);
     }
     return { rows, unread: null };
   }
@@ -1303,6 +1324,24 @@ class ToolkitGovernanceCli {
     }
     this.#print(false, {}, [...summary.fixResultLines(outcome), ...(after ? ['', ...after] : [])]);
     return outcome.result === 'done' ? 0 : 2;
+  }
+
+  // The fix the owner's saved yes covers, when it is this same `fix`; a fix that changed drops the yes, so it
+  // is asked once. Null for no fix, no yes, or a yes that cannot be read.
+  #standingFix(state, fix) {
+    if (!fix || !state.repository_id) return null;
+    const parts = require('./toolkit-governance-parts.cjs');
+    const yes = parts.yesOf(this.#registryOptions, state.repository_id);
+    if (!yes) return null;
+    if (yes.fix === fixIdentity(fix)) return fix;
+    this.#saveYes(state, null);
+    return null;
+  }
+
+  // Saves the owner's yes to the settings fix with identity `fix` for this repository, or (null) removes it.
+  #saveYes(state, fix) {
+    if (!state.repository_id) return;
+    try { require('./toolkit-governance-parts.cjs').recordYes(this.#registryOptions, state.repository_id, fix); } catch { /* not saved: the same fix is asked again */ }
   }
 
   // The settings writer the post-merge finish and the summary's settings fix share (migrate asks its own
@@ -1452,15 +1491,27 @@ class ToolkitGovernanceCli {
 
   // Prints the setup step or the summary and notes it for this run, so the owner's next own
   // reply (typed, or tapped on a card the app chose to show) can answer them.
+  // A summary this chat was already shown, unchanged, is one line naming what is owed and by whom, and
+  // stays open for the owner's reply as shown (#1546 row 159: the same table shown again and again was
+  // read past).
   #showBank(view, state, reference, parts = null) {
     if (this.#cloud()) {
       this.#stdout.write(`${view.show()}\n\n${CLOUD_BANK}\n`);
       return BANK_SHOWN;
     }
+    const seen = view.kind === 'summary' && view.unchanged && this.#sameAsShown(reference, parts);
     const noted = this.#note(state, reference, parts);
-    this.#stdout.write(`${view.show()}\n\n${view.agents}\n`);
+    this.#stdout.write(`${seen ? view.unchanged() : view.show()}\n\n${view.agents}\n`);
     if (!noted) this.#stdout.write(`\n${NOT_NOTED}\n`);
     return BANK_SHOWN;
+  }
+
+  // Whether this chat was last shown these questions with every part as it stands now; false where that
+  // cannot be read.
+  #sameAsShown(reference, parts) {
+    const sessionId = this.#hostSession();
+    if (!sessionId) return false;
+    try { return new governanceBank.BankTickets({ registryOptions: this.#registryOptions }).sameAsShown(sessionId, new gate.SessionEpochs({ registryOptions: this.#registryOptions }).get(sessionId), reference, parts); } catch { return false; }
   }
 
   // Notes what is shown for this session, so the owner's next own reply can answer it. False where it
@@ -1529,6 +1580,7 @@ class ToolkitGovernanceCli {
       return 0;
     }
     if (chosen.fix === 'yes') {
+      if (fix) this.#saveYes(state, fixIdentity(fix));
       return Promise.resolve(this.#fixSettings(state, fix, table)).then(code => {
         if (left) this.#print(false, {}, stillLeft(without('fix')));
         return code;
@@ -1938,50 +1990,6 @@ function switchText(mergedText, parsed, changes) {
   try { same = edited !== null && util.isDeepStrictEqual(JSON.parse(edited), expected); } catch { same = false; }
   return same ? edited : `${JSON.stringify(expected, null, 2)}\n`;
 }
-
-// The bank's view of a cleanup preview: the files it would remove, why the pinned sweep copies hold
-// it, why the programme file stops it, or why the files could not be checked ({ unread }), which is never
-// the same as none left; null in a Toolkit source checkout, whose copies are removed by hand.
-function copiesRow(copies) {
-  if (!copies) return null;
-  if (copies.ok) {
-    const files = copies.changes.filter(change => change.action !== 'set-min-toolkit').length;
-    return { files, ...(copies.unread && !files ? { unread: copies.unread } : {}) };
-  }
-  if (copies.held) return { files: copies.files, held: copies.held, step: copies.step };
-  if (copies.refused) return { files: copies.files, refused: copies.refused };
-  return copies.by_hand ? null : { files: 0, unread: copies.unread || 'the check gave no result' };
-}
-
-function label(state) {
-  return state.state.replace(/_/g, ' ');
-}
-
-function describe(state) {
-  if (state.rule === 'E1') return ['State: ERROR', `Rules: ${RULES_TEXT.REPOSITORY_UNREADABLE}`, `Problem: ${governance.unreadableRepositoryText(state.reason)} (${state.reason}). ${UNREADABLE_STEP}`, ...(state.root ? [`Repository: ${state.root}`] : [])];
-  if (state.state === 'ERROR') return ['State: ERROR', `Rules: ${RULES_TEXT.ERROR}`, `Problem: ${(state.merged && state.merged.problems.join(', ')) || 'unreadable'}`, ...(state.root ? [`Repository: ${state.root}`] : [])];
-  const key = state.state;
-  const lines = [`State: ${label(state)}`, `Rules: ${RULES_TEXT[key]}`];
-  if (state.root) lines.push(`Repository: ${state.root}`);
-  if (state.rule === 'R1') lines.push(`Folder: ${state.folder} (not a git repository, so DISABLED automatically).`);
-  if (state.rule === 'M1') lines.push('Decided by the programme binding merged on the default branch, so no computer asks.');
-  if (state.rule === 'M2') lines.push('The programme binding merged on the default branch sets governance to disabled; only an owner-merged pull request turns it back on.');
-  if (state.rule === 'S1') lines.push('An evidence store named by an exact programme binding: agent-managed, never governed and never asked about.');
-  if (state.rule === 'R1s') lines.push("A scratch clone in another repository's ignored .tmp folder: never governed and never asked about.");
-  if (state.rule === 'L1') lines.push('Off: you said no in this copy of the repository (nothing committed). Say toolkit governance to set it up.');
-  for (const note of state.notes || []) if (NOTE_TEXT[note]) lines.push(NOTE_TEXT[note](state));
-  if (state.rule === 'R8') lines.push(`DISABLED automatically, not on github.com: ${state.host ? `this repository is on ${state.host}` : state.reason === 'origin-ambiguous' ? 'there is more than one origin remote' : 'there is no github.com origin remote'}. Toolkit asks about GitHub governance if the repository moves to github.com.`);
-  return lines;
-}
-
-const NOTE_TEXT = Object.freeze({
-  'could-not-check-governance': () => "Couldn't check governance. Ordinary work continues without governance effects or standing task auto-merge until it can be checked.",
-  'binding-v2-migration-offered': () => 'The merged binding is version 1; the next setup pull request moves it to version 2.',
-  'last-refresh-failed': state => governance.lastRefreshFailedText(state),
-  'merged-binding-stale': () => 'The last read of the merged binding is over 24 hours old, so governed records, gate admission and finality hold until it is read again online.',
-  'binding-belongs-to-other-repository': state => `The default branch's binding belongs to ${state.merged.foreign_repository}, so it does not apply here.`,
-  'pending-binding-merge': () => 'Pending: the working tree has a programme binding; merge it on the default branch to apply it.',
-});
 
 function isInteractiveTerminal() {
   return Boolean(process.stdin.isTTY && process.stderr.isTTY);

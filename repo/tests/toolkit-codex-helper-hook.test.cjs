@@ -523,7 +523,8 @@ test('Windows launcher without Node blocks commit, pull request, merge, push and
     assert.equal(runBrokenWindowsLauncher(t, { tool_name: 'Bash', cwd: ROOT, tool_input: { cmd: command } }).status, 2, `cmd: ${command}`);
     assert.equal(JSON.parse(r.stdout.trim()).hookSpecificOutput.permissionDecision, 'deny', command);
   }
-  for (const command of ['git status', 'npm test', 'gh pr view 5', 'ls']) {
+  // The last two hold a guarded pair's words in the other order, and one of them alone (PR 2164 G2 L2).
+  for (const command of ['git status', 'npm test', 'gh pr view 5', 'ls', 'push git', 'echo push']) {
     const r = runBrokenWindowsLauncher(t, { tool_name: 'Bash', cwd: ROOT, tool_input: { command } });
     assert.equal(r.status, 1, command);
     assert.equal(r.stdout, '', command);
@@ -854,7 +855,9 @@ test('6A: the Codex quick screen flags a command whose brace expansions may spen
   // span goes on after it. Red before: none of these was flagged.
   const groups = '{,}'.repeat(13);
   for (const command of [`echo "$(echo ${groups})"`, `echo "\`echo ${groups}\`"`, `echo "a $(echo "b $(echo ${groups})") c"`, `x="$( (true); echo ${groups})"`, `echo "$(echo "q")$(echo ${groups})"`,
-    `echo ${'{,}'.repeat(5)}$(true)${'{,}'.repeat(5)}$(true)${'{,}'.repeat(5)}`]) {
+    `echo ${'{,}'.repeat(5)}$(true)${'{,}'.repeat(5)}$(true)${'{,}'.repeat(5)}`,
+    // A group that opens before a span closes after it (PR 2164 G2 L2).
+    `echo ${'{$(true),b}'.repeat(13)}`]) {
     assert.equal(hook.flagged(shell(command)), true, command);
   }
   // With the span read as text these braces stand outside the quotes, and the merge hold reads it so too.
@@ -862,6 +865,27 @@ test('6A: the Codex quick screen flags a command whose brace expansions may spen
   for (const command of ['echo "$(ls src/{a,b})"', `echo "$(echo '${groups}')"`, `echo "$(date) ${groups}"`, `echo '$(echo ${groups})'`]) {
     assert.equal(hook.flagged(shell(command)), false, command);
   }
+  // PR 2164 G2 L1 (#1005): a quote mark in a comment opened a string, and a `)` in one ended its $(...)
+  // early, so the braces on the next line were not counted. Red before: none of these was flagged.
+  for (const command of [`true # it's\necho ${groups}`, `echo "$(true # it's\necho ${groups})"`, `echo "$(true # a ) b\necho ${groups})"`, `true;# say "hi\necho ${groups}`, `# it's\r\necho ${groups}`,
+    // Inside backticks a comment ends at the closing backtick, but not at an escaped one.
+    `echo \`true # it's\` ${groups}`, `echo "\`true # \\\`it's\necho ${groups}\`"`]) {
+    assert.equal(hook.flagged(shell(command)), true, command);
+  }
+  // A # inside a word or a string starts no comment, and cmd.exe has no comments, so what follows still counts.
+  for (const command of [`true # it's\necho a#b ${groups}`, `true # it's\necho "#" ${groups}`, `true # it's\necho \\# ${groups}`, `echo # ${groups}`]) {
+    assert.equal(hook.flagged(shell(command)), true, command);
+  }
+  for (const command of ["true # it's\nls src/{a,b}", `true # it\necho '${groups}'`]) {
+    assert.equal(hook.flagged(shell(command)), false, command);
+  }
+  // PR 2185 G2 L1 (#1005): a line continuation (backslash, line break) is removed before the shell reads
+  // words, so a `#` right after one at a word start opens a comment too. Red before: none was flagged.
+  for (const command of [`true \\\n# it's\necho ${groups}`, `echo "$(true \\\n# it's\necho ${groups})"`, `true \\\r\n# it's\r\necho ${groups}`, `true \\\n\\\n# a ) b\necho ${groups}`]) {
+    assert.equal(hook.flagged(shell(command)), true, JSON.stringify(command));
+  }
+  // Inside a word a continuation joins its two halves, so the `#` is no comment there and the quote is open.
+  assert.equal(hook.flagged(shell(`echo a\\\n#' ${groups}`)), false);
   // The bound: no group, no cost; each group multiplies it.
   assert.equal(hook.braceCost('echo hello world'), 0);
   assert.equal(hook.braceCost('a{b,c}'), 2 * 2 * 2 * 7);
@@ -875,7 +899,7 @@ test('6A: the Codex quick screen flags a command whose brace expansions may spen
 test('6A: the quick screens stay linear on long commands', () => {
   const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
   const claude = require('../scripts/toolkit-claude-attribution-hook.cjs');
-  for (const unit of ['git ', 'gh ', 'claude ', '{,', '{', 'cd', '.ai-agent', 'issue close ', 'merge ', 'pwsh -x ', '$1', 'g ', 'a/', '{a,b}', "'", '"\\', 'iex ', '"$(', '$(', '`', '"`', '$({,}']) {
+  for (const unit of ['git ', 'gh ', 'claude ', '{,', '{', 'cd', '.ai-agent', 'issue close ', 'merge ', 'pwsh -x ', '$1', 'g ', 'a/', '{a,b}', "'", '"\\', 'iex ', '"$(', '$(', '`', '"`', '$({,}', '# ', '#\n', '$(#\n', '`#']) {
     const command = unit.repeat(Math.ceil(200000 / unit.length));
     for (const [name, screen] of [['codex', hook.flagged], ['claude', claude.flagged]]) {
       const started = process.hrtime.bigint();
@@ -928,6 +952,13 @@ test('6A: every call the merge hold or the issue closure check refuses on Codex 
   const nested = (depth) => Array.from({ length: 1 + pick(7) }, () => (depth < 3 && pick(5) === 0
     ? (depth % 2 ? `'${nested(depth + 1)}'` : `"${nested(depth + 1)}"`) : runnerWords[pick(runnerWords.length)])).join(' ');
   for (let count = 0; count < 300; count += 1) commands.push(nested(0));
+  // Braces past the budget on the line after a comment that holds quote marks, brackets and backticks,
+  // the comment sometimes after a line continuation.
+  const commentPieces = ['it\'s', '"', ')', '(', '`', '$(', '\\', '{', '}', '#', ' ', 'a', '; '];
+  for (let count = 0; count < 150; count += 1) {
+    const comment = `true ${count % 4 ? '' : '\\\n'}# ${Array.from({ length: 1 + pick(5) }, () => commentPieces[pick(commentPieces.length)]).join('')}\necho ${groups}`;
+    commands.push(count % 3 ? comment : `echo "$(${comment})"`);
+  }
   const { closureWriteCandidate } = require('../scripts/toolkit-shell-call.cjs');
   const { issueClosureDecision } = require('../scripts/toolkit-issue-closure.cjs');
   // The closure check with a guard that refuses every write: whatever it reads as a write it refuses.

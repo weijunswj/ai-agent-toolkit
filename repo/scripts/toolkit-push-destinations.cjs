@@ -1,9 +1,10 @@
 'use strict';
 
-// Where a git push goes. For the merge hold (toolkit-merge-hold.cjs): the repository, its default and
-// current branch, and every address git would push to. It reads local git files and, only where they are
-// not plain, asks git for its settings and push list. For the Toolkit commands that push: whether a
-// remote group could redirect or repeat that push. It pushes nothing and reads no network.
+// Where a git push goes. For the merge hold (toolkit-merge-hold.cjs): whether a push reaches a default
+// branch, read from its words as git reads them, the repository, and every remote and address git would
+// push to. It reads local git files and, only where they are not plain, asks git for its settings and
+// push list. For the Toolkit commands that push: whether a remote group could redirect or repeat that
+// push. It pushes nothing and reads no network.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -36,6 +37,74 @@ function hasRef(common, ref) {
 
 const REMOTE_NAME = /^[A-Za-z0-9._-]+$/;
 
+// git push's long options that need a value, which may be the next word, and all its others. --signed and
+// --force-with-lease take one only after `=`.
+const VALUE_OPTIONS = ['repo', 'receive-pack', 'exec', 'push-option', 'recurse-submodules'];
+const PLAIN_OPTIONS = ['verbose', 'quiet', 'all', 'branches', 'mirror', 'delete', 'tags', 'dry-run', 'porcelain', 'force', 'force-with-lease', 'force-if-includes',
+  'thin', 'set-upstream', 'progress', 'prune', 'verify', 'follow-tags', 'signed', 'atomic', 'ipv4', 'ipv6'];
+// The option a long one's letters name: git takes any start that fits only one. null: git refuses it.
+function optionNamed(letters) {
+  const names = [...VALUE_OPTIONS, ...PLAIN_OPTIONS];
+  if (names.includes(letters)) return letters;
+  const fits = names.filter(name => name.startsWith(letters));
+  return fits.length === 1 ? fits[0] : null;
+}
+
+// The words after `git push` as git reads them: { remote, refspecs, everything }. `remote` is the one
+// named, by its place or else by the last --repo, or null; `everything` is --all, --branches or --mirror.
+function readPush(args) {
+  const words = [];
+  let repo = null;
+  let everything = false;
+  for (let at = 0; at < args.length; at += 1) {
+    const word = args[at];
+    if (word === '--') { words.push(...args.slice(at + 1)); break; }
+    if (!word.startsWith('-') || word === '-') { words.push(word); continue; }
+    if (!word.startsWith('--')) {
+      // Short options share one word; -o's value is the rest of it, else the next word.
+      const option = word.indexOf('o', 1);
+      if (option !== -1 && option === word.length - 1) at += 1;
+      continue;
+    }
+    const equals = word.indexOf('=');
+    const letters = word.slice(2, equals === -1 ? undefined : equals);
+    const unset = letters.startsWith('no-');
+    const name = optionNamed(unset ? letters.slice(3) : letters);
+    if (unset) { if (name === 'repo') repo = null; continue; }
+    if (['all', 'branches', 'mirror'].includes(name)) everything = true;
+    if (!VALUE_OPTIONS.includes(name)) continue;
+    const value = equals === -1 ? args[at += 1] : word.slice(equals + 1).replace(/^(['"])(.*)\1$/s, '$2');
+    if (name === 'repo') repo = value || null;
+  }
+  return { remote: words[0] || repo, refspecs: words.slice(1), everything };
+}
+
+const COMMON_DEFAULTS = ['main', 'master'];
+
+// The default branch of `remote` as this repository last saw it, or null.
+function knownDefault(dirs, remote) {
+  if (!REMOTE_NAME.test(remote)) return null;
+  let head = null;
+  try { head = (/^ref:\s*refs\/remotes\/[^/]+\/(.+)$/m.exec(fs.readFileSync(path.join(dirs.common, 'refs', 'remotes', remote, 'HEAD'), 'utf8')) || [])[1] || null; } catch { head = null; }
+  return head || COMMON_DEFAULTS.find(name => hasRef(dirs.common, `refs/remotes/${remote}/${name}`)) || null;
+}
+
+// Every branch a remote this repository knows no default of may have as one: the common names and the
+// defaults of the remotes it does know. None when it never fetched anything, since a new repository's
+// first push makes the default branch.
+function possibleDefaults(dirs) {
+  const list = folder => { try { return fs.readdirSync(folder, { withFileTypes: true }); } catch { return []; } };
+  // A remote whose refs are gone can leave its empty folder behind.
+  const holdsRef = (folder, entry) => !entry.isDirectory() || list(path.join(folder, entry.name)).some(below => holdsRef(path.join(folder, entry.name), below));
+  const kept = path.join(dirs.common, 'refs', 'remotes');
+  const remotes = list(kept).filter(entry => holdsRef(kept, entry)).map(entry => entry.name);
+  const packed = () => { try { return fs.readFileSync(path.join(dirs.common, 'packed-refs'), 'utf8').includes(' refs/remotes/'); } catch { return false; } };
+  // A fetch from an empty repository leaves FETCH_HEAD empty.
+  const fetched = folder => { try { return fs.statSync(path.join(folder, 'FETCH_HEAD')).size > 0; } catch { return false; } };
+  if (!remotes.length && !packed() && !fetched(dirs.gitDir) && !fetched(dirs.common)) return [];
+  return [...new Set([...COMMON_DEFAULTS, ...remotes.map(remote => knownDefault(dirs, remote)).filter(Boolean)])];
+}
+
 // { default, current, root, dirs } for a push from `cwd` to `remote`, or null outside a repository.
 // `gitDir` (from --git-dir or GIT_DIR) names the repository's git folder itself, in place of the one
 // `cwd` is in, which `findGitRoot` finds.
@@ -53,13 +122,7 @@ function pushTarget(findGitRoot, cwd, remote, gitDir) {
   if (!dirs) return null;
   let current = null;
   try { current = (/^ref:\s*refs\/heads\/(.+)$/m.exec(fs.readFileSync(path.join(dirs.gitDir, 'HEAD'), 'utf8')) || [])[1] || null; } catch { current = null; }
-  const remoteName = REMOTE_NAME.test(remote) ? remote : null;
-  let defaultBranch = null;
-  if (remoteName) {
-    try { defaultBranch = (/^ref:\s*refs\/remotes\/[^/]+\/(.+)$/m.exec(fs.readFileSync(path.join(dirs.common, 'refs', 'remotes', remoteName, 'HEAD'), 'utf8')) || [])[1] || null; } catch { defaultBranch = null; }
-    if (!defaultBranch) defaultBranch = ['main', 'master'].find(name => hasRef(dirs.common, `refs/remotes/${remoteName}/${name}`)) || null;
-  } else defaultBranch = ['main', 'master'].find(name => hasRef(dirs.common, `refs/remotes/origin/${name}`)) || null;
-  return { default: defaultBranch, current, root, dirs };
+  return { default: knownDefault(dirs, remote), current, root, dirs };
 }
 
 function repositoryIdOf(url) {
@@ -126,19 +189,42 @@ class PushDestinations {
     });
   }
 
-  // The remote git picks for a push that names none.
+  // The remotes a push that names none is judged against: the one git picks (its settings, else the only
+  // remote, else origin), and origin where there is one. Judging origin too is stricter than git.
   #unnamed({ dirs, current }) {
-    const last = (section, subsection, key) => this.#settingsOf(dirs)?.findLast(entry => entry.section === section && entry.subsection === subsection && entry.key === key)?.value;
-    return last('branch', current, 'pushremote') || last('remote', null, 'pushdefault') || last('branch', current, 'remote') || 'origin';
+    const entries = this.#settingsOf(dirs);
+    if (!entries) return ['origin'];
+    const last = (section, subsection, key) => entries.findLast(entry => entry.section === section && entry.subsection === subsection && entry.key === key)?.value;
+    const remotes = new Set(entries.filter(entry => entry.section === 'remote' && entry.subsection !== null).map(entry => entry.subsection));
+    const picked = last('branch', current, 'pushremote') || last('remote', null, 'pushdefault') || last('branch', current, 'remote') || (remotes.size === 1 ? [...remotes][0] : 'origin');
+    return [...new Set([...(remotes.has('origin') || this.#group(dirs, 'origin') ? ['origin'] : []), picked])];
   }
 
-  // Every address git pushes to for `remote` (a remote's name, or a URL or path), none when unreadable.
+  // The names in the remote group (`remotes.<name>`) called `name`, or null when there is none. One that differs only in letter case names nothing that can be followed.
+  #group(dirs, name) {
+    const called = ({ subsection, key }) => [subsection, key].filter(part => part !== null).join('.');
+    const entries = (this.#settingsOf(dirs) || []).filter(entry => entry.section === 'remotes' && called(entry).toLowerCase() === name.toLowerCase());
+    return entries.length ? entries.filter(entry => called(entry) === name).flatMap(entry => (entry.value || '').split(/\s+/).filter(Boolean)) : null;
+  }
+
+  // Every remote git may push to for `name`, as { name, lost }: itself, or each member of the group it
+  // names, whose members may be groups too. A remote with the group's own name counts as well, since git
+  // before 2.55 pushes to it and not to the group. A group with no member to follow, or reached twice (one
+  // that names itself never ends), is `lost`: where its push goes cannot be told.
+  #members(target, name, followed = new Set()) {
+    const group = this.#group(target.dirs, name);
+    if (!group) return [{ name, lost: false }];
+    if (!group.length || followed.has(name)) return [{ name, lost: true }];
+    followed.add(name);
+    const remote = this.#settingsOf(target.dirs).some(({ section, subsection, key }) => section === 'remote' && subsection === name && /^(?:push)?url$/.test(key));
+    return [...(remote ? [{ name, lost: false }] : []), ...group.flatMap(member => this.#members(target, member, followed))];
+  }
+
+  // Every address git pushes to for the one `remote` (its name, or a URL or path), none when unreadable.
   #addressesOf({ dirs }, remote) {
     return this.#once(this.#addresses, `${dirs.gitDir}\0${remote}`, () => {
       const entries = this.#settingsOf(dirs);
-      // A remote group of this name (`remotes.<name>`) wins over a remote, and is not followed.
-      const group = ({ section, subsection, key }) => section === 'remotes' && [subsection, key].filter(part => part !== null).join('.').toLowerCase() === remote.toLowerCase();
-      if (!entries || entries.some(group)) return [];
+      if (!entries) return [];
       const values = key => entries.filter(entry => entry.section === 'remote' && entry.subsection === remote && entry.key === key).map(entry => entry.value);
       const [pushUrls, urls] = [values('pushurl'), values('url')];
       if (entries.some(({ section, value }) => section === 'url' || (section === 'remote' && !value))) {
@@ -149,17 +235,42 @@ class PushDestinations {
     });
   }
 
-  // { store, bound } for a push to `remote` (null when the command names none): whether every address
-  // git pushes to is an evidence store, by its name (TRANSPORT-*) or, for origin, as the repository the
-  // governance state names one (rule S1), and, when not, whether every one is a store bound on this computer.
-  stores(target, remote) {
-    const names = remote ? [remote] : [...new Set(['origin', this.#unnamed(target)])];
+  // What the words `args` after `git push`, run in `folder` (or the git folder `gitDir`), do to default
+  // branches: null when they reach none, or only those of evidence stores; else { branch, bound, unseen },
+  // the first default branch reached, whether every one is in a store bound on this computer, and the
+  // remote whose default is not known here, when `branch` only may be it.
+  defaultPush(folder, gitDir, args) {
+    const target = this.target(folder, 'origin', gitDir);
+    if (!target) return null;
+    const { remote, refspecs, everything } = readPush(args);
+    const branchOf = spec => {
+      const plain = spec.slice(spec.lastIndexOf(':') + 1).replace(/^\+/, '').replace(/^(?:refs\/)?heads\//, '');
+      return plain === 'HEAD' || plain === '@' ? target.current : plain;
+    };
+    const pushed = refspecs.length ? refspecs.map(branchOf) : [target.current];
+    const reached = branches => (everything ? branches[0] : branches.find(branch => pushed.includes(branch))) || null;
+    // Most pushes name no branch that could be a default one, and end here with no settings read.
+    const possible = possibleDefaults(target.dirs);
+    if (!reached(possible)) return null;
+    const hits = (remote ? [remote] : this.#unnamed(target)).flatMap(name => this.#members(target, name)).map(({ name, lost }) => {
+      const known = knownDefault(target.dirs, name);
+      const branch = reached(known ? [known] : possible);
+      return { branch, unseen: known ? null : name, ...(branch && !lost ? this.stores(target, name) : { store: false, bound: false }) };
+    }).filter(({ branch, store }) => branch && !store);
+    if (!hits.length) return null;
+    const real = hits.find(({ bound }) => !bound);
+    return { branch: (real || hits[0]).branch, bound: !real, unseen: (real || hits[0]).unseen };
+  }
+
+  // { store, bound } for a push to the one remote `name`: whether every address git pushes to is an
+  // evidence store, by its name (TRANSPORT-*) or, for origin, as the repository the governance state names
+  // one (rule S1), and, when not, whether every one is a store bound on this computer.
+  stores(target, name) {
     const own = () => this.#once(this.#stores, target.root, () => this.#evidenceStoreId(target.root));
-    const isStore = (name, url) => /TRANSPORT-[^/\s]*?(?:\.git)?\/?$/i.test(url) || (name === 'origin' && target.root !== null && own() !== null && repositoryIdOf(url) === own());
-    const found = names.map(name => ({ name, urls: this.#addressesOf(target, name) }));
-    const every = test => found.every(({ name, urls }) => urls.length > 0 && urls.every(url => test(name, url)));
-    const store = every(isStore);
-    return { store, bound: !store && every((name, url) => this.#boundStore(url)) };
+    const isStore = url => /TRANSPORT-[^/\s]*?(?:\.git)?\/?$/i.test(url) || (name === 'origin' && target.root !== null && own() !== null && repositoryIdOf(url) === own());
+    const urls = this.#addressesOf(target, name);
+    const store = urls.length > 0 && urls.every(isStore);
+    return { store, bound: !store && urls.length > 0 && urls.every(url => this.#boundStore(url)) };
   }
 
   // The repository ID of the checkout at `root` when the governance state names it an evidence store

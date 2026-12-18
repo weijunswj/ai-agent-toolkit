@@ -53,6 +53,7 @@ const MAX_ENTRIES = 32;
 // The summary rows that can go unread (toolkit-governance-summary.cjs summaryRows), at most this many kept.
 const UNREAD_KEYS = Object.freeze(['governance', 'task-auto-merge', 'store', 'permissions', 'app', 'protection', 'security', 'lanes', 'parent', 'workflows', 'guards', 'done-when']);
 const MAX_UNREAD = UNREAD_KEYS.length;
+const MAX_OWED = 16;
 const STORE_STATES = Object.freeze(['usable', 'missing', 'not-private', 'read-only', 'unverified']);
 const APP_STATES = Object.freeze(['found', 'missing', 'unverified']);
 const START_FAILURE = 'startup_failure';
@@ -300,6 +301,77 @@ function unreadOf(registryOptions, repository) {
   return null;
 }
 
+// The kept list of items the governance table hands to the repository's controller: [{ label, who }]
+// (label as the table numbers the row, who as it says it, task numbers included), or null for none.
+function cleanOwed(list) {
+  if (!Array.isArray(list)) return null;
+  const kept = [];
+  for (const item of list) {
+    if (!item || typeof item.label !== 'string' || !item.label || typeof item.who !== 'string' || kept.some(entry => entry.label === item.label)) continue;
+    kept.push({ label: item.label.slice(0, 80), who: item.who.slice(0, 160) });
+  }
+  return kept.length ? kept.slice(0, MAX_OWED) : null;
+}
+
+// Saves the items a governance summary handed to the controller (summary standing().controller), replacing
+// the last list, so the controller's turn-end check names each until the table reads its row current
+// (#1808 row 132: the table's words alone were read and passed over). `unread` are the row labels this
+// summary could not read: their saved items stay, since a read that failed never says a row is current.
+function recordOwed(registryOptions, repositoryId, owed, { repository = null, unread = [], now = new Date() } = {}) {
+  if (typeof repositoryId !== 'string' || !repositoryId) return null;
+  return update(registryOptions, repositoryId, entry => {
+    const held = (cleanOwed(entry?.owed) || []).filter(item => unread.includes(item.label));
+    const next = cleanOwed([...(cleanOwed(owed) || []), ...held]);
+    if (!next) {
+      if (!entry?.owed) return entry;
+      const { owed: _owed, owed_since: _since, ...rest } = entry;
+      return rest;
+    }
+    const since = entry?.owed && Number.isFinite(Date.parse(entry.owed_since || '')) ? entry.owed_since : now.toISOString();
+    return { ...(entry || {}), ...(typeof repository === 'string' && repository ? { repository } : {}), owed: next, owed_since: since };
+  });
+}
+
+// The controller's items for owner/name `repository`, for its turn-end check: { owed: [{ label, who }],
+// since } or null. Local read only; any failure is null.
+function owedOf(registryOptions, repository) {
+  try {
+    const wanted = String(repository || '').toLowerCase();
+    if (!wanted) return null;
+    for (const entry of Object.values(read(registryOptions).repositories)) {
+      const owed = entry && String(entry.repository || '').toLowerCase() === wanted ? cleanOwed(entry.owed) : null;
+      if (owed) return { owed, since: typeof entry.owed_since === 'string' ? entry.owed_since : null };
+    }
+  } catch { /* nothing saved, or unreadable */ }
+  return null;
+}
+
+// The owner's yes to one GitHub settings fix (#1546 row 162, INT-TK421-1768): `fix` is that fix's identity
+// (a hash of exactly what it changes), kept for the repository with `repositoryId` until the owner says no
+// or the fix changes; null `fix` removes it. Only an answer the owner gave, checked as every answer is,
+// records one. Returns the entry, or null where there is no repository.
+function recordYes(registryOptions, repositoryId, fix, { now = new Date() } = {}) {
+  if (typeof repositoryId !== 'string' || !repositoryId) return null;
+  return update(registryOptions, repositoryId, entry => {
+    if (fix === null) {
+      if (!entry?.fix_yes) return entry;
+      const { fix_yes: _yes, ...rest } = entry;
+      return rest;
+    }
+    if (!/^[0-9a-f]{16}$/.test(String(fix))) return entry;
+    return { ...(entry || {}), fix_yes: { fix, at: now.toISOString() } };
+  });
+}
+
+// The yes saved for the repository with `repositoryId`: { fix, at } or null. Local read only; any failure is
+// null, so nothing is taken as yes that cannot be read.
+function yesOf(registryOptions, repositoryId) {
+  try {
+    const yes = read(registryOptions).repositories[repositoryId]?.fix_yes;
+    return yes && /^[0-9a-f]{16}$/.test(String(yes.fix)) && Number.isFinite(Date.parse(yes.at || '')) ? { fix: yes.fix, at: yes.at } : null;
+  } catch { return null; }
+}
+
 // The settings as the governance summary reads them: { findings, fix } (whether it asks its settings question).
 function summarySettings(state, registryOptions) {
   const keepsState = Boolean(require('./toolkit-governance-state.cjs').mergedBinding(state.root, registryOptions)?.state);
@@ -440,6 +512,6 @@ function main(argv = process.argv.slice(2)) {
 }
 
 // Exports first: the readiness module and this file require each other through the state module.
-module.exports = Object.freeze({ SCHEMA, BASENAME, STORE_STEP, STORE_WHY, UNREAD_KEYS, check, record, recordRead, recordUnread, saved, savedStore, sessionLines, startCheck, startFailures, storeState, unreadOf, workflowTriggers });
+module.exports = Object.freeze({ SCHEMA, BASENAME, STORE_STEP, STORE_WHY, UNREAD_KEYS, check, owedOf, record, recordOwed, recordRead, recordUnread, recordYes, saved, savedStore, sessionLines, startCheck, startFailures, storeState, unreadOf, workflowTriggers, yesOf });
 
 if (require.main === module) process.exitCode = main();

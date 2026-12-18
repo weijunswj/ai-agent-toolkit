@@ -1,10 +1,10 @@
 'use strict';
 
-// Which governed rules a chat was given at its session start, so a Toolkit update during the chat
-// reaches it. The failure it prevents: a session start that moved Toolkit, or another chat's start that
-// moved it mid-conversation, left the chat on the previous release's governed rules and stale-copy
-// notes for the rest of the conversation, since only the session start gives them (owner UAT,
-// 20 November 2026).
+// Which governed rules a chat was given, so it gets them with its first message and a Toolkit update
+// during the chat reaches it. The failures it prevents: a chat whose session start came too late for the
+// app worked its first turn without the rules, and a session start that moved Toolkit, or another chat's
+// start that moved it mid-conversation, left the chat on the previous release's governed rules and
+// stale-copy notes for the rest of the conversation (owner UAT, 20 November 2026).
 //
 // SessionRules keeps one small record per host session in user state: the key of the rules the chat
 // was given (version and rules hash, toolkit-governance-gate.cjs governedRulesCopy). The governance
@@ -100,8 +100,8 @@ function refreshText({ given, copy, notes, room, unset = {} }) {
   const what = notes === false ? 'the Toolkit-governed rules below replace' : 'the Toolkit-governed rules and repository notes below replace';
   const phrase = require('./toolkit-update-notice.cjs').unsetSettingsPhrase(unset);
   const head = `${from === copy.version
-    ? `Toolkit's governed rules changed in this chat (Toolkit ${copy.version}): ${what} the ones given at this session start.`
-    : `Toolkit changed in this chat from ${from} to ${copy.version}: ${what} the ones given at this session start.`}${phrase ? ` ${phrase}` : ''}`;
+    ? `Toolkit's governed rules changed in this chat (Toolkit ${copy.version}): ${what} the ones given earlier in this chat.`
+    : `Toolkit changed in this chat from ${from} to ${copy.version}: ${what} the ones given earlier in this chat.`}${phrase ? ` ${phrase}` : ''}`;
   const tails = notes === false ? [''] : [notes === null ? NOTES_UNREAD : notes.length ? notes.join('\n') : NOTES_NONE, NOTES_UNREAD];
   for (const tail of tails) {
     const text = `${head}\n\n${copy.text}${tail ? `\n\n${tail}` : ''}`;
