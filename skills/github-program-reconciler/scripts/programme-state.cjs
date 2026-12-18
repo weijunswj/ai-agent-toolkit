@@ -3038,29 +3038,22 @@ function revisionLine(parent, children) {
 // word is the task's one plain state (INT-TK421-1710): WORKING, BLOCKED, COMPLETED or RETIRED, or QUEUED
 // for a task not started; a tag after ` · ` sits under WORKING, never in place of it. `QUEUED`
 // is only for an open task no work has started on (taskStarted); a started task never reads QUEUED
-// again. A started task reads `WORKING · IN PROGRESS` while it has live work (INT-TK1808-1): a session at
-// work on it (liveWork: a checkpoint, a launch or a hand-off inside its window), a live gate assignment
-// (assigned or active with its session open, not returned or closed), or an open task pull request in CI,
-// review or landing; `WORKING · AWAITING SIGN-OFF` once every row is done and only the owner's UAT, a
-// release, an owner step or the close is left; `BLOCKED` while a readable prerequisite is unmet or the
-// owner owes a decision; `WORKING · ON HOLD` only while it is parked on purpose (on hold, or set back to
-// planned with no open pull request, INT-TK421-1679); and `WORKING · NEXT UP` otherwise (INT-TK421-1760):
-// started, nothing running, waiting only for a free slot or its next step. Each with its reason. A finished
-// outcome (class COMPLETED or RETIRED, or a DONE or RETIRED lifecycle) is COMPLETED or RETIRED. A planned
-// release names where the work merges; it does not change the status. PRs, review and UAT are on the
-// task's own page, which lists every PR. Rows sort by the bands in GRAPH_BANDS order, each in queue
-// number order, then COMPLETED, then RETIRED (graphOrder).
+// again. A started task reads `WORKING · IN PROGRESS` while it has live work (INT-TK1808-1: a session at
+// work, a live gate assignment or an open task pull request; idleBand), `WORKING · AWAITING SIGN-OFF` once
+// only the owner's UAT, a release, an owner step or the close is left, `BLOCKED` while a readable
+// prerequisite is unmet or the owner owes a decision, `WORKING · ON HOLD` only while parked on purpose
+// (INT-TK421-1679), else `WORKING · NEXT UP` (INT-TK421-1760), each with its reason. A finished outcome is
+// COMPLETED or RETIRED. PRs, review and UAT are on the task's own page. Rows sort by GRAPH_BANDS, each in
+// queue number order, then COMPLETED, then RETIRED (graphOrder).
 const NOW_IN_PROGRESS = 'WORKING · IN PROGRESS';
 const NOW_NEXT_UP = 'WORKING · NEXT UP';
 const NOW_SIGN_OFF = 'WORKING · AWAITING SIGN-OFF';
 const NOW_ON_HOLD = 'WORKING · ON HOLD';
 const NOW_BLOCKED = 'BLOCKED';
 const QUEUED = 'QUEUED';
-// The bands of work in flight: CURRENT's "In progress" list. Every other started row waits and counts in
-// CURRENT's holds instead.
+// CURRENT's "In progress" list; every other started row counts in CURRENT's holds.
 const IN_FLIGHT_BANDS = Object.freeze([NOW_IN_PROGRESS]);
-// The started bands, and the page's order (INT-TK421-1760): IN PROGRESS, NEXT UP, AWAITING SIGN-OFF,
-// BLOCKED, QUEUED, then ON HOLD below the queue (INT-TK421-1679).
+// The started bands, and the page's order (INT-TK421-1760), ON HOLD below the queue (INT-TK421-1679).
 const NOW_BANDS = Object.freeze([NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_SIGN_OFF, NOW_BLOCKED, NOW_ON_HOLD]);
 const GRAPH_BANDS = Object.freeze([NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_SIGN_OFF, NOW_BLOCKED, QUEUED, NOW_ON_HOLD]);
 // The status rule's windows. A gate session is at work while its current assignment wrote a checkpoint
@@ -3254,8 +3247,7 @@ function pickOrder(parent, children, facts) {
     const child = children.get(outcome.issue);
     const read = taskBand(outcome, child, facts);
     const band = read.status;
-    // A session at work (taskBand's atWork), not every IN PROGRESS row: a task whose open pull request waits
-    // for its review, a fix round or its merge reads IN PROGRESS, and its next step is still picked or chored.
+    // A session at work (atWork), not every IN PROGRESS row: an open pull request's next step is still picked.
     const working = Boolean(read.atWork);
     const queuedWaits = () => Boolean(child && holdingWaits(child, parent.parent_issue).length)
       || (outcome.after || []).some(number => open.has(number) && !loopOf.get(outcome.issue)?.includes(number));
@@ -3651,8 +3643,7 @@ function afterLiveGate(outcome, child, facts) {
 //   gate with no blocker, not on hold, and no fact it waits on first (waitFact): WORKING · IN PROGRESS
 //   `<gate> quiet since <time>, controller to confirm`; anything else started: idleBand (ON HOLD, IN PROGRESS
 //   or NEXT UP), with the first reason that applies (waitReason).
-// A BLOCKED row whose open pull request is due to merge says so too (mergeNote). `atWork` marks the rows a
-// session is at work on: the pick, the lanes and the stillness checks read it, never the IN PROGRESS band alone.
+// A BLOCKED row says a due merge too (mergeNote). `atWork` marks a session at work: the pick and checks read it.
 function taskBand(outcome, child, facts) {
   const cls = graphClass(outcome, child);
   if (cls === '-') return { status: statusText(outcome, child), reason: '-' };
@@ -3721,29 +3712,21 @@ function taskBand(outcome, child, facts) {
   return { status: idleBand(child, facts, live), reason: `${idle.text}${laneHeld(outcome, child, facts) ? laneNote(outcome, facts) : ''}`, chore: idle.chore };
 }
 
-// The band of a started task that is neither blocked nor awaiting sign-off and that no session is at work
-// on now: `WORKING · ON HOLD` while it is parked on purpose (laneParked: on hold, or set back to planned with
-// no open pull request, INT-TK421-1679); `WORKING · IN PROGRESS` while it has live work (INT-TK1808-1): a live
-// gate assignment (`live`, liveWork: assigned or active with its session open, here a quiet one) or an open
-// pull request of its own in CI, review or landing (ownOpenPr); else `WORKING · NEXT UP` (INT-TK421-1760):
-// it waits only for a free slot or its next step.
+// The band of a started task, not blocked or awaiting sign-off, that no session is at work on: ON HOLD while
+// parked on purpose (laneParked), IN PROGRESS with a live gate assignment (`live`) or an open pull request of
+// its own (ownOpenPr), else NEXT UP: it waits only for a free slot or its next step.
 function idleBand(child, facts, live) {
-  if (laneParked(child)) return NOW_ON_HOLD;
-  return live || ownOpenPr(child, facts) !== null ? NOW_IN_PROGRESS : NOW_NEXT_UP;
+  return laneParked(child) ? NOW_ON_HOLD : (live || ownOpenPr(child, facts) !== null ? NOW_IN_PROGRESS : NOW_NEXT_UP);
 }
 
-// The task's own pull request (ownPrs) that is open or draft, in CI, review or landing, or null: the one it
-// tracks when that is open, else the lowest open one its page lists.
+// The task's own open or draft pull request (ownPrs), or null: its tracked one, else the lowest its page lists.
 function ownOpenPr(child, facts) {
   const own = ownPrs(child, facts);
   const open = [child?.pr, ...(Array.isArray(child?.prs) ? child.prs : [])].filter(pr => own.has(pr?.number) && ['OPEN', 'DRAFT'].includes(pr?.state)).map(pr => pr.number);
-  if (open.includes(child?.pr?.number)) return child.pr.number;
-  return open.length ? Math.min(...open) : null;
+  return open.includes(child?.pr?.number) ? child.pr.number : (open.length ? Math.min(...open) : null);
 }
 
-// What a BLOCKED row adds when its open pull request is due to merge (a due merge shows on a blocked task
-// too): `; Merge due: PR #<n>` (or the verdict-not-read form,
-// prStep), else ''. The merge stays the controller's call; the row only says it is due.
+// What a BLOCKED row adds when its open pull request is due to merge (prStep), else ''.
 function mergeNote(child, facts) {
   const step = prStep(child, facts);
   return step?.chore === 'merge' ? `; ${step.text}` : '';
@@ -3885,8 +3868,7 @@ function waitFact(outcome, child, facts, { waits, met, ower }) {
 }
 
 // The next step on the task's open tracked pull request once its G2 PASS is at its head, or null: a fix due
-// (its PASS lists fixes, facts.fixOwed: the builder's lane work), rows due or a review held (the
-// controller's findings step), or a merge due (the controller's merge, or the verdict-not-read form).
+// (lane work), rows due or a review held (the findings chore), or a merge due (the merge chore).
 function prStep(child, facts) {
   const pr = child.pr || {};
   if (!['OPEN', 'DRAFT'].includes(pr.state) || child.review?.state !== 'PASSED' || !(child.review.verdicts || []).some(verdict => verdict.head === pr.head)) return null;
@@ -3934,8 +3916,7 @@ function waitReason(outcome, child, facts, { waits, met, ower }) {
   if (left && facts.rowsDue?.has(outcome.issue)) return chore(`Merged; ${left} of ${count.total} rows not ticked`, 'rows');
   // A planned task with its task PR open has not been set back: it is started by that PR.
   if (child.lifecycle === 'PLANNED' && !['OPEN', 'DRAFT'].includes(pr.state)) return lane('Set back to planned');
-  // An open pull request of its own with no step read on it yet (prStep): its checks or its review (INT-TK1808-1).
-  const open = ownOpenPr(child, facts);
+  const open = ownOpenPr(child, facts); // Its own open PR with no step read yet (prStep): checks or review.
   if (open !== null) return lane(`PR #${open} open: checks or review`);
   // A `You` row is the owner's own test, never build work (G2 M2 on PR 1888): rows set with only those left
   // stay the controller's rows chore. A page row cannot be told apart as the owner's.
@@ -4326,9 +4307,7 @@ function renderTraceBlockBody(number, comments = [], repository = '', handover =
 // attention`. `facts` are the board facts of this read (boardFacts).
 function renderCurrentBlockBody(parent, children, issues, now, board, facts) {
   const rows = graphOrder(parent, children, issues, facts).map(outcome => ({ outcome, child: children.get(outcome.issue), band: taskBand(outcome, children.get(outcome.issue), facts) }));
-  // Only an open pull request is named: a merged or closed one is past, and the task's next build has none yet.
-  // With no session at work the reason is that PR's own step, which names it already, so the line does not name
-  // it twice.
+  // Only an open pull request is named, and not twice when nobody is at work and the reason names it.
   const named = reason => new Set([...String(reason).matchAll(/PR #(\d+)/g)].map(match => Number(match[1])));
   const openPr = row => (row.child.pr.number && ['OPEN', 'DRAFT'].includes(row.child.pr.state)
     && (row.band.atWork || !named(row.band.reason).has(row.child.pr.number)) ? `PR #${row.child.pr.number}` : null);
@@ -9259,8 +9238,7 @@ class Reconciler {
           if (pr && (pr.merged === true || pr.state === 'MERGED')) said.push(`it is shown blocked on PR #${wait.target}, which merged`);
         }
       }
-      // A row nobody is at work on that waits on its own PR (IN PROGRESS or NEXT UP): a note beside it keeps
-      // UNBLOCKED from being raised once that PR merges, so the row says so here (PR 1823 G2 L5).
+      // An idle row waiting on its own PR: a note keeps UNBLOCKED from being raised once it merges (PR 1823 G2 L5).
       if (!atWork && [NOW_IN_PROGRESS, NOW_NEXT_UP].includes(status) && !unblocked.has(outcome.issue)) {
         const own = ownPrWait(doc, facts);
         for (const text of doc.blockers || []) {
