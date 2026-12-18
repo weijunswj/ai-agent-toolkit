@@ -9,10 +9,19 @@ const { readPage } = require('./github-page.cjs');
 const pages = require('./programme-page-write.cjs');
 const { ProgrammeError, screenSecrets } = require('./programme-state.cjs');
 const { withoutBlocks } = require('./programme-page-layout.cjs');
+const { DEFAULT_THRESHOLD } = require('./decision-trace-audit.cjs');
+const { ROW_NUMBERS_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
 
 const ROW_LIMIT = 4000;
+// A page at this size is drawn no more (programme-state.cjs), so first numbers never take one there.
+const PAGE_ROOM = DEFAULT_THRESHOLD - 1;
+// What any page with row numbers holds; one without it is not read for them.
+const NUMBERED = /\*\*[1-9]\d{0,3}\.\*\*|<!-- programme-rows last=/;
+// The line that holds a page's highest row number follows from its rows, as a drawn block follows from the records: it is no
+// part of what an edit changed.
+const NUMBERS = /^<!-- programme-rows last=\d+ -->[ \t]*(?:\r?\n|$)/gm;
 
-class PageWriter extends pages.PageWriter { constructor(options) { super({ ...options, withoutBlocks }); } }
+class PageWriter extends pages.PageWriter { constructor(options) { super({ ...options, withoutBlocks: text => withoutBlocks(text).replace(NUMBERS, '') }); } }
 
 // Every write a controller command makes to a page's own text goes through this writer.
 function pageWriter(context, deps) {
@@ -25,18 +34,26 @@ const refuse = why => new ProgrammeError('ROW_REFUSED', `${why}. Nothing was wri
 const plain = text => String(text).replace(/\s+/g, ' ').trim();
 const ROWS_BEGIN = /^<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ROWS /;
 
-// The DONE WHEN rows of a page this command may write, with the page they stand on.
+// The DONE WHEN rows of a page this command may write (programme-child-rows.cjs doneWhenNumbers), with the page they stand on.
 function rowsOf(body) {
   const doubt = rows.unreadable(body);
   if (doubt) throw refuse(`The page cannot be read for certain (${doubt}); mend that line first`);
   const page = readPage(body);
   if (page.lines.some(line => line.opens && ROWS_BEGIN.test(line.text))) throw refuse('This task\'s rows are kept in its document; change them with the rows command');
-  return { page, list: rows.doneWhenChecks(body) };
+  const read = rows.doneWhenNumbers(body);
+  return { page, read, list: read.rows };
 }
 
-// The one row `words` names: its whole text, else words only it holds.
+// The one row `words` names: its number, its whole text, else words only it holds.
+const BY_NUMBER = /^[1-9][0-9]{0,3}$/;
+const names = (words, row) => (BY_NUMBER.test(plain(words)) ? row.number === Number(words) : plain(row.text).includes(plain(words)));
 function findRow(list, words) {
   const wanted = plain(words);
+  if (BY_NUMBER.test(wanted)) {
+    const row = list.find(entry => entry.number !== null && entry.id === Number(wanted));
+    if (!row) throw refuse(`${list.some(entry => entry.number === Number(wanted)) ? `More than one DONE WHEN row has the number ${wanted}` : `No DONE WHEN row has the number ${wanted}`}${list.some(entry => entry.number !== null) ? '' : ' (this page\'s rows have none yet: row-write --number gives them)'}; give its words`);
+    return row;
+  }
   const whole = list.filter(row => plain(row.text) === wanted);
   const found = whole.length ? whole : list.filter(row => plain(row.text).includes(wanted));
   if (!found.length) throw refuse(`No DONE WHEN row holds "${wanted.slice(0, 120)}"`);
@@ -52,6 +69,7 @@ function newRows(text, screen = () => []) {
     if (row.length > ROW_LIMIT) throw refuse(`A row may hold at most ${ROW_LIMIT} characters`);
     if (/[\p{Cc}\p{Zl}\p{Zp}]/u.test(row)) throw refuse('A row is one line with no control characters');
     if (/^\[[ xX]?\]/.test(row)) throw refuse('A new row starts unticked: give its text with no box');
+    if (rows.ROW_NUMBER.test(row)) throw refuse('A row gets its number by itself: give its text without one');
     const errors = screen(row);
     if (errors.length) throw refuse(`The row was not taken: ${errors[0]}`);
   }
@@ -63,7 +81,7 @@ function newRows(text, screen = () => []) {
 function proved(body, want) {
   const doubt = rows.unreadable(body);
   const got = rows.doneWhenChecks(body);
-  if (doubt || got.length !== want.length || got.some((row, at) => !row.sure || row.ticked !== want[at].ticked || row.text !== want[at].text)) {
+  if (doubt || got.length !== want.length || got.some((row, at) => !row.sure || row.ticked !== want[at].ticked || row.text !== want[at].text || row.number !== (want[at].number ?? null))) {
     throw refuse(`The page would not show the rows as asked${doubt ? ` (${doubt})` : ''}; use plain words in the row`);
   }
   return body;
@@ -71,16 +89,63 @@ function proved(body, want) {
 
 const ROW_LINE = /^(\s*(?:[-*+]|\d{1,9}[.)])\s+\[)[ xX](\]\s+)(.*)$/;
 
-// Writes one row's line again, its place kept, so the row ids pull requests name stay right.
+const ROW_WORDS = /^(\s*(?:[-*+]|\d{1,9}[.)])\s+\[[ xX]\]\s+)(?=\S)/;
+// Writes one row's line again, its place and number kept, so the row ids pull requests name stay right.
 function rewrite(body, { page, list }, row, { ticked = row.ticked, text = null }) {
   const line = page.lines[row.line], next = page.lines[row.line + 1];
   const parts = ROW_LINE.exec(line.text);
   if (!parts || !row.sure) throw refuse(`GitHub draws no plain task box for the row "${row.text.slice(0, 80)}"`);
   if (text !== null && next && next.kind !== 'blank' && next.depth >= 2 && next.item?.line !== row.line + 1) throw refuse(`The row "${row.text.slice(0, 80)}" runs over more than one line; join its lines first`);
-  const written = `${parts[1]}${ticked ? 'x' : ' '}${parts[2]}${text ?? parts[3]}`;
+  const written = `${parts[1]}${ticked ? 'x' : ' '}${parts[2]}${text === null ? parts[3] : `${rows.ROW_NUMBER.exec(parts[3])?.[0] ?? ''}${text}`}`;
   return proved(body.slice(0, line.start) + written + body.slice(line.start + line.text.length),
-    list.map(entry => (entry === row ? { ticked, text: text ?? row.text } : entry)));
+    list.map(entry => (entry === row ? { ...row, ticked, text: text ?? row.text } : entry)));
 }
+
+// The page with a number on each row that can take one and has none, which is given once and never to another row. A page whose rows have
+// no numbers yet gets them only with `first`: each row's place, the id it had until then, on all of its rows or on none, and never
+// past `room` characters. Two rows with one number stay as they are, except one this command just added (`own`, their texts), which takes
+// a new one: the last of them the next number and one before it a number further on, so two commands that both do it never meet again.
+function withNumbers(body, { first = false, room = Infinity, own = [] } = {}) {
+  if ((!first && !NUMBERED.test(body)) || rows.unreadable(body)) return body;
+  const read = rows.doneWhenNumbers(body), { lines } = readPage(body);
+  if (!read.rows.length || read.heading === null || (!read.numbered && !first)) return body;
+  const plainBox = row => row.sure && ROW_WORDS.test(lines[row.line].text);
+  if (!read.numbered && !read.rows.every(plainBox)) return body;
+  let last = read.numbered ? read.last : 0;
+  const given = new Map();
+  for (const row of read.rows) {
+    if (!plainBox(row)) continue;
+    const alike = row.number === null ? [] : read.rows.filter(entry => entry.number === row.number);
+    if (row.number !== null && !(alike.length > 1 && own.includes(plain(row.text)))) continue;
+    last += 1 + Math.max(0, alike.length - 1 - alike.indexOf(row));
+    given.set(row.line, last);
+  }
+  const held = read.marks[0];
+  if (!given.size && held?.last === last) return body;
+  if (last > rows.ROW_NUMBER_MAX) throw refuse(`The page has given all ${rows.ROW_NUMBER_MAX} row numbers`);
+  const eol = lines.find(line => line.ending)?.ending || '\n', mark = rows.numbersLine(last);
+  const text = lines.map((line, at) => {
+    if (held && at === held.line) return mark + line.ending;
+    const box = given.has(at) ? ROW_WORDS.exec(line.text)[1] : '';
+    const said = box ? `${box}**${given.get(at)}.** ${line.text.slice(box.length).replace(rows.ROW_NUMBER, '')}` : line.text;
+    return said + (at === read.heading && !held ? `${line.ending || eol}${mark}${line.ending || eol}` : line.ending);
+  }).join('');
+  const next = body.slice(0, lines[0].start) + text;
+  if (!read.numbered && next.length > room) return body;
+  return proved(next, read.rows.map(row => ({ ...row, number: given.get(row.line) ?? row.number })));
+}
+
+// A change made on a page with its numbers, and the numbers of what it put there; `plain` is the change alone.
+const numbering = (change, options = {}) => Object.assign(body => withNumbers(change(withNumbers(body, options)), options), change, { plain: change.plain ?? change });
+
+// Whether every Toolkit copy the binding lets run here knows a row by its fixed number.
+const numbersKnown = binding => readersReady(binding, ROW_NUMBERS_READERS_SINCE);
+// A page with its rows' first numbers, or the page as it is when an older copy may read it or it has no room for them.
+const firstNumbers = (body, binding) => (numbersKnown(binding) ? withNumbers(body, { first: true, room: PAGE_ROOM }) : body);
+
+// The change `change` with the page's first numbers (PageWriter.write `last`), or null while an older copy may read the page. They
+// are the last edit: given first, they could be put back over the change by a writer whose older page had replaced them.
+const thenNumbers = (change, binding) => (numbersKnown(binding) ? numbering(change, { first: true, room: PAGE_ROOM }) : null);
 
 // Whether two row texts are likely one row said in two ways: one holds all the words of the other in order, or nearly all are the same.
 function alike(one, two) {
@@ -95,18 +160,26 @@ function alike(one, two) {
 }
 
 // The row another edit made of one this change wrote, `{ row, unsure }`: the change is off `now`, and a row no page in `known` has
-// reads like it. A row that stood beside this one on any page in `seen` is a row of its own. One that did not may be either a new
+// reads like it or, on a numbered page, has its number (one with another number is another row, however alike the two read). A row
+// that stood beside this one on any page in `seen` that this command did not write itself (`ours`) is a row of its own. One that did not may be either a new
 // wording or a row added to an older page, which read the same, so an added row is then `unsure`. A reword's own row is changed only
 // when neither its old nor its new text is there. Null when the page only lost the change, as one drawn from an older page does.
-function changedRow({ wrote: texts, was }, known, now, seen) {
+function changedRow({ wrote: texts, was }, known, now, seen, ours = []) {
+  const list = text => { try { return rowsOf(text).list; } catch { return []; } };
   const read = text => { try { return rowsOf(text).list.map(row => plain(row.text)); } catch { return null; } };
   const here = read(now);
   if (!here) return null;
+  const numberOf = new Map(list(now).map(row => [plain(row.text), row.number]));
   const held = new Set(known.flatMap(text => read(text) || []));
   for (const wrote of texts.map(plain)) if (!here.includes(wrote)) {
-    if (was !== undefined && here.some(text => held.has(text) && text.includes(plain(was)))) continue;
-    const beside = seen.map(read).filter(list => list?.includes(wrote));
-    const row = here.find(text => !held.has(text) && alike(wrote, text) && !beside.some(list => list.includes(text)));
+    if (was !== undefined && list(now).some(row => held.has(plain(row.text)) && names(was, row))) continue;
+    const beside = seen.filter(text => !ours.includes(text)).map(read).filter(list => list?.includes(wrote));
+    const own = new Set(seen.flatMap(text => list(text).filter(row => row.number !== null && plain(row.text) === wrote).map(row => row.number)));
+    const same = text => (own.size && numberOf.get(text) !== null ? own.has(numberOf.get(text)) : alike(wrote, text));
+    // A like row with a number this row had is this row said anew, even when a page this one was drawn from or a page beside it holds
+    // it: a number is never given twice, so where both stand, one writer put the newer wording back beside the older.
+    const renamed = text => own.has(numberOf.get(text)) && alike(wrote, text);
+    const row = here.find(text => renamed(text) || (!held.has(text) && same(text) && !beside.some(texts => texts.includes(text))));
     if (row || was !== undefined) return { row: row ?? null, unsure: was === undefined };
   }
   return null;
@@ -117,7 +190,7 @@ const movedText = (text, to) => `${text.replace(/[.\s]+$/, '')}: moved to #${to}
 
 const rowChange = Object.freeze({
   // New rows go after the last one, so no row's place changes. A row already there, ticked or not, is left.
-  add: texts => Object.assign(body => {
+  add: texts => numbering(Object.assign(body => {
     const read = rowsOf(body);
     const missing = texts.filter(text => !read.list.some(row => plain(row.text) === plain(text)));
     if (!missing.length) return body;
@@ -138,39 +211,41 @@ const rowChange = Object.freeze({
     const block = missing.map(text => `${lead} [ ] ${text}${eol}`).join('');
     const before = `${body.slice(0, end)}${lines[at].ending ? '' : eol}${last ? '' : eol}`;
     return proved(before + block + (last || !body.slice(end).trim() ? '' : eol) + body.slice(end), [...read.list, ...missing.map(text => ({ ticked: false, text }))]);
-  }, { changedIn: (...pages) => changedRow({ wrote: texts }, ...pages) }),
-  tick: (words, ticked = true) => body => {
+  }, { changedIn: (...pages) => changedRow({ wrote: texts }, ...pages) }), { own: texts.map(plain) }),
+  tick: (words, ticked = true) => numbering(body => {
     const read = rowsOf(body);
     return words.reduce((text, wanted) => {
       const now = text === body ? read : rowsOf(text);
       const row = findRow(now.list, wanted);
       return row.ticked === ticked ? text : rewrite(text, now, row, { ticked });
     }, body);
-  },
-  reword: (words, text) => Object.assign(body => {
+  }),
+  reword: (words, text) => numbering(Object.assign(body => {
     const read = rowsOf(body);
     const there = read.list.find(row => plain(row.text) === plain(text));
     if (there) {
-      const named = read.list.filter(row => plain(row.text).includes(plain(words)));
+      const named = BY_NUMBER.test(plain(words)) ? [findRow(read.list, words)] : read.list.filter(row => names(words, row));
       if ((named.length && !named.includes(there)) || named.some(row => row !== there && plain(row.text) === plain(words))) throw refuse('Another row already has that text');
       return body;
     }
     return rewrite(body, read, findRow(read.list, words), { text });
-  }, { changedIn: (...pages) => changedRow({ wrote: [text], was: words }, ...pages) }),
+  }, { changedIn: (...pages) => changedRow({ wrote: [text], was: words }, ...pages) })),
   // The row a move leaves behind: ticked in its old place, naming the task that owns it now.
-  movedAway: (text, to) => body => {
+  movedAway: (text, to) => numbering(body => {
     const read = rowsOf(body);
     if (read.list.some(row => row.ticked && row.text === movedText(text, to))) return body;
     const row = findRow(read.list, text);
     if (plain(row.text) !== plain(text)) throw refuse(`The row "${text.slice(0, 80)}" changed while it was moved`);
     if (row.ticked) throw refuse(`The row "${text.slice(0, 80)}" was ticked while it was moved`);
     return rewrite(body, read, row, { ticked: true, text: movedText(text, to) });
-  },
+  }),
+  // Only the numbers: each row that has none gets its own.
+  number: () => numbering(body => { rowsOf(body); return body; }),
 });
 
 // Moves one unticked row to another page: written there first, then ticked here as moved. A run that stops in between
 // leaves the row on both pages, never on none, and the same command again finishes it.
-function moveRow(writer, { issue, to, words, check }) {
+function moveRow(writer, { issue, to, words, check, binding }) {
   const source = writer.read(issue);
   check(issue)(source);
   const row = findRow(rowsOf(source.body).list, words);
@@ -181,9 +256,9 @@ function moveRow(writer, { issue, to, words, check }) {
   check(to)(target);
   // A ticked copy there would close this row with its work open.
   if (rowsOf(target.body).list.some(entry => entry.ticked && plain(entry.text) === plain(row.text))) throw refuse(`#${to} already has this row, ticked: "${row.text.slice(0, 80)}". Check which of the two is right`);
-  const there = writer.write(to, rowChange.add([row.text]), check(to));
+  const there = writer.write(to, rowChange.add([row.text]), check(to), thenNumbers(rowChange.add([row.text]), binding));
   try {
-    const here = writer.write(issue, rowChange.movedAway(row.text, to), check(issue));
+    const here = writer.write(issue, rowChange.movedAway(row.text, to), check(issue), thenNumbers(rowChange.movedAway(row.text, to), binding));
     return { outcome: 'DONE', kept: there.kept + here.kept, row: row.text };
   } catch (error) {
     throw new ProgrammeError(error.code || 'FAIL', `The row is on #${to}, and #${issue} still has it too: ${error.message} Nothing is lost; run the same command again.`);
@@ -201,28 +276,32 @@ function screenText(text, what) {
   return [...new Set(errors)];
 }
 
-const ROW_CHANGES = ['add', 'tick', 'untick', 'reword', 'move'];
+const ROW_CHANGES = ['add', 'tick', 'untick', 'reword', 'move', 'number'];
 
 // Whether the command's options fit together; `needs(ok, why)` refuses. Any other command takes none of them.
 function checkArgs(command, args, needs) {
   if (command === 'row-write') {
     const extra = Object.keys(args).filter(key => !['command', 'issue', ...ROW_CHANGES, 'to', 'file', 'dry-run', 'controller', 'session', 'prefix', 'json', 'repo-root'].includes(key));
-    needs(!extra.length, `row-write takes only --issue, --add, --tick, --untick, --reword, --move, --to, --file, --dry-run, --controller, --session, --json and --repo-root (got --${extra[0]}).`);
+    needs(!extra.length, `row-write takes only --issue, --add, --tick, --untick, --reword, --move, --number, --to, --file, --dry-run, --controller, --session, --json and --repo-root (got --${extra[0]}).`);
     needs(args.issue !== undefined && ROW_CHANGES.filter(key => args[key] !== undefined).length === 1, `row-write needs --issue <n> and exactly one of ${ROW_CHANGES.map(key => `--${key}`).join(', ')}.`);
     needs(Boolean(args.file) === Boolean(args.add || args.reword), 'row-write takes --file <text> with --add and --reword, and only there.');
     needs((args.to !== undefined) === (args.move !== undefined) && (args.to === undefined || (/^[1-9][0-9]*$/.test(args.to) && Number(args.to) !== args.issue)), 'row-write --move needs --to <another task\'s issue number>.');
-  } else needs(!args.add && ROW_CHANGES.every(key => args[key] === undefined) && args.to === undefined, '--add, --tick, --untick, --reword, --move and --to go with row-write.');
+  } else needs(!args.add && ROW_CHANGES.every(key => args[key] === undefined) && args.to === undefined, '--add, --tick, --untick, --reword, --move, --number and --to go with row-write.');
 }
 
 // Runs one command for the parent holder: `tasks` are the programme's issue numbers. The same command again changes
-// nothing already there. --dry-run shows the rows as they would read, and neither it nor a rehearsal writes anything.
-function runRowWrite({ args, tasks, writer, rehearsal }) {
+// nothing already there. --dry-run shows the rows as they would read, and neither it nor a rehearsal writes anything. The first change on a page
+// whose rows have no numbers gives them theirs, once every Toolkit that may read the page knows them (`binding`) and the page has room.
+function runRowWrite({ args, tasks, writer, rehearsal, binding }) {
   const to = args.move === undefined ? null : Number(args.to);
   for (const issue of [args.issue, ...(to ? [to] : [])]) if (!tasks.includes(issue)) throw refuse(`#${issue} is not a task of this programme`);
   const check = issue => page => { if (page.state !== 'open') throw refuse(`#${issue} is closed, and a closed task page keeps its text`); };
   const given = () => newRows(args.text !== undefined ? args.text : Array.isArray(args.add) ? args.add.join('\n') : fs.readFileSync(args.file, 'utf8'), text => screenText(text, 'the row'));
   let change = null;
-  if (args.add) change = rowChange.add(given());
+  if (args.number) {
+    if (!numbersKnown(binding)) throw refuse('Older Toolkit copies that may still run here cannot read row numbers: raise min_toolkit first (refresh governance)');
+    change = rowChange.number();
+  } else if (args.add) change = rowChange.add(given());
   else if (args.reword !== undefined) {
     const texts = given();
     if (texts.length !== 1) throw refuse('A reword takes one row');
@@ -237,14 +316,19 @@ function runRowWrite({ args, tasks, writer, rehearsal }) {
       if (!row.ticked) rowChange.add([row.text])(there.body);
       change = row.ticked ? body => body : rowChange.movedAway(row.text, to);
     }
-    const was = rowsOf(page.body).list, now = rowsOf(change(page.body)).list;
+    change = thenNumbers(change, binding) ?? change;
+    const was = rowsOf(page.body).list, after = rowsOf(change(page.body)), now = after.list;
     if (rehearsal && !args['dry-run']) return { outcome: 'WOULD_RUN', issue: args.issue };
     const shown = row => `[${row.ticked ? 'x' : ' '}] ${row.text}`;
-    return { outcome: 'DRY_RUN', issue: args.issue, rows: now.flatMap((row, at) => (was[at] && shown(was[at]) === shown(row) ? [] : [{ row: at + 1, from: was[at] ? shown(was[at]) : null, to: shown(row) }])) };
+    return { outcome: 'DRY_RUN', issue: args.issue, numbered: after.read.numbered, rows: now.flatMap((row, at) => (was[at] && shown(was[at]) === shown(row) && !args.number ? [] : [{ row: row.id, from: was[at] ? shown(was[at]) : null, to: shown(row) }])) };
   }
-  const done = to ? moveRow(writer, { issue: args.issue, to, words: args.move, check }) : writer.write(args.issue, change, check(args.issue));
+  const done = to ? moveRow(writer, { issue: args.issue, to, words: args.move, check, binding }) : writer.write(args.issue, change, check(args.issue), thenNumbers(change, binding));
   const ticks = done.page ? rows.rowTicks(done.page.body).done_when : null;
-  return { outcome: done.outcome, issue: args.issue, ...(to ? { to, row: done.row } : {}), ...(ticks ? { done_when: ticks } : {}), other_edits_kept: done.kept };
+  const read = done.page ? rows.doneWhenNumbers(done.page.body) : null;
+  if (args.number && !read.numbered) throw refuse(read.rows.length ? `The rows of #${args.issue} keep their places as their numbers: the page has no room for numbers, or holds a row GitHub draws no plain task box for` : `#${args.issue} has no DONE WHEN row to number`);
+  // The numbers the new rows have, for the Rows line that will name them.
+  const added = args.add && read.numbered ? read.rows.filter(row => given().map(plain).includes(plain(row.text))).map(row => row.id) : null;
+  return { outcome: done.outcome, issue: args.issue, ...(to ? { to, row: done.row } : {}), ...(ticks ? { done_when: ticks } : {}), ...(added ? { numbers: added } : {}), other_edits_kept: done.kept };
 }
 
-module.exports = Object.freeze({ PageWriter, checkArgs, findRow, moveRow, newRows, pageWriter, rowChange, rowsOf, runRowWrite, screenText });
+module.exports = Object.freeze({ PageWriter, checkArgs, findRow, firstNumbers, moveRow, newRows, numbering, pageWriter, rowChange, rowsOf, runRowWrite, screenText });

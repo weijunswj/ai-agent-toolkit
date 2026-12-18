@@ -211,7 +211,8 @@ class TakeoverWork {
     const open = reader.graphPullRequests('open', () => {}).filter(pr => pr.state === 'OPEN');
     const { builds } = state.buildTasks(docs);
     const account = reader.ownAccount();
-    const inUse = state.buildLoad({ open, builds, repository: this.repository, account }).count + unreadable.length;
+    const load = state.buildLoad({ open, builds, blocked: state.blockedTasks(parent, docs), repository: this.repository, account });
+    const inUse = load.count + unreadable.length;
     const free = Math.max(0, cap - inUse);
     const lanesUsed = state.lanesInUse(parent, docs, board) + unreadable.length;
     // A finished build's review takes a free lane before a new build does (assign refuses past it).
@@ -222,7 +223,7 @@ class TakeoverWork {
     const claims = state.referencedIssues(open, { repository: this.repository, account, recorded: recordedOn(issue => docs.get(issue)) });
     const picks = lanePicks(parent, docs, board, unreadable).map(({ issue, pr }) => ({ issue, pr: [pr, ...(claims.get(issue) || [])].find(number => ready.has(number)) || null }));
     const start = startPicks(picks.filter(pick => !pick.pr), { returning: returning(board.lanes), lanesFree: lanesFree ?? Infinity, limit: free }).map(pick => pick.issue);
-    return { cap, in_use: inUse, unreadable, account_unread: !account.known, free, lanes_free: lanesFree, start, land: picks.filter(pick => pick.pr).slice(0, cap) };
+    return { cap, in_use: inUse, waits: load.waits, unreadable, account_unread: !account.known, free, lanes_free: lanesFree, start, land: picks.filter(pick => pick.pr).slice(0, cap) };
   }
 }
 
@@ -230,7 +231,7 @@ class TakeoverWork {
 function slotsLine({ slots, unread }) {
   if (!slots) return `build slots: not read (${unread.slots})`;
   const notes = [...(slots.unreadable.length ? [`${refs(slots.unreadable)} not read, counted as in use`] : []), ...(slots.account_unread ? ['your GitHub login was not read, so every open pull request counts'] : [])];
-  const used = `build slots: ${slots.in_use} of ${slots.cap} in use${notes.length ? ` (${notes.join('; ')})` : ''}`;
+  const used = `build slots: ${slots.in_use} of ${slots.cap} in use${notes.length ? ` (${notes.join('; ')})` : ''}${require('./landing-route.cjs').waitsNote(slots)}`;
   if (!slots.free) return used;
   const short = slots.lanes_free !== null && slots.lanes_free < slots.free ? ` (${plural(slots.lanes_free, 'live lane')} free)` : '';
   return `${used}, ${slots.free} free${short}: ${slots.start.length ? `start ${refs(slots.start)} now` : 'no task with a queue number can start'}`;

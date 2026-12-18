@@ -70,8 +70,8 @@ function rowsOf(body) {
   // Half of a large repository's pages hold no checkbox, and reading a page for its rows takes the time.
   if (!/\[[\sxX]\]/.test(body)) return [];
   const listed = doneWhenChecks(body);
-  if (Array.isArray(listed) && listed.length) return listed.map(({ ticked, text }) => ({ ticked, text }));
-  return [...String(body || '').matchAll(CHECKBOX)].map(([, mark, text]) => ({ ticked: mark !== ' ', text }));
+  if (Array.isArray(listed) && listed.length) return listed.map(({ ticked, text, id }) => ({ ticked, text, row: id }));
+  return [...String(body || '').matchAll(CHECKBOX)].map(([, mark, text], index) => ({ ticked: mark !== ' ', text, row: index + 1 }));
 }
 
 // Anybody can open a task or a pull request. One by somebody who cannot write here counts only when a pull
@@ -90,7 +90,7 @@ function recordsOfIssue(issue, names) {
   const rows = isWriter(issue) ? rowsOf(issue.body) : [];
   return [{ ...base, key: `task ${issue.number}`, kind: 'task', title: issue.title, text: issue.body, path },
     // The task's title is part of a row's text, not its title: else every row of a task whose title fits ranks alike.
-    ...rows.map(({ ticked, text }, index) => ({ ...base, key: `row ${issue.number}.${index + 1}`, kind: 'row', row: index + 1, open: base.open && !ticked,
+    ...rows.map(({ ticked, text, row }, index) => ({ ...base, key: `row ${issue.number}.${index + 1}`, kind: 'row', row, open: base.open && !ticked,
       title: '', line: text, text: `${text} ${issue.title}`, path }))];
 }
 

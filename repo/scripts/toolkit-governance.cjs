@@ -79,7 +79,7 @@ function landsLine(pull) {
   const commands = new LandingCommands();
   const head = pull?.head || '<its full head>';
   const number = pull?.number || '<n>';
-  return `run ${commands.eligibility({ base: `origin/${pull?.base || '<default branch>'}`, head })} alone (its body saved to that file first) and, on exit 0 only, ${LandingCommands.merge(number, head)} (${LandingCommands.unread})`;
+  return `run ${commands.eligibility({ base: `origin/${pull?.base || '<default branch>'}`, head })} alone (its body saved to that file first) and, on exit 0 only, ${LandingCommands.merge(number, head)} (${LandingCommands.unread}; ${commands.refused(number, head)})`;
 }
 const RAISE_LANDS = pull => `It only raises min_toolkit, so with task auto-merge on it lands once its checks pass: ${landsLine(pull)}, with one notice to the owner after and no merge card; with it off, the owner merges it with the merge card.`;
 const UPDATE_LANDS = pull => `With task auto-merge on, an update that only raises min_toolkit lands once its checks pass: ${landsLine(pull)}, with one notice to the owner after; any other goes to the owner's merge card.`;
@@ -1339,6 +1339,8 @@ class ToolkitGovernanceCli {
       // An update behind its base branch is brought up to date first, so it is never named ready while
       // GitHub would refuse its merge; its checks then run again at the new head.
       if (update.open.behind > 0) return done('open', [`A programme file update is already open: ${update.open.url}. Nothing else was prepared. ${this.#bringUpToDate(state, update.open)}`]);
+      // A compare that could not be read (null) is never taken as level.
+      if (update.open.behind === null) return done('open', [`A programme file update is already open: ${update.open.url}. Nothing else was prepared. Whether it is behind ${update.open.base || 'its base branch'} was not checked, because GitHub's compare could not be read, so it is not named ready: run this again.`]);
       return done('open', [`A programme file update is already open: ${update.open.url}. Nothing else was prepared. ${UPDATE_LANDS(update.open)}`]);
     }
     if (!update.offer) return done('waiting', [`The programme file update waits for Toolkit's refresh pull request ${update.refresh.url}, which adds ${update.refresh.checks.join(', ')}. Nothing was written.`]);

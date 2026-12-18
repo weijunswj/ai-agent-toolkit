@@ -6,11 +6,13 @@
 // are in toolkit-governance-summary.test.cjs and toolkit-owed-check-hook.test.cjs.
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
 const scripts = path.join(__dirname, '..', 'scripts');
 const summary = require(path.join(scripts, 'toolkit-governance-summary.cjs'));
+const { QUIET, fixture, run } = require('./support/governance-summary-fixture.cjs');
 const RUNNING = require(path.join(scripts, 'toolkit-version.cjs')).readToolkitVersion();
 const SLUG = 'toolkit-test-fixture/card';
 
@@ -34,6 +36,35 @@ test('the update keeps the repository\'s own checks, moves min_toolkit up to the
   assert.deepEqual(summary.branchRequiredChecks({ ok: false, reason: 'plan-has-no-protection' }), []);
   assert.equal(summary.branchRequiredChecks({ ok: false, reason: 'forbidden' }), null);
   assert.equal(summary.branchRequiredChecks(null), null);
+});
+
+// PR 1994 G2 L4. Red on a02809d: a compare GitHub did not answer left `behind: null`, which read as level, so
+// programme-update named the update ready with its merge command and the setup summary said it lands.
+test('an open update whose compare could not be read is said to be unchecked, never named ready', async t => {
+  const url = `https://github.com/${SLUG}/pull/40`;
+  const shown = async (behind, args) => {
+    const ctx = fixture(t, { quiet: true, minToolkit: '3.137.0', taskPrs: { auto_merge: 'after-gates' }, dependencyUpdates: { auto_merge: 'patch-minor', github_actions: 'owner' } });
+    const merged = JSON.parse(fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8'));
+    const text = `${JSON.stringify({ ...merged, min_toolkit: RUNNING }, null, 2)}\n`;
+    const never = () => { throw new Error('nothing is written'); };
+    ctx.cli = {
+      ...QUIET,
+      protectionReader: () => ({ ok: true, default_branch: 'main', repository: {}, rules: [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'validate', integration_id: 15368 }] } }], classic: null, toolkit_ruleset: null }),
+      switchTransport: {
+        openProgrammeUpdate: () => ({ number: 40, url, ref: `toolkit/programme-update-${'e'.repeat(32)}`, head: 'e'.repeat(40), text, base: 'main', behind }),
+        openRefresh: () => null, updateProgrammeUpdate: never, publishProgrammeUpdate: never, publishSwitch: never,
+      },
+    };
+    const result = await run(ctx, args);
+    assert.equal(result.code, 0, result.err);
+    return result.out;
+  };
+  assert.match(await shown(0, ['programme-update']), /gh pr merge 40 --merge/, 'control: level with main');
+  const unread = await shown(null, ['programme-update']);
+  assert.match(unread, /Nothing else was prepared\. Whether it is behind main was not checked, because GitHub's compare could not be read, so it is not named ready: run this again\./);
+  assert.doesNotMatch(unread, /gh pr merge 40|lands once its checks pass/);
+  assert.match(await shown(0, ['setup']), /on your controller lands it once its checks pass/, 'control: level with main');
+  assert.match(await shown(null, ['setup']), /on your controller first checks again whether it is behind main \(GitHub's compare could not be read just now\), then lands it once its checks pass/);
 });
 
 // #1546 row 32 (owner decisions INT-TK421-1542, 1549; G0 plan g0-1546-mintoolkit matrix R1 to R12):

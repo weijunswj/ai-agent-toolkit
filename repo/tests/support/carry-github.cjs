@@ -24,18 +24,20 @@ function repo(dir) {
 }
 
 // GitHub's REST answers, read from a scratch repository (default branch: main), each read once. As GitHub does,
-// a changed file carries its count of changed lines, and one whose patch is over `patchLines` lines has no patch.
+// a changed file carries its count of changed lines and the blob it is after the change (for a removed file, the
+// blob it was), and one whose patch is over `patchLines` lines has no patch. `asked` lists every endpoint read.
 // `reshape(file)` may change one file's entry, and `contents(file, bytes)` what GitHub sends for a file's text.
 function restTransport(dir, git, { patchLines = Infinity, reshape = file => file, contents = (file, bytes) => ({ encoding: 'base64', content: bytes.toString('base64') }) } = {}) {
   const resolve = ref => (/^[0-9a-f]{40}$/.test(ref) ? ref : git(['rev-parse', ref]).out);
   // One diff for all files, cut at each file's header (file names here hold no spaces).
   const files = (a, b) => {
-    const codes = new Map(git(['diff', '--name-status', a, b]).out.split('\n').filter(Boolean).map(line => line.split('\t')).map(([code, name]) => [name, code[0]]));
+    const raw = new Map(git(['diff', '--raw', '--no-abbrev', '-M', a, b]).out.split('\n').filter(Boolean).map(line => line.split('\t')).map(([facts, ...names]) => [names.at(-1), facts.split(' ')]));
     return git(['diff', '--no-color', '-U3', a, b]).out.split(/^diff --git /m).slice(1).map(part => {
       const filename = / b\/(\S+)\n/.exec(part)[1];
-      const patch = part.slice(part.indexOf('@@'));
+      const [, , was, now, code] = raw.get(filename);
+      const patch = part.includes('@@') ? part.slice(part.indexOf('@@')) : '';
       const changes = patch.split('\n').filter(line => /^[-+]/.test(line)).length;
-      return reshape({ filename, status: { M: 'modified', A: 'added', D: 'removed' }[codes.get(filename)] || 'renamed', changes, ...(changes > patchLines ? {} : { patch }) });
+      return reshape({ filename, sha: code === 'D' ? was : now, status: { M: 'modified', A: 'added', D: 'removed' }[code] || 'renamed', changes, ...(!changes || changes > patchLines ? {} : { patch }) });
     });
   };
   const answer = endpoint => {
@@ -60,13 +62,15 @@ function restTransport(dir, git, { patchLines = Infinity, reshape = file => file
   // Every answer a reader asks for, recorded for the finder's --live file.
   const api = {};
   const answers = new Map();
+  const asked = [];
   const transport = { request: (method, endpoint) => {
+    asked.push(endpoint);
     if (method === 'GET' && !answers.has(endpoint)) answers.set(endpoint, answer(endpoint));
     const json = method === 'GET' ? answers.get(endpoint) : null;
     if (json) api[endpoint] = json;
     return json ? { status: 200, json } : { status: 404, json: null };
   } };
-  return { api, transport };
+  return { api, asked, transport };
 }
 
 module.exports = Object.freeze({ REPOSITORY, repo, restTransport });
