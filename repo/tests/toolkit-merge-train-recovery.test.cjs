@@ -243,15 +243,16 @@ test('row 3: a ready land starts the landed check once, in its merge step', t =>
   const landing = train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.equal(landing.ok, true, landing.problems.join('\n'));
   const check = `start ${new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().node('toolkit-landed-check.cjs', '--pr 50 --wait 45')} as one background wait (it reads main's push checks at the landed commit) and report a red main this turn, naming the failing jobs it names, before the next train or merge lands on it`;
+  const refused = new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().refused(50, result.head);
   // The installed copy by its absolute path, never the checkout's repo/scripts path.
   assert.match(check, /^start node "[^"]+\/repo\/scripts\/toolkit-landed-check\.cjs" --pr 50 --wait 45 /);
   assert.equal(landing.steps.filter(step => step.includes('toolkit-landed-check.cjs')).length, 0, 'a second wait on the same commit');
-  assert.ok(landing.merge_step.endsWith(`Once it has merged, ${check}`), landing.merge_step);
+  assert.ok(landing.merge_step.endsWith(`Once it has merged, ${check}; ${refused}`), landing.merge_step);
   f.governed({ auto_merge: 'after-gates' });
   const auto = train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.equal(auto.merge.route, 'auto', JSON.stringify(auto.merge));
   // The exact merge shape the merge hold lets through and the owner's auto mode rule names: no --repo.
-  assert.equal(auto.merge_step, `run gh pr merge 50 --merge --match-head-commit ${result.head} (alone, in this repository's folder) with no ask, then ${check}, and post one short notice once it reports: what landed, main's push checks result, its effect and how to undo it`);
+  assert.equal(auto.merge_step, `run gh pr merge 50 --merge --match-head-commit ${result.head} (alone, in this repository's folder) with no ask, then ${check}, and post one short notice once it reports: what landed, main's push checks result, its effect and how to undo it; ${refused}`);
 });
 
 // PR 1858 G2 M3: an open train's branch is pushed, and a rebuild starts again from main, so it is no

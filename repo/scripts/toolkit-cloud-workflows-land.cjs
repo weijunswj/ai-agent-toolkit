@@ -172,11 +172,17 @@ function cardFallback(result) {
   return `In Claude Code, if the app refuses that merge before Toolkit's merge hold answers, call AskUserQuestion once with exactly this input (Toolkit's merge card), then run the same merge after Toolkit says the tap was recorded; ask nothing else: ${JSON.stringify(card)}`;
 }
 
+// GitHub's own refusal with no reason is tried once more before the owner hears of it (refusedMergeStep).
+function refusedStep(result) {
+  const step = require('./toolkit-user-state.cjs').refusedMergeStep(result.pr, result.head);
+  return `${step[0].toUpperCase()}${step.slice(1)}.`;
+}
+
 // Runs the decision for `--land-refresh`: { code, line, result }.
 function landRefresh({ repo, ...dependencies }) {
   const result = new RefreshLanding({ root: path.resolve(repo), ...dependencies }).decide();
   const label = result.route === 'land' ? 'After the merge, end your message to the owner with this line, on its own' : 'End your message to the owner with this line, on its own';
-  const lines = [result.line, ...(result.route === 'land' ? [cardFallback(result)] : []), ...(result.owner_line ? [`${label}: ${result.owner_line}`] : [])];
+  const lines = [result.line, ...(result.route === 'land' ? [cardFallback(result), refusedStep(result)] : []), ...(result.owner_line ? [`${label}: ${result.owner_line}`] : [])];
   return { code: result.route === 'land' ? 0 : 1, line: lines.join('\n'), result };
 }
 

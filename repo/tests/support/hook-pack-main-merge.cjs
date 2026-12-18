@@ -39,6 +39,12 @@ function patch(from, to) {
   return [`@@ -${side(removed)} +${side(added)} @@`, ...removed.map(line => `-${line}`), ...added.map(line => `+${line}`)].join('\n');
 }
 
+// A text's git blob id, as GitHub gives each changed file's `sha` (the text as the contents answers below send it).
+const blob = lines => {
+  const bytes = Buffer.from(`${lines.join('\n')}\n`);
+  return require('node:crypto').createHash('sha1').update(Buffer.concat([Buffer.from(`blob ${bytes.length}\0`), bytes])).digest('hex');
+};
+
 // `answers`: the landing fixture's fake GitHub answers for `repository`. For a landing above, the commits from
 // `reviewed` to `head` are that merge, with each comparison and text the carry reader asks for; otherwise the
 // answers come back unchanged.
@@ -48,7 +54,7 @@ function withMainMerge(landing, repository, { reviewed, head }, answers) {
   const order = [BASE, reviewed, MAIN, head];
   const changed = (from, to) => Object.entries(files).map(([filename, texts]) => [filename, texts[order.indexOf(from)], texts[order.indexOf(to)]])
     .filter(([, a, b]) => a.join('\n') !== b.join('\n'))
-    .map(([filename, a, b]) => ({ filename, status: 'modified', ...(LEFT_OUT[filename] ? { changes: LEFT_OUT[filename] } : { changes: patch(a, b).split('\n').filter(line => !line.startsWith('@@')).length, patch: patch(a, b) }) }));
+    .map(([filename, a, b]) => ({ filename, status: 'modified', sha: blob(b), ...(LEFT_OUT[filename] ? { changes: LEFT_OUT[filename] } : { changes: patch(a, b).split('\n').filter(line => !line.startsWith('@@')).length, patch: patch(a, b) }) }));
   const compare = (from, to, since, rest = { status: 'diverged', total_commits: 1, commits: [] }) => ({ [`repos/${repository}/compare/${from}...${to}`]: { ...rest, merge_base_commit: { sha: since }, files: changed(since, to) } });
   const merge = { status: 'ahead', total_commits: 2, commits: [{ sha: MAIN, parents: [{ sha: BASE }] }, { sha: head, parents: [{ sha: reviewed }, { sha: MAIN }] }] };
   return {
