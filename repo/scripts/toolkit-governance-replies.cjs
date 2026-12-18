@@ -8,6 +8,11 @@ const gate = require('./toolkit-governance-gate.cjs');
 const governanceBank = require('./toolkit-governance-bank.cjs');
 const { LastShown } = require('./toolkit-governance-standing.cjs');
 
+// What the owner is told when a read their answer needs did not finish: the answer is kept, neither used nor
+// refused, and used by itself once a read works and shows nothing changed (owner decision INT-TK421-1775).
+const MERGED_SETTINGS = 'the settings merged for this repository';
+const heldLines = (what, again = false) => [`Your answer is ${again ? 'still ' : ''}kept, not used yet: a read of ${what} ran out of time on this computer (as when it is busy) or failed, so Toolkit cannot tell whether what it showed has changed. Nothing was written.`, 'Toolkit uses it by itself once the read works and shows nothing changed, so it need not be said again. A new answer takes its place.'];
+
 class ChatReplies {
   #registryOptions; #tickets; #epochs;
 
@@ -94,4 +99,4 @@ class ChatReplies {
   }
 }
 
-module.exports = Object.freeze({ ChatReplies });
+module.exports = Object.freeze({ ChatReplies, MERGED_SETTINGS, heldLines });

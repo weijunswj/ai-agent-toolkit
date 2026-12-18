@@ -860,12 +860,14 @@ test('a repository whose governance cannot be read gets one more read, then the 
     assert.doesNotMatch(shown.out, /^\| |Governance: on/m, 'no summary from an unread binding');
     if (lasting) assert.match(shown.out, /^Toolkit governance could not be shown because the settings merged for this repository could not be read: .*this does not clear on its own\.\n\n\*\*Next: fix that, then type toolkit governance again\.\*\*$/m, error);
     if (error === 'shell-setting-refused') assert.ok(shown.out.includes('could not be read: a Git setting this shell sets for every git command is not one Toolkit accepts for reading the merged settings: `http.<url>.proxy` (and 2 more). Credential helper, username, useHttpPath and interactive settings, HTTP sign-in and timing settings, safe.directory and HTTP settings for other websites (but not their proxy, sslVerify or curloptResolve) are accepted; URL rewrites, other credential settings, and proxy, TLS and redirect settings for this repository\'s address, are not. Nothing changed'), 'the bank names the refused key');
-    if (!lasting) assert.match(shown.out, /^Toolkit governance could not be shown because GitHub could not be read just now.*Nothing changed\.\n\n\*\*Next: type toolkit governance again in a moment\.\*\*$/m, error);
+    if (!lasting) assert.match(shown.out, /^Toolkit governance could not be shown: a read ran out of time on this computer .*Nothing changed\.\n\n\*\*Next: type toolkit governance again in a moment\.\*\*$/m, error);
     assert.match(shown.out, /Run no other governance command, and never show a status or check in place of it\./);
     agentsLast(shown.out);
     const answered = await run(ctx, ['setup', '--answers', 'ABCD-EFGH-JKMN-PQRS: turn off governance', '--ticket', 'a'.repeat(32)]);
     assert.equal(answered.code, 1);
-    assert.match(answered.out, /^Nothing changed, and this answer was not used: GitHub could not be read just now/m);
+    // A cause that stays until it is fixed refuses the answer; a passing one needs the owner's own live reply to keep.
+    if (lasting) assert.match(answered.out, /^Nothing changed, and this answer was not used: the settings merged for this repository could not be read: .*This does not clear on its own: fix that/m, error);
+    else assert.match(answered.err, /No live reply ticket from the owner for this session and repository, so nothing was written\./);
   }
   // A passing failure after a good read under 24 hours old: that read stands, so the summary shows after one read.
   for (const error of ['read-timed-out', 'git-not-started']) {

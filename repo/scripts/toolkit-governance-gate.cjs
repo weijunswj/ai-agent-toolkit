@@ -1283,6 +1283,9 @@ class PromptHold {
     if (this.#launched(sessionId)) { drop(); return told('launched'); }
     const unread = !card && !ownTyped(message) ? unreadReason(message, author) : null;
     if (unread === 'ignore') return null;
+    // A reply that reads like an answer ends one kept for a later read (BankTickets.hold), whatever comes of the
+    // new one: a background read, or the setup run the agent is told to make, would otherwise use the older one.
+    if (card || answers) { try { this.#bank.release(sessionId); } catch { /* cannot be saved: setup cannot take it off the record either, so it is never used */ } }
     const moved = this.#epochs.repository(shown.repository_id) !== shown.repository_mark;
     if (!card && !unread) {
       const commands = require('./toolkit-commands.cjs');
@@ -1315,9 +1318,7 @@ class PromptHold {
       if (!accepted) { drop(); return told('repeated', shown); }
     }
     let ticket = null;
-    // A reply that reads like an answer takes the place of one kept for a later read (BankTickets.hold), before
-    // a background read can use the older one.
-    try { ticket = this.#bank.issue(sessionId, epoch, sender, { late }); if (ticket && (card || answers)) this.#bank.release(sessionId); } catch { ticket = null; }
+    try { ticket = this.#bank.issue(sessionId, epoch, sender, { late }); } catch { ticket = null; }
     return ticket ? { action: 'pass', context: bankTicketContext(shown, ticket, card, author === 'claimed', late) } : told('lost', shown);
   }
 

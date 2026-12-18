@@ -38,6 +38,9 @@
 //   again ends it, and so does the workflow's file on the default branch no longer triggering on that
 //   event (a trigger that moved never runs on the old event again); a read that failed keeps the last
 //   result.
+// - Workflow lines that alone leave default-branch protection unconfirmed (toolkit-governance-protection.cjs
+//   workflowCause): one line names each file and line to fix, so nobody checks the sign-in or the network
+//   for them. A read that finds none ends it; a read that failed keeps the last result.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -262,13 +265,23 @@ function cleanStart(list, slug = null) {
   return kept.slice(0, MAX_START_FAILURES);
 }
 
+// The workflow lines that alone keep protection unconfirmed, as a settings read (`reads`,
+// toolkit-governance-conformance.cjs) found them: [] for none, undefined where protection was not read.
+const MAX_CAUSES = 4;
+function workflowCauseOf(reads) {
+  const result = reads?.protectionResult;
+  if (!result) return undefined;
+  return require('./toolkit-governance-protection.cjs').workflowCause(result) || (result.status === 'unverified' ? undefined : []);
+}
+const cleanCause = list => (Array.isArray(list) ? list.filter(line => typeof line === 'string' && line.startsWith('.github/workflows/')).slice(0, MAX_CAUSES).map(line => line.replace(/[^ -~]+/g, ' ').slice(0, 240)) : null);
+
 // Saves a result of the background check, unread parts included (they are read again after an hour).
 // `settings` is the governance check's settings findings, and `settingsFix` whether the governance
-// summary asks its settings question for them. A part GitHub answered for leaves the rows not read.
-function record(registryOptions, repositoryId, { app = null, store = null, storeRepository = null, settings = null, settingsFix = null, parent = null, start = null } = {}, { now = new Date() } = {}) {
+// summary asks its settings question for them; `workflowCause` is workflowCauseOf. A part GitHub answered for leaves the rows not read.
+function record(registryOptions, repositoryId, { app = null, store = null, storeRepository = null, settings = null, settingsFix = null, parent = null, start = null, workflowCause = undefined } = {}, { now = new Date() } = {}) {
   if (typeof repositoryId !== 'string' || !repositoryId) return null;
-  const saved = { app: cleanApp(app), store: cleanStore(storeRepository, store), settings: cleanSettings(settings, settingsFix), parent: cleanParent(parent), start_failures: cleanStart(start) };
-  if (!saved.app && !saved.store && !saved.settings && !saved.parent && !saved.start_failures) return null;
+  const saved = { app: cleanApp(app), store: cleanStore(storeRepository, store), settings: cleanSettings(settings, settingsFix), parent: cleanParent(parent), start_failures: cleanStart(start), workflow_cause: cleanCause(workflowCause) };
+  if (!saved.app && !saved.store && !saved.settings && !saved.parent && !saved.start_failures && !saved.workflow_cause) return null;
   const read = [...(saved.app && !unknown(saved.app) ? ['app'] : []), ...(saved.store && saved.store.state !== 'unverified' ? ['store'] : []),
     ...(saved.settings && !saved.settings.unread ? ['governance', 'task-auto-merge', 'protection', 'security'] : [])];
   return update(registryOptions, repositoryId, entry => withRead({ ...(entry || {}), ...Object.fromEntries(Object.entries(saved).filter(([, value]) => value)), checked_at: now.toISOString() }, read));
@@ -403,15 +416,16 @@ function shownOf(registryOptions, repositoryId) {
   } catch { return null; }
 }
 
-// The settings as the governance summary reads them: { findings, fix } (whether it asks its settings question).
+// The settings as the governance summary reads them: { findings, fix, cause } (`fix`: whether it asks its settings
+// question; `cause`: workflowCauseOf).
 function summarySettings(state, registryOptions) {
   const keepsState = Boolean(require('./toolkit-governance-state.cjs').mergedBinding(state.root, registryOptions)?.state);
   const reads = require('./toolkit-governance-conformance.cjs').summaryReads(state, registryOptions, { keepsState });
-  return { findings: reads.findings, fix: Boolean(require('./toolkit-governance-summary.cjs').settingsRows(reads).fix) };
+  return { findings: reads.findings, fix: Boolean(require('./toolkit-governance-summary.cjs').settingsRows(reads).fix), cause: workflowCauseOf(reads) };
 }
 
 // The background check: reads the parts and the settings for the repository checked out at `root` and
-// saves them. `settings(state)` gives { findings, fix } (by default read from GitHub as the governance
+// saves them. `settings(state)` gives { findings, fix, cause } (by default read from GitHub as the governance
 // summary reads them).
 function check(root, { registryOptions = {}, reader, now = new Date(), settings = state => summarySettings(state, registryOptions) } = {}) {
   const governance = require('./toolkit-governance-state.cjs');
@@ -423,7 +437,7 @@ function check(root, { registryOptions = {}, reader, now = new Date(), settings 
   let found = null;
   try { found = settings(state); } catch { found = null; }
   const start = registryOptions.offline === true ? null : startFailures(state.repository, reader ? { reader } : {});
-  return record(registryOptions, state.repository_id, { app, store, storeRepository, settings: found?.findings || null, settingsFix: found?.fix ?? null, start }, { now });
+  return record(registryOptions, state.repository_id, { app, store, storeRepository, settings: found?.findings || null, settingsFix: found?.fix ?? null, start, workflowCause: found?.cause }, { now });
 }
 
 // Saves the governance bank's own reads: only the parts GitHub answered, so a bank read that could not
@@ -501,6 +515,12 @@ function sessionLines(state, registryOptions = {}, deps = {}) {
         : 'In your first reply, tell the user once, in one line, what drifted and that refresh governance shows who it waits on, and ask them nothing about it: refresh governance asks its own question only when Toolkit can fix it now. Never change these settings yourself.';
       lines.push(`Toolkit governance: ${slug}'s settings have drifted from what governance needs: ${settings.drift.map(id => SETTINGS[id]).join('; ')}. ${step}`);
     }
+    // Protection unconfirmed only because of these workflow lines: named, so nobody checks the sign-in or the
+    // network for them (SQAG takeover review A1, 18 December 2026).
+    const cause = entry && cleanCause(entry.workflow_cause);
+    if (cause && cause.length) {
+      lines.push(`Toolkit governance: Toolkit cannot confirm default-branch protection on ${slug} because of the repository's own workflow files: ${cause.join('; ')}. The GitHub sign-in and the network are fine, so check neither. This is for you, the agent: rewrite ${cause.length === 1 ? 'that line' : 'those lines'} in plain block YAML with the same meaning, in a pull request, then say toolkit governance to read it again.`);
+    }
     // Toolkit workflows GitHub refused at start: the agent's to fix at the root.
     const refused = entry && cleanStart(entry.start_failures);
     if (refused && refused.length) {
@@ -543,6 +563,6 @@ function main(argv = process.argv.slice(2)) {
 }
 
 // Exports first: the readiness module and this file require each other through the state module.
-module.exports = Object.freeze({ SCHEMA, BASENAME, STORE_STEP, STORE_WHY, UNREAD_KEYS, check, owedOf, pausedOf, record, recordOwed, recordPaused, recordRead, recordShown, recordUnread, recordYes, saved, savedStore, sessionLines, shownOf, startCheck, startFailures, storeState, unreadOf, workflowTriggers, yesOf });
+module.exports = Object.freeze({ SCHEMA, BASENAME, STORE_STEP, STORE_WHY, UNREAD_KEYS, check, owedOf, pausedOf, record, recordOwed, recordPaused, recordRead, recordShown, recordUnread, recordYes, saved, savedStore, sessionLines, shownOf, startCheck, startFailures, storeState, unreadOf, workflowTriggers, yesOf, workflowCauseOf });
 
 if (require.main === module) process.exitCode = main();

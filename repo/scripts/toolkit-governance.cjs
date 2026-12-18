@@ -32,7 +32,7 @@ const turnoff = require('./toolkit-governance-turnoff.cjs');
 const { AnswerError } = journey;
 const summary = require('./toolkit-governance-summary.cjs');
 const takeoverCheck = require('./toolkit-governance-takeover.cjs');
-const { ChatReplies } = require('./toolkit-governance-replies.cjs');
+const { ChatReplies, MERGED_SETTINGS, heldLines } = require('./toolkit-governance-replies.cjs');
 const { STANDS, WAITS, StandingYes } = require('./toolkit-governance-standing.cjs');
 const cleanupRoute = require('./toolkit-governance-cleanup.cjs');
 const { mergedUpdate, ProgrammeUpdateWriter, UPDATE_LANDS, RAISE_LANDS, RAISE_LANDS_OWNER } = require('./toolkit-governance-update.cjs');
@@ -61,10 +61,6 @@ const BANK_REREAD_TIMEOUT_MS = 3 * bindingCache.GIT_TIMEOUT_MS;
 // When even that read fails: the owner gets a plain line to type the command again, never a status.
 const BANK_UNREAD = 'Toolkit governance could not be shown: a read ran out of time on this computer (as when it is busy) or failed, so the settings merged for this repository could not be confirmed. Nothing changed.';
 const BANK_UNREAD_AGENTS = 'Agents: this line is for you alone. Show the owner the lines above exactly as printed, leaving out this line, then stop. Run no other governance command, and never show a status or check in place of it.';
-// What the owner is told when a read their answer needs did not finish: the answer is kept, neither used nor
-// refused, and used by itself once a read works and shows nothing changed (owner decision INT-TK421-1775).
-const MERGED_SETTINGS = 'the settings merged for this repository';
-const heldLines = (what, again = false) => [`Your answer is ${again ? 'still ' : ''}kept, not used yet: a read of ${what} ran out of time on this computer (as when it is busy) or failed, so Toolkit cannot tell whether what it showed has changed. Nothing was written.`, 'Toolkit uses it by itself once the read works and shows nothing changed, so it need not be said again. A new answer takes its place.'];
 // Causes that stay until someone changes this computer's or repository's settings: the unread line
 // names them, so the owner is not told to retry something a retry cannot fix.
 const LASTING_REFRESH_CAUSES = Object.freeze(['remote-redirected', 'shell-setting-refused', 'config-unreadable', 'git-not-started', 'hooks-unguarded', 'cache-unwritable']);
@@ -661,9 +657,8 @@ class ToolkitGovernanceCli {
     }
     const entry = this.#taken(state, ticket);
     // A row this read could not make though the one shown could (on a computer at full load, a read that ran
-    // out of time) is read once more, and never counts as a change: Toolkit cannot tell, so the answer is kept
-    // for what was shown, never used on the half-read table (SQAG takeover review A2, 18 December 2026: the
-    // owner's answers were refused over and over with "What Toolkit showed has changed").
+    // out of time) is read once more, and never counts as a change: the answer is kept, never used on the
+    // half-read table (SQAG takeover review A2: answers were refused over and over as "changed").
     if (notTold(entry, { view, reference, parts })) ({ view, found, reference, parts } = this.#readView(state));
     const unsure = notTold(entry, { view, reference, parts });
     if (unsure) return this.#hold(entry, answers, unsure);
@@ -1333,13 +1328,15 @@ class ToolkitGovernanceCli {
     const rows = summary.settingsRows(reads);
     // Saved with whether this summary asks its settings question, so the session-start note promises
     // the owner's yes only where it is asked.
-    if (!reads.findings.some(item => item.severity === 'unverified')) {
-      try { require('./toolkit-governance-parts.cjs').record(this.#registryOptions, state.repository_id, { settings: reads.findings, settingsFix: Boolean(rows.fix) }); } catch { /* not saved: the background check catches up */ }
+    const full = !reads.findings.some(item => item.severity === 'unverified');
+    const parts = require('./toolkit-governance-parts.cjs');
+    try { parts.record(this.#registryOptions, state.repository_id, { ...(full ? { settings: reads.findings, settingsFix: Boolean(rows.fix) } : {}), workflowCause: parts.workflowCauseOf(reads) }); } catch { /* not saved: the background check catches up */ }
+    if (full) {
       // A yes covers one pending fix: a full read with nothing to fix spends it, so drift coming back later is asked again.
       if (!rows.fix) this.#yes(state).spend('settings');
     }
     this.#yes(state).settle(reads);
-    return { rows, unread: null, partly: reads.findings.some(item => item.severity === 'unverified') };
+    return { rows, unread: null, partly: !full };
   }
 
   // The owner's yes to the settings fix: the post-merge finish's own writes (rulesets, default-branch
@@ -1479,8 +1476,7 @@ class ToolkitGovernanceCli {
   // The Toolkit pull request an answer after setup prepared or named, for its Agents line: its merge
   // card follows in the same chat (main).
   #mergeNumber = null;
-  // Whether this run kept the owner's answer for a later read ('kept') or used one kept before ('used'), for
-  // its Agents line (main).
+  // 'kept': this run kept the owner's answer for a later read; 'used': it used one kept before (main's Agents line).
   #heldEnd = null;
   #offPublished = null;
   // The scratch folder outside the checkout a turn-on renders its missing CI files into, for its

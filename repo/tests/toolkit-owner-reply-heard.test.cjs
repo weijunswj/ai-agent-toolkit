@@ -689,3 +689,36 @@ test('the session-start question tells the agent what a reply with no Toolkit li
   const fixture = answerFixture(t);
   assert.match(fixture.say('first message').context, /comes with no Toolkit line, Toolkit's check did not run for it: tell them in one line that it was not recorded/);
 });
+
+// INT-TK421-1775: an answer kept while a read ran out of time is used later by itself, so the owner's next answer takes
+// its place at once. And #1546: typing toolkit governance is noted even where this chat was shown nothing yet, so the
+// table another chat showed unchanged is still shown.
+test('red-first: an answer takes the place of a kept one, other words leave it, and toolkit governance typed in a new chat is noted', t => {
+  const own = chat(t);
+  const keep = () => {
+    own.show();
+    const entry = own.tickets.take(ticketIn(own.opens('1A')), own.sessionId, own.epoch());
+    assert.equal(own.tickets.hold(own.sessionId, entry, '1A'), true);
+  };
+  const kept = () => own.tickets.heldFor(own.sessionId, own.epoch(), own.repositoryId)?.answer || null;
+  keep();
+  own.opens('carry on with the build');
+  assert.equal(kept(), '1A');
+  // The question's one ticket went to the message above, so this answer gets none, and the agent is told to run
+  // setup: that run must not use the older answer.
+  assert.equal(ticketIn(own.opens('1B')), undefined);
+  assert.equal(kept(), null, 'before the agent runs anything');
+  keep();
+  assert.notEqual(ticketIn(own.opens('1B')), undefined);
+  assert.equal(kept(), null);
+  keep();
+  assert.equal(own.tickets.heldFor('another-chat', own.epoch(), own.repositoryId), null);
+  own.start('resume');
+  assert.equal(kept(), null, 'a resumed chat asks again');
+
+  const fresh = chat(t, { shown: false, earlier: false });
+  assert.equal(fresh.tickets.askedFor(fresh.sessionId), false);
+  fresh.opens('toolkit governance', PEER);
+  fresh.opens('toolkit governance');
+  assert.equal(fresh.tickets.askedFor(fresh.sessionId), true);
+});
