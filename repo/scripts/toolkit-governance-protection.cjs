@@ -898,9 +898,10 @@ function producerVerdict(requiredChecks, workflows, defaultBranch) {
   // repository's controller (toolkit-governance-weakness.cjs) without reading the words back.
   const about = new Map();
   // A line in an unverified list (or about an unreadable workflow) is one Toolkit could not confirm.
-  const say = (list, detail, kind, check, file) => { list.push(detail); if (!about.has(detail)) about.set(detail, { kind, check, file, unverified: list !== p3 && list !== p4 && list !== p7 }); };
+  const say = (list, detail, kind, check, file, extra = {}) => { list.push(detail); if (!about.has(detail)) about.set(detail, { kind, check, file, unverified: list !== p3 && list !== p4 && list !== p7, ...extra }); };
   const unreadable = [];
-  for (const entry of workflows.filter(item => item.error)) say(unreadable, `${entry.file} could not be read`, 'workflow-unreadable', null, entry.file);
+  // A file git could not read is a failed read, not something in the file (workflowCause).
+  for (const entry of workflows.filter(item => item.error)) say(unreadable, `${entry.file} could not be read`, 'workflow-unreadable', null, entry.file, { read_failed: true });
   for (const entry of workflows.filter(item => item.workflow && item.workflow.problems && item.workflow.problems.length)) say(unreadable, `${entry.file}: ${entry.workflow.problems.join('; ')}`, 'workflow-unreadable', null, entry.file);
   const neverReports = [];
   for (const check of requiredChecks) {
@@ -1293,8 +1294,31 @@ function defaultBranchProtection(root, { requiredChecks = [], commit = null, off
   return verdict(status, null, checks, { toolkit_ruleset: read.toolkit_ruleset, toolkit_ruleset_left: toolkitRulesetLeft(read, requiredChecks), slug, own_rulesets: own, own_after: ownAfter, required_checks: [...requiredChecks] });
 }
 
+// Why unverified protection (a defaultBranchProtection result) is not confirmed, when the only cause is
+// what the repository's own workflow files say: each such line (it names its file, and the line where
+// the file is outside the reader's subset), or null when anything else is unconfirmed too, such as a
+// GitHub read or a workflow file git could not read. The failure this prevents: S7 then said only "the
+// repository settings or default-branch protection could not be read", and every session start sent
+// agents to check the sign-in and the network (SQAG takeover review A1, 18 December 2026).
+function workflowCause(result) {
+  if (!result || result.status !== 'unverified' || !result.checks) return null;
+  if (SETTINGS_CHECKS.some(id => !result.checks[id] || result.checks[id].status !== 'ok')) return null;
+  const lines = new Set();
+  for (const id of ['P3', 'P4', 'P7']) {
+    const check = result.checks[id];
+    if (!check || check.status === 'ok') continue;
+    if (check.status !== 'unverified' || !Array.isArray(check.findings)) return null;
+    for (const finding of check.findings) {
+      if (!finding || finding.unverified !== true || finding.read_failed) return null;
+      if (finding.file) lines.add(finding.detail);
+    }
+  }
+  return lines.size ? [...lines] : null;
+}
+
 module.exports = Object.freeze({
   RULESET_NAME,
+  workflowCause,
   SETTINGS_CHECKS,
   GITHUB_ACTIONS_APP_ID,
   WORKFLOW_TREE_FIELDS,

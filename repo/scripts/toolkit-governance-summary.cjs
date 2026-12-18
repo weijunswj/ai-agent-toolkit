@@ -429,6 +429,10 @@ function settingsRows(reads) {
       if (check.status === 'drift') secure.drift.push(...check.details.filter(detail => !byHand.includes(detail) && !fileNotes.includes(detail) && !protectionWaits.includes(detail)));
       else if (check.status === 'not-on-plan') secure.free.push(...(check === s7 ? [FREE_AUTO_MERGE] : check.details));
       else if (check.status === 'unverified' && check.by_hand === true) byHand.push(...check.details);
+      // Protection unconfirmed only because of the repository's own workflow files (S7's cause, which
+      // names each file and line): the controller's fix above, never "not read", which sent agents to
+      // check the sign-in and the network (SQAG takeover review A1, 18 December 2026).
+      else if (check.status === 'unverified' && check === s7 && Array.isArray(s7.cause)) secure.held.push(`${check.details.join('; ')}; it waits until your controller's workflow fix has landed`);
       else if (check.status === 'unverified') secure.unread.push({ name: check.details.join('; '), why: null });
     }
     secure.waiting.push(...byHand.map(note => `change by hand: ${note}`));
@@ -496,6 +500,9 @@ function autoMergeSettings(result, protectionCause, protectionInYes) {
   const s7 = result?.checks?.S7;
   const read = result?.settings?.allow_auto_merge;
   const allowed = typeof read === 'boolean' ? read : null;
+  // Read, but protection is unconfirmed only because of the repository's own workflow files: it
+  // follows the protection row, which names them (SQAG takeover review A1).
+  if (result?.fixes && s7?.status === 'unverified' && Array.isArray(s7.cause)) return { state: 'off', why: s7.details.join('; '), allowed, who: ['waits'] };
   if (!result || result.status === 'not-applicable' || !result.fixes || !s7 || s7.status === 'unverified' || s7.status === 'not-checked') {
     return { state: 'unread', why: `GitHub was not read (${unreadWhy(result?.unread || result?.reason || (s7 && s7.details[0]))})`, allowed };
   }
