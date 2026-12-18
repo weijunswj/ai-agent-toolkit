@@ -379,6 +379,7 @@ test('an ordinary command that only mentions merging passes', t => {
 // up until the ticks no longer decide. A longer text read in under MIN_WORK_MS is fast enough whatever the growth.
 const MIN_WORK_MS = 20;
 const MOST_GROWTH = 10;
+const TICK_MS = 16;
 const worked = () => { const { user, system } = (process.threadCpuUsage || process.cpuUsage).call(process); return (user + system) / 1000; };
 function growth(read, build, { startSize = 1024, maxSize, clock = worked } = {}) {
   const cost = (text, calls) => { const started = clock(); for (let call = 0; call < calls; call += 1) read(text); return clock() - started; };
@@ -387,7 +388,9 @@ function growth(read, build, { startSize = 1024, maxSize, clock = worked } = {})
   while (size * 16 <= maxSize && cost(build(size), 1) < MIN_WORK_MS) size *= 4;
   const short = build(size); const long = build(size * 4);
   let four = 0; let one = 0; let rounds = 0;
-  do { four += cost(short, 4); one += cost(long, 1); rounds += 1; } while (rounds < 3 || (rounds < 40 && one < 200 && one >= rounds * MIN_WORK_MS / 2));
+  // Enough once the growth is within the limit with a tick against it, so only a read near or past it takes more.
+  const settled = () => 4 * (one + TICK_MS) <= MOST_GROWTH * (four - TICK_MS);
+  do { four += cost(short, 4); one += cost(long, 1); rounds += 1; } while (!settled() && (rounds < 3 || (rounds < 40 && one < 200 && one >= rounds * MIN_WORK_MS / 2)));
   const grew = 4 * one / Math.max(four, 1);
   return { ok: one / rounds < MIN_WORK_MS || grew <= MOST_GROWTH, message: `${size * 4} characters took ${(one / rounds).toFixed(1)} ms of work, ${grew.toFixed(1)} times that of ${size} (limit ${MOST_GROWTH}, ${rounds} rounds)` };
 }
