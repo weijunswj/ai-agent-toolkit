@@ -18,7 +18,7 @@ const hook = require('../scripts/toolkit-governance-hook.cjs');
 const gate = require('../scripts/toolkit-governance-gate.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 const { SLUG, context, git } = require('./support/refresh-proof-fixture.cjs');
-const { allowedFor, signedIn } = require('./support/own-account-github.cjs');
+const { NEWEST, allowedFor, signedIn } = require('./support/own-account-github.cjs');
 
 // The closure check allows, and the signed-in account opened the pull request (own-account-github.cjs).
 const allowed = allowedFor();
@@ -43,7 +43,7 @@ function setup() {
   ctx.call = (command, { tool = 'Bash', extra = {} } = {}) => ({ cwd: ctx.repo, session_id: ctx.session, hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command, ...extra } });
   // What the Claude Code hook tells the host: { allow }, { deny } or null (it says nothing).
   ctx.hook = (input, options = {}) => {
-    const out = hook.respond('PreToolUse', input, { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed, transport: signedIn(), loneLanding: () => null, ...options }).hookSpecificOutput || {};
+    const out = hook.respond('PreToolUse', input, { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed, transport: signedIn(undefined, undefined, ctx.repo), loneLanding: () => null, ...options }).hookSpecificOutput || {};
     return out.permissionDecision ? { [out.permissionDecision]: out.permissionDecisionReason } : null;
   };
   ctx.typed = prompt => hold.recordPrompt({ cwd: ctx.repo, prompt, session_id: ctx.session }, { environment: {}, registryOptions: ctx.registryOptions });
@@ -108,7 +108,7 @@ test('closure matrix: every other call shape, pass, host or route gets no host a
   }
   // The merge hold names a checked merge only on a final pass that asks for it: never the pre-pass,
   // never the Codex hook (which does not ask), never by default.
-  const options = { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed, transport: signedIn() };
+  const options = { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed, transport: signedIn(undefined, undefined, ctx.repo) };
   assert.equal(hold.decide(ctx.call(exact(5, sha)), { ...options, host: 'claude', consume: false, checked: true }), null, 'pre-pass');
   assert.equal(hold.decide(ctx.call(exact(5, sha)), { ...options, host: 'codex' }), null, 'Codex');
   assert.equal(hold.decide(ctx.call(exact(5, sha)), { ...options, host: 'claude' }), null, 'by default');
@@ -160,7 +160,8 @@ test('the host-allow shape reader is default-deny', () => {
 test('with GitHub slow, calls that are not merges read nothing and answer at once', () => {
   const ctx = setup();
   const reads = [];
-  const transport = { request(method, endpoint) { reads.push(endpoint); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000); return { status: 404 }; } };
+  const github = signedIn(undefined, undefined, ctx.repo);
+  const transport = { request(method, endpoint, body) { reads.push(endpoint); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000); return github.request(method, endpoint, body); } };
   assert.equal(hook.eventDeadlineMs('PreToolUse'), hook.PRE_TOOL_DEADLINE_MS);
   assert.ok(hook.PRE_TOOL_DEADLINE_MS >= 60000, 'room for a train with several closing issues at 1 s per read');
   for (const event of ['UserPromptSubmit', 'PostToolUse', 'SessionStart', 'Stop']) assert.equal(hook.eventDeadlineMs(event), hook.OTHER_EVENT_DEADLINE_MS);
@@ -170,9 +171,9 @@ test('with GitHub slow, calls that are not merges read nothing and answer at onc
   }
   assert.deepEqual(reads, []);
   assert.ok(globalThis.performance.now() - started < 5000, `${Math.round(globalThis.performance.now() - started)} ms`);
-  // The merge itself spends reads on the same slow transport (its pull request first).
+  // The merge itself spends reads on the same slow transport: where the default branch is, then its pull request.
   ctx.hook(ctx.call(exact(5, ctx.head)), { closureGuard: undefined, transport });
-  assert.ok(reads.length >= 1 && /pulls\/5$/.test(reads[0]), JSON.stringify(reads));
+  assert.ok(NEWEST.test(reads[0]) && /pulls\/5$/.test(reads[1]), JSON.stringify(reads));
 });
 
 // #1585 (PR 1954 G2 L3): run as a command, the hook counts its deadline from its process start
@@ -190,8 +191,9 @@ test('as a command, the PreToolUse deadline counts from the process start', () =
   assert.match(late.permissionDecisionReason, /ran out of its own time/);
   // Early in the process the same call reads GitHub (the slow-start row's late start leaves time).
   const reads = [];
-  const early = runMain(hook, 'PreToolUse', call, { ...options, transport: { request(method, endpoint) { reads.push(endpoint); return { status: 404 }; } } }, 1000).hookSpecificOutput;
-  assert.ok(reads.length >= 1 && /pulls\/5$/.test(reads[0]), JSON.stringify(reads));
+  const github = signedIn(undefined, undefined, ctx.repo);
+  const early = runMain(hook, 'PreToolUse', call, { ...options, transport: { request(method, endpoint, body) { reads.push(endpoint); return github.request(method, endpoint, body); } } }, 1000).hookSpecificOutput;
+  assert.ok(NEWEST.test(reads[0]) && /pulls\/5$/.test(reads[1]), JSON.stringify(reads));
   assert.doesNotMatch(early.permissionDecisionReason || '', /ran out of its own time/);
 });
 

@@ -1,5 +1,49 @@
 # Toolkit Changelog
 
+## 3.331.5
+
+### Fixed
+
+- **A refused pull request body leaves no file behind:** `toolkit-pr-body.cjs` and `toolkit-gate-post.cjs body` leave nothing new at `--out` when a check refuses the body, so the same command runs again on the fixed draft instead of stopping on "already exists". A refused body leaves a file that was there before as it was. With `--json`, a refused body's `out` is null.
+- **An edit command with no repository to name refuses before it writes:** `toolkit-gate-post.cjs body --pr` in a folder with no github.com origin left its file behind too.
+
+### Changed
+
+- **Verdicts on pull requests of several tasks stay read line by line:** new tests hold the row ticking and the verdict writer's read-back to each task's own Rows line.
+
+## 3.331.4
+
+### Changed
+
+- **The programme board says what each started task is doing:** `WORKING · IN PROGRESS` now covers a task whose own pull request is open in checks, review or landing (its row reads `PR #<n> open: checks or review` when nothing else is due), as well as a session at work. `WORKING · NEXT UP` replaces `WORKING · LANE HELD` for started work with nothing running, and `WORKING · ON HOLD` replaces `WORKING · PAUSED`, used only for a task on hold or set back to planned.
+- **Page order:** in progress, next up, awaiting sign-off, blocked, queued, then on hold, each by queue number. A free slot never takes a task on hold.
+- **Blocked tasks show a due merge:** a `BLOCKED` row whose own pull request has a passing review at its head adds `Merge due: PR #<n>`.
+- **CURRENT names only open pull requests:** the In progress list leaves out a merged or closed pull request beside new work, lists tasks whose pull request is open, and does not name the same pull request twice.
+
+## 3.331.3
+
+### Fixed
+
+- **Codex quick screen skips heredoc bodies:** a heredoc body (or a PowerShell here-string) holding a quote mark or a closing bracket no longer hides the brace expansions after it, since the shell reader takes the body out before it reads words. Such a command is now refused when a check behind the screen never finishes loading. The screen keeps its old reading, so it only adds flags.
+- **Hook test rows cannot misspell a remote:** a `fixture.repo.remotes` entry in the hook test pack takes only `name`, `repo` and `group`. An entry with any other key, such as a stray `url` or a misspelt `groups`, is refused by name, instead of quietly building a plain remote and passing while it proves a different path.
+
+## 3.331.2 (the merge hold sees hand-made bundles and reads GitHub's own main)
+
+### Fixed
+
+- **A bundle merged by hand waits for the owner like a merge train:** with task auto-merge on, a RISKY pull request merged by hand into a plain branch, or a whole train wrapped in one more merge with its table removed, landed with no card. The merge hold now finds the pull requests in such a branch and asks when one is RISKY, or when something merged in is no open pull request and not on the default branch.
+- **The merge-rule check compares with GitHub's default branch, not this folder's copy:** with an old copy, a pull request that puts back a newer CI change landed with no card, and one that had merged the newer branch asked for nothing. The hold now reads where GitHub has the branch, and says to run `git fetch origin` when this folder is behind. Both this read and a train's members go through REST where GitHub refuses GraphQL, as in a cloud session.
+- **Normal trains stop asking for no reason:** a member with two merge bases, a head typed in capitals, and a version numbered again after a newer default branch was merged in no longer show the card.
+- **Every reason is named at once:** a refusal for a change to the merge rules now also names a RISKY member, a commit made by hand, another account's pull request and a missing `UAT:` line.
+- **More landings are caught:** a fork's `merge-upstream` is on the list no approval covers, and `./hub api` and `./hub repo sync`, git aliases with a capital key or set through `GIT_CONFIG_COUNT`, `xargs -I '{}x'`, API paths filled in beside joined options, and words piped into `xargs gh pr` are refused on Claude Code and Codex.
+- **A function that only prints is not refused:** `log() { echo "$@"; }; log "pr merge hold: rows next"` passes.
+
+## 3.331.1
+
+### Changed
+
+- **CI checks Toolkit's startup text against the apps' own limits:** a new test measures each part Toolkit adds at session start (the global rules in the user CLAUDE.md and Codex AGENTS.md, the governed rules and the session-start hook text, and every skill's name, description and Codex interface fields) and fails when a part passes a limit the app itself sets: Claude Code's 10,000-character hook text and 1,536-character skill listing entry, Codex's 10,000-byte hook text, 64-character names and 1,024-character interface fields, and the Claude apps' 1,024-character skill description. Each limit is cited beside its number, and the failure names the app, the part, its size and what it is made of. Toolkit sets no size budget of its own. `node repo/tests/support/startup-text.cjs` prints the measurement.
+
 ## 3.331.0
 
 ### Added
