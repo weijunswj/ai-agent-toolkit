@@ -86,4 +86,26 @@ class StandingYes {
   }
 }
 
-module.exports = Object.freeze({ STANDS, WAITS, StandingYes });
+// The governance table last shown in full for one repository, in any chat on this computer, so a chat the owner
+// did not ask for it in says one line while nothing in it changed (PR 2186 G2 L4).
+class LastShown {
+  #registryOptions; #id;
+
+  constructor({ registryOptions, repositoryId }) {
+    this.#registryOptions = registryOptions;
+    this.#id = repositoryId;
+  }
+
+  record(reference, parts) {
+    if (!this.#id || !parts) return;
+    try { records.recordShown(this.#registryOptions, this.#id, identityOf([reference, parts])); } catch { /* not saved: the next chat shows it in full */ }
+  }
+
+  // When this same table was last shown, or null where it was not, or changed since.
+  at(reference, parts) {
+    const shown = this.#id && parts ? records.shownOf(this.#registryOptions, this.#id) : null;
+    return shown && shown.table === identityOf([reference, parts]) ? shown.at : null;
+  }
+}
+
+module.exports = Object.freeze({ LastShown, STANDS, WAITS, StandingYes });

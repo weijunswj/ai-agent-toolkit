@@ -267,6 +267,10 @@ const MERGE_TICKET = Object.freeze({ summary: 'A change they ask for in words co
 // background, and shows the result, so the owner never types the command again to see it.
 const agentsWait = () => `Agents: this line is for you alone. Show the owner the lines above exactly as printed, leaving out this line. Then, in this same turn, run node "${script()}" setup --wait once, in the background where your app has one, and ask the owner nothing meanwhile: it waits for this step by itself, up to ${require('./toolkit-governance-journey.cjs').SWEEP_WAIT_MINUTES} minutes, and prints the result. Show that result as printed and follow its own Agents line. Never start a second wait for the same step, and never run a command shown to the owner.`;
 
+// Under an answer kept because a read it needs did not finish (BankTickets.hold): the agent waits in the
+// background, and the answer is used by itself, so the owner never says it again.
+const agentsHeld = () => `Agents: this line is for you alone. Show the owner the lines above exactly as printed, leaving out this line. Then, in this same turn, run node "${script()}" setup --wait once, in the background where your app has one, and ask the owner nothing meanwhile: it reads again by itself, up to ${require('./toolkit-governance-journey.cjs').SWEEP_WAIT_MINUTES} minutes, and uses the kept answer once nothing shown has changed. Show its result as printed and follow its own Agents line. Where a wait you started for it still runs, start no second one. If their next own message comes back with a Toolkit ticket, send it as that ticket says.`;
+
 // A prompt check the host stopped or never started cannot say so itself, so the agent is told beforehand
 // what a reply that comes with nothing from Toolkit means.
 const unheard = () => `If their reply comes with no Toolkit line, Toolkit's check did not run for it: tell them in one line that it was not recorded, then run node "${script()}" setup and show its output again.`;
@@ -311,20 +315,20 @@ class BankTickets {
 
   // Unreadable or damaged state holds: nothing is shown as answerable and no ticket is given, until the
   // prompt check that found it damaged clears it (clearDamaged). A file an older Toolkit wrote has no
-  // `agreed` record; it reads as none.
+  // `agreed`, `held` or `asked` record; each reads as none.
   #read() {
     let text;
     try { text = fs.readFileSync(this.#file, 'utf8'); } catch (error) {
-      if (error && error.code === 'ENOENT') return { schema: TICKETS_SCHEMA, shown: {}, tickets: {}, agreed: {} };
+      if (error && error.code === 'ENOENT') return { schema: TICKETS_SCHEMA, shown: {}, tickets: {}, agreed: {}, held: {}, asked: {} };
       throw Object.assign(new Error('BANK_TICKETS_UNREADABLE'), { code: 'BANK_TICKETS_UNREADABLE' });
     }
     let parsed = null;
     try { parsed = JSON.parse(text); } catch { parsed = null; }
     const map = value => value && typeof value === 'object' && !Array.isArray(value);
-    if (!parsed || parsed.schema !== TICKETS_SCHEMA || !map(parsed.shown) || !map(parsed.tickets) || (parsed.agreed !== undefined && !map(parsed.agreed))) {
+    if (!parsed || parsed.schema !== TICKETS_SCHEMA || !['shown', 'tickets'].every(name => map(parsed[name])) || !['agreed', 'held', 'asked'].every(name => parsed[name] === undefined || map(parsed[name]))) {
       throw Object.assign(new Error('BANK_TICKETS_MALFORMED'), { code: 'BANK_TICKETS_MALFORMED' });
     }
-    return { ...parsed, agreed: parsed.agreed || {} };
+    return { ...parsed, agreed: parsed.agreed || {}, held: parsed.held || {}, asked: parsed.asked || {} };
   }
 
   #fresh(entry, age = MAX_AGE_MS) {
@@ -334,7 +338,7 @@ class BankTickets {
   #save(data) {
     const keep = (record, age) => Object.fromEntries(Object.entries(record).filter(([, entry]) => this.#fresh(entry, age))
       .sort((a, b) => String(b[1].at).localeCompare(String(a[1].at))).slice(0, MAX_SESSIONS));
-    const text = `${JSON.stringify({ schema: TICKETS_SCHEMA, shown: keep(data.shown, LATE_MS), tickets: keep(data.tickets, LATE_MS), agreed: keep(data.agreed || {}) })}\n`;
+    const text = `${JSON.stringify({ schema: TICKETS_SCHEMA, shown: keep(data.shown, LATE_MS), tickets: keep(data.tickets, LATE_MS), agreed: keep(data.agreed), held: keep(data.held, LATE_MS), asked: keep(data.asked, LATE_MS) })}\n`;
     fs.mkdirSync(path.dirname(this.#file), { recursive: true });
     const temp = `${this.#file}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
     try {
@@ -357,6 +361,7 @@ class BankTickets {
       epoch, repository_mark: repositoryMark, repository_id: repositoryId, root, bank_reference: reference, ...(validParts(parts) ? { shown_parts: parts } : {}), ...(used ? { used: true } : {}), at: this.#now().toISOString(),
     };
     delete data.tickets[sessionId];
+    delete data.asked[sessionId];
     this.#save(data);
     return true;
   }
@@ -483,6 +488,51 @@ class BankTickets {
     return this.shown(sessionId, { epoch: entry.epoch, repositoryMark: entry.repository_mark ?? null, repositoryId: entry.repository_id, root: entry.root, bankReference: reference, used: used || entry.used === true, parts });
   }
 
+  // Notes that the owner asked for the questions or the table in this run (they typed toolkit governance), so the
+  // next showing is in full, whatever another chat showed. What the chat was shown before ends with it, unless
+  // the app's own note hides who typed it (`keep`).
+  ask(sessionId, epoch, { keep = false } = {}) {
+    if (typeof sessionId !== 'string' || sessionId === '' || !EPOCH.test(String(epoch))) return;
+    const data = this.#read();
+    if (!keep) { delete data.shown[sessionId]; delete data.tickets[sessionId]; }
+    data.asked[sessionId] = { epoch, at: this.#now().toISOString() };
+    this.#save(data);
+  }
+
+  // Whether the owner asked for it in this chat and was not shown it yet. Read only.
+  askedFor(sessionId) {
+    const { asked } = this.#read();
+    return Object.hasOwn(asked, sessionId) && this.#fresh(asked[sessionId], LATE_MS);
+  }
+
+  // Keeps the owner's answer (`entry`, from take) that a read of GitHub stopped short of using, with what it
+  // answers noted again for a new one. It is used only by this run, only for exactly what was shown, and once
+  // (owner decision INT-TK421-1775). False where it could not be kept.
+  hold(sessionId, entry, answer) {
+    if (!this.rearm(sessionId, entry, { bankReference: entry.bank_reference, parts: entry.shown_parts || null })) return false;
+    const data = this.#read();
+    data.held[sessionId] = { ...data.shown[sessionId], answer: String(answer).slice(0, 400) };
+    this.#save(data);
+    return true;
+  }
+
+  // The answer kept for this run and repository within the day a late reply still counts, or null. Read only.
+  heldFor(sessionId, epoch, repositoryId) {
+    const held = this.#read().held;
+    const entry = typeof sessionId === 'string' && Object.hasOwn(held, sessionId) ? held[sessionId] : null;
+    return this.#fresh(entry, LATE_MS) && entry.epoch === epoch && entry.repository_id === repositoryId && typeof entry.answer === 'string' ? entry : null;
+  }
+
+  // Takes the kept answer off the record, before it is used or because another answer takes its place. False
+  // where none was kept.
+  release(sessionId) {
+    const data = this.#read();
+    if (!Object.hasOwn(data.held, sessionId)) return false;
+    delete data.held[sessionId];
+    this.#save(data);
+    return true;
+  }
+
   // Ends the shown note without a ticket (the reply could not count).
   drop(sessionId) {
     const data = this.#read();
@@ -513,6 +563,8 @@ class BankTickets {
     }
     const data = this.#read();
     delete data.tickets[sessionId];
+    // This answer takes the place of one kept before.
+    delete data.held[sessionId];
     this.#save(data);
     return this.peek(ticket, sessionId) === null ? entry : null;
   }
@@ -603,5 +655,5 @@ function removeTicketCommand(text, sessionId, tickets) {
 
 module.exports = Object.freeze({
   APP_NAMES, BANK_HOST, BEHIND_NOTE, REMOVE_QUESTION, REMOVE_TURN_OFF, SENDER_REFUSED, TICKETS_BASENAME, UNHEARD_REPLY, BankTickets, governanceBankSpecs, bankReference, shownParts, changedParts,
-  agentsAfterAnswer, agentsAfterTurnOff, agentsAfterTurnOn, agentsJourney, agentsMerge, MERGE_TICKET, agentsSummary, agentsWait, bankTicketContext, bankTicketCommand, removeReference, removeTicketCommand,
+  agentsAfterAnswer, agentsAfterTurnOff, agentsAfterTurnOn, agentsHeld, agentsJourney, agentsMerge, MERGE_TICKET, agentsSummary, agentsWait, bankTicketContext, bankTicketCommand, removeReference, removeTicketCommand,
 });

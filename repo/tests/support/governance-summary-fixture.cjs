@@ -95,7 +95,7 @@ const tickets = ctx => new BankTickets({ registryOptions: ctx.registryOptions })
 const epochOf = ctx => new gate.SessionEpochs({ registryOptions: ctx.registryOptions }).get(SESSION);
 // The owner typing toolkit governance again: the prompt hook drops what this chat was shown, so the next
 // run shows the table in full rather than its one line for a table already shown unchanged.
-const askAgain = ctx => tickets(ctx).drop(SESSION);
+const askAgain = ctx => tickets(ctx).ask(SESSION, epochOf(ctx));
 async function reply(ctx, answer) {
   const shown = tickets(ctx).pendingFor(SESSION, epochOf(ctx));
   assert.ok(shown, 'the summary waits for a change in words');

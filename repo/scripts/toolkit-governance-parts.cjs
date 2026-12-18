@@ -372,6 +372,18 @@ function yesOf(registryOptions, repositoryId, kind) {
   try { return cleanYes(read(registryOptions).repositories[repositoryId]?.yes?.[kind]); } catch { return null; }
 }
 
+// The table last shown to the owner for the repository (toolkit-governance-standing.cjs LastShown): { table, at },
+// `table` a hash of every part of it.
+function recordShown(registryOptions, repositoryId, table, { now = new Date() } = {}) {
+  return update(registryOptions, repositoryId, entry => ({ ...(entry || {}), shown: { table, at: now.toISOString() } }));
+}
+function shownOf(registryOptions, repositoryId) {
+  try {
+    const shown = read(registryOptions).repositories[repositoryId]?.shown;
+    return shown && YES_HASH.test(String(shown.table)) && Number.isFinite(Date.parse(shown.at || '')) ? { table: shown.table, at: shown.at } : null;
+  } catch { return null; }
+}
+
 // The settings as the governance summary reads them: { findings, fix } (whether it asks its settings question).
 function summarySettings(state, registryOptions) {
   const keepsState = Boolean(require('./toolkit-governance-state.cjs').mergedBinding(state.root, registryOptions)?.state);
@@ -512,6 +524,6 @@ function main(argv = process.argv.slice(2)) {
 }
 
 // Exports first: the readiness module and this file require each other through the state module.
-module.exports = Object.freeze({ SCHEMA, BASENAME, STORE_STEP, STORE_WHY, UNREAD_KEYS, check, owedOf, record, recordOwed, recordRead, recordUnread, recordYes, saved, savedStore, sessionLines, startCheck, startFailures, storeState, unreadOf, workflowTriggers, yesOf });
+module.exports = Object.freeze({ SCHEMA, BASENAME, STORE_STEP, STORE_WHY, UNREAD_KEYS, check, owedOf, record, recordOwed, recordRead, recordShown, recordUnread, recordYes, saved, savedStore, sessionLines, shownOf, startCheck, startFailures, storeState, unreadOf, workflowTriggers, yesOf });
 
 if (require.main === module) process.exitCode = main();

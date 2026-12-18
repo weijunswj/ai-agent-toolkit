@@ -1061,7 +1061,7 @@ function standing(facts) {
 // The summary in one line, for a table unchanged since it was shown in this chat (#1546 row 159): what is
 // owed and by whom (the controller's with their tasks, the owner's, the agent's) and why rows were not
 // read. The failure this prevents: SQAG's controller was shown the same table many times and acted on none.
-function unchangedLine(facts) {
+function unchangedLine(facts, at = null) {
   const now = standing(facts);
   const { unread } = summaryRows(facts);
   const owner = now.outdated.filter(item => item.who.some(text => /^(you\b|your yes\b)/.test(text || '')));
@@ -1073,7 +1073,7 @@ function unchangedLine(facts) {
     agent.length ? `${agent.length} for your agent (${agent.map(item => item.label).join(', ')})` : '',
     now.unread.length ? `${now.unread.length} not read (${[...new Set(unread.map(entry => entry.why).filter(Boolean))].join('; ') || now.unread.join(', ')})` : '',
   ].filter(Boolean);
-  return `Governance here is as shown earlier in this chat, so the table is not shown again: ${owed.length ? owed.join('; ') : 'nothing owed'}. Say toolkit governance to see the table.`;
+  return `Governance here is as ${at ? `last shown to you in another chat (${String(at).slice(0, 10)})` : 'shown earlier in this chat'}, so the table is not shown again: ${owed.length ? owed.join('; ') : 'nothing owed'}. Say toolkit governance to see the table.`;
 }
 
 // The reply after an answer restates every step still left, from the facts as that answer leaves them.

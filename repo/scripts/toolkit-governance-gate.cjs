@@ -1275,7 +1275,8 @@ class PromptHold {
     }
     const shown = standing.entry;
     // A second tap is most often on a card of the agent's own, so nothing is said about it.
-    if (!shown || (card && standing.state === 'answered')) return null;
+    if (card && (!shown || standing.state === 'answered')) return null;
+    if (!shown) { this.#askedAfresh(PromptHold.#sent(prompt, author), sessionId, epoch); return null; }
     const message = card ? { text: card, wrapped: false, markup: false } : PromptHold.#sent(prompt, author);
     answers = !card && answersLike(message.text);
     const drop = () => { try { this.#bank.drop(sessionId); } catch { /* the note lapses by itself */ } };
@@ -1289,7 +1290,7 @@ class PromptHold {
       // answers what was shown: the note is dropped and the toolkit-setup skill shows it. As a reply it
       // got a ticket and was told never to show the questions. Behind the app's note nothing shows yet that
       // the owner typed it, so the note stays.
-      if (commands.typedCommand(message.text)?.action === 'guide') { if (author !== 'claimed') drop(); return null; }
+      if (this.#askedAfresh(message, sessionId, epoch, { keep: author === 'claimed' })) return null;
       // Where no ticket can be given, a typed Toolkit command is that command, never a late answer.
       if ((standing.state !== 'waits' || moved) && commands.commandIntent(message.text)) return null;
     }
@@ -1314,8 +1315,18 @@ class PromptHold {
       if (!accepted) { drop(); return told('repeated', shown); }
     }
     let ticket = null;
-    try { ticket = this.#bank.issue(sessionId, epoch, sender, { late }); } catch { ticket = null; }
+    // A reply that reads like an answer takes the place of one kept for a later read (BankTickets.hold), before
+    // a background read can use the older one.
+    try { ticket = this.#bank.issue(sessionId, epoch, sender, { late }); if (ticket && (card || answers)) this.#bank.release(sessionId); } catch { ticket = null; }
     return ticket ? { action: 'pass', context: bankTicketContext(shown, ticket, card, author === 'claimed', late) } : told('lost', shown);
+  }
+
+  // Whether the owner typed toolkit governance (or another phrase for it), noted so the next showing here is in
+  // full (BankTickets.ask). False where the message is not theirs, or is anything else.
+  #askedAfresh(message, sessionId, epoch, { keep = false } = {}) {
+    if (!ownTyped(message) || require('./toolkit-commands.cjs').typedCommand(message.text)?.action !== 'guide') return false;
+    try { this.#bank.ask(sessionId, epoch, { keep }); } catch { /* the note lapses by itself */ }
+    return true;
   }
 
   // The message with the host entry's proof that the owner did not send it, when it has one.
