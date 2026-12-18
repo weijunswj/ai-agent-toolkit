@@ -16,14 +16,14 @@ const heldLines = (what, again = false) => [`Your answer is ${again ? 'still ' :
 class ChatReplies {
   #registryOptions; #tickets; #epochs;
 
-  constructor({ registryOptions, environment }) {
+  // `session` this chat's id where the host gave one; `cloud` a cloud session, which skips the reply check, so the
+  // owner's chat answer there can never be recorded.
+  constructor({ registryOptions, session, cloud }) {
     this.#registryOptions = registryOptions;
     this.#tickets = new governanceBank.BankTickets({ registryOptions });
     this.#epochs = new gate.SessionEpochs({ registryOptions });
-    const id = environment.TOOLKIT_HOST_SESSION || environment.CODEX_THREAD_ID;
-    this.session = typeof id === 'string' && id !== '' ? id : null;
-    // A cloud session skips the reply check, so the owner's chat answer there can never be recorded.
-    this.cloud = environment.CLAUDE_CODE_REMOTE === 'true';
+    this.session = typeof session === 'string' && session !== '' ? session : null;
+    this.cloud = cloud;
   }
 
   epoch() { return this.session ? this.#epochs.get(this.session) : null; }

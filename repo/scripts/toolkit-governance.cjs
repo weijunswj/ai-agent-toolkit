@@ -176,7 +176,7 @@ class ToolkitGovernanceCli {
     this.#switchTransport = switchTransport || (registryOptions.testOnly || process.env.TOOLKIT_GOVERNANCE_OFFLINE === '1' ? null : new GitHubProposalTransport());
     this.#permissionsChecker = permissionsChecker || (root => require('./toolkit-permissions-cli.cjs').permissionsWithReview(root));
     this.#environment = environment || {};
-    this.#replies = new ChatReplies({ registryOptions, environment: this.#environment });
+    this.#replies = new ChatReplies({ registryOptions, session: this.#environment.TOOLKIT_HOST_SESSION || this.#environment.CODEX_THREAD_ID, cloud: this.#environment.CLAUDE_CODE_REMOTE === 'true' });
     this.#adoptionWriter = adoptionWriter || (registryOptions.testOnly || process.env.TOOLKIT_GOVERNANCE_OFFLINE === '1' ? null : new adopt.GitHubAdoptionWriter());
     this.#plainTextInstaller = plainTextInstaller;
     this.#doneWhen = new DoneWhenBackfillStep({ registryOptions, backfill: doneWhenBackfill || (registryOptions.testOnly || process.env.TOOLKIT_GOVERNANCE_OFFLINE === '1' ? null
