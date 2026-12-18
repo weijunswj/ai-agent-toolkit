@@ -173,17 +173,23 @@ function children(lines, start, end) {
     if (line.indent !== indent || line.text.startsWith('- ')) continue;
     const match = KEY_LINE.exec(line.text);
     if (!match) continue;
-    const value = match[4] === undefined ? '' : match[4];
+    // An empty flow mapping (`{}`) holds nothing: the strict subset lets it through only where the
+    // reader reads a mapping or never reads the value, so it reads as a field with no children.
+    const written = match[4] === undefined ? '' : match[4];
+    const value = EMPTY_FLOW_MAPPING.test(written.trim()) ? '' : written;
     let stop = index + 1;
     while (stop < end && lines[stop].indent > indent) stop += 1;
     // An indentless list after `key:`: its items sit at the key's own indent and belong to the key.
-    if (!value.trim() && stop === index + 1) {
+    if (!written.trim() && stop === index + 1) {
       while (stop < end && (lines[stop].indent > indent || (lines[stop].indent === indent && lines[stop].text.startsWith('- ')))) stop += 1;
     }
     out.push({ key: match[1] || match[2] || match[3], value, index, end: stop });
   }
   return out;
 }
+
+// An empty flow mapping, `{}` or `{ }`.
+const EMPTY_FLOW_MAPPING = /^\{ *\}$/;
 
 function blockList(lines, entry) {
   const inline = inlineList(entry.value);
@@ -382,7 +388,8 @@ function aggregateProblem(job, workflowContext) {
 //     mapping, explicit key or reserved character) and holds no `: ` or ` #` (a quote inside a
 //     plain value must never stop a comment from starting), a quoted scalar closed on the same
 //     line with no escape or doubled quote (so it reads as its plain text), a one-line flow list
-//     of such scalars, or a block scalar header (`|`, `>`, optionally `-` or `+`) for `run`, `if`,
+//     of such scalars, an empty flow mapping (`{}`) where the reader reads a mapping or nothing
+//     (see emptyMappingReadable), or a block scalar header (`|`, `>`, optionally `-` or `+`) for `run`, `if`,
 //     `shell` and `continue-on-error` (read as text) or for a key whose value the reader never reads
 //     (see readsValue: a service's `options`, a step's `with`), whose text is then skipped;
 //   - every key sits at the indent of the mapping it belongs to, and every list item at the
@@ -418,6 +425,26 @@ function readsValue(path) {
   return READ_STEP_FIELDS.includes(stepField);
 }
 
+// The trigger filters readWorkflow reads as lists.
+const TRIGGER_FILTERS = Object.freeze(['paths', 'paths-ignore', 'branches', 'branches-ignore', 'tags', 'tags-ignore', 'types']);
+
+// Whether an empty flow mapping (`{}`) at `path` reads as nothing: true where readWorkflow never reads
+// the value, or reads it as a mapping (on and its events, env, defaults and defaults.run, jobs, a job,
+// a job's env, defaults and strategy, a step's env). Where it reads a list or a value (needs, steps,
+// name, if, run, shell, a filter, an env value), `{}` is another type, so it stays outside.
+function emptyMappingReadable(path) {
+  if (!readsValue(path)) return true;
+  const [top, , field, , stepField] = path;
+  if (top === 'on') return !(path.length === 3 && TRIGGER_FILTERS.includes(field));
+  if (top === 'env') return path.length === 1;
+  if (top === 'defaults') return path.length === 1 || (path.length === 2 && path[1] === 'run');
+  // jobs: readsValue reads nothing else.
+  if (path.length <= 2) return true;
+  if (path.length === 3) return ['env', 'defaults', 'strategy'].includes(field);
+  if (field === 'defaults') return path.length === 4 && path[3] === 'run';
+  return field === 'steps' && path.length === 5 && stepField === 'env';
+}
+
 function plainValueProblem(value) {
   if (/^[|>][+-]?$/.test(value)) return null;
   if (value.startsWith('"')) return /^"[^"\\]*"$/.test(value) ? null : 'a double-quoted value that does not close on its line or uses escapes';
@@ -428,6 +455,7 @@ function plainValueProblem(value) {
     if (!inner) return null;
     return inner.split(',').map(item => item.trim()).filter((item, index, all) => item || index !== all.length - 1).every(item => FLOW_ITEM.test(item)) ? null : 'a flow list holding something other than plain or quoted scalars';
   }
+  if (EMPTY_FLOW_MAPPING.test(value)) return null;
   // Any comment left in a plain value was kept by a quote inside it, which YAML ignores there.
   if (/ #/.test(value)) return 'a plain value holding " #"';
   if (/^[!&*{}\]?|>%@`,#-]/.test(value) && !/^-[^\s]/.test(value)) return `a value starting with "${value[0]}" (a YAML indicator)`;
@@ -536,6 +564,7 @@ function strictSubsetProblem(source) {
     if (value === '') { expectDeeper = contentIndent; expectPath = path; continue; }
     const problem = plainValueProblem(value);
     if (problem) return `line ${number} has ${problem}`;
+    if (EMPTY_FLOW_MAPPING.test(value) && !emptyMappingReadable(path)) return `line ${number} gives "${key}" an empty mapping ({}) where this check reads a list or a value`;
     if (/^[|>][+-]?$/.test(value)) {
       if (!BLOCK_KEYS.includes(key) && readsValue(path)) return `line ${number} gives "${key}" a block scalar where this check reads its value, which it reads as a block only for ${BLOCK_KEYS.join(', ')}`;
       block = contentIndent;
@@ -608,7 +637,8 @@ function readWorkflow(input) {
       const needs = needsField ? blockList(lines, needsField) : [];
       const unreadable = [];
       if (job.value.trim()) unreadable.push('the job is a flow mapping');
-      if (needsField && needs.length === 0) unreadable.push('its needs could not be read');
+      // `needs: []` is no needs; `needs:` with nothing under it is unreadable.
+      if (needsField && needs.length === 0 && !/^\[ *\]$/.test(needsField.value.trim())) unreadable.push('its needs could not be read');
       const ifValue = ifField ? scalarValue(lines, ifField) : null;
       if (ifField && ifValue === null) unreadable.push('its if could not be read');
       const steps = readSteps(lines, field('steps'));
