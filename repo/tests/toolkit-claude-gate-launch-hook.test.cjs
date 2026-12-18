@@ -213,10 +213,8 @@ test('hostile line breaks and large briefs never split the launch check from the
 
 // 25 Nov 2026: a review passed at 14:07Z and the controller saw it at 14:41Z, because the app continues a
 // chat only once no session it started is working and another gate was still building.
-// #2069: the wake needs no Remote Control mode of its own. All 26 "no idle subscription was made" answers on the
-// owner's computer from 20 Oct to 14 Dec 2026 were calls to a local_ id, while 631 calls to a listed name
-// subscribed (401 of them to a session also on Remote Control), so the line says what that answer means.
-const WAKE = /With more than one gate session running, ask for a wake on this one once it is at work\. For a session on this computer, with Remote Control on or off: SendMessage to the exact name ListAgents shows for it \(never its local_ id; where two share the name, add the \[ref\] of the one on this machine\) with notify_when_idle true and no message; its one notice wakes this chat once this chat has ended its turn\. An answer that no idle subscription was made means the call used the id: send it again to the name\. If that is refused or no notice comes, and for a cloud session or one on another computer, watch GitHub in the background for its verdict comment or pull request instead\. The app continues this chat by itself only once no session it started is working\.$/;
+// #1808: one waiter, which the turn-end check asks for, replaces a watch per session.
+const WAKE = / While sessions on this computer are at work, the turn-end check gives one command to run in the background that wakes this chat when any of them returns: no watch per session\. Where that check does not run \(Toolkit governance off\), .* never its local_ id, with notify_when_idle true and no message\. For a cloud session or one on another computer, watch GitHub in the background for its verdict comment or pull request\. The app continues this chat by itself only once no session it started is working\.$/;
 
 test('after a start it prints the effort raise and the record steps', () => {
   const post = (toolInput, text, level = 'high') => launch.postToolUse({ tool_name: TOOL, tool_input: toolInput, tool_response: [{ type: 'text', text }], effort: { level } }, { environment: {}, registry });
@@ -237,7 +235,7 @@ test('after a start it prints the effort raise and the record steps', () => {
   assert.doesNotMatch(onPin, /set_session_effort/);
   assert.match(onPin, /--role G1 --assignment 1265-g1-s4-20261123/);
   assert.match(onPin, WAKE);
-  assert.equal(onPin.split('With more than one').length, 2, 'one line');
+  assert.equal(onPin.split(' While sessions on this').length, 2, 'one line');
   // A gate outside a programme on its pin needs nothing.
   assert.deepEqual(post(start({ prompt: G1_BRIEF.replace('1265-g1-s4-20261123', 'none') }), started), {});
   // A proposal card: the steps wait for its start.
