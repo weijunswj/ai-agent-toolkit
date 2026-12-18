@@ -292,40 +292,27 @@ test('a refresh lock older than any refresh can run is taken over, even when its
 
 // The wait for another session counts against the read: a session-start refresh (no deadline of its
 // own) that waited reads only in what is left of that time, and one whose time is gone runs no git.
-// The stand-in lock is busy for a number of tries, not a span of time, so a slow runner changes only
-// how long the wait takes, never whether the refresh waits.
+// The clock, the sleep and the lock are stand-ins, so no real time passes and a loaded runner changes nothing.
 test('a refresh that waited for another session reads only in the time left, and none left is refresh-busy', (t) => {
   const repo = governed(t, 'lock-budget');
-  const busyForTries = busy => {
-    const lock = () => {
-      const at = Date.now();
-      lock.tries += 1;
-      if (lock.tries === 1) lock.firstTry = at;
-      if (lock.tries <= busy) return { acquired: false, release: () => {} };
-      lock.freeAt = at;
-      return { acquired: true, release: () => {} };
-    };
-    lock.tries = 0;
-    return lock;
+  const waits = ({ busyTries, overrun = 0 }) => {
+    const seen = { at: Date.now(), tries: 0, timeouts: [] };
+    const result = refresh(repo, { deadline: undefined, timeout: 2000, clock: () => seen.at, now: () => new Date(seen.at), sleep: ms => { seen.at += ms + overrun; },
+      refreshLock: () => { seen.tries += 1; return { acquired: seen.tries > busyTries, release: () => {} }; },
+      runGit: (args, options) => { seen.timeouts.push(options.timeout); return standIn(repo)(args, options); } });
+    return { ...seen, result };
   };
-  const timeout = 2000;
-  const lock = busyForTries(3);
-  const timeouts = [];
-  const result = refresh(repo, { deadline: undefined, timeout, refreshLock: lock, runGit: (args, options) => { timeouts.push(options.timeout); return standIn(repo)(args, options); } });
-  assert.deepEqual([result.refreshed, result.error, lock.tries], [true, null, 4]);
-  // The wait began no earlier than the first try, so at most `timeout - (freeAt - firstTry)` is left
-  // when the lock comes free; three real waits of 50 ms make that well under `timeout`.
-  const left = lock.firstTry + timeout - lock.freeAt;
-  assert.ok(left < timeout - 100, `the refresh waited: ${lock.freeAt - lock.firstTry} ms`);
-  assert.ok(timeouts.length > 0 && Math.max(...timeouts) <= left, `each git call gets only what is left of the wait (${left} ms): ${timeouts}`);
+  // Three waits of 50 ms come off the 2 seconds every git call would have had.
+  const waited = waits({ busyTries: 3 });
+  assert.deepEqual([waited.result.refreshed, waited.result.error, waited.tries], [true, null, 4]);
+  assert.ok(waited.timeouts.length > 0 && waited.timeouts.every(ms => ms === 1850), `each git call gets only what is left of the wait: ${waited.timeouts}`);
+  assert.equal(Math.max(...waits({ busyTries: 0 }).timeouts), 2000, 'a refresh that did not wait keeps its whole time');
   // The lock comes free only after the wait's time is up (the sleep overran): no read, no mark. The
   // cached read predates this refresh, so the read another session might have finished is not this one.
   bindingCache.writeCache(stateFolder(), { ...entryOf(repo), fetched_at: new Date(Date.now() - MINUTE).toISOString() });
   const cached = fs.readFileSync(bindingCache.cacheFileFor(stateFolder(), governance.readIdentity(repo).repository_id));
-  let gitCalls = 0;
-  const lateLock = busyForTries(1);
-  const late = refresh(repo, { deadline: undefined, timeout: 100, refreshLock: lateLock, sleep: ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms + 200), runGit: (...args) => { gitCalls += 1; return standIn(repo)(...args); } });
-  assert.deepEqual([late.refreshed, late.error, gitCalls, lateLock.tries], [false, 'refresh-busy', 0, 2]);
+  const late = waits({ busyTries: 1, overrun: 2000 });
+  assert.deepEqual([late.result.refreshed, late.result.error, late.timeouts.length, late.tries], [false, 'refresh-busy', 0, 2]);
   assert.deepEqual(fs.readFileSync(bindingCache.cacheFileFor(stateFolder(), governance.readIdentity(repo).repository_id)), cached, 'the cache is unchanged');
 });
 
