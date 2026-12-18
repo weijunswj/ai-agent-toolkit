@@ -2,8 +2,8 @@
 
 // How a DONE WHEN row's fixed number is written on a page: on its row (`**12.** `) and in the one hidden line under the heading that
 // holds the highest number the page gave (programme-child-rows.cjs doneWhenNumbers reads both). The row commands give numbers
-// (programme-row-write.cjs); every writer that puts a page together again from other edits keeps them (keptNumbers), the sweep's
-// put-back included (programme-page-write.cjs), so a number a command answered with stays on its row.
+// (programme-row-write.cjs); every writer that puts a page together again from other edits, the sweep's put-back included, settles them by
+// the page's edit list (programme-page-write.cjs), so a number a command answered with stays on its row.
 // Pure text functions; nothing here reads GitHub or writes anything.
 
 const rows = require('./programme-child-rows.cjs');
@@ -43,83 +43,89 @@ function misread(body, want) {
   return got.length !== want.length || got.some((row, at) => !row.sure || row.ticked !== want[at].ticked || row.text !== want[at].text || row.number !== (want[at].number ?? null)) ? 'the rows read otherwise' : null;
 }
 
-// PR 2177 G2 M3: a writer that puts another edit back writes from a page that may have no numbers yet while the page now has them, or
-// rows with none. A row of `text` with no number takes the one `page` gives the same words, or, reworded, the one of the row it
-// replaced (below). Where two rows of `text` hold one number, as a put-back that brings two writers' rows together can leave them,
-// the one `page` gives it keeps it and the other loses it, to get a new one from the next row command. A number is never given twice,
-// and a `text` with no numbers yet takes `page`'s highest number, so no row is numbered anew. `text` as it is when nothing is to be
-// taken or the rows would not read the same.
-function keptNumbers(text, page) {
-  if (text === page || !NUMBERED.test(page) || rows.unreadable(text) || rows.unreadable(page)) return text;
-  const had = rows.doneWhenNumbers(page), now = rows.doneWhenNumbers(text);
-  if (!had.numbered || now.heading === null) return text;
-  const byWords = new Map(), byNumber = new Map();
-  for (const row of had.rows) if (row.id !== null) { byWords.set(plain(row.text), byWords.has(plain(row.text)) ? null : row.id); byNumber.set(row.id, plain(row.text)); }
-  const { lines } = readPage(text), words = new Set(now.rows.map(row => plain(row.text)));
-  const taken = new Set(now.rows.map(row => row.number).filter(number => number !== null)), given = new Map();
-  const open = now.rows.filter(row => row.number === null && row.sure && ROW_WORDS.test(lines[row.line].text));
-  const give = (row, number) => { if (number && !taken.has(number)) { given.set(row.line, number); taken.add(number); } };
-  for (const row of open) give(row, byWords.get(plain(row.text)));
-  // A row reworded in `text` takes the number of the `page` row it replaced, gone from `text`: on a `text` with no numbers yet the one
-  // at its place, as first numbers give; else the one row between the same unchanged neighbours, when it is the only such row there
-  // on both sides.
-  if (!now.numbered) for (const [at, row] of now.rows.entries()) if (open.includes(row) && !given.has(row.line) && !byWords.has(plain(row.text)) && byNumber.has(at + 1) && !words.has(byNumber.get(at + 1))) give(row, at + 1);
-  const placeOf = new Map(had.rows.map((row, at) => [plain(row.text), at]).filter(([said]) => byWords.get(said) !== null));
-  const gap = at => {
-    const near = step => { for (let k = at + step; k >= 0 && k < now.rows.length; k += step) if (placeOf.has(plain(now.rows[k].text))) return placeOf.get(plain(now.rows[k].text)); return step < 0 ? -1 : had.rows.length; };
-    return `${near(-1)}:${near(1)}`;
-  };
-  const reworded = open.filter(row => !given.has(row.line) && !byWords.has(plain(row.text))).map(row => ({ row, gap: gap(now.rows.indexOf(row)) }));
-  for (const { row, gap: between } of reworded) {
-    const [lo, hi] = between.split(':').map(Number);
-    const gone = had.rows.slice(lo + 1, hi).filter(old => old.id !== null && !words.has(plain(old.text)) && !taken.has(old.id));
-    if (gone.length === 1 && reworded.filter(other => other.gap === between).length === 1) give(row, gone[0].id);
-  }
-  for (const row of now.rows) {
-    const both = row.number === null ? [] : now.rows.filter(other => other.number === row.number);
-    if (both.length > 1 && byNumber.get(row.number) !== plain(row.text) && both.some(other => byNumber.get(row.number) === plain(other.text)) && ROW_WORDS.test(lines[row.line].text)) given.set(row.line, null);
-  }
-  // A page with numbers keeps its own highest one: the page now may count a row of the writer's own change, which comes back with
-  // the change and would otherwise take a number one higher.
-  const last = Math.max(now.numbered ? now.last : had.last, ...taken);
-  if (!given.size && now.marks[0]?.last === last) return text;
-  const next = putNumbers(text, now, lines, given, last);
-  return misread(next, now.rows.map(row => ({ ...row, number: given.has(row.line) ? given.get(row.line) : row.number }))) ? text : next;
+const tally = list => list.reduce((counts, item) => counts.set(item, (counts.get(item) || 0) + 1), new Map());
+
+// Whether two row texts are likely one row said in two ways: one holds all the words of the other in order, or nearly all are the same.
+function alike(one, two) {
+  const words = text => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const [less, more] = [words(one), words(two)].sort((a, b) => a.length - b.length);
+  if (less.length < 2) return false;
+  let at = 0;
+  for (const word of more) if (word === less[at]) at += 1;
+  const left = tally(more);
+  const shared = less.filter(word => { const times = left.get(word) || 0; left.set(word, times - 1); return times > 0; }).length;
+  return at === less.length || shared > more.length * 0.75;
 }
 
-// PR 2177 G2 L1: `text`, a page with numbers, with the highest number any of `olders`, the page's texts in its edit list, gave. A write
-// from an older page takes a row and its number off for a moment; a command that then gave that number again would answer with it
-// for its own row while the first command's row comes back holding it.
-function raisedLast(text, olders) {
-  if (!NUMBERED.test(text) || rows.unreadable(text)) return text;
-  const read = rows.doneWhenNumbers(text);
-  if (!read.numbered || read.heading === null) return text;
-  const said = older => Math.max(0, ...[...String(older).matchAll(NUMBERS)].map(([line]) => Number(/\d+/.exec(line)[0])));
-  const last = Math.max(read.last, ...olders.filter(older => said(older) > read.last && !rows.unreadable(older)).map(older => rows.doneWhenNumbers(older).marks[0]?.last ?? 0));
-  return last === read.last ? text : putNumbers(text, read, readPage(text).lines, new Map(), last);
-}
-
-// `text` with `change` made on it, numbered as the page's edit list `olders` (newest first) says: a new row takes a number none of them
-// gave, and one they had, which a write from an older page took off, comes back with its own while no other row holds it.
-function changedSince(change, text, olders) {
-  if (change(text) === text) return text;
-  const base = raisedLast(text, olders), next = change(base);
-  if (!NUMBERED.test(base) || rows.unreadable(next)) return next;
-  const was = rows.doneWhenNumbers(base), now = rows.doneWhenNumbers(next);
-  if (!was.numbered || now.heading === null) return next;
-  const there = new Set(was.rows.map(row => plain(row.text))), taken = new Set(now.rows.map(row => row.number)), given = new Map();
-  const { lines } = readPage(next), back = now.rows.filter(row => row.number !== null && !there.has(plain(row.text)) && row.sure && ROW_WORDS.test(lines[row.line].text));
-  for (const row of back) for (const older of olders) {
-    if (!NUMBERED.test(older) || rows.unreadable(older)) continue;
-    const number = rows.doneWhenNumbers(older).rows.find(entry => plain(entry.text) === plain(row.text))?.id;
-    if (!number || (taken.has(number) && number !== row.number)) continue;
-    if (number !== row.number) { given.set(row.line, number); taken.add(number); }
-    break;
+// The numbers a page gave, from its edit list `texts` (newest first). A page as it is now may be a stale one, put back by a writer
+// that read it long ago, so it never decides who has a number: the row an edit shows on the number first does (PR 2202 G2 M2).
+class NumberLedger {
+  constructor(texts) {
+    this.last = 0;
+    this.holders = new Map(); // a number: the words of the rows that had it, the first one first
+    this.places = 0; // how many rows stood there before the first numbers, when a row's place was its number
+    for (const text of new Set([...texts].reverse())) {
+      const read = rows.unreadable(text) ? null : rows.doneWhenNumbers(text);
+      if (!read || read.heading === null) continue;
+      if (!read.numbered) { if (!this.last) this.places ||= read.rows.length; continue; }
+      this.last = Math.max(this.last, read.last);
+      for (const row of read.rows) if (row.number !== null) {
+        const words = this.holders.get(row.number) ?? [];
+        if (!words.includes(plain(row.text))) this.holders.set(row.number, [...words, plain(row.text)]);
+      }
+    }
   }
-  if (!given.size) return next;
-  const want = now.rows.map(row => ({ ...row, number: given.get(row.line) ?? row.number }));
-  const made = putNumbers(next, now, lines, given, Math.max(was.last, ...want.map(row => row.number ?? 0)));
-  return misread(made, want) ? next : made;
+
+  // The numbers these words had, while no row on a page with the words `there` had it before them: those they were the first to have first.
+  ownOf(words, there) {
+    const had = [...this.holders].filter(([, held]) => held.includes(words) && !held.slice(0, held.indexOf(words)).some(older => there.includes(older)));
+    return had.sort((one, two) => (two[1][0] === words) - (one[1][0] === words)).map(([number]) => number);
+  }
+
+  // `text` with the numbers its rows have by this edit list, and the highest number any of them gave, so none is given twice. Where rows
+  // share a number the first to have it keeps it. A row with none gets back the one its words had, or, said anew, its place on a page from
+  // before the first numbers, or the number of the one row gone from `text` it reads like. A row that then has none gets a new one from
+  // the next row command. `text` as it is when nothing is to be taken or the rows would not read the same.
+  settled(text) {
+    if (!this.last || rows.unreadable(text)) return text;
+    const now = rows.doneWhenNumbers(text), { lines } = readPage(text);
+    if (now.heading === null) return text;
+    const said = now.rows.map(row => plain(row.text)), number = now.rows.map(row => row.number);
+    const can = now.rows.map(row => row.sure && ROW_WORDS.test(lines[row.line].text));
+    const free = wanted => wanted !== undefined && !number.includes(wanted);
+    for (const [shared, times] of tally(number.filter(one => one !== null))) if (times > 1) {
+      const first = this.holders.get(shared)?.find(words => said.some((own, at) => own === words && number[at] === shared));
+      if (first !== undefined) number.forEach((one, at) => { if (one === shared && said[at] !== first && can[at]) number[at] = null; });
+    }
+    number.forEach((one, at) => { if (one === null && can[at]) number[at] = this.ownOf(said[at], said).find(free) ?? null; });
+    const gone = [...this.holders].filter(([one, held]) => free(one) && !held.some(words => said.includes(words)));
+    if (!now.numbered) number.forEach((one, at) => { if (one === null && can[at] && at < this.places && gone.some(([place]) => place === at + 1)) number[at] = at + 1; });
+    const like = said.map((words, at) => (number[at] === null && can[at] ? gone.filter(([one, held]) => free(one) && alike(words, held.at(-1))).map(([one]) => one) : []));
+    like.forEach((found, at) => { if (found.length === 1 && like.filter(other => other.includes(found[0])).length === 1) number[at] = found[0]; });
+    const last = Math.max(this.last, now.numbered ? now.last : 0), given = new Map();
+    now.rows.forEach((row, at) => { if (number[at] !== row.number) given.set(row.line, number[at]); });
+    if (!given.size && now.marks[0]?.last === last) return text;
+    const next = putNumbers(text, now, lines, given, last);
+    return misread(next, now.rows.map((row, at) => ({ ...row, number: number[at] }))) ? text : next;
+  }
+
+  // `text` with `change` made on it once its numbers are settled. A row new on the page that was the first to have a number, which a write
+  // from an older page took off, comes back with it, and a row that took it since gets another; a row said anew keeps its own.
+  changed(change, text) {
+    if (change(text) === text) return text;
+    const base = this.settled(text), next = change(base);
+    if (!NUMBERED.test(base) || rows.unreadable(next)) return next;
+    const was = rows.doneWhenNumbers(base), now = rows.doneWhenNumbers(next), given = new Map();
+    const before = new Set(was.rows.flatMap(row => [row.number, plain(row.text)]));
+    for (const row of now.rows) if (row.number !== null && !before.has(row.number) && !before.has(plain(row.text))) {
+      const own = [...this.holders].find(([, held]) => held[0] === plain(row.text))?.[0];
+      if (own !== undefined && own !== row.number) given.set(row.line, own);
+    }
+    if (!given.size) return next;
+    const want = now.rows.map(row => ({ ...row, number: given.get(row.line) ?? row.number }));
+    const made = putNumbers(next, now, readPage(next).lines, given, Math.max(was.last, ...want.map(row => row.number ?? 0)));
+    return misread(made, want) ? next : change(this.settled(made));
+  }
 }
 
-module.exports = Object.freeze({ NUMBERED, NUMBERS, ROW_WORDS, plain, headingEnd, putNumbers, misread, keptNumbers, raisedLast, changedSince });
+module.exports = Object.freeze({ NUMBERED, NUMBERS, ROW_WORDS, plain, headingEnd, putNumbers, misread, tally, alike, NumberLedger });

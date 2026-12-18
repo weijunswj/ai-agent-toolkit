@@ -11,12 +11,12 @@ const { ProgrammeError, screenSecrets } = require('./programme-state.cjs');
 const { withoutBlocks } = require('./programme-page-layout.cjs');
 const { DEFAULT_THRESHOLD } = require('./decision-trace-audit.cjs');
 const { ROW_NUMBERS_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
-const { NUMBERED, NUMBERS, ROW_WORDS, plain, headingEnd, putNumbers, misread, keptNumbers, changedSince } = require('./programme-row-numbers.cjs');
+const { NUMBERED, NUMBERS, ROW_WORDS, plain, headingEnd, putNumbers, misread, alike } = require('./programme-row-numbers.cjs');
 
 const ROW_LIMIT = 4000;
 // A page at this size is drawn no more (programme-state.cjs), so first numbers never take one there.
 const PAGE_ROOM = DEFAULT_THRESHOLD - 1;
-class PageWriter extends pages.PageWriter { constructor(options) { super({ ...options, withoutBlocks: text => withoutBlocks(text).replace(NUMBERS, ''), keep: keptNumbers, since: changedSince }); } }
+class PageWriter extends pages.PageWriter { constructor(options) { super({ ...options, withoutBlocks: text => withoutBlocks(text).replace(NUMBERS, '') }); } }
 
 // Every write a controller command makes to a page's own text goes through this writer.
 function pageWriter(context, deps) {
@@ -93,9 +93,8 @@ function rewrite(body, { page, list }, row, { ticked = row.ticked, text = null }
 
 // The page with a number on each row that can take one and has none, which is given once and never to another row. A page whose rows have
 // no numbers yet gets them only with `first`: each row's place, the id it had until then, on all of its rows or on none, and never
-// past `room` characters. Two rows with one number stay as they are, except one this command just added (`own`, their texts), which takes
-// a new one: the last of them the next number and one before it a number further on, so two commands that both do it never meet again.
-function withNumbers(body, { first = false, room = Infinity, own = [] } = {}) {
+// past `room` characters. Two rows with one number stay as they are.
+function withNumbers(body, { first = false, room = Infinity } = {}) {
   if ((!first && !NUMBERED.test(body)) || rows.unreadable(body)) return body;
   const read = rows.doneWhenNumbers(body), { lines } = readPage(body);
   if (!read.rows.length || read.heading === null || (!read.numbered && !first)) return body;
@@ -104,10 +103,8 @@ function withNumbers(body, { first = false, room = Infinity, own = [] } = {}) {
   let last = read.numbered ? read.last : 0;
   const given = new Map();
   for (const row of read.rows) {
-    if (!plainBox(row)) continue;
-    const alike = row.number === null ? [] : read.rows.filter(entry => entry.number === row.number);
-    if (row.number !== null && !(alike.length > 1 && own.includes(plain(row.text)))) continue;
-    last += 1 + Math.max(0, alike.length - 1 - alike.indexOf(row));
+    if (!plainBox(row) || row.number !== null) continue;
+    last += 1;
     given.set(row.line, last);
   }
   if (!given.size && read.marks[0]?.last === last) return body;
@@ -128,18 +125,6 @@ const firstNumbers = (body, binding) => (numbersKnown(binding) ? withNumbers(bod
 // The change `change` with the page's first numbers (PageWriter.write `last`), or null while an older copy may read the page. They
 // are the last edit: given first, they could be put back over the change by a writer whose older page had replaced them.
 const thenNumbers = (change, binding) => (numbersKnown(binding) ? numbering(change, { first: true, room: PAGE_ROOM }) : null);
-
-// Whether two row texts are likely one row said in two ways: one holds all the words of the other in order, or nearly all are the same.
-function alike(one, two) {
-  const words = text => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-  const [less, more] = [words(one), words(two)].sort((a, b) => a.length - b.length);
-  if (less.length < 2) return false;
-  let at = 0;
-  for (const word of more) if (word === less[at]) at += 1;
-  const left = pages.tally(more);
-  const shared = less.filter(word => { const times = left.get(word) || 0; left.set(word, times - 1); return times > 0; }).length;
-  return at === less.length || shared > more.length * 0.75;
-}
 
 // The row another edit made of one this change wrote, `{ row, unsure }`: the change is off `now`, and a row no page in `known` has
 // reads like it or, on a numbered page, has its number (one with another number is another row, however alike the two read). A row
@@ -196,7 +181,7 @@ const rowChange = Object.freeze({
     const block = missing.map(text => `${lead} [ ] ${text}${eol}`).join('');
     const before = `${body.slice(0, end)}${lines[at].ending ? '' : eol}${last ? '' : eol}`;
     return proved(before + block + (last || !body.slice(end).trim() ? '' : eol) + body.slice(end), [...read.list, ...missing.map(text => ({ ticked: false, text }))]);
-  }, { changedIn: (...pages) => changedRow({ wrote: texts }, ...pages) }), { own: texts.map(plain) }),
+  }, { changedIn: (...pages) => changedRow({ wrote: texts }, ...pages) })),
   tick: (words, ticked = true) => numbering(body => {
     const read = rowsOf(body);
     return words.reduce((text, wanted) => {

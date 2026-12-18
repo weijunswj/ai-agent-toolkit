@@ -684,7 +684,7 @@ test('the first row command gives every row its place as its number for good, on
   const epoch = fx.store.read('parent', 421).doc.fence.epoch, file = path.join(tmp(), 'order.json');
   const make = op => ({ schema: order.SCHEMA, order_id: 'order-number', parent_issue: 421, holder_session: controller.session, epoch, expires_at: new Date(Date.now() + 3600000).toISOString(), record: 'INT-TK421-1', ops: [{ command: 'row-write', issue: 30, ...op }] });
   assert.throws(() => order.validateOrder(make({ number: false })), error => error.code === 'ORDER_INVALID');
-  fx.github.issues.get(30).body = PAGE;
+  Object.assign(fx.github.issues.get(30), { body: PAGE, edits: null }); // a page no edit has numbered
   fs.writeFileSync(file, JSON.stringify(make({ number: true })));
   const run = fx.run(['run-order', '--order', file], { session: 'runner-1' });
   assert.deepEqual([run.error, run.result?.outcome], [null, 'DONE'], JSON.stringify(run.result));
@@ -898,12 +898,12 @@ test('PR 2177 G2 L8: the sweep puts back what its write replaced without losing 
 
 // PR 2177 G2 L1: the same command again still finds the write it made on a raised page, and what that write replaced.
 test('PR 2177 G2 L1: a number an older page of the edit list gave is never given again, also after a stopped run', () => {
-  const { raisedLast } = require(path.join(SCRIPTS, 'programme-row-numbers.cjs'));
+  const { NumberLedger } = require(path.join(SCRIPTS, 'programme-row-numbers.cjs')), settledNumbers = (text, edits) => new NumberLedger(edits).settled(text);
   const given = NUMBERED.replace('last=5', 'last=9');
-  assert.equal(raisedLast(NUMBERED, [NUMBERED, given]), given);
-  assert.equal(raisedLast(given, [NUMBERED]), given, 'never lowered');
-  assert.equal(raisedLast(PAGE, [given]), PAGE, 'a page with no numbers is left to its first numbers');
-  assert.equal(raisedLast(NUMBERED, [PAGE, `\`\`\`\n<!-- programme-rows last=9 -->\n\`\`\`\n`]), NUMBERED, 'a line shown as code gives no number');
+  assert.equal(settledNumbers(NUMBERED, [NUMBERED, given]), given);
+  assert.equal(settledNumbers(given, [NUMBERED]), given, 'never lowered');
+  assert.equal(settledNumbers(PAGE, [PAGE, RACE]), PAGE, 'a page whose edits gave no number is left to its first numbers');
+  assert.equal(settledNumbers(NUMBERED, [PAGE, `\`\`\`\n<!-- programme-rows last=9 -->\n\`\`\`\n`]), NUMBERED, 'a line shown as code gives no number');
   // The page gave 9, then went back to 5. The add's write lands on another edit, and the run stops before it can look.
   const { PageWriter } = require(path.join(SCRIPTS, 'programme-row-write.cjs'));
   const github = pages({ 30: given.replace('- [ ] a note', '- [ ] an old note') });
@@ -924,16 +924,17 @@ test('PR 2177 G2 L1: a number an older page of the edit list gave is never given
 });
 
 // A command putting its own row back counts the number that row had among the given ones: the row comes back with it, not one higher.
-test('PR 2177 G2 L1: a row an older page took off comes back with its own number, unless another row holds it by then', () => {
+// A row a stale page gave the same number since is the later one, so it gets another.
+test('PR 2177 G2 L1: a row an older page took off comes back with its own number, also when another row took it since', () => {
   const { PageWriter } = require(path.join(SCRIPTS, 'programme-row-write.cjs'));
   const mine = 'Quick A item red fox', theirs = 'Lazy B item red dog';
   const withRow = text => NUMBERED.replace('last=5', 'last=6').replace('**5.** Delta row', `**5.** Delta row\n- [ ] **6.** ${text}`);
-  for (const [now, want] of [[NUMBERED, 6], [withRow(theirs), 7]]) {
+  for (const [now, other] of [[NUMBERED, []], [withRow(theirs), [7]]]) {
     const github = pages({ 30: withRow(mine) });
     github.request('PATCH', `repos/${repository}/issues/30`, { body: now });
     new PageWriter({ transport: github, repository, pause: () => {} }).write(30, change('add')([mine]));
-    assert.deepEqual(numberOf(github, mine), [want]);
-    assert.equal(lastOf(bodyOf(github)), want);
+    assert.deepEqual([numberOf(github, mine), numberOf(github, theirs)], [[6], other]);
+    assert.equal(lastOf(bodyOf(github)), other[0] ?? 6);
   }
 });
 
@@ -948,26 +949,30 @@ test('PR 2177 G2 L8: a row an edit changed while the sweep put a page back keeps
   assert.deepEqual(numbers(bodyOf(github)), ['1 x Alpha row', '2   Bravo row', '3 x Charlie row', '4   Delta row', '5   Lazy B item red dog']);
 });
 
-// What a writer that puts another edit back keeps of the page's numbers (programme-row-numbers.cjs keptNumbers), one rule at a time.
-test('PR 2177 G2 M3: a page put together again keeps each row\'s number by its words, its place or its neighbours, and never gives one twice', () => {
-  const { keptNumbers } = require(path.join(SCRIPTS, 'programme-row-numbers.cjs'));
-  const head = '# TASK\n\n## WHY\n\nRows get lost.\n\n## DONE WHEN\n';
+// Who has a number by the page's edit list (programme-row-numbers.cjs NumberLedger), one rule at a time.
+test('PR 2177 G2 M3: a page put together again keeps each row\'s number by its words or its first place, and never gives one twice', () => {
+  const { NumberLedger } = require(path.join(SCRIPTS, 'programme-row-numbers.cjs')), settledNumbers = (text, edits) => new NumberLedger(edits).settled(text);
+  const head = '# TASK\n\n## WHY\n\nRows get lost.\n\n## DONE WHEN\n', last5 = '<!-- programme-rows last=5 -->';
   const at = (said, mark = '') => `${head}${mark}\n${said.map(line => `- [ ] ${line}`).join('\n')}\n`;
-  const page = at(['**1.** Alpha', '**2.** Bravo', '**4.** Charlie', '**5.** Delta'], '<!-- programme-rows last=5 -->');
-  const kept = text => numbers(keptNumbers(text, page));
-  // By words, with the page's highest number, on a text with no numbers yet.
-  assert.deepEqual(kept(at(['Alpha', 'Charlie', 'Bravo'])), ['1   Alpha', '4   Charlie', '2   Bravo']);
-  assert.match(keptNumbers(at(['Alpha', 'Bravo']), page), /programme-rows last=5/);
-  // A reworded row: at its place on a text with no numbers yet (the page has Bravo as 2, the text's second row), between the same
-  // neighbours on a numbered one, and nowhere when two rows there could have it.
-  assert.deepEqual(kept(at(['Alpha', 'Bravo said again', 'Charlie'])).slice(0, 2), ['1   Alpha', '2   Bravo said again']);
-  assert.deepEqual(kept(at(['**1.** Alpha', '**2.** Bravo', 'Charlie said again', '**5.** Delta'], '<!-- programme-rows last=5 -->')), ['1   Alpha', '2   Bravo', '4   Charlie said again', '5   Delta']);
-  assert.deepEqual(kept(at(['**1.** Alpha', '**2.** Bravo', 'Charlie said again', 'A new row', '**5.** Delta'], '<!-- programme-rows last=5 -->'))[2], 'null   Charlie said again');
-  // Two rows on one number: the one the page gives it keeps it, and the other takes none.
-  assert.deepEqual(kept(at(['**1.** Alpha', '**2.** Bravo', '**2.** Echo'], '<!-- programme-rows last=5 -->')), ['1   Alpha', '2   Bravo', 'null   Echo']);
-  // A text the page has no numbers for, or that reads as the page, stays as it is.
-  assert.equal(keptNumbers(at(['Alpha']), at(['Alpha', 'Bravo'])), at(['Alpha']));
-  assert.equal(keptNumbers(page, page), page);
+  const page = at(['**1.** Alpha', '**2.** Bravo holds', '**4.** Charlie', '**5.** Delta'], last5);
+  const kept = (text, edits = [page]) => numbers(settledNumbers(text, edits));
+  // By words, with the highest number given, on a text with no numbers yet.
+  assert.deepEqual(kept(at(['Alpha', 'Charlie', 'Bravo holds'])), ['1   Alpha', '4   Charlie', '2   Bravo holds']);
+  assert.match(settledNumbers(at(['Alpha', 'Charlie']), [page]), /programme-rows last=5/);
+  // A row said anew: the number of the one gone row it reads like, and none when it reads like no row gone, or two rows could have it.
+  const beside = (...said) => kept(at(['**1.** Alpha', ...said, '**4.** Charlie', '**5.** Delta'], last5)).slice(1, -2);
+  assert.deepEqual(beside('Bravo holds, said again'), ['2   Bravo holds, said again']);
+  assert.deepEqual(beside('Zebra crossing painted'), ['null   Zebra crossing painted']);
+  assert.deepEqual(beside('Bravo holds, said again', 'Bravo holds, said twice'), ['null   Bravo holds, said again', 'null   Bravo holds, said twice']);
+  // On a page from before the first numbers a row that stood there then has its place, whatever it says now; a row added since has not.
+  const before = at(['Alpha', 'Bravo holds']), first = at(['**1.** Alpha', '**2.** Bravo holds', '**3.** Echo'], '<!-- programme-rows last=3 -->');
+  assert.deepEqual(kept(at(['Alpha', 'Wholly other words', 'Foxtrot']), [first, before]), ['1   Alpha', '2   Wholly other words', 'null   Foxtrot']);
+  // Two rows on one number: the one the oldest edit shows on it keeps it, whatever the page now says, and the other has none.
+  const both = at(['**1.** Alpha', '**2.** Echo', '**2.** Bravo holds'], last5), stale = at(['**1.** Alpha', '**2.** Echo'], last5);
+  assert.deepEqual(kept(both, [stale, page]), ['1   Alpha', 'null   Echo', '2   Bravo holds']);
+  // A text whose edits gave no numbers, or that has them all, stays as it is.
+  assert.equal(settledNumbers(at(['Alpha']), [at(['Alpha', 'Bravo'])]), at(['Alpha']));
+  assert.equal(settledNumbers(page, [page]), page);
 });
 
 // A sweep's put-back with an edit made on top of its write: the edit stays, and what the sweep replaced comes back. One that
@@ -997,6 +1002,86 @@ test('PR 2177 G2 L8: an edit made between the sweep\'s write and its put-back, o
     const now = ticks(bodyOf(github));
     assert.ok(now.includes('  Row from A') && now.includes('  Row from B'), `${when}: ${JSON.stringify(now)}`);
     assert.match(bodyOf(github), /stamp 1/, `${when}: the drawing is undone`);
+  }
+});
+
+// ---- PR 2202 G2 rows: what a stale page may not decide (#1467) ----
+
+const SMALL = `# TASK\n\n## WHY\n\nRows get lost.\n\n## DONE WHEN\n<!-- programme-rows last=2 -->\n\n- [x] **1.** Alpha\n- [ ] **2.** Bravo\n\n## LATER\n\n- [ ] a note\n\n${STAMP}`;
+const fox = 'Quick fox', dog = 'Lazy dog';
+const twoAdds = (github, order) => replay(github, order, { A: rowCommand(github, { add: [fox] }), B: rowCommand(github, { add: [dog] }), S: drawing(github, 2) });
+
+// The sweep wrote over B's first page, which B had made without A's row. B then put both rows on the page and both adds said DONE; the
+// sweep read "no A row" as B's change and took the row off a page that was right. Red on c50af41: "Quick fox" is gone.
+test('PR 2202 G2 M1: the sweep\'s put-back never takes off a row the page it replaced was too old to hold', () => {
+  const github = pages({ 30: SMALL });
+  const run = twoAdds(github, 'BBAAASSBSBBBBBBBBBBBBBAAAAAAAAASSSSSSSS');
+  assert.deepEqual([run.A.result?.outcome, run.B.result?.outcome], ['DONE', 'DONE'], 'the order still reaches two answers');
+  assert.deepEqual(numbers(bodyOf(github)), ['1 x Alpha', '2   Bravo', '3   Quick fox', '4   Lazy dog']);
+  assert.equal(run.S.result.outcome, 'UNKNOWN', run.S.result.detail);
+});
+
+// A said DONE 3. B, from the page before that, gave its own row 3 and then put A's row back. Red on c50af41: the page now, B's own
+// stale one, decided, so A's 3 named B's row.
+test('PR 2202 G2 M2: of two rows on one number, the one the edit list shows on it first keeps it', () => {
+  const github = pages({ 30: SMALL });
+  const run = twoAdds(github, 'BBAAAAAAAABBSSSSBBBBBBBBB');
+  assert.deepEqual(run.A.result?.numbers, [3]);
+  assert.deepEqual(numberOf(github, fox), [3]);
+  assert.deepEqual(run.B.result?.numbers, numberOf(github, dog));
+});
+
+// Two duplicate rows made into one by hand and a reword, nobody else writing. Red on c50af41: row 2 became row 4, and the command
+// said no row has the number 2.
+test('PR 2202 G2 M3: a reworded row keeps its own number, also when a removed row had the same words', () => {
+  const github = pages({ 30: NUMBERED });
+  github.request('PATCH', `repos/${repository}/issues/30`, { body: NUMBERED.replace('- [ ] **5.** Delta row\n', '') });
+  for (const words of ['2', 'Bravo']) {
+    const run = replay(github, 'A', { A: rowCommand(github, { reword: words, text: 'Delta row' }) });
+    assert.equal(run.A.error, null, words);
+    assert.deepEqual(numbers(bodyOf(github)), ['1 x Alpha row', '2   Delta row', '4   Charlie row'], words);
+    if (words === '2') replay(github, 'A', { A: rowCommand(github, { reword: '2', text: 'Bravo row' }) });
+  }
+});
+
+// A's first numbers landed at the moment of the sweep's put-back, which put A's row on again without them: rows 1 to 5 had no number and
+// the next add numbered them 7 to 11. Seed 2122 of the review's race probe. Red on c50af41.
+test('PR 2202 G2 L1: first numbers that land at the moment of the sweep\'s put-back are never given anew', () => {
+  const names = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo'].map(name => `${name} item holds`);
+  const github = pages({ 30: `# TASK\n\n## WHY\n\nRows get lost.\n\n## DONE WHEN\n\n${names.map((name, at) => `- [${at ? ' ' : 'x'}] ${name}`).join('\n')}\n\n## LATER\n\n- [ ] a note\n\n${STAMP}` });
+  // A pass reads the page again just before it draws, through its own writer.
+  const pass = () => stepped(github, (writer, { transport, pause }) => {
+    const mutator = Object.assign(new state.GitHubMutator({ transport, repository }), { pause }), read = () => transport.request('GET', `repos/${repository}/issues/30`).json.body;
+    const before = read();
+    assert.equal(read(), before);
+    return mutator.replaceBody(30, before, before.replace('stamp 1', 'stamp 2'));
+  });
+  const run = replay(github, 'ABSBSSBSBBBBBBSSBBBBBBAAAAAAASSSSSS', { A: rowCommand(github, { add: ['Quick fox ruby thing'] }), B: rowCommand(github, { tick: ['Echo item'] }), S: pass });
+  assert.deepEqual([run.A.result?.numbers, run.B.result?.outcome], [[6], 'DONE'], 'the order still reaches two answers');
+  replay(github, 'N', { N: rowCommand(github, { add: ['Next row'] }) });
+  assert.deepEqual(numbers(bodyOf(github)), ['1 x Alpha item holds', '2   Bravo item holds', '3   Charlie item holds', '4   Delta item holds', '5 x Echo item holds', '6   Quick fox ruby thing', '7   Next row']);
+});
+
+// Nobody else writes after the sweep: what it replaced goes back byte for byte, whatever a person did to the numbers. Red on c50af41:
+// the unrelated row came back as row 4.
+test('PR 2202 G2 L2: a put-back with nothing on top of it is exact, and a row unlike a removed one never takes its number', () => {
+  const { replacePage } = require(path.join(SCRIPTS, 'programme-page-write.cjs'));
+  const page = `${NUMBERED}\n${STAMP}`;
+  for (const edit of [swap('- [ ] **4.** Charlie row', '- [ ] Zebra crossing painted'), swap('- [ ] **4.** Charlie row', '- [ ] Charlie row, said better'), swap('**5.** Delta', '**50.** Delta')]) {
+    const github = pages({ 30: page });
+    let landed = false;
+    github.intercept(call => { if (call.method === 'PATCH' && !landed) { landed = true; github.request('PATCH', `repos/${repository}/issues/30`, { body: edit(page) }); } return null; });
+    const drawn = replacePage({ transport: github, repository, issue: 30, before: page, next: page.replace('stamp 1', 'stamp 2'), pause: () => {}, stops: new Set() });
+    assert.match(drawn.detail, /That edit was put back/);
+    assert.equal(bodyOf(github), edit(page));
+  }
+  // A row command on that page gives the unrelated row a number of its own, and a row that reads like the one it replaced its number.
+  for (const [said, want] of [['Zebra crossing painted', 6], ['Charlie row, said better', 4]]) {
+    const github = pages({ 30: NUMBERED });
+    github.request('PATCH', `repos/${repository}/issues/30`, { body: NUMBERED.replace('**4.** Charlie row', said) });
+    replay(github, 'A', { A: rowCommand(github, { tick: ['Alpha'] }) });
+    replay(github, 'A', { A: rowCommand(github, { tick: ['Bravo'] }) });
+    assert.deepEqual(numberOf(github, said), [want]);
   }
 });
 
