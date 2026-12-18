@@ -112,6 +112,11 @@ const REPLY_AGAIN = 'Reply again with one answer for this step.';
 const ANSWER_USED = 'Your earlier answer was already used, and this reply changes nothing. Nothing more was written.';
 const LOCAL_NO_LINE = governance.LOCAL_NO_LINE;
 const CHANGE_ANOTHER = summary.CHANGE_LATER;
+// The merged programme file as the summary read it, kept with what was shown: a reply after it changed
+// meets a change, even where that change makes a row need a read that cannot be made.
+const CHOSEN_PART = 'Programme file as merged';
+// Parts that tell a reply how to read a change, never named to the owner as what changed.
+const QUIET_PARTS = new Set([summary.UNREAD_PART, CHOSEN_PART]);
 // The reference the agent puts in front of the owner's answer, read off before the answer is parsed.
 const REFERENCE_PREFIX = /^\s*[0-9A-Za-z-]{16,19}\s*:\s*/;
 // A plain word that answers only the first time: yes, no or later on its own.
@@ -679,19 +684,22 @@ class ToolkitGovernanceCli {
       this.#print(false, {}, [...(view.lines || ['Setup is carrying on with its own steps here, which take no answer: say toolkit governance to see them.']), 'The answer was not used.']);
       return 0;
     }
-    // A row this read could not make (on a computer at full load, a GitHub read that ran out of time) is
-    // read once more, and never counts as a change: Toolkit cannot tell, so the answer is not used and
-    // stays open for what was shown, never for the half-read table (SQAG takeover review A2, 18 December
-    // 2026: the owner's answers were refused over and over with "What Toolkit showed has changed").
-    if (entry.bank_reference !== reference && view.kind === 'summary' && view.standing().unread.length) {
+    // A row this read could not make though the one shown could (on a computer at full load, a GitHub
+    // read that ran out of time) is read once more, and never counts as a change: Toolkit cannot tell, so
+    // the answer is not used and stays open for what was shown, never for the half-read table (SQAG
+    // takeover review A2, 18 December 2026: the owner's answers were refused over and over with "What
+    // Toolkit showed has changed"). A row unread both times that changed for what was read, or any change
+    // with the programme file changed too, is a change.
+    const readFailed = () => {
+      if (entry.bank_reference === reference || view.kind !== 'summary' || !view.standing().unread.length) return false;
+      const changed = governanceBank.changedParts(entry.shown_parts, parts);
+      return changed.includes(summary.UNREAD_PART) && !changed.includes(CHOSEN_PART);
+    };
+    if (readFailed()) {
       const reread = this.#readView(state);
       if (reread.view.kind === 'summary') ({ view, reference, parts } = reread);
-    }
-    if (entry.bank_reference !== reference && view.kind === 'summary') {
-      const notRead = view.standing().unread;
-      const changed = governanceBank.changedParts(entry.shown_parts, parts);
-      const unknown = !changed.length || changed.some(name => notRead.some(label => label.endsWith(` ${name}`)));
-      if (notRead.length && unknown) {
+      if (readFailed()) {
+        const notRead = view.standing().unread;
         return this.#again(sessionId, entry, entry.bank_reference, [`Toolkit could not read ${notRead.length > 1 ? `${notRead.slice(0, -1).join(', ')} and ${notRead.at(-1)}` : notRead[0]} just now (a read ran out of time, as on a busy computer, or failed), so it cannot tell whether what it showed has changed, and a read it could not make never counts as a change. The answer was not used and nothing was written. It stays open for what was shown: say it again in a moment.`], CHANGE_ANOTHER, entry.shown_parts || null);
       }
     }
@@ -699,7 +707,7 @@ class ToolkitGovernanceCli {
       // What was shown changed since (another session, or GitHub): the answer is not used, what changed
       // is named where the note says, and what stands now is shown in its place, open for the owner's
       // next reply.
-      const changed = governanceBank.changedParts(entry.shown_parts, parts);
+      const changed = governanceBank.changedParts(entry.shown_parts, parts).filter(name => !QUIET_PARTS.has(name));
       const what = changed.length ? ` What changed: ${changed.length > 1 ? `${changed.slice(0, -1).join(', ')} and ${changed.at(-1)}` : changed[0]}.` : '';
       return again([`What Toolkit showed has changed since, so the answer was not used and nothing was written.${what} Here it is as it stands now:`, '', view.show()], view.kind === 'summary' ? CHANGE_ANOTHER : REPLY_AGAIN);
     }
@@ -902,7 +910,7 @@ class ToolkitGovernanceCli {
     const agents = [named ? governanceBank.agentsMerge(named.number, governanceBank.MERGE_TICKET.summary) : governanceBank.agentsSummary(), this.#unreadRows(state, facts)].filter(Boolean).join(' ');
     // The steps still left once an answer is applied, from the facts as that answer leaves them.
     const left = (adjust = value => value) => summary.stepsLeftLines(adjust(facts));
-    return { kind: 'summary', show: shown, parts: summary.summaryParts(facts), agents, update: facts.update, fix, table, left, standing: () => summary.standing(facts), parse: reply => summary.parseChange(reply, { table: summary.summaryRows(facts).rows, copies: cleanable, rows: summary.rowConversionOffered(facts), update: Boolean(asked.update), fix: Boolean(asked.fix) }) };
+    return { kind: 'summary', show: shown, parts: [...summary.summaryParts(facts), [CHOSEN_PART, merged || null]], agents, update: facts.update, fix, table, left, standing: () => summary.standing(facts), parse: reply => summary.parseChange(reply, { table: summary.summaryRows(facts).rows, copies: cleanable, rows: summary.rowConversionOffered(facts), update: Boolean(asked.update), fix: Boolean(asked.fix) }) };
   }
 
   // The setup step that is not done yet (toolkit-governance-journey.cjs), from the answers this

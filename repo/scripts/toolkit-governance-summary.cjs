@@ -973,7 +973,10 @@ function protectionCell(finish) {
 
 // What the summary shows, part by part, for naming what changed when a reply comes after it did
 // (toolkit-governance-bank.cjs shownParts): [[part name, what it showed]], each table row with its
-// listed details and its step, then the programme file and GitHub settings with their step and question.
+// listed details and its step, then the programme file and GitHub settings with their step and question,
+// then UNREAD_PART: the rows the read behind it could not make, so a reply can tell a read that failed
+// since from a change in what was read.
+const UNREAD_PART = 'Rows not read';
 function summaryParts(facts) {
   const { rows, steps, details } = summaryRows(facts);
   const parts = new Map(rows.map(row => [row.what, { state: row.status, listed: (details.find(([name]) => name === row.what) || [null, []])[1] }]));
@@ -981,7 +984,7 @@ function summaryParts(facts) {
   for (const step of steps) add(step.row || step.part, 'step', step.text);
   add('Programme file', 'question', facts.update?.offer && !facts.update.open ? facts.update.offer : null);
   add('GitHub settings', 'question', facts.settings?.fix || null);
-  return [...parts];
+  return [...parts, [UNREAD_PART, standing(facts).unread]];
 }
 
 // The questions the summary asks, numbered in order: the programme file update, then the settings fix.
@@ -1184,4 +1187,4 @@ function parseChange(text, { table = [], copies = false, rows = false, update = 
   throw refused();
 }
 
-module.exports = Object.freeze({ CHANGE_LATER, namedMerge, stepsLeftLines, standing, NOT_READ, unreadAgentLine, DOES, FILES_TASKS, TABLE_HEADER, proposalTable, tableLines, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, plainTextReady, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderSummary, rowConversionOffered, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });
+module.exports = Object.freeze({ CHANGE_LATER, namedMerge, stepsLeftLines, standing, NOT_READ, UNREAD_PART, unreadAgentLine, DOES, FILES_TASKS, TABLE_HEADER, proposalTable, tableLines, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, plainTextReady, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderSummary, rowConversionOffered, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });

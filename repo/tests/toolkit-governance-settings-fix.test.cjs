@@ -481,7 +481,13 @@ test('after the yes, the SQAG shape shows each change once, hands the CI job to 
   assert.deepEqual(issues.map(issue => [issue.number, issue.parent, issue.title]), [[41, 1, 'CI: Required check "validate" can be skipped and still count as passed (.github/workflows/ci.yml)']]);
   assert.equal(yes.code, 0, yes.err);
   assert.deepEqual(github.writes.map(entry => entry[0]), ['no-force-push ruleset', 'own ruleset', 'toolkit ruleset']);
-  const out = yes.out.slice(0, yes.out.indexOf('\nAgents:'));
+  const full = yes.out.slice(0, yes.out.indexOf('\nAgents:'));
+  // The fix report, then the table as the fix left it, shown once more for the owner's next answer
+  // (SQAG takeover review A2: the fix changed what was shown, which once refused that answer).
+  const again = full.indexOf('\nWith that change, here it is as it stands now:\n');
+  assert.ok(again > 0, full);
+  assert.equal(full.slice(again).split(/^\| # \| What/m).length - 1, 1, 'the table is shown again once, after the report');
+  const out = full.slice(0, again);
   const lines = out.split('\n');
   const at = text => lines.indexOf(text);
   // What changed, each once, read back.
@@ -495,11 +501,11 @@ test('after the yes, the SQAG shape shows each change once, hands the CI job to 
   assert.deepEqual(lines.slice(at('**Left to do:**'), at('**Left to do:**') + 2), ['**Left to do:**', `- Your controller fixes this in a pull request: ${CI_LINE}. Already filed as #41, still open.`], out);
   assert.equal(out.split('secret-scan without').length - 1, 1, 'the CI line is said once');
   assert.doesNotMatch(out, /by hand|Waiting for you/, 'nothing is left to the owner by hand');
-  // Then the settings read again after the writes, in one line (the table is shown once, in the summary).
+  // Then the settings read again after the writes, in one line; the report itself holds no table.
   const status = lines.findIndex(line => line.startsWith('Status now: '));
   assert.ok(at('**Changed and read back:**') < at('**Left to do:**') && at('**Left to do:**') < status, out);
   assert.match(lines[status], /^Status now: Branch protection and rulesets OUT OF DATE; Security settings (?:ON|OUT OF DATE)\.$/);
-  assert.doesNotMatch(out, /^\| What \|/m, 'no second table after the fix');
+  assert.doesNotMatch(out, /^\| # \| What/m, 'no table inside the fix report');
   assert.doesNotMatch(out, /listed below/);
   // No step log, and no line said twice.
   assert.doesNotMatch(out, /^- toolkit-test-fixture\/card:|These governed GitHub repositories|ruleset covers the default branch|change by hand:/m, 'the raw log stays out');
