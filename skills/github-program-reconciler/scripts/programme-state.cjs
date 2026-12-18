@@ -3703,8 +3703,9 @@ function taskBand(outcome, child, facts) {
     const left = [ower === 'owner' ? `Owner: ${owedUat(child)}` : null,
       ...(met ? [] : holding.map(entry => (entry.wait.kind === 'toolkit' ? `Release ${entry.wait.target}` : `Owner: ${publicText(entry.text)}`)))].filter(Boolean);
     if (left.length) return { status: NOW_SIGN_OFF, reason: left.join('; '), chore: null };
-    // Nothing owed on the state: the cell says the close is the owner's, else the reason it is kept open on purpose, else an owner test
-    // its newest merged PR's `UAT:` line still owes with no record settling it, else the controller's close.
+    // Nothing owed on the state: the cell says the close is the owner's, else the reason it is kept open on
+    // purpose, else an owner test its newest merged PR's `UAT:` line still owes with no record settling it,
+    // else the controller's close.
     if (facts.closesHanded.has(outcome.issue)) return { status: NOW_SIGN_OFF, reason: OWNER_CLOSE, chore: null };
     if (keptOpen(child)) return { status: NOW_SIGN_OFF, reason: `Kept open: ${publicText(child.private.keep_open.reason)}`, chore: null };
     const owedPr = facts.owedMerged?.get(outcome.issue);
@@ -4277,7 +4278,8 @@ function renderTraceBlockBody(number, comments = [], repository = '', handover =
 // its Waiting on reason and, while that PR is open, the task's PR, then one line with the attention
 // counts and the holds (every other started task, and queued ones listing a blocker), then any open
 // PASS_STOPPED finding in full, since a stopped pass means the page itself may be behind. What starts
-// next is the graph's queue; every other finding is in `programme.cjs attention`. `facts` are the board facts of this read (boardFacts).
+// next is the graph's queue; every other finding is in `programme.cjs attention`. `facts` are the board facts of
+// this read (boardFacts).
 function renderCurrentBlockBody(parent, children, issues, now, board, facts) {
   const rows = graphOrder(parent, children, issues).map(outcome => ({ outcome, child: children.get(outcome.issue), band: taskBand(outcome, children.get(outcome.issue), facts) }));
   // Only an open pull request is named, and not twice when nobody is at work and the reason names it.
