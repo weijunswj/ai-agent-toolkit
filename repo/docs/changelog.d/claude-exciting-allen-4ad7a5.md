@@ -12,7 +12,7 @@
 ### Fixed
 
 - **A pull request for two tasks no longer mixes up their rows:** the review's rows are read for each task from that task's own `Rows #<task>:` line, so row 5 of one task never settles row 5 of the other.
-- **Row edits say less that is wrong:** `row-write` names a like row of another edit only when it is still on the page, and no longer says it is done when putting an edit back left both its own row and a newer wording of it there.
+- **Row edits say less that is wrong:** `row-write` names a like row of another edit only when it is still on the page, and no longer says it is done when putting an edit back left both its own row and a newer wording of it there that holds a number its row had.
 
 ### Older copies must update
 

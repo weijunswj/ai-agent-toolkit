@@ -776,8 +776,8 @@ test('a sweep that puts an older page of a first row command back can undo its n
 
 // PR 2177 G2 L2 (row 188): an add command's row lost its first number to another add, a reword gave the newer wording that
 // number, and the add put the newer wording back beside its own row. The other add's next write carried both rows on, and
-// that later page was read as proof the two were rows of their own, so the add said DONE. The order is seed 1540 of the
-// review's probe. Red on ae5e126: the add said DONE.
+// that page was read as proof the two were rows of their own, though the newer wording holds a number the add's row had. The
+// order is seed 1540 of the review's probe. Red on ae5e126: the add said DONE.
 test('PR 2177 G2 L2: an add that put a newer wording of its own row back beside it does not say DONE', () => {
   const { runRowWrite } = require(path.join(SCRIPTS, 'programme-row-write.cjs'));
   const mine = 'Quick A item red fox', newer = `${mine} with tests`, other = 'Seven C item blue sheep';
