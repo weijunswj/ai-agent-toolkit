@@ -7,7 +7,7 @@
 
 const plainName = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value);
 const ENTRY_KEYS = ['name', 'repo', 'group'];
-const badEntry = entry => !entry || typeof entry !== 'object' || Array.isArray(entry) || !plainName(entry.name) || entry.name === 'origin'
+const badEntry = entry => !entry || !plainName(entry.name) || entry.name === 'origin'
   || (entry.repo === undefined && entry.group === undefined) || (entry.repo !== undefined && !plainName(entry.repo))
   || (entry.group !== undefined && (!Array.isArray(entry.group) || !entry.group.length || !entry.group.every(plainName)));
 
