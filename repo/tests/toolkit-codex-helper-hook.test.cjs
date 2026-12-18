@@ -880,12 +880,29 @@ test('6A: the Codex quick screen flags a command whose brace expansions may spen
     assert.equal(hook.flagged(shell(command)), false, command);
   }
   // PR 2185 G2 L1 (#1005): a line continuation (backslash, line break) is removed before the shell reads
-  // words, so a `#` right after one at a word start opens a comment too. Red before: none was flagged.
-  for (const command of [`true \\\n# it's\necho ${groups}`, `echo "$(true \\\n# it's\necho ${groups})"`, `true \\\r\n# it's\r\necho ${groups}`, `true \\\n\\\n# a ) b\necho ${groups}`]) {
+  // words, so a `#` right after one at a word start opens a comment too. Red before (52c0f5f): the first
+  // three, a continuation before the comment alone, in a $(...) span, and twice in one span.
+  for (const command of [`true \\\n# it's\necho ${groups}`, `echo "$(true \\\n# it's\necho ${groups})"`, `echo "$(true \\\n\\\n# a ) b\necho ${groups})"`]) {
+    assert.equal(hook.flagged(shell(command)), true, JSON.stringify(command));
+  }
+  // Controls, flagged before too: with CRLF the backslash escapes the `\r` and the `\n` ends the word, so
+  // the `#` already stood at a word start; and outside a span a `)` in a comment ends nothing.
+  for (const command of [`true \\\r\n# it's\r\necho ${groups}`, `true \\\n\\\n# a ) b\necho ${groups}`]) {
     assert.equal(hook.flagged(shell(command)), true, JSON.stringify(command));
   }
   // Inside a word a continuation joins its two halves, so the `#` is no comment there and the quote is open.
   assert.equal(hook.flagged(shell(`echo a\\\n#' ${groups}`)), false);
+  // PR 2185 G2 L2 (#1005): the shell reader takes a heredoc's body (and a PowerShell here-string's) out of
+  // the command before it reads words, but the screen read the body, so a quote mark or a `)` in it hid
+  // the braces after it. Red before: none of these was flagged.
+  for (const command of [`cat <<EOF\nit's\nEOF\necho ${groups}`, `cat <<'EOF'\nit's\nEOF\necho ${groups}`, `cat << "EOF"\nsay "hi\nEOF\necho ${groups}`,
+    `cat <<-EOF\n\tit's\n\tEOF\necho ${groups}`, `cat <<\\EOF\nit's\nEOF\necho ${groups}`, `cat <<EOF\r\nit's\r\nEOF\r\necho ${groups}`, `cat <<EOF | sort\nit's\nEOF\necho ${groups}`,
+    `echo "$(cat <<EOF\na ) b\nEOF\necho ${groups})"`, `@'\nit's\n'@\necho ${groups}`, `$x = @"\nsay "hi\n"@\necho ${groups}`]) {
+    assert.equal(hook.flagged(shell(command)), true, JSON.stringify(command));
+  }
+  // Control: a few groups after a body cost little. (The screen keeps its reading of the body as text, so
+  // a quote mark there may still pair with a later one and flag what follows, as it did before.)
+  assert.equal(hook.flagged(shell(`cat <<EOF\nit's\nEOF\nls src/{a,b}`)), false);
   // The bound: no group, no cost; each group multiplies it.
   assert.equal(hook.braceCost('echo hello world'), 0);
   assert.equal(hook.braceCost('a{b,c}'), 2 * 2 * 2 * 7);
@@ -899,7 +916,7 @@ test('6A: the Codex quick screen flags a command whose brace expansions may spen
 test('6A: the quick screens stay linear on long commands', () => {
   const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
   const claude = require('../scripts/toolkit-claude-attribution-hook.cjs');
-  for (const unit of ['git ', 'gh ', 'claude ', '{,', '{', 'cd', '.ai-agent', 'issue close ', 'merge ', 'pwsh -x ', '$1', 'g ', 'a/', '{a,b}', "'", '"\\', 'iex ', '"$(', '$(', '`', '"`', '$({,}', '# ', '#\n', '$(#\n', '`#']) {
+  for (const unit of ['git ', 'gh ', 'claude ', '{,', '{', 'cd', '.ai-agent', 'issue close ', 'merge ', 'pwsh -x ', '$1', 'g ', 'a/', '{a,b}', "'", '"\\', 'iex ', '"$(', '$(', '`', '"`', '$({,}', '# ', '#\n', '$(#\n', '`#', '<<A\n', 'cat <<A\nA\n', '<<-A\n\tA\n', "@'\n", "@' ", "@'\n'@\n"]) {
     const command = unit.repeat(Math.ceil(200000 / unit.length));
     for (const [name, screen] of [['codex', hook.flagged], ['claude', claude.flagged]]) {
       const started = process.hrtime.bigint();
@@ -958,6 +975,17 @@ test('6A: every call the merge hold or the issue closure check refuses on Codex 
   for (let count = 0; count < 150; count += 1) {
     const comment = `true ${count % 4 ? '' : '\\\n'}# ${Array.from({ length: 1 + pick(5) }, () => commentPieces[pick(commentPieces.length)]).join('')}\necho ${groups}`;
     commands.push(count % 3 ? comment : `echo "$(${comment})"`);
+  }
+  // Braces past the budget after a heredoc or here-string whose body holds the same pieces: openers of
+  // each form, quoted ones that open nothing, one with no closing line, CRLF lines and a $(...) span.
+  const openers = [['cat <<EOF', 'EOF'], ["cat <<'EOF'", 'EOF'], ['cat << "EOF"', 'EOF'], ['cat <<\\EOF', 'EOF'], ['cat <<-EOF', '\tEOF'], ['cat <<EOF | sort', 'EOF'],
+    ['cat <<A <<B', 'A\nB'], ['echo "<<EOF"', 'EOF'], ["echo '<<EOF' &&", 'EOF'], ['cat <<<EOF', 'EOF'], ['cat <<EOF', 'EOFX'], ['cat <<EOF #', 'EOF'], ["@'", "'@"], ['$x = @"', '"@']];
+  for (let count = 0; count < 150; count += 1) {
+    const [opener, marker] = openers[count % openers.length];
+    const body = Array.from({ length: 1 + pick(5) }, () => commentPieces[pick(commentPieces.length)]).join('');
+    const doc = `${opener}\n${body}\n${marker}\necho ${groups}`;
+    const lines = count % 5 === 1 ? doc.replace(/\n/g, '\r\n') : doc;
+    commands.push(count % 3 ? lines : `echo "$(${lines})"`);
   }
   const { closureWriteCandidate } = require('../scripts/toolkit-shell-call.cjs');
   const { issueClosureDecision } = require('../scripts/toolkit-issue-closure.cjs');

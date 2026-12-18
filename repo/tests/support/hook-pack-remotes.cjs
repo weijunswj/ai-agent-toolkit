@@ -6,6 +6,7 @@
 // once, which git before 2.55 pushes to as the remote and later git as the group (#1983, PR 2178 G2 L3).
 
 const plainName = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value);
+const ENTRY_KEYS = ['name', 'repo', 'group'];
 const badEntry = entry => !entry || !plainName(entry.name) || entry.name === 'origin'
   || (entry.repo === undefined && entry.group === undefined) || (entry.repo !== undefined && !plainName(entry.repo))
   || (entry.group !== undefined && (!Array.isArray(entry.group) || !entry.group.length || !entry.group.every(plainName)));
@@ -15,6 +16,13 @@ function remoteProblems(repo) {
   const errors = [];
   if (repo.remote_main !== undefined && repo.remote_main !== true) errors.push('remote_main is true or left out');
   if (repo.remotes !== undefined && (repo.remote_main !== true || !Array.isArray(repo.remotes) || repo.remotes.some(badEntry))) errors.push('fixture.repo.remotes needs remote_main and lists { name, repo?, group? } objects other than origin');
+  // A key the entry does not know (a stray `url`, a misspelt `groups`) would build some other remote and
+  // still pass, so it is refused by name (#1983 row 28, PR 2178 G2 L5).
+  for (const [index, entry] of (Array.isArray(repo.remotes) ? repo.remotes : []).entries()) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const label = plainName(entry.name) ? entry.name : String(index + 1);
+    for (const key of Object.keys(entry)) if (!ENTRY_KEYS.includes(key)) errors.push(`fixture.repo.remotes entry ${label} has unknown key ${key}`);
+  }
   return errors;
 }
 
