@@ -19,8 +19,8 @@
 // The reading is default-deny: a line above the section's first blank line that is not a field, or a field
 // below it, is refused, so no finding is left out of the counts. Every slip is named in one run.
 //
-// Exit 0: written, command printed. Exit 1: refused with the cause; a refused verdict is not written, and a body
-// the pre-flight refuses is left as that check leaves it. Exit 2: bad arguments.
+// Exit 0: written, command printed. Exit 1: refused with the cause. Exit 2: bad arguments, or a body the pre-flight
+// could not check. On 1 and 2 no file of this run is left at --out, so the same command runs again once the cause is fixed.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -61,9 +61,9 @@ const clip = line => `"${line.slice(0, 80)}"`;
 
 // A G2 verdict comment built from a report's text.
 class VerdictPost {
-  #stamp; #link;
+  #stamp; #link; #readRows;
 
-  constructor({ stamp, link }) { this.#stamp = stamp; this.#link = link; }
+  constructor({ stamp, link, readRows = rows.newestVerdict }) { this.#stamp = stamp; this.#link = link; this.#readRows = readRows; }
 
   // The section's fields (up to its first blank line) and its text.
   static section(report) {
@@ -130,7 +130,7 @@ class VerdictPost {
     const comments = [{ body, author_association: g2.WRITERS[0], created_at: new Date(0).toISOString() }];
     const read = g2.verdictFor(comments, head, g2);
     const block = cap.readBlock(read ? read.header : []);
-    const ticked = claims.map(claim => rows.newestVerdict(comments, { carryFloor: g2.carryFloor, task: claim.task, alone: true }));
+    const ticked = claims.map(claim => this.#readRows(comments, { carryFloor: g2.carryFloor, task: claim.task, alone: true }));
     const same = read && block.ok && block.findings.length === findings.length
       && isDeepStrictEqual([read.route, read.resolution, read.carry, ...ticked.flatMap(one => [one.carry, one.rows])], [this.#stamp, from, carry, ...claims.flatMap(claim => [carry, claim])]);
     if (!same) throw new Refused(`the finished comment would not be read back as written: ${block.problem || 'its Rows, Carry or Review class line would not be read as it stands'}.`);
@@ -258,8 +258,10 @@ function main(argv = process.argv.slice(2), { cwd = process.cwd(), environment =
   const full = path.resolve(cwd, options['--out']);
   const shown = full.split(path.sep).join('/');
   const repository = () => options['--repo'] || report.origin(cwd) || (() => { throw new Refused('this folder has no github.com origin: name the pull request\'s repository with --repo <owner/name>.'); })();
-  // Asks the hook about the file now at --out; a refused one is removed, so it cannot be posted by mistake.
-  const checked = line => { const refusal = hook.refusal(line); if (refusal) { fs.rmSync(full, { force: true }); throw new Refused(refusal); } };
+  // Asks the hook about the file now at --out.
+  const checked = line => { const refusal = hook.refusal(line); if (refusal) throw new Refused(refusal); };
+  // Whether the file at --out is this run's own: then a refusal removes it, so it is not posted by mistake or in a retry's way.
+  let wrote = false;
   try {
     if (UNSAFE_PATH.test(shown)) throw new Refused(`the --out path ${shown} cannot be read in a command (it holds a quote, $, backtick, backslash or control character). Name another.`);
     // The saved report, the draft or any other file there is never written over, nor removed after a refusal.
@@ -272,6 +274,7 @@ function main(argv = process.argv.slice(2), { cwd = process.cwd(), environment =
       const post = `gh pr comment ${options['--pr']} --repo ${slug} --body-file "${shown}"`;
       const built = new VerdictPost({ stamp: decision.stamp, link }).build(text);
       fs.writeFileSync(full, built.body, { flag: 'wx' });
+      wrote = true;
       checked(post);
       lines.push(`Verdict written: ${shown}`, head.note(slug, options['--pr'], built.head), 'Run this line alone, as its own call:', post);
     } else {
@@ -281,9 +284,10 @@ function main(argv = process.argv.slice(2), { cwd = process.cwd(), environment =
       if (!Buffer.from(draft, 'utf8').equals(raw)) throw new Refused('the body file is not UTF-8 text. Save it as UTF-8.');
       // A chat that is no declared gate has only `Route: UNVERIFIED` to give, so a builder's stamp stays as it is.
       const stamped = decision.gate ? new BodyPost({ stamp: decision.stamp }).build(draft) : draft;
+      const post = options['--pr'] ? `gh pr edit ${options['--pr']} --repo ${repository()} --body-file "${shown}"` : `gh pr create --body-file "${shown}"`;
       const code = prBody.main(['--body-file', '-', '--title', options['--title'], '--out', full], { cwd, stdout, stderr, stdin: stamped });
       if (code !== 0) return code;
-      const post = options['--pr'] ? `gh pr edit ${options['--pr']} --repo ${repository()} --body-file "${shown}"` : `gh pr create --body-file "${shown}"`;
+      wrote = true;
       checked(post);
       lines.push(...(options['--pr'] ? ['Run this line alone, as its own call:', post] : ['Give this part to `gh pr create`, in a call of its own:', `--body-file "${shown}"`]));
     }
@@ -291,6 +295,7 @@ function main(argv = process.argv.slice(2), { cwd = process.cwd(), environment =
     stdout.write(`${lines.filter(Boolean).join('\n')}\n`);
     return 0;
   } catch (error) {
+    if (wrote) fs.rmSync(full, { force: true });
     if (!(error instanceof Refused || error instanceof ProgrammeError || error.syscall)) throw error;
     stderr.write(`Not written: ${error.message}\n`);
     return 1;
