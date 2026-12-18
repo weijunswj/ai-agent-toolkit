@@ -8,7 +8,9 @@
 //   verdict --pr <n> [--repo <owner/name>] --report <saved report> --out <file>
 //       writes a G2 verdict comment from the report's one `## Verdict comment` section;
 //   body --body-file <draft> --title <title> --out <file> [--pr <n>] [--repo <owner/name>]
-//       puts this G1 chat's own route stamp into a pull request body, then runs toolkit-pr-body.cjs on it.
+//       puts this G1 chat's own route stamp into a pull request body, then runs toolkit-pr-body.cjs on it;
+//       a chat that is no declared gate leaves the body's stamp lines as they are.
+// --out must name a new file: the command never writes over or removes a file it did not write.
 //
 // Each prints the one command that posts the file. It posts nothing itself: a post from inside a script would
 // pass the review hook unseen. It holds no copy of the format and loosens no check: the fields are read by the
@@ -259,6 +261,8 @@ function main(argv = process.argv.slice(2), { cwd = process.cwd(), environment =
   const checked = line => { const refusal = hook.refusal(line); if (refusal) { fs.rmSync(full, { force: true }); throw new Refused(refusal); } };
   try {
     if (UNSAFE_PATH.test(shown)) throw new Refused(`the --out path ${shown} cannot be read in a command (it holds a quote, $, backtick, backslash or control character). Name another.`);
+    // The saved report, the draft or any other file there is never written over, nor removed after a refusal.
+    if (fs.lstatSync(full, { throwIfNoEntry: false })) throw new Refused(`--out ${shown} already exists. Name a new file: this command writes only a file of its own.`);
     const decision = hook.decision();
     const lines = [];
     if (command === 'verdict') {
@@ -266,7 +270,7 @@ function main(argv = process.argv.slice(2), { cwd = process.cwd(), environment =
       const slug = repository();
       const post = `gh pr comment ${options['--pr']} --repo ${slug} --body-file "${shown}"`;
       const built = new VerdictPost({ stamp: decision.stamp, link }).build(text);
-      fs.writeFileSync(full, built.body);
+      fs.writeFileSync(full, built.body, { flag: 'wx' });
       checked(post);
       lines.push(`Verdict written: ${shown}`, head.note(slug, options['--pr'], built.head), 'Run this line alone, as its own call:', post);
     } else {
@@ -274,7 +278,9 @@ function main(argv = process.argv.slice(2), { cwd = process.cwd(), environment =
       const raw = fs.readFileSync(path.resolve(cwd, options['--body-file']));
       const draft = raw.toString('utf8');
       if (!Buffer.from(draft, 'utf8').equals(raw)) throw new Refused('the body file is not UTF-8 text. Save it as UTF-8.');
-      const code = prBody.main(['--body-file', '-', '--title', options['--title'], '--out', full], { cwd, stdout, stderr, stdin: new BodyPost({ stamp: decision.stamp }).build(draft) });
+      // A chat that is no declared gate has only `Route: UNVERIFIED` to give, so a builder's stamp stays as it is.
+      const stamped = decision.gate ? new BodyPost({ stamp: decision.stamp }).build(draft) : draft;
+      const code = prBody.main(['--body-file', '-', '--title', options['--title'], '--out', full], { cwd, stdout, stderr, stdin: stamped });
       if (code !== 0) return code;
       const post = options['--pr'] ? `gh pr edit ${options['--pr']} --repo ${repository()} --body-file "${shown}"` : `gh pr create --body-file "${shown}"`;
       checked(post);

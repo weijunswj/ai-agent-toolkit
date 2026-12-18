@@ -258,7 +258,48 @@ test('a G1 body gets exactly its own stamp, once, and the hook and the body pre-
   assert.match(failed.out, /Body not ready[\s\S]*no UAT line/);
   assert.doesNotMatch(failed.out, /gh pr edit/);
   fs.writeFileSync(path.join(cwd, 'draft.md'), Buffer.from([0x55, 0xff, 0x0a]));
+  fs.rmSync(path.join(cwd, 'body.md'), { force: true });
   assert.match(call(pc, 'G1', ['body', '--body-file', 'draft.md', '--title', 'x', '--out', 'body.md'], { cwd }).out, /not UTF-8/);
+});
+
+// Red when an --out that already exists is written over, or removed after a refusal.
+test('an --out that already exists is refused and left as it was', t => {
+  const pc = computer(t);
+  const { file } = store(pc.dir, report(GOOD));
+  const saved = fs.readFileSync(file, 'utf8');
+  const kept = path.join(pc.dir, 'keep.md');
+  fs.writeFileSync(kept, 'not ours\n');
+  git(pc.dir, 'init', '--quiet', 'work');
+  const cwd = path.join(pc.dir, 'work');
+  const draft = path.join(cwd, 'draft.md');
+  const plain = '## WHY\n\nx\n\nUAT: NOT_REQUIRED (tests)\nRefs #5\n';
+  fs.writeFileSync(draft, plain);
+  for (const [name, chat, argv, target, before, deps] of [
+    ['the saved report', 'G2', ['verdict', '--pr', '5', '--repo', 'o/r', '--report', file, '--out', file], file, saved, {}],
+    // A G0 chat's verdict is refused only by the hook, after the file is written.
+    ['a file the hook refusal would remove', 'G0', ['verdict', '--pr', '5', '--repo', 'o/r', '--report', file, '--out', kept], kept, 'not ours\n', {}],
+    ['the body draft', 'G1', ['body', '--body-file', 'draft.md', '--title', 'A change', '--out', 'draft.md'], draft, plain, { cwd }],
+  ]) {
+    const got = call(pc, chat, argv, deps);
+    assert.equal(got.code, 1, `${name}: ${got.out}`);
+    assert.match(got.out, /already exists/, name);
+    assert.equal(fs.readFileSync(target, 'utf8'), before, `${name} is left as it was`);
+  }
+});
+
+// Red when a chat that is no declared gate swaps the body's stamp for its own UNVERIFIED one.
+test('a chat that is no declared gate leaves the body\'s stamp lines as they are', t => {
+  const pc = computer(t);
+  git(pc.dir, 'init', '--quiet', 'work');
+  const cwd = path.join(pc.dir, 'work');
+  const plain = '## WHY\n\nx\n\nTier: RISKY\nUAT: NOT_REQUIRED (tests)\nRefs #5\n';
+  for (const [name, text] of [['a builder\'s stamp', plain.replace('UAT:', `${STAMP.G1}\nUAT:`)], ['no stamp', plain]]) {
+    fs.writeFileSync(path.join(cwd, 'draft.md'), text);
+    fs.rmSync(path.join(cwd, 'body.md'), { force: true });
+    const got = call(pc, 'none', ['body', '--body-file', 'draft.md', '--title', 'A change', '--out', 'body.md', '--pr', '5', '--repo', 'o/r'], { cwd });
+    assert.equal(got.code, 0, `${name}: ${got.out}`);
+    assert.equal(fs.readFileSync(path.join(cwd, 'body.md'), 'utf8'), text, name);
+  }
 });
 
 // Red when a field is trimmed or folded before it is read.
