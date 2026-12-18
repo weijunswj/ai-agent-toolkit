@@ -154,6 +154,7 @@ function ghRequest(method, endpoint, input = null, { spawn = childProcess.spawnS
 const WHY = Object.freeze({
   'no-parent': 'the programme file names no parent issue',
   'no-github': 'this run does not write to GitHub',
+  'reads-only': 'this check files nothing',
   forbidden: 'GitHub refused this computer\'s sign-in',
   'issues-off': 'issues are turned off in this repository',
   'not-visible': 'GitHub does not show the repository or its parent issue to this computer\'s sign-in',
@@ -195,6 +196,16 @@ class WeaknessTasks {
     if (current.ok || current.reason !== 'not-visible') return open;
     const linked = this.#request('POST', `repos/${repository}/issues/${parent}/sub_issues`, { sub_issue_id: task.id });
     return linked.ok ? { state: 'relinked', number: task.number } : { state: 'unlinked', number: task.number, why: whyOf(linked.reason) };
+  }
+
+  // The same answer with nothing filed, linked or changed: the task already open for each finding, else that
+  // this run files nothing.
+  find(repository, findings) {
+    const open = this.#open(repository);
+    return findings.map(finding => {
+      const task = open.reason ? null : open.found.get(keyOf(finding));
+      return { finding, ...(task ? { state: 'open', number: task.number } : { state: 'not-filed', why: whyOf(open.reason || 'reads-only') }) };
+    });
   }
 
   // Each finding ({ kind, check, file, detail }) once: { finding, state, number?, parent, why? } with

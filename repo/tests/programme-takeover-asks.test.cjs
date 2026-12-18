@@ -74,7 +74,7 @@ test('a takeover cut off during the table check: the retry names the way back, a
     const again = fx.takeover(words, { deps: { governanceCheck: () => assert.fail('a refused apply reads no table') } });
     assert.equal(again.error?.code, 'ALREADY_HOLDER', label);
     assert.match(again.error.message, /run this command again without --apply, which writes nothing and lists what is owed now and the governance table/, label);
-    const back = fx.dry([], { deps: { governanceCheck: () => TABLE } });
+    const back = fx.dry([], { deps: { governanceCheck: (root, options) => { assert.deepEqual(options, { fileTasks: false }, 'a run that claims nothing files nothing'); return TABLE; } } });
     assert.equal(back.error, null, back.error?.message);
     assert.deepEqual(fx.writes(back.calls), [], `${label}: it wrote nothing`);
     assert.deepEqual([back.result.ready, back.result.holds.map(hold => hold.code), back.result.table], [false, ['ALREADY_HOLDER'], TABLE], label);

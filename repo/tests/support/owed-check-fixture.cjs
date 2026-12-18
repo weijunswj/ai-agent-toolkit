@@ -198,4 +198,7 @@ function ready(fx, number, head) {
 // A plain file where the check's memory folder goes, so no turn end can be remembered.
 const noMemory = fx => { const folder = path.join(fx.home, '.ai-agent-toolkit', 'user-state'); fs.mkdirSync(folder, { recursive: true }); fs.writeFileSync(path.join(folder, 'owed-check'), 'not a folder'); };
 
-module.exports = { reads, ready, noMemory, SESSION, PARENT, SELF, CHILD, NOW, HOUR, iso, finding, fixture, finished, SIDE_CLI, SIDE_ENDED, turnRows, writeSide, PUSH, SAVE, GREEN_RUN, READY_HEAD, READY_ENDED, builderCli, returnText, readyTurn, builderDoc, sectionOf };
+// What a turn end's input carries while this chat's waiter runs (toolkit-claude-session-waiter.cjs).
+const WAITED = { background_tasks: [{ id: 'b1', type: 'shell', status: 'running', description: 'Wait for sessions', command: 'node "C:/x/repo/scripts/toolkit-claude-session-waiter.cjs"' }] };
+
+module.exports = { WAITED, reads, ready, noMemory, SESSION, PARENT, SELF, CHILD, NOW, HOUR, iso, finding, fixture, finished, SIDE_CLI, SIDE_ENDED, turnRows, writeSide, PUSH, SAVE, GREEN_RUN, READY_HEAD, READY_ENDED, builderCli, returnText, readyTurn, builderDoc, sectionOf };

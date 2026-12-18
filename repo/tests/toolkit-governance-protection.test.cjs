@@ -1006,7 +1006,7 @@ test('P-22b: a pin to another app that Toolkit cannot change gives a settings li
   // only what Toolkit can fix.
   const mixed = lineFor(otherApp, { status: 'missing' }, ['RULESET_NO_FORCE_PUSH_MISSING', 'PROTECTION_CHECK_UNPINNED']);
   assert.equal(mixed.fix, true);
-  assert.match(mixed.lines[0], /with one question for what Toolkit can fix: their yes to that question fixes it/);
+  assert.match(mixed.lines[0], /it asks one question for what Toolkit can fix, and their yes to that question fixes it/);
 });
 
 // #466 S3: P7, one run family per head. A required check's workflow may run only on pull requests, a

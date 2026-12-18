@@ -43,7 +43,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { userStateDirectory } = require('./toolkit-user-state.cjs');
+const { managedScript, userStateDirectory } = require('./toolkit-user-state.cjs');
 
 const SCHEMA = 'toolkit.governance-parts.v1';
 const BASENAME = 'governance-parts.v1.json';
@@ -386,14 +386,15 @@ function sessionLines(state, registryOptions = {}, deps = {}) {
     }
     const settings = entry && cleanSettings(entry.settings);
     if (settings && settings.drift.length) {
-      // One route for every kind of drift: refresh governance asks one question for what Toolkit can fix,
-      // so the owner's yes is always that question's answer, and is promised only where the read saw it
+      // One route for every kind of drift: the governance summary asks one question for what Toolkit can fix,
+      // and only a reply to it is recorded, so the agent shows that question at once where the read saw it
       // asked. The failures this prevents: the line also offered a yes for `toolkit governance security`,
       // the agent sent that yes to the open summary as an answer, and it was refused (owner decision
       // INT-TK421-1574, SQAG, 5 December 2026); then it promised a yes where the summary asked nothing,
-      // since the drift waited on the controller's fix (G2 round 1, g2-1546-s4 M1).
+      // since the drift waited on the controller's fix; then the agent asked in its own words first, and the
+      // owner had to say yes twice (automation, 17 December 2026).
       const step = settings.fix === true
-        ? 'In your first reply, tell the user once, in one line, what drifted and that refresh governance shows it, with one question for what Toolkit can fix: their yes to that question fixes it (you run refresh governance and send their yes as its answer; they run no command). Never change these settings without that yes; nothing waits on it.'
+        ? `Once you have done what the user asked, run node "${managedScript('toolkit-governance.cjs')}" setup in this repository and end your first reply with its output as its Agents line says: it asks one question for what Toolkit can fix, and their yes to that question fixes it (they run no command). Never ask about this in your own words first, since only a reply to that question counts, and never change these settings without that yes. In a chat another session started, only say in one line what drifted. Nothing waits on it.`
         : 'In your first reply, tell the user once, in one line, what drifted and that refresh governance shows who it waits on, and ask them nothing about it: refresh governance asks its own question only when Toolkit can fix it now. Never change these settings yourself.';
       lines.push(`Toolkit governance: ${slug}'s settings have drifted from what governance needs: ${settings.drift.map(id => SETTINGS[id]).join('; ')}. ${step}`);
     }

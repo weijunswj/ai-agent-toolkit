@@ -1,5 +1,26 @@
 # Toolkit Changelog
 
+## 3.329.1
+
+### Fixed
+
+- **One yes fixes drifted settings:** the session-start note about drifted GitHub settings now has the agent show Toolkit's own question at the end of its first reply, so your one yes is recorded and fixes them. Before, the agent asked in its own words, a yes to that counted for nothing, and you had to answer again.
+- **A message that names nobody never counts as yours (Claude Code):** the app often writes its own messages with no mark of who sent them. One of those with no reminder in front was read as your reply or merge line; now its record is read, it is refused and the agent is told. A message typed whole to turn governance on or off is recorded only once the app's record shows you sent it. A chat a program runs through the Agent SDK never answers: answer in a chat you opened in the app or in your own terminal.
+- **More replies say why they did not count:** a reply that starts with a paste, or that quotes a message with tag-like text, is no longer dropped with no word. Nor is an answer sent after a message about something else, a second answer more than 30 minutes after the first, or a yes to the session-start question that arrives together with one of the app's own messages.
+- **A takeover run that claims nothing files nothing:** `controller takeover` without `--apply` could file a task for a CI weakness and still say "Nothing was written." Now only the run that claims files such tasks; any other names the ones already open and says what is not filed.
+- **"Governance: on and ready." only when nothing is outdated:** where a part is out of date but nothing waits for you, such as one your controller fixes, the top line says how many parts are still outdated. Setup's last screen does the same.
+
+## 3.329.0
+
+### Added
+
+- **A quiet controller chat wakes when a session it started returns (Claude desktop app):** the app continues a chat by itself only once none of its sessions is working, so a ready builder could wait hours for the others. While sessions are at work, the turn-end check now asks the controller to run one waiter in the background (`node repo/scripts/toolkit-claude-session-waiter.cjs`). It ends when a session returns, which opens a turn with what came back and its next step. One waiter serves the whole chat, a newer one replaces an older one, and after 2 hours with no return it says which sessions are still at work. It replaces the per-session wake steps a gate launch used to print.
+
+### Fixed
+
+- **A question the open-questions list cannot keep is said:** a reply that asks the owner to choose in another shape (no number, no question mark, small letters, all on one line), or an end-of-turn box with fewer than two reply buttons, goes back to the controller once, with the shape that is kept and the command that keeps it.
+- **A session still at work is not listed as a result:** when the app marks a turn as ended and the same turn goes on, the turn-end check now reads the session's transcript past that mark and counts it as at work, until it has been silent for 2 hours.
+
 ## 3.328.0
 
 ### Added
