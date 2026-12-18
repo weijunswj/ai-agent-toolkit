@@ -132,6 +132,14 @@ class PageEdit {
       .filter(gap => gap.count !== gap.was);
   }
 
+  // The lines this edit took off, each with the one it put in its place, and null for one without.
+  get replaces() {
+    return this.pieces.flatMap(({ start, end, lines }) => {
+      const [olds, news] = [this.from.slice(start, end), lines].map(some => some.filter(line => !blank(line)));
+      return olds.map((line, at) => (olds.length === news.length ? [line.key, news[at].key] : null));
+    });
+  }
+
   // The words this edit took off the page (a tick or its removal is no such thing), and the words its own changes stand on.
   get takenOff() {
     const left = tally(this.came.map(line => boxless(line.slice(1))));
@@ -236,7 +244,7 @@ class PageEdit {
 // change on a page, `first` is the page as this run found it and `mine` the pages this run wrote.
 class ReplacedEdit {
   constructor({ at, over, text, olders }, { through, first, withoutBlocks, mine = [] }) {
-    Object.assign(this, { at, over, text, olders, seen: false, doubt: null });
+    Object.assign(this, { at, over, text, olders, seen: false, doubt: null, again: null });
     const after = through(text), edit = (older, newer) => new PageEdit(older, newer, withoutBlocks), raw = edit(olders[0], text);
     // This writer's own change stands on both sides, so it is no part of the edit; where it touches nothing the edit changed, the
     // edit is read from the pages as they are, which keeps its place among newer rows.
@@ -255,6 +263,12 @@ class ReplacedEdit {
     // A line new since this run began that only changed places was put in by two writers in two orders: nothing is off.
     const began = new Set(linesOf(first).map(line => `-${line.key}`));
     const off = (newest.gone || []).some(line => began.has(line) || !newest.came.includes(`+${line.slice(1)}`));
+    // Where each line an edit took off has another in its place, every older page held one of the two, and the one that came back is the
+    // newer, the edit put a tick or a wording back that an older page had undone: that goes on too, whatever page it was made from.
+    if (back && newest.replaces.length && newest.replaces.every(pair => {
+      const held = pair && olders.map(page => { const keys = linesOf(page).map(({ key }) => key); return pair.map(key => keys.includes(key)); });
+      return held && held.every(([was, now]) => was !== now) && held.findLastIndex(([, now]) => now) < held.findLastIndex(([was]) => was);
+    })) this.again = this.ways;
     if (newest.pairs && (off || back)) for (const page of older) {
       const ways = from(page), [other] = ways;
       if (other.pairs && within(newest.changed, other.changed)) continue;
@@ -264,7 +278,7 @@ class ReplacedEdit {
       const ticked = lines => lines.filter(line => /^.\s*[-*+] \[[xX]\]/.test(line)).length;
       const less = (one, two) => (one.gone.length - one.came.length) - (two.gone.length - two.came.length)
         || (ticked(one.gone) - ticked(one.came)) - (ticked(two.gone) - ticked(two.came)) || one.changed.length - two.changed.length;
-      if (other.pairs && page !== text && (other.changed.length || !older.includes(text)) && less(other, this.ways[0]) < 0) this.ways = ways;
+      if (other.pairs && page !== text && less(other, this.ways[0]) < 0) this.ways = ways;
     }
     if (!newest.pairs || !raw.pairs) this.doubt = 'changed too much to compare';
     else if (this.#writtenOver(raw, newest, linesOf(after), linesOf(first))) this.doubt = 'changed the same row as this command, which wrote over it';
@@ -286,13 +300,13 @@ class ReplacedEdit {
     const off = new Set(later.ways[0].takenOff);
     if (!this.ways.some(edit => edit.standsOn.some(text => text && off.has(text)))) return;
     this.doubt ??= 'moved words, or blank lines beside words, that a newer edit changed, so a part of it may be off the page';
-    this.ways = this.upTo(later.text);
+    [this.ways, this.again] = [this.upTo(later.text), null];
   }
 
-  on(body) { return this.ways.some(edit => edit.onto(body) === body); }
+  on(body) { return [this.ways, this.again].every(ways => !ways || ways.some(edit => edit.onto(body) === body)); }
 
   // The page with this edit made on it again, or the page as it is when that cannot be told.
-  onto(body) { return this.ways.map(edit => edit.onto(body)).find(text => text !== null) ?? body; }
+  onto(body) { return [this.ways, this.again].reduce((page, ways) => ways?.map(edit => edit.onto(page)).find(text => text !== null) ?? page, body); }
 }
 
 class PageWriter {
@@ -512,23 +526,16 @@ class PageWriter {
     };
     add(replaced);
     this.history = HISTORY;
-    let mine = null, under = null;
     for (let tries = 0; tries < TRIES; tries += 1) {
-      const now = this.read(issue), numbers = new NumberLedger([now.body, ...textsOf(now.edits)]);
-      // With nothing on top of the write, the page it replaced goes back byte for byte.
-      const exact = now.body === next && over.length === replaced.length;
-      const from = body => {
-        const undone = undo.onto(body), made = over.reduce((text, edit) => edit.onto(text), undone ?? body);
-        const put = made === now.body ? made : numbers.settled(made);
-        return { put, back: undone !== null && over.every(edit => !edit.doubt && edit.on(put)), holds: over.every(edit => edit.on(put)) };
-      };
-      // An edit the last try wrote over was the newest page, with what its own writer put back on it: that page is the one to go on from.
-      const made = exact ? [{ put: replaced[0].text, back: true }] : (now.body === mine ? [under, now.body] : [now.body]).map(from);
-      const { put, back } = made.find(one => one.holds) ?? made.at(-1);
+      const now = this.read(issue), doubt = over.some(edit => edit.doubt);
+      // With nothing on top of the write, the page it replaced goes back byte for byte, unless that page may be older than one before it.
+      const exact = now.body === next && over.length === replaced.length && !doubt;
+      const undone = exact ? replaced[0].text : undo.onto(now.body);
+      const made = exact ? undone : over.reduce((body, edit) => edit.onto(body), undone ?? now.body);
+      const put = exact || made === now.body ? made : new NumberLedger([now.body, ...textsOf(now.edits)]).settled(made);
       const sent = put === now.body ? null : this.send(issue, now, put);
-      if (!sent?.replaced.length) return back;
+      if (!sent?.replaced.length) return exact || (undone !== null && !doubt && over.every(edit => edit.on(put)));
       add(sent.replaced);
-      [mine, under] = [put, sent.replaced[0].text];
     }
     return false;
   }

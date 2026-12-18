@@ -968,7 +968,7 @@ test('PR 2177 G2 M3: a page put together again keeps each row\'s number by its w
   assert.deepEqual(kept(at(['Alpha', 'Wholly other words', 'Foxtrot']), [first, before]), ['1   Alpha', '2   Wholly other words', 'null   Foxtrot']);
   // Two rows on one number: the one the oldest edit shows on it keeps it, whatever the page now says, and the other has none.
   const both = at(['**1.** Alpha', '**2.** Echo', '**2.** Bravo holds'], last5), stale = at(['**1.** Alpha', '**2.** Echo'], last5);
-  assert.deepEqual(kept(both, [stale, page]), ['1   Alpha', 'null   Echo', '2   Bravo holds']);
+  for (const edits of [[stale, page], [page, stale, page]]) assert.deepEqual(kept(both, edits), ['1   Alpha', 'null   Echo', '2   Bravo holds']);
   // A text whose edits gave no numbers, or that has them all, stays as it is.
   assert.equal(settledNumbers(at(['Alpha']), [at(['Alpha', 'Bravo'])]), at(['Alpha']));
   assert.equal(settledNumbers(page, [page]), page);
@@ -1050,6 +1050,51 @@ test('PR 2202 G2 M1: the sweep puts back every edit it replaced, also more than 
   }
 });
 
+// A change a command had said DONE for, then a page from before it with another row, then that writer putting the change back: the sweep,
+// drawn from the page in between, replaced the last one. What came back there first stood on the page after what it took the place of, so
+// it was put back on purpose (seeds 4128 and 2876 of the review's race probe). Red on c50af41.
+test('PR 2202 G2 M1: a tick or new wording another writer had just put back is not taken off by the sweep', () => {
+  const { replacePage } = require(path.join(SCRIPTS, 'programme-page-write.cjs'));
+  const start = `${NUMBERED}\n${STAMP}`, add = change('add')(['Row from B']);
+  for (const [name, edit, want] of [['tick', change('tick')(['Delta']), 'x Delta row'], ['wording', change('reword')('Delta', 'Delta row, said anew'), '  Delta row, said anew']]) {
+    const github = pages({ 30: start });
+    const put = body => { github.request('PATCH', `repos/${repository}/issues/30`, { body }); github.pageEdits(github.issues.get(30)); };
+    put(edit(start));
+    const between = add(start);
+    put(between);
+    let busy = false, seen = 0;
+    github.intercept(call => {
+      if (busy || call.method !== 'PATCH' || (seen += 1) > 1) return null;
+      busy = true; put(edit(between)); busy = false;
+      return null;
+    });
+    replacePage({ transport: github, repository, issue: 30, before: between, next: between.replace('stamp 1', 'stamp 2'), pause: () => {}, stops: new Set() });
+    const now = ticks(bodyOf(github));
+    assert.ok(now.includes(want) && now.includes('  Row from B'), `${name}: ${JSON.stringify(now)}`);
+  }
+});
+
+// The page the sweep replaced was made by hand from one older than a tick a command had said DONE for, and nobody writes after the sweep:
+// put back as it was, it took that tick off and the sweep answered that all was well. Red on c50af41.
+test('PR 2202 G2 M1: a replaced page from before a finished change does not go back as it was', () => {
+  const { replacePage } = require(path.join(SCRIPTS, 'programme-page-write.cjs'));
+  const start = `${NUMBERED}\n${STAMP}`, github = pages({ 30: start });
+  const put = body => github.request('PATCH', `repos/${repository}/issues/30`, { body });
+  const ticked = change('tick')(['Delta'])(start);
+  put(ticked);
+  let busy = false;
+  github.intercept(call => {
+    if (busy || call.method !== 'PATCH' || bodyOf(github) !== ticked) return null;
+    busy = true; put(change('add')(['Row by hand'])(start)); github.pageEdits(github.issues.get(30)); busy = false;
+    return null;
+  });
+  const said = replacePage({ transport: github, repository, issue: 30, before: ticked, next: ticked.replace('stamp 1', 'stamp 2'), pause: () => {}, stops: new Set() });
+  const now = ticks(bodyOf(github));
+  assert.ok(now.includes('x Delta row'), `the tick is kept: ${JSON.stringify(now)}`);
+  assert.ok(now.includes('  Row by hand'), JSON.stringify(now));
+  assert.equal(said.outcome, 'UNKNOWN', 'it says that it is not certain');
+});
+
 // A said DONE 3. B, from the page before that, gave its own row 3 and then put A's row back. Red on c50af41: the page now, B's own
 // stale one, decided, so A's 3 named B's row.
 test('PR 2202 G2 M2: of two rows on one number, the one the edit list shows on it first keeps it', () => {
@@ -1077,22 +1122,45 @@ test('PR 2202 G2 M3: a reworded row keeps its own number, also when a removed ro
   assert.deepEqual(numbers(bodyOf(github)), ['1 x Alpha row', '2   Delta row', '4   Charlie row', '6   Bravo row']);
 });
 
+// The page and the pass of the review's race probe: a pass reads the page again just before it draws, through its own writer.
+const FIVE = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo'].map(name => `${name} item holds`);
+const racePage = ids => `# TASK\n\n## WHY\n\nRows get lost.\n\n## DONE WHEN\n${ids ? '<!-- programme-rows last=8 -->\n' : ''}\n${FIVE.map((name, at) => `- [${at ? ' ' : 'x'}] ${ids ? `**${ids[at]}.** ` : ''}${name}`).join('\n')}\n\n## LATER\n\n- [ ] a note\n\n${STAMP}`;
+const pass = github => () => stepped(github, (writer, { transport, pause }) => {
+  const mutator = Object.assign(new state.GitHubMutator({ transport, repository }), { pause }), read = () => transport.request('GET', `repos/${repository}/issues/30`).json.body;
+  const before = read();
+  return read() === before ? mutator.replaceBody(30, before, before.replace('stamp 1', 'stamp 2')) : { outcome: 'NOT_DONE' };
+});
+
 // A's first numbers landed at the moment of the sweep's put-back, which put A's row on again without them: rows 1 to 5 had no number and
 // the next add numbered them 7 to 11. Seed 2122 of the review's race probe. Red on c50af41.
 test('PR 2202 G2 L1: first numbers that land at the moment of the sweep\'s put-back are never given anew', () => {
-  const names = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo'].map(name => `${name} item holds`);
-  const github = pages({ 30: `# TASK\n\n## WHY\n\nRows get lost.\n\n## DONE WHEN\n\n${names.map((name, at) => `- [${at ? ' ' : 'x'}] ${name}`).join('\n')}\n\n## LATER\n\n- [ ] a note\n\n${STAMP}` });
-  // A pass reads the page again just before it draws, through its own writer.
-  const pass = () => stepped(github, (writer, { transport, pause }) => {
-    const mutator = Object.assign(new state.GitHubMutator({ transport, repository }), { pause }), read = () => transport.request('GET', `repos/${repository}/issues/30`).json.body;
-    const before = read();
-    assert.equal(read(), before);
-    return mutator.replaceBody(30, before, before.replace('stamp 1', 'stamp 2'));
-  });
-  const run = replay(github, 'ABSBSSBSBBBBBBSSBBBBBBAAAAAAASSSSSS', { A: rowCommand(github, { add: ['Quick fox ruby thing'] }), B: rowCommand(github, { tick: ['Echo item'] }), S: pass });
+  const github = pages({ 30: racePage(null) });
+  const run = replay(github, 'ABSBSSBSBBBBBBSSBBBBBBAAAAAAASSSSSS', { A: rowCommand(github, { add: ['Quick fox ruby thing'] }), B: rowCommand(github, { tick: ['Echo item'] }), S: pass(github) });
   assert.deepEqual([run.A.result?.numbers, run.B.result?.outcome], [[6], 'DONE'], 'the order still reaches two answers');
   replay(github, 'N', { N: rowCommand(github, { add: ['Next row'] }) });
   assert.deepEqual(numbers(bodyOf(github)), ['1 x Alpha item holds', '2   Bravo item holds', '3   Charlie item holds', '4   Delta item holds', '5 x Echo item holds', '6   Quick fox ruby thing', '7   Next row']);
+});
+
+// Orders of the review's race probe where a number went to another row while one rule of the numbers was missing: an edit made before
+// the first numbers is of the row in its place (seed 1315), a run takes back the number it gave (seed 15649), and a reworded row that
+// comes back without its number has it again (seed 251).
+test('PR 2202 G2 M2: every row and every answer keeps its number when a reword meets the first numbers or two adds meet', () => {
+  const anew = name => ({ reword: `${name} item`, text: `${name} said in a whole new way` });
+  for (const [seed, ids, order, A, B] of [
+    [1315, null, 'SSSBBBBSBBBAAAAAAABBBBASSSSAAABASBBBBSS', anew('Bravo'), anew('Charlie')],
+    [251, null, 'BBAAAAAAABBBAAAAAAAABBBBBBBBBB', { add: [fox] }, anew('Echo')],
+    [15649, [1, 2, 4, 5, 7], 'BBAAAABBBAAAAAAAAAAAAAAAAABBBABB', { add: [fox] }, { add: [dog] }],
+  ]) {
+    const github = pages({ 30: racePage(ids) }), run = replay(github, order, { A: rowCommand(github, A), B: rowCommand(github, B), S: pass(github) });
+    const now = rows.doneWhenChecks(bodyOf(github));
+    assert.deepEqual(now.slice(0, 5).map(row => row.id), ids ?? [1, 2, 3, 4, 5], `seed ${seed}: ${JSON.stringify(numbers(bodyOf(github)))}`);
+    for (const [writer, job] of [[run.A, A], [run.B, B]]) {
+      // One that cannot prove its write may say so; the numbers are right all the same.
+      if (writer.error) { assert.match(writer.error.message, /not proved/); continue; }
+      if (job.add) assert.deepEqual(writer.result.numbers, numberOf(github, job.add[0]), `seed ${seed}: ${job.add[0]}`);
+    }
+    assert.ok(run.A.result || run.B.result, `seed ${seed}: the order still reaches an answer`);
+  }
 });
 
 // Nobody else writes after the sweep: what it replaced goes back byte for byte, whatever a person did to the numbers. Red on c50af41:
