@@ -924,17 +924,16 @@ test('PR 2177 G2 L1: a number an older page of the edit list gave is never given
 });
 
 // A command putting its own row back counts the number that row had among the given ones: the row comes back with it, not one higher.
-// A row a stale page gave the same number since is the later one, so it gets another.
-test('PR 2177 G2 L1: a row an older page took off comes back with its own number, also when another row took it since', () => {
+test('PR 2177 G2 L1: a row an older page took off comes back with its own number, unless another row holds it by then', () => {
   const { PageWriter } = require(path.join(SCRIPTS, 'programme-row-write.cjs'));
   const mine = 'Quick A item red fox', theirs = 'Lazy B item red dog';
   const withRow = text => NUMBERED.replace('last=5', 'last=6').replace('**5.** Delta row', `**5.** Delta row\n- [ ] **6.** ${text}`);
-  for (const [now, other] of [[NUMBERED, []], [withRow(theirs), [7]]]) {
+  for (const [now, want, other] of [[NUMBERED, 6, []], [withRow(theirs), 7, [6]]]) {
     const github = pages({ 30: withRow(mine) });
     github.request('PATCH', `repos/${repository}/issues/30`, { body: now });
     new PageWriter({ transport: github, repository, pause: () => {} }).write(30, change('add')([mine]));
-    assert.deepEqual([numberOf(github, mine), numberOf(github, theirs)], [[6], other]);
-    assert.equal(lastOf(bodyOf(github)), other[0] ?? 6);
+    assert.deepEqual([numberOf(github, mine), numberOf(github, theirs)], [[want], other]);
+    assert.equal(lastOf(bodyOf(github)), want);
   }
 });
 
@@ -1072,6 +1071,10 @@ test('PR 2202 G2 M3: a reworded row keeps its own number, also when a removed ro
     assert.deepEqual(numbers(bodyOf(github)), ['1 x Alpha row', '2   Delta row', '4   Charlie row'], words);
     if (words === '2') replay(github, 'A', { A: rowCommand(github, { reword: '2', text: 'Bravo row' }) });
   }
+  // Its first words added again as a new row take a new number: the edit list shows them on 2 first, and 2 is still this row's.
+  const again = replay(github, 'A', { A: rowCommand(github, { add: ['Bravo row'] }) });
+  assert.deepEqual(again.A.result?.numbers, [6]);
+  assert.deepEqual(numbers(bodyOf(github)), ['1 x Alpha row', '2   Delta row', '4   Charlie row', '6   Bravo row']);
 });
 
 // A's first numbers landed at the moment of the sweep's put-back, which put A's row on again without them: rows 1 to 5 had no number and

@@ -110,16 +110,18 @@ class NumberLedger {
   }
 
   // `text` with `change` made on it once its numbers are settled. A row new on the page that was the first to have a number, which a write
-  // from an older page took off, comes back with it, and a row that took it since gets another; a row said anew keeps its own.
-  changed(change, text) {
+  // from an older page took off, comes back with it. Where another row has it by now, that may be the same row said anew, so only a run
+  // that gave the number itself (`mine`, the pages it wrote) takes it back, and the other row gets another. A reworded row keeps its own.
+  changed(change, text, mine = []) {
     if (change(text) === text) return text;
     const base = this.settled(text), next = change(base);
     if (!NUMBERED.test(base) || rows.unreadable(next)) return next;
     const was = rows.doneWhenNumbers(base), now = rows.doneWhenNumbers(next), given = new Map();
     const before = new Set(was.rows.flatMap(row => [row.number, plain(row.text)]));
+    const gave = (number, words) => mine.some(page => rows.doneWhenNumbers(page).rows.some(row => row.number === number && plain(row.text) === words));
     for (const row of now.rows) if (row.number !== null && !before.has(row.number) && !before.has(plain(row.text))) {
       const own = [...this.holders].find(([, held]) => held[0] === plain(row.text))?.[0];
-      if (own !== undefined && own !== row.number) given.set(row.line, own);
+      if (own !== undefined && own !== row.number && (!now.rows.some(other => other.number === own) || gave(own, plain(row.text)))) given.set(row.line, own);
     }
     if (!given.size) return next;
     const want = now.rows.map(row => ({ ...row, number: given.get(row.line) ?? row.number }));

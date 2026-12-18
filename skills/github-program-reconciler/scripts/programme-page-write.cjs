@@ -424,7 +424,7 @@ class PageWriter {
         } else if (newer) throw new ProgrammeError('BODY_MOVED', `another edit then changed the row this command wrote${named ? `: the page now reads "${named.slice(0, 160)}"` : ''}, and that newer text was kept. Run the command again only if the row still needs it`, { settled: true });
         let next = from;
         // A replaced page this change no longer fits goes back as it was, and the change is refused.
-        if (!failed) try { next = new NumberLedger(textsOf(page.edits)).changed(change, from); } catch (error) { if (from === page.body) throw error; failed = error; }
+        if (!failed) try { next = new NumberLedger(textsOf(page.edits)).changed(change, from, mine); } catch (error) { if (from === page.body) throw error; failed = error; }
         // A page put together again that differs from the page now in its rows' numbers alone puts nothing back.
         if (next !== page.body && from !== page.body && through(page.body) === page.body && sameLines(...[next, page.body].map(text => linesOf(this.withoutBlocks(text))))) next = page.body;
         if (next === page.body) {
