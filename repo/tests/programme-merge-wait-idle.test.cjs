@@ -358,7 +358,7 @@ test('red-first (#1467): the status read draws the same Fix due as the board for
   fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: 'Change.\n\nRefs #9', files: ['src/b.js'], createdAt: iso(START - 3600000) });
   fx.github.addComment(90, { body: `Toolkit-G2: PASS ${sha('9')} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 2\nMediums: 0`, association: 'OWNER' });
   fx.pass();
-  const board = fx.github.issues.get(421).body.split('\n').find(line => line.includes('#9') && line.includes('PR #90')) || '';
+  const board = fx.github.issues.get(421).body.split('\n').find(line => line.startsWith('|Issue 9|') && line.includes('PR #90')) || '';
   assert.match(board, /Fix due: PR #90 \(its G2 PASS lists fixes\)/, 'the board draws Fix due');
   const reader = new (require('../../skills/github-program-reconciler/scripts/programme-status.cjs').TaskStatusReader)({ state, store: fx.store,
     reader: new state.ProgrammeGraphReader({ transport: fx.github, repository: 'acme/app' }), history: require('../../skills/github-program-reconciler/scripts/decision-history.cjs'),
