@@ -613,7 +613,7 @@ test('the Programme Graph has six columns, works out the NOW bands and QUEUED, s
   const rows = lines.filter(line => /^\|[^|]*\|#\d+\|/.test(line)).map(line => line.slice(1, -1).split('|'));
   const issueOf = row => /^#(\d+)$/.exec(row[1])[1];
   assert.deepEqual(rows.map(row => Number(issueOf(row))), [8, 11, 17, 10, 21, 14, 15, 13, 18, 19, 12, 16, 9], 'WORKING · IN PROGRESS, then BLOCKED, then one QUEUED band of tasks not started, optional ones included, each by queue number with the unnumbered task last; finished oldest first');
-  assert.equal(/\bNEXT\b(?! UP)/.test(body), false, 'there is no Next group');
+  assert.equal(/\bNEXT\b/.test(body), false, 'there is no Next group');
   assert.equal(/OPTIONAL|LATER|WORKING · QUEUED/.test(body), false, 'one QUEUED band: optional and blocked tasks show as QUEUED');
   const statusOf = Object.fromEntries(rows.map(row => [`#${issueOf(row)}`, row[2]]));
   for (const [issue, expected, why] of [
@@ -643,7 +643,7 @@ test('the Programme Graph has six columns, works out the NOW bands and QUEUED, s
   assert.equal(body.includes('Roadmap') || body.includes('<details>'), false, 'one table, nothing else');
 });
 
-test('the Programme Graph sorts by status band (WORKING · IN PROGRESS, WORKING · NEXT UP, BLOCKED, QUEUED, COMPLETED, RETIRED), each by queue number, whatever the class', () => {
+test('the Programme Graph sorts by status band (WORKING · IN PROGRESS, WORKING · LANE HELD, BLOCKED, QUEUED, COMPLETED, RETIRED), each by queue number, whatever the class', () => {
   const outcomes = [
     { issue: 2, class: 'COMMITTED', parent: 7, order: 1 },
     { issue: 3, class: 'COMMITTED', parent: 7, order: 7 },
@@ -669,7 +669,7 @@ test('the Programme Graph sorts by status band (WORKING · IN PROGRESS, WORKING 
   assert.deepEqual(table, [
     '#4 WORKING · IN PROGRESS',
     '#3 WORKING · IN PROGRESS',
-    '#2 WORKING · NEXT UP',
+    '#2 WORKING · LANE HELD',
     '#5 BLOCKED',
     '#8 QUEUED',
     '#6 QUEUED',
@@ -677,8 +677,8 @@ test('the Programme Graph sorts by status band (WORKING · IN PROGRESS, WORKING 
     '#9 QUEUED',
     '#11 COMPLETED',
     '#12 RETIRED',
-  ], 'tasks in flight lead, then started tasks nobody is on (a note only: NEXT UP; a readable blocker: BLOCKED), each band by queue number; a task nobody placed comes last');
-  const bands = ['WORKING · IN PROGRESS', 'WORKING · NEXT UP', 'BLOCKED', 'QUEUED', 'COMPLETED', 'RETIRED'];
+  ], 'tasks in flight lead, then started tasks nobody is on (a note only: PAUSED; a readable blocker: BLOCKED), each band by queue number; a task nobody placed comes last');
+  const bands = ['WORKING · IN PROGRESS', 'WORKING · LANE HELD', 'BLOCKED', 'QUEUED', 'COMPLETED', 'RETIRED'];
   const ranks = rows.map(row => bands.indexOf(row[2]));
   assert.ok(ranks.every((rank, at) => rank >= 0 && (at === 0 || rank >= ranks[at - 1])), `the Status column never steps back a band: ${table.join(', ')}`);
 });

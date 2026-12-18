@@ -663,10 +663,13 @@ function spellingReadings(text) {
   if (spelled.includes('{')) readings.push(braceReading(spelled, ' '), braceReading(spelled, ''));
   return readings;
 }
+// A landing with neither word in it counts too: a repository sync, a write to a branch's ref, and gh given its
+// words by xargs or parallel, which stand nowhere in the text.
+const LANDS = /merge|push|\brepo\s[^;|&]{0,200}\bsync\b|\bgit\/refs\/heads\/|\b(?:xargs|parallel)\b[^;|&]{0,200}\bgh\b/i;
 function mentionsMergeOrPush(input) {
   let text;
   try { text = JSON.stringify(input || {}); } catch { return true; }
-  return /merge|push/i.test(text) || spellingReadings(text).some((reading) => /merge|push/i.test(reading));
+  return LANDS.test(text) || spellingReadings(text).some((reading) => LANDS.test(reading));
 }
 
 // Claude Code's shape for the host allow (#827, owner option A): the merge hold named one checked

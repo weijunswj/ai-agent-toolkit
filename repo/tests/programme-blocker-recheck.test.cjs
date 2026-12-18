@@ -68,7 +68,7 @@ test('red-first: a #1546-shaped task blocked on `task #1592: ...` raises UNBLOCK
   f.close(1592);
   f.time(epoch + HOUR); const report = f.run();
   assert.deepEqual(f.open('UNBLOCKED'), [2]);
-  assert.deepEqual([f.status(2), f.waiting(2)], ['WORKING · NEXT UP', 'Ready: task #1592 met'], 'met: ready for the next free lane');
+  assert.deepEqual([f.status(2), f.waiting(2)], ['WORKING · PAUSED', 'Ready: task #1592 met'], 'met: ready for the next free lane');
   assert.equal(state.FINDING_CODES.UNBLOCKED.queue, true, 'a work-queue finding: the controller resumes the task');
   assert.match(report.findings.find(entry => entry.code === 'UNBLOCKED').detail, /every blocker it lists is met now: "task #1592: automation reruns/);
   // Once the controller removes the met blockers, the finding resolves.
@@ -81,7 +81,7 @@ test('red-first: a #1546-shaped task blocked on `task #1592: ...` raises UNBLOCK
 // step says it resumes in its own lane, and the next free lane only otherwise. Red on main: the next free
 // lane for every task.
 test('red-first (#1467 R2, row 49): UNBLOCKED resumes a task in its own lane when its wait was its own pull request', () => {
-  assert.equal(state.FINDING_CODES.UNBLOCKED.next_action, 'Controller: every blocker this task lists is met now (its row reads Ready): remove them with update --patch and resume the task in its own lane when it waited only on its own pull request, else at its own queue number');
+  assert.equal(state.FINDING_CODES.UNBLOCKED.next_action, 'Controller: every blocker this task lists is met now (it reads WORKING · LANE HELD, Ready): remove them with update --patch and resume the task in its own lane when it waited only on its own pull request, else at its own queue number');
 });
 
 test('`pr #n:` is met when the PR merges', () => {
@@ -307,7 +307,7 @@ test('red-first: a Ready task whose UNBLOCKED was disposed raises WAIT_AGED dail
   const f = fixture(['task #1592: automation reruns setup on its own PC once 1592 lands']);
   f.close(1592);
   f.time(epoch + HOUR); f.run();
-  assert.deepEqual([f.status(2), f.waiting(2), f.open('UNBLOCKED')], ['WORKING · NEXT UP', 'Ready: task #1592 met', [2]]);
+  assert.deepEqual([f.status(2), f.waiting(2), f.open('UNBLOCKED')], ['WORKING · PAUSED', 'Ready: task #1592 met', [2]]);
   f.time(epoch + 26 * HOUR); f.run();
   assert.deepEqual(aged(f), [], 'the open UNBLOCKED says why it waits');
   disposeOpen(f, 'UNBLOCKED', 'resumes after the release train');
@@ -317,10 +317,10 @@ test('red-first: a Ready task whose UNBLOCKED was disposed raises WAIT_AGED dail
   assert.deepEqual(aged(f), ['2 2d'], 'and again the next day');
 });
 
-test('red-first: a waiting task whose BLOCKED_RECHECK was disposed raises WAIT_AGED daily', () => {
+test('red-first: a paused task whose BLOCKED_RECHECK was disposed raises WAIT_AGED daily', () => {
   const f = fixture(['Waits on the automation PC usage reset']);
   f.run();
-  assert.deepEqual([f.status(2), f.open('BLOCKED_RECHECK')], ['WORKING · NEXT UP', [2]]);
+  assert.deepEqual([f.status(2), f.open('BLOCKED_RECHECK')], ['WORKING · PAUSED', [2]]);
   disposeOpen(f, 'BLOCKED_RECHECK', 'the owner resets it on Friday');
   f.time(epoch + 26 * HOUR); f.run();
   assert.deepEqual([f.open('BLOCKED_RECHECK'), aged(f)], [[], ['2 1d']]);
@@ -550,7 +550,7 @@ test('PR 1823 G2 L5: a held row waiting on its own PR that merged raises BOARD_R
   f.github.issues.get(2).body = '# TASK\n\n## DONE WHEN\n\n- [x] Row one\n- [ ] Row two\n';
   f.mutate(2, doc => ({ pr: { ...doc.pr, number: 78, state: 'OPEN', head: SHA } }));
   f.run();
-  assert.equal(f.status(2), 'WORKING · IN PROGRESS', 'its own PR is open');
+  assert.equal(f.status(2), 'WORKING · LANE HELD');
   assert.deepEqual(f.open('BOARD_ROW_STALE'), [], 'its own PR still moves');
   Object.assign(f.github.prs.get(78), { merged: true, state: 'closed', mergedAt: new Date(epoch + 30 * 60000).toISOString() });
   f.time(epoch + HOUR); const report = f.run();
