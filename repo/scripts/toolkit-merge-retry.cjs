@@ -52,13 +52,16 @@ const PULL_FIELDS = 'state,isDraft,headRefOid,baseRefName,mergeable,mergeStateSt
 // Toolkit's hooks, another hook or the app write, which stand over GITHUB, since a refusal may quote the command.
 const GITHUB = /\(mergePullRequest\)|\bpull request (?:\S*#\d+ )?is not mergeable\b|\bHTTP [45]\d\d\b[^\n]*\bgithub\.com\/|\/pulls\/\d+\/merge: [45]\d\d\b/i;
 const OTHERS = /\bToolkit: |\bmerge (?:hold|card|guard)\b|\bhook (?:error|denied|blocked|refused)|\b(?:Pre|Post)ToolUse\b|\bpermission\b[^\n]*\b(?:denied|declined|rejected|not granted)\b|\bauto[- ]mode\b|\buser (?:doesn't|does not|rejected|declined|denied)\b/i;
-// A reason in GitHub's words, and what comes next for it.
+// What bringing the base into a passed pull request takes (#1030 row 113): its head moves, and nobody said that this can
+// cost a review. The finder judges whether the PASS carries, as it does for the landing.
+const updateStep = (base, pr) => `bring ${base} into it and wait for its checks. That moves its head, so a delta review follows unless the merge train's find says its PASS carries (${new LandingCommands().train('find', `--pr ${pr}`)}); gh pr update-branch ${pr} makes a plain merge, and its --rebase makes new commits that no PASS carries over`;
+// A reason in GitHub's words, and what comes next for it (a function takes the pull request's number).
 const REASONS = Object.freeze([
   [/\bstatus checks?\b|\bchecks? (?:\S+ ){0,4}(?:fail|expected|pending|in progress|not (?:passed|completed))/i, 'a check', 'get that check green first'],
   [/\bconflict|\bcannot be cleanly created\b/i, 'a conflict', 'resolve it on the branch'],
   [/\bhead (?:branch|ref|sha|commit) (?:was|has been) (?:modified|changed|updated)\b|\bhead sha\b|\bexpected head\b/i, 'a moved head', 'the new head needs its own review and checks, and the owner\'s approval of it'],
   [/\bapproving review|\bapproval\b|\breviews? (?:is |are )?required\b|\brequires? review\b|\bchanges (?:were )?requested\b|\bcode owner/i, 'a missing approval', 'get that approval first'],
-  [/\bnot up[- ]to[- ]date\b|\bout[- ]of[- ]date\b|\bbehind the base\b/i, 'a branch behind its base', 'bring the base into it and wait for its checks'],
+  [/\bnot up[- ]to[- ]date\b|\bout[- ]of[- ]date\b|\bbehind the base\b/i, 'a branch behind its base', pr => updateStep('the base', pr)],
   [/\bdraft\b/i, 'a draft', 'mark it ready first'],
   [/\bconversations?\b/i, 'an unresolved conversation', 'resolve it first'],
   [/\bmerge queue\b/i, 'a merge queue', 'this repository lands through GitHub\'s merge queue'],
@@ -102,12 +105,12 @@ class LiveReader {
 const oneLine = words => words.replace(/\s+/g, ' ').trim().slice(0, 500);
 
 // What the words alone say: { github } whether GitHub wrote them, with { reason, next } where they name one.
-function readWords(words) {
+function readWords(words, pr) {
   // A repository's own name or address is no reason (owner/draft-tool#12).
   const plain = words.replace(/https?:\/\/\S+|\S*#\d+/g, ' ');
   if (OTHERS.test(plain) || !GITHUB.test(words)) return { github: false };
   const named = REASONS.find(([pattern]) => pattern.test(plain));
-  return { github: true, reason: named ? named[1] : null, next: named ? named[2] : null };
+  return { github: true, reason: named ? named[1] : null, next: named ? (typeof named[2] === 'function' ? named[2](pr) : named[2]) : null };
 }
 
 // Reads a refused merge and decides whether it is tried once more. The reader (GitHubReader or LiveReader),
@@ -127,7 +130,7 @@ class MergeRetry {
   }
 
   async #decide({ pr, head, words }) {
-    const said = readWords(words);
+    const said = readWords(words, pr);
     const quote = `"${oneLine(words)}"`;
     if (!said.github) return this.#stop('not-github', `these words do not read as GitHub refusing the merge, so it is not tried again: ${quote}. A refusal by Toolkit's merge hold, another hook or the app is never retried this way: do what it says`);
     if (said.reason) return this.#stop('named', `GitHub named the reason for refusing #${pr}, ${said.reason}, so it is not tried again as it is: ${said.next}. GitHub said: ${quote}`);
@@ -165,7 +168,7 @@ class MergeRetry {
     const review = String(pull.reviewDecision || '').toUpperCase();
     if (pull.isDraft || state === 'DRAFT') return named('named', 'is a draft: mark it ready first');
     if (mergeable === 'CONFLICTING' || state === 'DIRTY') return named('named', `conflicts with ${pull.baseRefName}: resolve it on the branch`);
-    if (state === 'BEHIND') return named('named', `is behind ${pull.baseRefName}: bring ${pull.baseRefName} into it and wait for its checks`);
+    if (state === 'BEHIND') return named('named', `is behind ${pull.baseRefName}: ${updateStep(pull.baseRefName, pr)}`);
     if (review === 'REVIEW_REQUIRED' || review === 'CHANGES_REQUESTED') return named('named', `waits for ${review === 'REVIEW_REQUIRED' ? 'an approving review' : 'a reviewer who asked for changes'} on GitHub: get that approval first`);
     if (checks.failed.length) return named('named', `has a failed check at ${head.slice(0, 12)} (${checks.failed.join(', ')}): fix it first`);
     if (checks.running.length) return named('named', `has a check still running at ${head.slice(0, 12)} (${checks.running.join(', ')}): merge once it passes`);

@@ -318,7 +318,12 @@ test('the command line: exit 1 for a named reason, exit 2 for what it cannot rea
   fs.writeFileSync(file, UNEXPLAINED['not mergeable']);
   fs.writeFileSync(live, JSON.stringify({ 12: { ...READY, mergeStateStatus: 'BEHIND' }, ...checkFacts.live(HEAD, checkFacts.GREEN) }));
   const named = cli(...base);
-  assert.deepEqual([named.status, named.stdout], [1, '#12 is behind main: bring main into it and wait for its checks\n'], named.stderr);
+  // Bringing main in moves a passed head, so the step says what that costs and how to tell (#1030 row 113).
+  assert.equal(named.status, 1, named.stderr);
+  assert.match(named.stdout, /^#12 is behind main: bring main into it and wait for its checks\. That moves its head, so a delta review follows unless the merge train's find says its PASS carries \(node "[^"]+toolkit-merge-train\.cjs" find --pr 12 --out <file>\); gh pr update-branch 12 makes a plain merge, and its --rebase makes new commits that no PASS carries over\n$/);
+  fs.writeFileSync(file, NAMED['a branch behind its base']);
+  assert.match(cli(...base).stdout, /it is not tried again as it is: bring the base into it and wait for its checks\. That moves its head, so a delta review follows unless .* find --pr 12 --out <file>\)/);
+  fs.writeFileSync(file, UNEXPLAINED['not mergeable']);
   fs.writeFileSync(live, '{');
   const unread = cli(...base, '--json');
   assert.equal(unread.status, 2, unread.stderr);

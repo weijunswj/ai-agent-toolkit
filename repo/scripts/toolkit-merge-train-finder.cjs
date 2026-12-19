@@ -589,7 +589,7 @@ function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers, commen
       // The PASS carried over may itself be a short resolution review: its own start must still hold.
       const short = resolutionProblem(comments, moved.from, passed.resolution, facts);
       if (short) return { skip: short };
-      return { verdict: passed, tier: higher(byFiles, passed.tier), g2: `${passed.link} (PASS at ${from}, carried over main merges that are clean, generated-only or fixed in place, and version bumps)`, route: { wording } };
+      return { verdict: passed, tier: higher(byFiles, passed.tier), g2: `${passed.link} (PASS at ${from}, carried over main merges that are clean, generated-only or fixed in place, version bumps and new words in its own changelog note)`, route: { wording } };
     }
     const shortReview = carried === false && facts.resolution(moved.from, head);
     if (shortReview && shortReview.verdict === 'SHORT') return { skip: `${none}; its PASS at ${from} does not carry to it: a main merge since fixed a conflict in ${[...new Set(shortReview.files.map(entry => entry.file))].join(', ')} with lines to check, so it needs a short resolution review of only those lines (brief and verdict: ${resolutionCheck.classLine(moved.from)}), listed by ${landing.node('toolkit-merge-resolution.cjs', `--from ${moved.from} --to ${head}${facts.repository ? ` --repo ${facts.repository}` : ''}`)}` };
