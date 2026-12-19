@@ -260,7 +260,7 @@ function wordingOnly(before, after) {
     return text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').trimEnd().split('\n').flatMap((line) => {
       // A section ends where the fold ends it (mergeSections), so a smaller heading inside it changes nothing.
       if (line.startsWith('### ')) verbatim = line.trimEnd() === OLDER_COPIES_HEADING;
-      if (verbatim || /^Title:|^ {0,3}#{1,6}(?:\s|$)|^ {0,3}(?:=+|-+)\s*$|^\s*(?:`{3}|~{3})|<!--|-->/.test(line)) return [line];
+      if (verbatim || /^Title:|^ {0,3}#{1,6}(?:\s|$)|^ {0,3}(?:=+|-+)\s*$|^\s*(?:`{3}|~{3})|<!--|--!?>/.test(line)) return [line];
       if (!line.trim()) return [''];
       const item = /^(\s*(?:[-*+]|\d+[.)])\s+)\S/.exec(line);
       return item ? [item[1]] : [];

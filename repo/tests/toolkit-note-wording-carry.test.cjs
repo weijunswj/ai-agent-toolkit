@@ -183,6 +183,7 @@ test('row 122: wordingOnly reads a changed bullet text alone; every heading, sec
     ['a bullet moved to another section', [...TEXT.slice(0, 4), ...TEXT.slice(5), TEXT[4]]],
     ['the older copies section fenced off', [...TEXT.slice(0, 5), '```text', ...TEXT.slice(5), '```']],
     ['the older copies section commented out', [...TEXT.slice(0, 5), '<!--', ...TEXT.slice(5), '-->']],
+    ['a bullet that gains a mark a browser ends a comment at', swapped(4, `${TEXT[4]} --!>`)],
     ['a line turned into a heading by the one under it', [...TEXT.slice(0, 5), '  words', '---', ...TEXT.slice(5)]],
     ['a note with a problem of its own', [...TEXT.slice(0, 3), '# Loud', ...TEXT.slice(3)]],
   ]) assert.equal(same(lines), false, what);

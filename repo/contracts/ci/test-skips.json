@@ -1434,6 +1434,22 @@
         "linux"
       ],
       "reason": "Windows-only behaviour; the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/toolkit-update-lock-held.test.cjs",
+      "test": "a lock file another process is still removing is waited for, and the lock is taken",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour; the test runs on the Windows leg"
+    },
+    {
+      "file": "repo/tests/toolkit-update-lock-held.test.cjs",
+      "test": "one held past the waits is refused in plain words: a hook run skips, a manual run fails, and nothing is left behind",
+      "systems": [
+        "linux"
+      ],
+      "reason": "Windows-only behaviour; the test runs on the Windows leg"
     }
   ]
 }
