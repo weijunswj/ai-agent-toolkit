@@ -138,17 +138,20 @@ function pagedGh(live, repository = 'example/repo') {
   };
 }
 
-// Makes one gh call take `ms` on this process's own clock (performance.now, which the hooks' deadlines read):
-// its timed-out result when the timeout it was given is shorter, else null. So a slow computer is tested
-// without waiting or a short limit.
+// Stops this process's own clock (performance.now, which the hooks' deadlines read), so only slowRead moves it: the
+// time the test computer itself takes is never added, and a row's reads fit or not alike on a full computer.
 let spent = null;
+function holdClock() {
+  if (spent !== null) return;
+  spent = 0;
+  performance.now = () => spent;
+}
+
+// Makes one gh call take `ms` on that clock: its timed-out result when the timeout it was given is shorter, else
+// null. So a slow computer is tested without waiting or a short limit. A preload holds the clock before the hook starts.
 function slowRead(ms, options) {
   if (!ms) return null;
-  if (spent === null) {
-    const clock = performance.now.bind(performance);
-    spent = 0;
-    performance.now = () => clock() + spent;
-  }
+  holdClock();
   const limit = options?.timeout || Infinity;
   spent += Math.min(limit, ms);
   return limit < ms ? { status: null, stdout: '', stderr: '', error: Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' }) } : null;
@@ -163,6 +166,7 @@ function ghPreload(f, live, { slowMs = 0, log = null } = {}) {
 const cp = require('node:child_process');
 const support = require(${JSON.stringify(__filename)});
 const gh = support.pagedGh(${JSON.stringify(live)});
+if (${slowMs}) support.holdClock();
 const real = cp.spawnSync;
 cp.spawnSync = (file, args, options) => {
   if (!/^gh(?:\\.exe)?$/i.test(require('node:path').basename(String(file)))) return real(file, args, options);
@@ -228,4 +232,4 @@ function packAnswer({ live, repository, ready, slowMs, closing }, args, options)
   return stdout === null ? null : slowRead(slowMs, options) || { status: 0, stdout, stderr: '' };
 }
 
-module.exports = Object.freeze({ facts, pagedGh, packAnswer, packErrors, packGh, ghPreload, slowRead, green, running, sha, VERSION_FILE });
+module.exports = Object.freeze({ facts, pagedGh, packAnswer, packErrors, packGh, ghPreload, holdClock, slowRead, green, running, sha, VERSION_FILE });

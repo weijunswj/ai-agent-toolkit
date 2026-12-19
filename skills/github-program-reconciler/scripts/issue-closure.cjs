@@ -34,8 +34,8 @@ function closingReferences(text, repository) {
     result.push({ repository: (url?.[1] || short?.[1] || repository).toLowerCase(), number,
       offset, line: lineAt(offset), wordLine: lineAt(word), pattern, pullLink: url?.[2].toLowerCase() === 'pull' });
   };
-  // GitHub's documented short forms and `GH-<n>` (commits of that form alone closed issues in public
-  // repositories), with defensive URL/Markdown matching. A `/pull/<n>` link counts too: commits with one after a
+  // GitHub's documented short forms and `GH-<n>` (commits and pull request bodies of that form alone closed issues
+  // in public repositories), with defensive URL/Markdown matching. A `/pull/<n>` link counts too: commits with one after a
   // closing word closed those pull requests. The closing word reaches its
   // first target across any white space, line breaks and blank lines included: GitHub closed #1808 from a
   // commit message whose subject ended "the same fix" and whose body began "#1808 row 132" (c6c0524,
@@ -393,6 +393,9 @@ class IssueClosureGuard {
       throw new Error(`GET ${apiPath} failed: ${timeout ? 'timeout (GitHub did not answer within gh\'s own time limit)' : category}.`);
     }
     if (this.now() > budget.deadline) throw ownTime(`while GET ${apiPath} was answering, so its answer came too late to use`);
+    // A transport that spent part of the time on a call GitHub refused (toolkit-closing-read.cjs) asks for this read
+    // again, so it starts only with time for it and gets only what is left.
+    if (response?.again === true) return this.get(apiPath, budget, { missing });
     if (missing && [404, 410].includes(response?.status)) return null;
     if (response?.status !== 200) throw new Error(`GET ${apiPath} failed: ${Number.isInteger(response?.status) ? `HTTP ${response.status}` : 'missing HTTP status'}.`);
     return response.json;

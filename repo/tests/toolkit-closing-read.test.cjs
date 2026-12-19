@@ -34,7 +34,7 @@ function check(registryOptions, facts, { ms = 0, timeLeft = 60000, refuse, singl
   const github = closing.transport(SLUG, () => (typeof facts === 'function' ? facts(calls.length) : facts), { clock, ms, calls, refuse });
   const reads = single ? null : closingRead({ repository: SLUG, pr: 7, sha: HEAD }, { transport: github, registryOptions });
   const guard = new IssueClosureGuard({ transport: reads || github, repository: SLUG, deadline: timeLeft, now: () => clock.at, readFloorMs: 1000, onTargets: reads && (targets => reads.closes(targets)) });
-  return { answer: guard.checkPullRequest(7, { head: HEAD }), calls };
+  return { answer: guard.checkPullRequest(7, { head: HEAD }), calls, at: clock.at };
 }
 
 test('a check that ran out of time goes on from what it had to ask, and its retry finishes in one read', t => {
@@ -123,6 +123,28 @@ test('where GitHub refuses the shared read, the check reads one at a time as bef
     assert.deepEqual(calls, ['graphql', ...check(null, CLOSES, { single: true }).calls]);
   }
   assert.equal(check(keep, changed(facts => { facts.issues[`${SLUG}#4`].state = 'open'; }), { refuse }).answer.status, 'refused');
+});
+
+test('a read after a slowly refused shared read gets only the time that is left', t => {
+  const refuse = apiPath => apiPath === 'graphql';
+  for (const [ms, timeLeft] of [[10000, 11000], [18000, 20000], [25000, 30000], [29000, 30000]]) {
+    const { answer, calls, at } = check(home(t), CLOSES, { ms, timeLeft, refuse });
+    assert.equal(answer.status, 'unknown');
+    assert.match(answer.reason, /ran out of its own time/);
+    assert.deepEqual([calls, at], [['graphql', 'pulls/7'], timeLeft], `${ms} ms a read with ${timeLeft} ms left`);
+  }
+  // With less left than a read needs, none starts.
+  assert.deepEqual(check(home(t), CLOSES, { ms: 29500, timeLeft: 30000, refuse }).calls, ['graphql']);
+});
+
+test('issues GitHub would not read are asked for after the pull request next time, unless the check went on to name them', t => {
+  const keep = home(t);
+  let asked;
+  const refuse = (apiPath, query) => { if (apiPath !== 'graphql') return false; const issues = query.includes('issueOrPullRequest('); asked.push(issues ? 'issues' : 'pull request alone'); return issues; };
+  const tries = () => { asked = []; assert.equal(check(keep, CLOSES, { refuse }).answer.status, 'allowed'); return asked; };
+  assert.deepEqual([tries(), tries()], [['pull request alone', 'issues'], ['pull request alone', 'issues']]);
+  assert.equal(check(keep, CLOSES).answer.status, 'allowed');
+  assert.deepEqual([tries(), tries()], [['issues'], ['issues']]);
 });
 
 test('forty-five tasks closed at once cost the retry three reads', t => {

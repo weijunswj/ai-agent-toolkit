@@ -361,6 +361,13 @@ test('a lock file Windows refuses for a moment, as another session removes the l
   assert.ok(!['cache-unwritable', 'refresh-busy'].includes(result.error), result.error);
 });
 
+test('a wait that met another session reads as busy, though Windows refuses the lock file on its last try', (t) => {
+  const repo = governed(t, 'lock-held-then-refused');
+  let at = 0, tries = 0;
+  const result = refresh(repo, { deadline: 2000, clock: () => at, sleep: ms => { at += ms; }, refreshLock: () => { tries += 1; return { acquired: false, refused: at >= 1950 }; } });
+  assert.deepEqual([result.refreshed, result.error, at, tries], [false, 'refresh-busy', 2000, 41]);
+});
+
 test('a lock another session still holds at the limit is refresh-busy', (t) => {
   const repo = governed(t, 'lock-held');
   let at = 0;

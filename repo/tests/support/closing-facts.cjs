@@ -61,7 +61,7 @@ function transport(repository, facts, { clock = { at: 0 }, ms = 0, calls = [], r
     calls.push(apiPath === 'graphql' ? 'graphql' : apiPath.replace(`repos/${repository}/`, ''));
     clock.at += Math.min(ms, timeoutMs);
     if (ms > timeoutMs) throw Object.assign(new Error('gh could not run: spawnSync gh ETIMEDOUT'), { code: 'GH_FAILED' });
-    if (refuse(apiPath)) return { status: 502, json: { message: 'Bad gateway' } };
+    if (refuse(apiPath, body?.query)) return { status: 502, json: { message: 'Bad gateway' } };
     const json = apiPath === 'graphql' ? graphql(repository, facts(), body.query) : rest(repository, facts(), apiPath);
     return json === undefined ? { status: 404, json: { message: 'Not Found' } } : { status: 200, json };
   } };

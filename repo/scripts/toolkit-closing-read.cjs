@@ -60,7 +60,7 @@ class KeptIssues {
 // one call can hold from that call, and passes the rest to `transport` (programme-state.cjs GitHubTransport).
 // `kept` is a KeptIssues, or null. A call that did not finish throws, as the transport does, since asking again
 // in more calls takes longer still; one GitHub refused (no GraphQL in a cloud session, a spent limit) leaves
-// every read to REST.
+// every read to REST, and answers { again: true }: the guard starts that read afresh, in the time left after it.
 class ClosingRead {
   #transport;
   #repository;
@@ -86,8 +86,10 @@ class ClosingRead {
   closes(targets) { this.#want([...new Set([...targets.map(({ repository, number }) => keyOf(repository, number)), ...this.#wanted])]); }
 
   request(method, apiPath, body, options) {
-    const held = method === 'GET' && !this.#refused ? this.#answer(apiPath, options) : null;
+    const before = this.#refused;
+    const held = method === 'GET' && !before ? this.#answer(apiPath, options) : null;
     if (held) return { status: 200, json: held };
+    if (this.#refused !== before) return { again: true };
     this.#later = true;
     return this.#transport.request(method, apiPath, body, options);
   }
@@ -143,7 +145,9 @@ class ClosingRead {
     const pull = data?.r0?.pullRequest;
     if (!pull || pull.number !== this.#pr || !errors.every(error => error.type === 'NOT_FOUND' && /^(?:i\d+|r[1-9]\d*)$/.test(error.path?.at(-1) || ''))) {
       this.#refused = true;
-      // The next try asks for the pull request alone first, in case it was the issues GitHub would not read.
+      // In case it was the issues GitHub would not read, they are forgotten, and the next try asks for the pull
+      // request alone first. A check that names its issues only after this (`closes`) keeps them again, so its
+      // next try asks for them with the pull request once more.
       if (issues.length) this.#kept?.ask([]);
       return;
     }

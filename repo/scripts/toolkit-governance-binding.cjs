@@ -503,16 +503,18 @@ function sleepMs(ms) {
 }
 
 // { acquired: true, waited, release } or { acquired: false, error }: 'refresh-busy' when another
-// session still held the lock at `waitUntil`, 'cache-unwritable' when the lock folder cannot be written, which
-// is also the cause when Windows still refuses the lock file then.
+// session held the lock and `waitUntil` came, 'cache-unwritable' when the lock folder cannot be written, which is
+// also the cause when Windows refused the lock file on every try. A wait that met another holder stays busy
+// whatever its last try met: that session could write there, and Windows refuses the file while it is removed.
 function takeRefreshLock(folder, { lock, waitUntil, sleep, clock }) {
-  let waited = false;
+  let waited = false, met = false;
   for (;;) {
     let held;
     try { held = lock(folder); } catch { return { acquired: false, error: 'cache-unwritable' }; }
     if (held && held.acquired) return { acquired: true, waited, release: held.release };
+    met ||= !held?.refused;
     const left = waitUntil - clock();
-    if (!(left > 0)) return { acquired: false, error: held?.refused ? 'cache-unwritable' : 'refresh-busy' };
+    if (!(left > 0)) return { acquired: false, error: met ? 'refresh-busy' : 'cache-unwritable' };
     waited = true;
     sleep(Math.min(REFRESH_WAIT_POLL_MS, Math.ceil(left)));
   }
