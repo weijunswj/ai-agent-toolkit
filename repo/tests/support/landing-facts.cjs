@@ -72,18 +72,20 @@ function graphqlAnswer(given, repository, query, at) {
   };
   const size = Number(/checkSuites\(first:(\d+)/.exec(query)?.[1] || 100);
   const start = Number(/after:"(\d+)"/.exec(query)?.[1] || 0);
+  // One query may ask for commits, task pages and the open pull requests together.
+  const apart = !query.includes('pullRequests(');
   const commits = [...query.matchAll(/(c\d+): object\(oid:"([0-9a-f]{40})"\)/g)];
-  if (commits.length) return { data: { repository: Object.fromEntries(commits.map(([, key, commit]) => [key, checks(commit, size, start)])) } };
   const tasks = [...query.matchAll(/(t(\d+)): issueOrPullRequest/g)];
-  if (tasks.length) {
-    const issue = number => (given.issues || {})[number];
-    const errors = tasks.filter(([, , number]) => !issue(number)).map(([, key]) => ({ type: 'NOT_FOUND', path: ['repository', key], message: 'Could not resolve to an issue or pull request.' }));
-    return { data: { repository: Object.fromEntries(tasks.map(([, key, number]) => [key, issue(number) ? { __typename: issue(number).pull_request ? 'PullRequest' : 'Issue', body: issue(number).body } : null])) }, ...(errors.length ? { errors } : {}) };
-  }
+  const issue = number => (given.issues || {})[number];
+  const missing = tasks.filter(([, , number]) => !issue(number)).map(([, key]) => ({ type: 'NOT_FOUND', path: ['repository', key], message: 'Could not resolve to an issue or pull request.' }));
+  const errors = missing.length ? { errors: missing } : {};
+  const asked = Object.fromEntries([...commits.map(([, key, commit]) => [key, checks(commit, apart ? size : 50, apart ? start : 0)]),
+    ...tasks.map(([, key, number]) => [key, issue(number) ? { __typename: issue(number).pull_request ? 'PullRequest' : 'Issue', body: issue(number).body } : null])]);
+  if (apart) return { data: { repository: asked }, ...errors };
   const main = given.main_head || sha(0);
   const pulls = given.pulls || [];
   const pageSize = Number(/pullRequests\(states:OPEN,first:(\d+)/.exec(query)[1]);
-  return { data: { viewer: given.viewer ? { login: given.viewer } : null, repository: { nameWithOwner: repository,
+  return { ...errors, data: { viewer: given.viewer ? { login: given.viewer } : null, repository: { ...asked, nameWithOwner: repository,
     defaultBranchRef: { name: given.default_branch, target: { oid: main, committedDate: given.main_committed_at || '2026-11-30T00:00:00Z', ...checks(main, size) } },
     pullRequests: cut(pulls.map(pull => {
       const comments = (given.comments || {})[pull.number] || [];
@@ -125,7 +127,11 @@ function pagedGh(live, repository = 'example/repo') {
   };
   return args => {
     if (args[1] === 'graphql') return JSON.stringify(graphqlAnswer(given, repository, String(args.find(arg => String(arg).startsWith('query='))), at));
-    if (args[1] === '--method') return Object.hasOwn(given.api || {}, args[3]) ? JSON.stringify(given.api[args[3]]) : null;
+    // GitHub answers alike for a branch and for the exact commit at its head.
+    if (args[1] === '--method') {
+      const endpoint = [args[3], args[3].replace(`...${main}?`, `...${given.default_branch}?`), args[3].replace(`/compare/${main}...`, `/compare/${given.default_branch}...`)].find(name => Object.hasOwn(given.api || {}, name));
+      return endpoint ? JSON.stringify(given.api[endpoint]) : null;
+    }
     const items = args.slice(1).map(read).find(Boolean);
     return items ? items.map(item => (typeof item === 'string' ? item : JSON.stringify(item))).join('\n') : null;
   };

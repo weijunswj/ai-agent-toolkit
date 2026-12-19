@@ -3318,6 +3318,94 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-moved-head-note-wording-silent",
+      "source": "#1030 row 122 (PR 2203 at 4d0cc74): one commit that only reworded a bullet in the pull request's own changelog note moved the head past its G2 PASS, and the turn end asked for a delta review",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "benign",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "moved_note_wording"
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-moved-head-note-heading-stops",
+      "source": "#1030 row 122: the same commit also changing the note's heading moves the release level, so the PASS does not carry and the review owed is named",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "moved_note_heading"
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "PR #2 moved from its G2 PASS at bbbbbbb to aaaaaaa (more than a clean main merge or a version-only bump)"
+        ]
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-land-due-gate-session-no-read",
       "source": "owner decisions INT-TK421-1443 and -1446 (#1430 row 5): a ready pull request left waiting against the landing rule is named at the same controller turn end, from a live read",
       "hosts": [

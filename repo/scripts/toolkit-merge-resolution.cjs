@@ -8,7 +8,7 @@
 //
 // The answer is the programme's carry reader's (programme-owner-steps.cjs carryReader resolution), the one
 // the merge train finder and the turn-end owed check judge a moved head by:
-//   - CARRY: every commit since is a version-only bump or a main merge that is clean, generated-only or fixed
+//   - CARRY: every commit since is a version-only bump, new words in its own changelog note or a main merge that is clean, generated-only or fixed
 //     by hand to exactly both sides' changes, each at its own place; the PASS stands, no review;
 //   - SHORT: the same, except that some files fixed by hand hold lines that differ from that; a short
 //     resolution review checks only the lines listed, each run with its line number in the merge and the
@@ -43,7 +43,7 @@ const unjudged = ({ cannot = [] }) => (cannot.length ? `: ${cannot.map(entry => 
 function describe(answer, from, to) {
   const { verdict, files = [] } = answer;
   const [a, b] = [from.slice(0, 12), to.slice(0, 12)];
-  if (verdict === 'CARRY') return `CARRY: the PASS at ${a} stands at ${b}: every commit since is a version bump or a main merge whose conflicts, if any, keep both sides' changes in place. No review.`;
+  if (verdict === 'CARRY') return `CARRY: the PASS at ${a} stands at ${b}: every commit since is a version bump, new words in its own changelog note or a main merge whose conflicts, if any, keep both sides' changes in place. No review.`;
   if (verdict === 'FULL') return `FULL: ${b} needs a full delta review from ${a}: a commit since is more than a version bump or a main merge whose conflict fixes alone differ, or the lines to check are too many for a short review.`;
   if (verdict === 'UNKNOWN') return `UNKNOWN: the commits from ${a} to ${b} could not be read in full${unjudged(answer)}. So ${b} needs a full delta review.`;
   const out = [`SHORT: ${b} needs a short resolution review of only these lines, \`-\` dropped and \`+\` added, shown between the lines around them (each keeps the pull request's intent on main and drops or loosens nothing main added). Brief and verdict both carry this line, the verdict in its header and nowhere else:`, classLine(from)];

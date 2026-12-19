@@ -73,9 +73,10 @@ class ClosingWords {
   // The commit messages the train would carry to main (`commits`: { sha, message }), each as { pr, problem }:
   // `pr` is the first of `aboard` ({ pr, head, by, ejected }) whose head holds it (`holds(sha, head)`), or null
   // for the train's own commit. `without(held)` says how the landing ones that hold it are left out; `finished`
-  // is false where they leave the train anyway, so a Closes line of theirs is no way out. Who holds a commit
-  // costs a git read per pull request, so it is asked only of a commit that refuses.
-  commits(commits, { aboard, holds, without, finished = true }) {
+  // is false where they leave the train anyway, so a Closes line of theirs is no way out. `again` is the step that
+  // checks such a line. Who holds a commit costs a git read per pull request, so it is asked only of a commit that
+  // refuses.
+  commits(commits, { aboard, holds, without, finished = true, again = 'run this again' }) {
     const when = 'when it reaches main';
     return commits.flatMap(({ sha, message }) => {
       if (!this.problems(message, { where: '', when, step: () => '' }).length) return [];
@@ -83,7 +84,7 @@ class ClosingWords {
       const [owner] = held;
       const whose = owner ? `#${owner.pr}${owner.ejected ? ' (ejected)' : ''}` : 'the train';
       const out = without(held.filter(entry => !entry.ejected));
-      const step = target => (finished && owner && !owner.ejected ? this.#unlessFinished(`#${owner.pr}`, target, 'run this again', out) : out);
+      const step = target => (finished && owner && !owner.ejected ? this.#unlessFinished(`#${owner.pr}`, target, again, out) : out);
       return this.problems(message, { where: `commit ${sha.slice(0, 12)} of ${whose}`, when, step, left: !finished }).map(problem => ({ pr: owner ? owner.pr : null, problem }));
     });
   }

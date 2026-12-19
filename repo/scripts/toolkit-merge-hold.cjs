@@ -224,11 +224,12 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 // the variable itself).
 //
 // Not covered: a fresh `codex exec` launch from a running Codex shell still keeps standing as it
-// did before, wrapped or nested host launches (bash -lc, timeout, Start-Process and the like),
+// did before, host launches through Start-Process and the like, or in a script a
+// shell gets from a group, a process substitution or a substitution ((echo ...) | bash, eval "$(echo ...)"),
 // a host started through a variable, alias or function, launch text the shell reshapes before the
 // new session reads it (variables or substitutions that spell the letters merge only after
 // expansion; quote marks and escapes that split the letters are read as the shell joins them,
-// mergeLetters, but other rewrites are not: $'' and $"" pieces, $'...' escapes such as \x65 or
+// mergeLetters, but other rewrites are not: $'...' escapes in the letters of merge such as \x65 or
 // \145, PowerShell's `u{65}, brace expansion and PowerShell string joins such as ('mer'+'ge')),
 // pushes wrapped in a program that is not a shell (timeout, Start-Process, xargs and the like), a
 // prompt file fed to a hook script, other hook-feed wrappers or Node flags (including node -e
@@ -261,6 +262,7 @@ const projectsCloud = require('./toolkit-projects-cloud.cjs');
 const standingParts = () => require('./toolkit-standing-merge.cjs');
 const bindingCache = require('./toolkit-governance-binding.cjs');
 const { UNREAD_LANDING, alwaysRefusedApi, landingWords, mayHoldUnreadLanding, prMergeAt } = require('./toolkit-landing-reader.cjs');
+const { HOST_NAMED, HostLaunches, hostProgram } = require('./toolkit-host-launch.cjs');
 const { validateRemoteIdentity, repositoryIdForCanonicalRemote } = require('./toolkit-repository-identity.cjs');
 const { GitHubTransport, IssueClosureGuard, closureRows } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
@@ -884,26 +886,6 @@ const FEED_WORDS = /\brequire\b|\brecordPrompt\b|\bUserPromptSubmit\b|\bimport\b
 // Tool-event words count only in a command that runs a script runtime (not its test runner), so a
 // search, a diff or a commit message that names a hook script and an event is not a feed.
 const TOOL_FEED_WORDS = /\bPreToolUse\b|\bPostToolUse\b|\bcardAsked\b|\bcardAnswered\b/;
-// A coding-agent host program: a word whose last path part is exactly claude, claude-code or codex,
-// with an optional @<version> and .exe, .cmd or .ps1 (C:/tools/codex.cmd, @openai/codex,
-// @anthropic-ai/claude-code@latest). A word that only holds one of these names inside it, such as a
-// session name (claude-code-desktop-controller-8), is not one.
-const HOST_PROGRAM = /^(?:claude(?:-code)?|codex)$/i;
-function hostProgram(word) {
-  const name = String(word || '').split(/[\\/]/).pop().replace(/@[^@]*$/, '').replace(/\.(?:exe|cmd|ps1)$/i, '');
-  return HOST_PROGRAM.test(name);
-}
-// Claude or Codex named as a word anywhere: what a text the readers cannot read in full is held for.
-const HOST_NAMED = /\b(?:claude|codex)\b/i;
-// The launch wrappers the launch rule reads past to the program a command runs, with their dash options.
-const LAUNCH_WRAPPER = /^(?:env|npx|bunx|pnpm|dlx|exec|nohup|start)$/i;
-// Whether a command's words start a host: the first word after NAME=value assignments and the
-// wrappers is a host program. The words inside an assignment are never the program.
-function startsHost(words) {
-  let index = 0;
-  while (index < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]) || LAUNCH_WRAPPER.test(words[index]) || (words[index].startsWith('-') && index > 0))) index += 1;
-  return hostProgram(words[index]);
-}
 // gh pr merge flags that take a value, so the value is not read as the pull request.
 const VALUE_FLAGS = new Set(['--repo', '-R', '--match-head-commit', '--subject', '-t', '--body', '-b', '--body-file', '-F', '--author-email', '-A']);
 const GIT_VALUE_OPTIONS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--exec-path']);
@@ -1006,7 +988,9 @@ class MergeApprovals {
 
   // The one further try of a merge GitHub refused without a reason (toolkit-merge-retry.cjs, its only caller): notes
   // it, and the approval that merge used counts once more, for that full head alone and within its own day.
-  // `noted` is false when this head was tried before; `approval` says whether one was given back.
+  // `noted` is false when this head was tried before; `approval` says whether one was given back. The same write
+  // clears the count of failed reads (unreadBefore): a second write that failed lost the retry, and the owner was
+  // told GitHub refused again although no second merge ran (task 1030 row 120).
   tryAgain(repository, pr, sha) {
     const state = this.#read();
     if (state.retries.some(entry => ofHead(entry, repository, pr, sha))) return { noted: false, approval: false };
@@ -1016,6 +1000,7 @@ class MergeApprovals {
       approvals: used ? [...state.approvals, { ...used, sha }] : state.approvals,
       spent: state.spent.filter(entry => entry !== used),
       retries: [...state.retries, { repository, pr, sha, at: this.#now().toISOString() }],
+      unread: state.unread.filter(entry => !ofHead(entry, repository, pr, sha)),
     });
     return { noted: true, approval: Boolean(used) };
   }
@@ -1071,10 +1056,11 @@ function withoutUpkeep(text) { return normalise(text).replace(UPKEEP_MERGE, ' ')
 // too. Invariant: a launch the hold lets through carries no text the approval reader counts, because
 // that reader counts only lines with "merge" in them. Variables, substitutions and other shell
 // rewrites that build the letters from other text stay unread (the Not covered list).
-// A text as written (normalised) and with the marks a shell removes from inside a word dropped.
+// A text as written (normalised) and with the marks a shell removes from inside a word dropped, the $ of bash's
+// $'...' and $"..." among them in the last.
 function launchReadings(text) {
   const written = normalise(text);
-  return [written, written.replace(/[\\'"`^]/g, '')];
+  return [written, written.replace(/[\\'"`^]/g, ''), ...(/\$['"]/.test(written) ? [written.replace(/\$(?=['"])|[\\'"`^]/g, '')] : [])];
 }
 function mergeLetters(text) {
   return launchReadings(text).some(reading => /merge/i.test(reading));
@@ -1313,6 +1299,8 @@ function sharedSegment(command) {
   if (lead.some(word => /^\$|^[+*/%?-]?=$/.test(word))) return source;
   return [...lead.filter(word => /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)), ...program];
 }
+
+const launches = new HostLaunches({ commandsOf: (text, shell, unread) => sharedCommands(text, shell, null, unread), segmentOf: sharedSegment, spelledOut: launchReadings });
 
 // The refusal for a `gh pr merge` the shell runs that the merge reader (GH_PR_MERGE, which reads raw
 // text and judges each merge it finds) does not judge, or ''. Each segment is read the split way
@@ -1892,15 +1880,10 @@ function shellRefusal(text, cwd, registryOptions, shell, destinations) {
   // Pushes are judged on two readings, and a refusal under either stands: the split reading
   // (segments) and the shared shell reader's (sharedCommands), which reads quotes and escapes as the
   // shell does (O\'Brien, "g"it, "HEAD:ma"in) and unwraps wrappers and nested scripts.
-  const unread = { cut: false };
-  const shared = sharedCommands(text, shell, null, unread);
+  const read = launches.read(text, shell);
+  const { shared } = read;
   if (shared === null && /\b(?:push|merge)\b/i.test(text)) return refuse('Toolkit\'s shell reader cannot read this command (shells nested too deeply), and it may push or merge, so it is refused. Split it into plain commands.');
-  // A launch is read on the shared reader's commands only, which keep a quoted NAME=value whole and
-  // read a heredoc body as data, so a host name in a value, a path argument, a heredoc or a session
-  // name starts nothing. The commands it did read always decide; when it could not read the whole
-  // text (nested too deeply, or not at all), the text also counts as a launch when it names claude or
-  // codex as a word, as written or with the shell's quote and escape marks dropped (cl"aude").
-  if (mergeLetters(text) && ((shared || []).some(command => startsHost(sharedSegment(command)) || startsHost(command.words)) || ((shared === null || unread.cut) && launchReadings(text).some(reading => HOST_NAMED.test(reading))))) return refuse(LAUNCH_REFUSAL);
+  if (mergeLetters(text) && launches.starts(text, shell, read)) return refuse(LAUNCH_REFUSAL);
   const sharedParts = (shared || []).filter(command => !command.unreadableGh).map(sharedSegment).filter(words => words.length > 0);
   if (GH_REPO_SYNC.test(text)) return refuse('`gh repo sync` writes to a default branch without a pull request, so it is refused. Ask the user to run it themselves.');
   const unjudged = unjudgedMerge(text, shell);

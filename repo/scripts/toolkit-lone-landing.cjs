@@ -15,14 +15,17 @@
 // a LIGHT change with no review land by their own routes as before.
 // It changes nothing on GitHub. A read that fails or comes late refuses, with the reason and a retry,
 // and never reads as "not ready" (LandingSurvey.unread). One call reads what judging every open pull request
-// takes (toolkit-landing-reads.cjs), and the answers about exact commits are kept for a retry, so the
-// check fits its hook's time on a busy computer; a read stopped at its time limit is said to be that.
+// takes (toolkit-landing-reads.cjs), the answers about exact commits are kept for a retry, and in the merge
+// hold so is what the check had to ask, so its retry asks for all of it again in one call and fits the hook's
+// time on a busy computer; a read stopped at its time limit is said to be that.
 
 const { spawnSync } = require('node:child_process');
 const governance = require('./toolkit-governance-state.cjs');
 const { mergeTrainMembers } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
 const { TRAIN_CAP } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
+
+const { QUESTIONS_MINUTES } = require('./toolkit-landing-reads.cjs');
 
 const OUT_OF_TIME = 'Toolkit ran out of its own time for reading GitHub';
 
@@ -74,9 +77,10 @@ class LoneLanding {
     const late = this.#facts?.outOfTime;
     const subject = number ? `#${number}` : 'this pull request';
     const other = !late && error.pull && error.pull !== number ? ` If GitHub refuses that read of #${error.pull} every time, make #${error.pull} a draft or close it, then retry; or the owner can merge ${subject} with GitHub's own Merge button.` : '';
-    return `whether ${subject} may land alone could not be read (${late ? OUT_OF_TIME : error.message})${end} ${late
-      ? 'Retry it; a retry keeps what was already read about the same commits. The reads were too slow for this check\'s time, as on a busy computer.'
-      : `Retry it; if this repeats, run gh auth status.${other}`}`;
+    const retry = this.#facts?.goesOn
+      ? `Retry it; within ${QUESTIONS_MINUTES} minutes the next try asks GitHub for all of this in one read. The reads were too slow for this check's time, as on a busy computer.`
+      : `Retry it; the first read did not finish in this check's time, as on a busy computer. If that repeats, stop other work on this computer first${number ? `, or the owner can merge #${number} with GitHub's own Merge button` : ''}.`;
+    return `whether ${subject} may land alone could not be read (${late ? OUT_OF_TIME : error.message})${end} ${late ? retry : `Retry it; if this repeats, run gh auth status.${other}`}`;
   }
 
   // Why pull request `number` does not land alone while an open train carries it, with the way out, or null.
@@ -183,7 +187,7 @@ class LoneLanding {
 // null. Its GitHub reads use gh's full path (never a program in the folder) and stop at `deadline`, which
 // leaves the call time for the closure check after it.
 function hookCheck(merge, { cwd, registryOptions = {}, environment = process.env, deadline }) {
-  const facts = repository => new (require('./toolkit-merge-train-finder.cjs').GitHubFacts)(repository, { batch: true, keepIn: registryOptions,
+  const facts = repository => new (require('./toolkit-merge-train-finder.cjs').GitHubFacts)(repository, { batch: true, keepIn: registryOptions, landing: { pr: merge.pr, head: String(merge.sha || '').toLowerCase() },
     spawn: boundedGh({ ghPath: resolveExecutable('gh', { cwd, environment }), timeLeft: () => deadline - globalThis.performance.now() }) });
   return new LoneLanding({ cwd, registryOptions, facts }).merge(merge.repository, merge.pr);
 }

@@ -12,6 +12,7 @@
 // files, refusing a spec that lacks a part, holds a PLAN part, a secret, personal data or closing words.
 
 const layout = require('./programme-page-layout.cjs');
+const { doneWhenNumbers } = require('./programme-child-rows.cjs');
 
 const REQUIRED = Object.freeze(['PROBLEM', 'FIX', 'IF WE SKIP', 'DONE WHEN']);
 const NOT_WRITTEN = 'Not written yet.';
@@ -167,7 +168,25 @@ function goneHeadings(before, after, dropped) {
 function wordProof(before, after) {
   const [old, now] = [count(words(before)), count(words(after))];
   const [wasTicked, isTicked] = [count(tickedLines(before)), count(tickedLines(after))];
-  return { added: diff(now, old), ...goneHeadings(String(before ?? ''), String(after ?? ''), diff(old, now)), unticked: diff(wasTicked, isTicked), ticked: diff(isTicked, wasTicked) };
+  return { added: diff(now, old), ...goneHeadings(String(before ?? ''), String(after ?? ''), diff(old, now)), unticked: diff(wasTicked, isTicked), ticked: diff(isTicked, wasTicked), renumbered: movedNumbers(before, after) };
 }
 
-module.exports = Object.freeze({ REQUIRED, NOT_WRITTEN, NOT_PLANNED, NEAREST_NOT_WRITTEN, shapeProblems, hasNearest, taskPage, wordProof });
+// A row number (`**n.**`) is the id pull requests and verdicts name, so it stays on its row: the numbers `after` puts on other words than
+// `before` had them on. Swapping two rows' numbers keeps every word, so the words alone never show it.
+function movedNumbers(before, after) {
+  const held = text => new Map(doneWhenNumbers(String(text ?? '')).rows.filter(row => row.number !== null && row.id !== null).map(row => [row.id, row.text.replace(/\*\*/g, '').split(/\s+/).filter(Boolean).join(' ')]));
+  const [was, now] = [held(before), held(after)];
+  return [...now].filter(([number, text]) => was.has(number) && was.get(number) !== text).map(([number]) => number).sort((a, b) => a - b);
+}
+
+// Why `shape` refuses a text, from its wordProof, in plain words; '' when nothing does.
+function proofRefusal(proof) {
+  const listed = list => `${list.slice(0, 10).join(' ')}${list.length > 10 ? ` and ${list.length - 10} more` : ''}`;
+  const quoted = list => `${list.slice(0, 5).map(line => `"${line}"`).join(', ')}${list.length > 5 ? ` and ${list.length - 5} more` : ''}`;
+  return [proof.added.length ? `words added: ${listed(proof.added)}` : '', proof.dropped.length ? `words dropped: ${listed(proof.dropped)}` : '',
+    proof.unticked.length ? `ticked rows no longer ticked (keep each as \`- [x]\`): ${quoted(proof.unticked)}` : '',
+    proof.ticked.length ? `rows ticked that were not (a shape never ticks a row): ${quoted(proof.ticked)}` : '',
+    proof.renumbered.length ? `row numbers moved: ${proof.renumbered.join(', ')} (a row keeps its number: leave each \`**n.**\` on its own row)` : ''].filter(Boolean).join('; ');
+}
+
+module.exports = Object.freeze({ REQUIRED, NOT_WRITTEN, NOT_PLANNED, NEAREST_NOT_WRITTEN, shapeProblems, hasNearest, taskPage, wordProof, proofRefusal });

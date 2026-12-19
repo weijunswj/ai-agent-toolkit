@@ -35,8 +35,9 @@
 //     programme's carry reader (programme-owner-steps.cjs carryReader) answers exactly true: every commit
 //     since is a merge of the default branch git makes with no conflict, unchanged after, a merge whose
 //     only conflicts are in generated text CI checks (sync outputs, the rest of each file as git would
-//     merge it) or are fixed to exactly both sides' changes, each at its own place, or a commit that
-//     changes only version stamps and changelog notes. False or 'unknown' (a read that failed or came back
+//     merge it) or are fixed to exactly both sides' changes, each at its own place, a commit that
+//     changes only version stamps and changelog notes, or one that only rewords the pull request's own
+//     changelog note. False or 'unknown' (a read that failed or came back
 //     cut short) never carries; that pull request needs a delta review, a short one (only the lines
 //     toolkit-merge-resolution.cjs lists) when the conflict fixes alone hold lines to check. A PASS whose
 //     `Review class: merge-resolution from=<sha>` line marks a short review stands only while that still
@@ -127,7 +128,7 @@ const { nextBranch } = require('./toolkit-merge-train-steps.cjs');
 const reviewCap = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
 const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
 const resolutionCheck = require('./toolkit-merge-resolution.cjs');
-const { KeptReads, OpenPullsRead } = require('./toolkit-landing-reads.cjs');
+const { KeptQuestions, KeptReads, OpenPullsRead } = require('./toolkit-landing-reads.cjs');
 const { OwnAccount, aboardProblems, readSignedIn } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 
 const { VERDICT } = g2;
@@ -142,23 +143,42 @@ const TIERS = Object.freeze(['LIGHT', 'NORMAL', 'RISKY']);
 // `batch` reads what judging the open pull requests takes in a few calls (toolkit-landing-reads.cjs OpenPullsRead),
 // and what those do not hold through REST; without it each fact is a read of its own. `keepIn` (the
 // registry options naming Toolkit's user-state) keeps the answers about exact commits for a retry (KeptReads).
+// With `landing` too, the { pr, head } one check is about, its retry asks for all it needed in one call (KeptQuestions).
 class GitHubFacts {
   #spawn;
   #batch = null;
+  #questions = null;
+  #opened;
   // The first read GitHub did not answer (unanswered), in words, or null. Some facts read as unknown rather
   // than throw; LandingSurvey.unread tells such a skip from one GitHub's answers decided.
   failedRead = null;
   // Whether a read was stopped at its time limit: this computer was too slow, and GitHub refused nothing.
   outOfTime = false;
-  constructor(repository, { spawn = spawnSync, batch = false, keepIn = null } = {}) {
+  // Whether a retry of this landing asks for what this check needed in one call.
+  goesOn = false;
+  constructor(repository, { spawn = spawnSync, batch = false, keepIn = null, landing = null } = {}) {
     this.repository = repository;
     const run = keepIn ? new KeptReads(keepIn).spawn(spawn) : spawn;
     this.#spawn = (file, args, options) => this.#noted(args, run(file, args, options));
     // A batched read GitHub refused is read again through REST, so only one that did not finish is a failed read.
-    if (batch) this.#batch = new OpenPullsRead({ repository, run: args => {
+    if (batch && keepIn && SHA40.test(landing?.head || '')) this.#questions = new KeptQuestions(keepIn, { repository, pr: landing.pr, head: landing.head });
+    if (batch) this.#batch = new OpenPullsRead({ repository, asked: this.#questions?.last(), tooMuch: () => this.#questions.tooMuch(), run: args => {
       const result = run('gh', args, { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
       return result.error ? this.#noted(args, result) : result;
     } });
+  }
+  // The batched read of the open pull requests, or null. Once it answers, what the rest of this check needs is
+  // kept for its retry: the checks at each head whose newest verdict is a PASS or that carries its own version
+  // bump, and the task pages the verdicts name. A head judged for another reason is added when it is asked.
+  #open() {
+    if (this.#opened === undefined) {
+      this.#opened = this.#batch?.open() ?? null;
+      if (this.#opened && this.#questions) {
+        const asks = pull => this.#batch.files(pull.number)?.includes(VERSION_FILE) || g2.newestVerdict(this.#batch.comments(pull.number) || [])?.verdict === 'PASS';
+        this.goesOn = this.#questions.ask({ heads: this.#opened.pulls.filter(asks).map(pull => pull.head.sha), tasks: [...new Set(this.#tasksNamed())] });
+      }
+    }
+    return this.#opened;
   }
   #noted(args, result) {
     const why = unanswered(result);
@@ -168,20 +188,20 @@ class GitHubFacts {
   }
   #api(endpoint) { return ghPages(endpoint, '.[]?', this.#spawn); }
   defaultBranch() {
-    const open = this.#batch?.open();
+    const open = this.#open();
     if (open) return open.defaultBranch;
     const result = this.#spawn('gh', ['api', `repos/${this.repository}`, '--jq', '.default_branch'], { encoding: 'utf8', windowsHide: true });
     if (result.error || result.status !== 0) throw new Error(`could not read ${this.repository}: ${result.error ? result.error.message : String(result.stderr || '').trim()}`);
     return result.stdout.trim();
   }
-  pulls() { return this.#once('pulls', () => this.#batch?.open()?.pulls ?? this.#api(`repos/${this.repository}/pulls?state=open&per_page=100`)); }
+  pulls() { return this.#once('pulls', () => this.#open()?.pulls ?? this.#api(`repos/${this.repository}/pulls?state=open&per_page=100`)); }
   comments(number) { return this.#once(`comments:${number}`, () => this.#batch?.comments(number) ?? this.#api(`repos/${this.repository}/issues/${number}/comments?per_page=100`)); }
   // The branches here whose names start with `prefix`.
   branches(prefix) { return this.#api(`repos/${this.repository}/git/matching-refs/heads/${prefix.split('/').map(encodeURIComponent).join('/')}?per_page=100`).map(entry => entry.ref.slice('refs/heads/'.length)); }
   // The signed-in account (own-account.cjs), read once; unknown when `gh api user` does not answer.
   viewer() {
     return this.#once('viewer', () => {
-      const batched = OwnAccount.of(this.#batch?.open()?.viewer);
+      const batched = OwnAccount.of(this.#open()?.viewer);
       return batched.known ? batched : readSignedIn({ run: this.#spawn });
     });
   }
@@ -194,10 +214,15 @@ class GitHubFacts {
   #seen = new Map();
   // The check contexts at a full commit SHA (required-checks.cjs fromRest): every page of its check runs,
   // the workflow runs at that head and its combined status. A read that fails throws.
-  checks(sha) { return this.#once(`checks:${sha}`, () => this.#batch?.checks(sha) ?? readCommitChecks(this.repository, sha, this.#spawn)); }
+  checks(sha) {
+    return this.#once(`checks:${sha}`, () => {
+      if (this.#questions && sha !== this.#open()?.main.head) this.#questions.askHead(sha);
+      return this.#batch?.checks(sha) ?? readCommitChecks(this.repository, sha, this.#spawn);
+    });
+  }
   // The default branch's head: { checks, committedAt }, its contexts and when it was committed.
   mainChecks(branch) {
-    const open = this.#batch?.open();
+    const open = this.#open();
     if (open?.defaultBranch === branch) return { checks: this.checks(open.main.head), committedAt: open.main.committedAt };
     const result = this.#spawn('gh', ['api', `repos/${this.repository}/commits/${encodeURIComponent(branch)}`, '--jq', '[.sha, .commit.committer.date] | @tsv'], { encoding: 'utf8', windowsHide: true });
     const [head, at] = String(result.stdout || '').trim().split('\t');
@@ -205,7 +230,9 @@ class GitHubFacts {
     return { checks: this.checks(head), committedAt: at };
   }
   files(number) { return this.#once(`files:${number}`, () => this.#batch?.files(number) ?? this.#api(`repos/${this.repository}/pulls/${number}/files?per_page=100`).map(file => file.filename)); }
-  mergeBase(base, head) {
+  mergeBase(branch, head) {
+    const open = this.#open();
+    const base = open?.defaultBranch === branch ? open.main.head : branch;
     const result = this.#spawn('gh', ['api', `repos/${this.repository}/compare/${encodeURIComponent(base)}...${head}`, '--jq', '.merge_base_commit.sha'], { encoding: 'utf8', windowsHide: true });
     if (result.error || result.status !== 0) throw new Error(`could not compare ${base}...${head}`);
     return result.stdout.trim();
@@ -215,11 +242,19 @@ class GitHubFacts {
   carries(from, to) { return this.#reader()(from, to); }
   resolution(from, to) { return this.#reader().resolution(from, to); }
   #reader() { return (this.#carries ??= carryReader({ repository: this.repository, transport: this.#transport() })); }
-  // The carry reader's GitHub, with the default branch's name answered from the batched read.
+  // The carry reader's GitHub, with the default branch's name answered from the batched read and what a commit
+  // holds against that branch asked of its head there, the exact commit read just now, so a retry keeps that too.
   #transport() {
     const gh = resolutionCheck.ghTransport(this.#spawn);
-    const open = this.#batch?.open();
-    return open ? { request: (method, endpoint) => (endpoint === `repos/${this.repository}` ? { status: 200, json: { default_branch: open.defaultBranch } } : gh.request(method, endpoint)) } : gh;
+    const open = this.#open();
+    if (!open) return gh;
+    const name = encodeURIComponent(open.defaultBranch), compare = `repos/${this.repository}/compare/`;
+    const atHead = endpoint => {
+      if (endpoint.endsWith(`...${name}?per_page=1`)) return `${endpoint.slice(0, -`${name}?per_page=1`.length)}${open.main.head}?per_page=1`;
+      return endpoint.startsWith(`${compare}${name}...`) ? `${compare}${open.main.head}${endpoint.slice(compare.length + name.length)}` : endpoint;
+    };
+    return { request: (method, endpoint) => (endpoint === `repos/${this.repository}` ? { status: 200, json: { default_branch: open.defaultBranch } }
+      : gh.request(method, atHead(endpoint))) };
   }
   #carries = null;
   // A task page's text (review-cap.cjs taskPageText: an issue body, a pull request's empty), or null when it
@@ -554,7 +589,7 @@ function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers, commen
       // The PASS carried over may itself be a short resolution review: its own start must still hold.
       const short = resolutionProblem(comments, moved.from, passed.resolution, facts);
       if (short) return { skip: short };
-      return { verdict: passed, tier: higher(byFiles, passed.tier), g2: `${passed.link} (PASS at ${from}, carried over main merges that are clean, generated-only or fixed in place, and version bumps)`, route: { wording } };
+      return { verdict: passed, tier: higher(byFiles, passed.tier), g2: `${passed.link} (PASS at ${from}, carried over main merges that are clean, generated-only or fixed in place, version bumps and new words in its own changelog note)`, route: { wording } };
     }
     const shortReview = carried === false && facts.resolution(moved.from, head);
     if (shortReview && shortReview.verdict === 'SHORT') return { skip: `${none}; its PASS at ${from} does not carry to it: a main merge since fixed a conflict in ${[...new Set(shortReview.files.map(entry => entry.file))].join(', ')} with lines to check, so it needs a short resolution review of only those lines (brief and verdict: ${resolutionCheck.classLine(moved.from)}), listed by ${landing.node('toolkit-merge-resolution.cjs', `--from ${moved.from} --to ${head}${facts.repository ? ` --repo ${facts.repository}` : ''}`)}` };

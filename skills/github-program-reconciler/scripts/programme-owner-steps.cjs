@@ -125,8 +125,8 @@ const blocksMeet = (a, b) => a.some(x => b.some(y => x.start <= y.end && y.start
 
 // The carry reader: whether a passed review at `from` still holds at the PR head `to`. It holds when
 // every commit on the first-parent path from `to` back to `from` is either a clean merge of the default
-// branch or a commit that changes only version stamps and changelog notes (the merge train's bump
-// reader). A merge of the default branch is clean when its second parent is on that branch and both:
+// branch, a commit that changes only version stamps and changelog notes (the merge train's bump
+// reader), or one that only rewords the pull request's own changelog note (ownNoteWording). A merge of the default branch is clean when its second parent is on that branch and both:
 // - git makes it with no conflict: in each file both sides changed against their merge base (the branch,
 //   and the default branch), no block of changed lines on one side overlaps or touches a block on the
 //   other (changedBlocks), and neither side added, removed or renamed it; or each file where they meet is
@@ -312,13 +312,31 @@ function carryReader({ transport, repository }) {
     }
     return short;
   };
+  // The default branch's name, read once.
+  const mainName = () => {
+    defaultBranch ??= get(`repos/${repository}`).default_branch;
+    if (typeof defaultBranch !== 'string' || !defaultBranch) throw new Error('unreadable');
+    return encodeURIComponent(defaultBranch);
+  };
+  // Whether a commit changes nothing but the wording of the pull request's own changelog note
+  // (toolkit-version-at-merge.cjs wordingOnly, read from the note's two texts): true, false or 'unknown' (a
+  // list cut short). Its own note is the one note the branch adds against the default branch: with another one
+  // there, as on a branch stacked on another pull request, whose it is cannot be told, so it never carries.
+  const ownNoteWording = (sha, parent, files) => {
+    const { isFragment, wordingOnly } = require('../../../repo/scripts/toolkit-version-at-merge.cjs');
+    if (!Array.isArray(files) || files.length !== 1 || files[0]?.status !== 'modified' || !isFragment(files[0].filename)) return false;
+    const branch = get(`repos/${repository}/compare/${mainName()}...${sha}`).files;
+    if (!whole(branch)) return 'unknown';
+    const notes = branch.filter(file => names(file).some(isFragment));
+    if (notes.length !== 1 || notes[0].status !== 'added' || notes[0].filename !== files[0].filename) return false;
+    const [before, after] = [parent, sha].map(ref => text(ref, files[0].filename));
+    return before !== null && after !== null && wordingOnly(before, after);
+  };
   // One merge of the default branch: true (clean, generated-only or fixed in place), false, 'unknown' (a list
   // of changed files is cut short), { cannot } (files it could not judge) or { short } (only hand-fixed files
   // hold lines to check).
   const cleanMainMerge = (merge, [first, second], head) => {
-    defaultBranch ??= get(`repos/${repository}`).default_branch;
-    if (typeof defaultBranch !== 'string' || !defaultBranch) throw new Error('unreadable');
-    if (!['ahead', 'identical'].includes(get(`repos/${repository}/compare/${second}...${encodeURIComponent(defaultBranch)}?per_page=1`).status)) return false;
+    if (!['ahead', 'identical'].includes(get(`repos/${repository}/compare/${second}...${mainName()}?per_page=1`).status)) return false;
     // compare A...B is B against the merge base of A and B, so these two share one base.
     const branchCompare = get(`repos/${repository}/compare/${second}...${first}`);
     const branchFiles = branchCompare.files;
@@ -380,7 +398,10 @@ function carryReader({ transport, repository }) {
       const parents = commits.get(sha);
       if (parents.length === 1) {
         const { trainBumpFiles } = require('../../../repo/scripts/toolkit-issue-closure.cjs');
-        if (!trainBumpFiles(get(`repos/${repository}/commits/${sha}`).files)) return { verdict: 'FULL' };
+        const changed = get(`repos/${repository}/commits/${sha}`).files;
+        const carries = trainBumpFiles(changed) || ownNoteWording(sha, parents[0], changed);
+        if (!carries) return { verdict: 'FULL' };
+        if (carries === 'unknown') unknown = true;
       } else if (parents.length === 2) {
         const clean = cleanMainMerge(sha, parents, to);
         if (clean === false) return { verdict: 'FULL' };
