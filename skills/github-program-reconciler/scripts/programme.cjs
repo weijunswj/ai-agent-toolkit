@@ -1956,7 +1956,14 @@ const commands = {
     const patch = args.patchValue !== undefined ? args.patchValue : readJsonFile(args.patch, 'patch');
     const note = patch?.private?.agent_uat?.state === 'STARTED' ? refuseWaitingLaunch(Number(args.issue), deps) : null;
     const attention = TERMINAL.includes(patch?.lifecycle) ? showAttention(parentDoc, args, deps) : null;
-    const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => state.applyPatch('child', doc, patch, { writer, parentDoc }) });
+    // The blockers the patch adds are checked against the pages they name; the rows it holds are counted open from now.
+    const blockers = Array.isArray(patch?.blockers) ? new (require('./programme-blocker-write.cjs').BlockerWrite)({ ProgrammeError, binding: context.binding, repository: context.repository,
+      request: (...call) => context.transport.request(...call) }) : null;
+    const page = blockers?.check({ issue: Number(args.issue), previous: context.store.read('child', args.issue).doc?.blockers, next: patch.blockers });
+    const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => {
+      const next = state.applyPatch('child', doc, patch, { writer, parentDoc });
+      return blockers ? state.noteOpenRows(next, page) : next;
+    } });
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);
     return { ...writeResult('child', args.issue, result, writer), ...(attention ? { attention } : {}), ...(note ? { note } : {}), ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
   },

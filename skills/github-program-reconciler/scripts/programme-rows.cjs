@@ -368,6 +368,17 @@ const ROWS_BEGIN = /^<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ROWS /m;
 const SETTLED_MARKS = new Set(['\u2705', '\u27a1\ufe0f']);
 const STRUCK_WHOLE = /^~~(?:(?!~~)[\s\S])+~~$/;
 function openPageRows(body) {
+  const page = pageRows(body);
+  if (page.unreadable) return page;
+  const rows = page.rows.filter(row => !row.settled).map(({ id, text }) => ({ id, text }));
+  return { ids: rows.map(row => row.id), rows };
+}
+
+// Every row of a task page, read as openPageRows reads the open ones: { numbered, rows } or { unreadable }. `numbered`
+// is false for DONE WHEN rows whose ids are only their places. A row is { id, text, label, settled, moved, dropped }:
+// `label` the bold text it starts with or null, `settled` true when it is ticked, done, moved or dropped, `moved` the
+// task it moved to (a ticked row whose text says `moved to #n`) or null, `dropped` true for a struck-out table row.
+function pageRows(body) {
   const text = String(body || '').replace(/\r\n/g, '\n');
   const { readPage } = require('./github-page.cjs');
   if (ROWS_BEGIN.test(text)) {
@@ -381,19 +392,24 @@ function openPageRows(body) {
       const cells = line.replace(/^\|/, '').replace(/\|[ \t]*$/, '').split(/(?<!\\)\|/).map(cell => cell.trim());
       const row = cells.length === 3 && line.startsWith('|') ? /^(\S+) ([1-9][0-9]?)$/u.exec(cells[0]) : null;
       if (!row) return { unreadable: 'its ROWS table has a line that does not read as a row' };
-      if (!SETTLED_MARKS.has(row[1]) && !STRUCK_WHOLE.test(cells[1])) rows.push({ id: Number(row[2]), text: cells[1] });
+      const dropped = STRUCK_WHOLE.test(cells[1]);
+      rows.push(rowRead(Number(row[2]), dropped ? cells[1].slice(2, -2) : cells[1], SETTLED_MARKS.has(row[1]) || dropped, { text: cells[1], dropped }));
     }
-    return { ids: rows.map(row => row.id), rows };
+    return { numbered: true, rows };
   }
-  if (!/WHEN/i.test(text)) return { ids: [], rows: [] };
+  if (!/WHEN/i.test(text)) return { numbered: false, rows: [] };
   const childRows = require('./programme-child-rows.cjs');
   const doubt = childRows.unreadable(text);
   if (doubt) return { unreadable: `it cannot be read for certain (${doubt})` };
-  const checks = childRows.doneWhenChecks(text);
+  const { numbered, rows: checks } = childRows.doneWhenNumbers(text);
   const shared = checks.find(check => check.id === null && check.number !== null);
   if (shared) return { unreadable: `more than one of its DONE WHEN rows has the number ${shared.number}: take it off the newer one, and the next row-write gives that row its own` };
-  const rows = checks.filter(check => !check.ticked).map(({ id, text: what }) => ({ id, text: what }));
-  return { ids: rows.map(row => row.id), rows };
+  return { numbered, rows: checks.map(check => rowRead(check.id, check.text, check.ticked)) };
+}
+
+function rowRead(id, words, settled, { text = words, dropped = false } = {}) {
+  const moved = settled ? require('./programme-child-rows.cjs').MOVED.exec(words) : null;
+  return { id, text, label: /^\*\*((?:(?!\*\*).)+)\*\*/.exec(words)?.[1].trim() || null, settled, moved: moved ? Number(moved[1]) : null, dropped };
 }
 
 // The row ids the PR's texts settle whole for task `number` in this repository: every readable Rows line
@@ -426,5 +442,5 @@ function mergedSettled(claims) {
 // the same `open`.
 const closureRows = Object.freeze({ open: openPageRows, settled: settledRows });
 
-module.exports = Object.freeze({ closureRows, mergedSettled, parseRowsLine, rowsLines, namedTasks, prClaims, recordClaim, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf,
+module.exports = Object.freeze({ closureRows, pageRows, mergedSettled, parseRowsLine, rowsLines, namedTasks, prClaims, recordClaim, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf,
   ROWS_MAX, rowsProblems, rowsChangeProblems, doneWhenList, withoutDoneWhenList, storedStates, rowsCount, rowsLeft, rowsTableBody });
