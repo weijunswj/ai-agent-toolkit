@@ -15,7 +15,6 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { userStateDirectory } = require('./toolkit-user-state.cjs');
 
 const WORDS_BASENAME = 'governance-owner-words.v1.json';
 const WORDS_SCHEMA = 'toolkit.governance-owner-words.v1';
@@ -48,8 +47,9 @@ function writeWhole(file, value) {
 class OwnerWords {
   #file; #now;
 
-  constructor({ registryOptions = {}, now = () => new Date() } = {}) {
-    this.#file = path.join(userStateDirectory(registryOptions), WORDS_BASENAME);
+  // `folder` is Toolkit's private user state (toolkit-user-state.cjs userStateDirectory).
+  constructor({ folder, now = () => new Date() }) {
+    this.#file = path.join(folder, WORDS_BASENAME);
     this.#now = now;
   }
 
@@ -109,9 +109,9 @@ class OwnerWords {
 class KeptAnswers {
   #folder; #words; #now;
 
-  constructor({ registryOptions = {}, now = () => new Date() } = {}) {
-    this.#folder = path.join(userStateDirectory(registryOptions), KEPT_FOLDER);
-    this.#words = new OwnerWords({ registryOptions, now });
+  constructor({ folder, now = () => new Date() }) {
+    this.#folder = path.join(folder, KEPT_FOLDER);
+    this.#words = new OwnerWords({ folder, now });
     this.#now = now;
   }
 

@@ -1098,8 +1098,9 @@ class PromptHold {
     this.#epochs = new SessionEpochs({ registryOptions, now });
     this.#tickets = new ReplyTickets({ registryOptions, now, gate: this.#gate });
     this.#bank = new BankTickets({ registryOptions, now });
-    this.#words = new OwnerWords({ registryOptions, now });
-    this.#kept = new KeptAnswers({ registryOptions, now });
+    const folder = governance.userStateDirectory(registryOptions);
+    this.#words = new OwnerWords({ folder, now });
+    this.#kept = new KeptAnswers({ folder, now });
     this.#environment = environment || {};
     this.#now = now;
   }

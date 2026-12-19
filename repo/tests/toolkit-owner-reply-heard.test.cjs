@@ -121,7 +121,7 @@ function chat(t, { environment = {}, earlier = true, shown = true, decided = tru
     if (pointer) ownerPrompt.main(['command', pointer], { environment: shell, stdout: { write: text => { printed += text; } }, nowMs: clock - 10 * SECOND });
     return printed;
   };
-  return { ctx, repo, now, sessionId, transcript, opens, joins, hook, row, write, reply, show, start, tickets, epochs, epoch, use, merge, check, repositoryId, tick: ms => { clock += ms; },
+  return { ctx, repo, now, folder: path.dirname(ctx.options.registryPath), sessionId, transcript, opens, joins, hook, row, write, reply, show, start, tickets, epochs, epoch, use, merge, check, repositoryId, tick: ms => { clock += ms; },
     waits: () => tickets.pendingFor(sessionId, epoch()) !== null };
 }
 
@@ -696,7 +696,7 @@ test('the session-start question tells the agent what a reply with no Toolkit li
 // governance is noted even where this chat was shown nothing yet, so the table another chat showed is still shown.
 test('a kept answer stands through what is not the owner\'s word on it, and ends with any other own message; toolkit governance typed in a new chat is noted', t => {
   const own = chat(t);
-  const kept = new KeptAnswers({ registryOptions: own.ctx.options, now: own.now });
+  const kept = new KeptAnswers({ folder: own.folder, now: own.now });
   const of = () => kept.of(own.sessionId, own.epoch(), own.repositoryId);
   const keep = () => {
     own.show();
@@ -717,7 +717,7 @@ test('a kept answer stands through what is not the owner\'s word on it, and ends
   keep();
   assert.equal(kept.of('another-chat', own.epoch(), own.repositoryId), null);
   // Of two runs at once, only one takes it (PR 2205 G2 L2).
-  const second = new KeptAnswers({ registryOptions: own.ctx.options, now: own.now });
+  const second = new KeptAnswers({ folder: own.folder, now: own.now });
   assert.deepEqual([second.of(own.sessionId, own.epoch(), own.repositoryId), of()].map(found => found.newest), [true, true], 'both read it');
   assert.equal(kept.claim(own.sessionId, own.epoch(), own.repositoryId).entry.answer, '1A');
   assert.equal(second.claim(own.sessionId, own.epoch(), own.repositoryId), null);
@@ -735,7 +735,7 @@ test('a kept answer stands through what is not the owner\'s word on it, and ends
 // The same question can be asked by the session-start hook in another chat: the reply there is the owner's newest word too.
 test('a reply to the session-start question ends an answer about the same repository kept in another chat', t => {
   const own = chat(t, { shown: false, decided: false });
-  const words = new OwnerWords({ registryOptions: own.ctx.options });
+  const words = new OwnerWords({ folder: own.folder });
   own.opens('first message');
   const given = words.marks(own.repositoryId);
   assert.equal(words.stands('answer', own.repositoryId, given), true);

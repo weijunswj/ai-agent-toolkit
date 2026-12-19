@@ -10,6 +10,7 @@ const governanceBank = require('./toolkit-governance-bank.cjs');
 const summary = require('./toolkit-governance-summary.cjs');
 const { LastShown } = require('./toolkit-governance-standing.cjs');
 const { KeptAnswers, OwnerWords } = require('./toolkit-governance-words.cjs');
+const { userStateDirectory } = require('./toolkit-user-state.cjs');
 
 // What the owner is told when a read their answer needs did not finish: the answer is kept, neither used nor
 // refused, and used by itself once a read works and shows nothing changed (owner decision INT-TK421-1775).
@@ -64,8 +65,9 @@ class ChatReplies {
     this.#registryOptions = registryOptions;
     this.#tickets = new governanceBank.BankTickets({ registryOptions });
     this.#epochs = new gate.SessionEpochs({ registryOptions });
-    this.#kept = new KeptAnswers({ registryOptions });
-    this.#words = new OwnerWords({ registryOptions });
+    const folder = userStateDirectory(registryOptions);
+    this.#kept = new KeptAnswers({ folder });
+    this.#words = new OwnerWords({ folder });
     this.session = typeof session === 'string' && session !== '' ? session : null;
     this.cloud = cloud;
   }

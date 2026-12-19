@@ -268,7 +268,7 @@ const MERGE_TICKET = Object.freeze({ summary: 'A change they ask for in words co
 // background, and shows the result, so the owner never types the command again to see it.
 const agentsWait = () => `Agents: this line is for you alone. Show the owner the lines above exactly as printed, leaving out this line. Then, in this same turn, run node "${script()}" setup --wait once, in the background where your app has one, and ask the owner nothing meanwhile: it waits for this step by itself, up to ${require('./toolkit-governance-journey.cjs').SWEEP_WAIT_MINUTES} minutes, and prints the result. Show that result as printed and follow its own Agents line. Never start a second wait for the same step, and never run a command shown to the owner.`;
 
-// Under an answer kept because a read it needs did not finish (BankTickets.hold): the agent waits in the
+// Under an answer kept because a read it needs did not finish (KeptAnswers, toolkit-governance-words.cjs): the agent waits in the
 // background, and the answer is used by itself, so the owner never says it again.
 const agentsHeld = () => `Agents: this line is for you alone. Show the owner the lines above exactly as printed, leaving out this line. Then, in this same turn, run node "${script()}" setup --wait once, in the background where your app has one, and ask the owner nothing meanwhile: it reads again by itself, up to ${require('./toolkit-governance-journey.cjs').SWEEP_WAIT_MINUTES} minutes, and uses the kept answer once nothing shown has changed. Show its result as printed and follow its own Agents line. Where a wait you started for it still runs, start no second one. If their next own message comes back with a Toolkit ticket, send it as that ticket says.`;
 
@@ -311,7 +311,7 @@ class BankTickets {
 
   constructor({ registryOptions = {}, now = () => new Date() } = {}) {
     this.#file = path.join(governance.userStateDirectory(registryOptions), TICKETS_BASENAME);
-    this.#words = new OwnerWords({ registryOptions, now });
+    this.#words = new OwnerWords({ folder: path.dirname(this.#file), now });
     this.#now = now;
   }
 

@@ -25,8 +25,7 @@ function settingsRefused(t) {
   return { ctx, tries };
 }
 // The programme file update. GitHub makes its pull request only where `github.made`, and never answers.
-function updateRefused(t) {
-  const ctx = fixture(t, { quiet: true, minToolkit: '0.1.0' });
+function updateRefused(t, ctx = fixture(t, { quiet: true, minToolkit: '0.1.0' })) {
   const github = { made: false, open: null }, tries = [];
   ctx.cli = { ...QUIET, switchTransport: { openProgrammeUpdate: () => github.open, openRefresh: () => null, publishProgrammeUpdate: (...args) => {
     tries.push(args);
@@ -73,6 +72,22 @@ test('red-first: the same for the programme file update, answered 1B or in words
     assert.match((await run(ctx, ['setup'])).out, UPDATE, words);
     assert.equal(tries.length, 1, words);
   }
+});
+
+// The guard against a stray yes holds while another yes stands: it answers no question still open.
+test('a plain yes after an answer was used is never taken as a yes to the other question while an earlier yes stands', async t => {
+  const { ctx, tries } = updateRefused(t, governedSince(t, { minToolkit: '0.1.0' }));
+  const update = ctx.cli.switchTransport;
+  const github = fakeGitHub(ctx);
+  ctx.cli = { ...ctx.cli, switchTransport: update };
+  assert.match((await run(ctx, ['setup'])).out, SETTINGS);
+  await reply(ctx, '1A');
+  assert.equal(tries.length, 1);
+  await reply(ctx, 'change store');
+  const stray = await reply(ctx, 'yes');
+  assert.match(stray.out, /^This was not read as an answer\. Your earlier yes no longer stands, and nothing was written\./m);
+  assert.match(stray.out, UPDATE);
+  assert.deepEqual([github.writes, tries.length], [[], 1]);
 });
 
 test('red-first: a no said in a message that got no ticket ends the yes before the next setup acts on it; other work does not', async t => {

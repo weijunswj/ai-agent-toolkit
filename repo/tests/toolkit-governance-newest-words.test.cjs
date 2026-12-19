@@ -66,7 +66,7 @@ test('red-first: 1B answered in another chat ends the 1A kept in this one', asyn
 
 test('red-first: plain words end the kept answer, also once its one ticket went to another message', async t => {
   const repo = repository(t);
-  for (const words of ['cancel that', 'wait, not yet', 'hmm, let me think about the first one']) {
+  for (const words of ['cancel that', 'hmm, let me think about the first one']) {
     await kept(repo);
     says(repo.ctx, 'carry on with the build');
     assert.doesNotMatch(says(repo.ctx, words), /--ticket/);

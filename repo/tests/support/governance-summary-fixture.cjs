@@ -172,7 +172,7 @@ function fakeGitHub(ctx, { squash = true, alerts = 'enabled', unreadable = null,
 // The branch's rules require `contexts`, RULESET_CHECK being one of the repository's own.
 const RULESET_CHECK = 'Quote Basis click budget';
 const protectedBy = (...contexts) => () => ({ ok: true, default_branch: 'main', repository: {}, rules: [{ type: 'required_status_checks', parameters: { required_status_checks: contexts.map(context => ({ context, integration_id: 15368 })) } }], classic: null, toolkit_ruleset: null });
-const governedSince = t => fixture(t, { quiet: true, requiredChecks: ['plain-text'], commitFiles: { ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/dependabot.yml': DEPENDABOT } });
+const governedSince = (t, more = {}) => fixture(t, { ...more, quiet: true, requiredChecks: ['plain-text'], commitFiles: { ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/dependabot.yml': DEPENDABOT } });
 
 // The controller takeover's read of the table (toolkit-governance-takeover.cjs).
 const takeoverCheck = async (ctx, ...flags) => {

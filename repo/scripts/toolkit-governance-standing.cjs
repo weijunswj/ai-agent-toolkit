@@ -10,6 +10,7 @@ const records = require('./toolkit-governance-parts.cjs');
 const protection = require('./toolkit-governance-protection.cjs');
 const security = require('./toolkit-governance-security.cjs');
 const { OwnerWords } = require('./toolkit-governance-words.cjs');
+const { userStateDirectory } = require('./toolkit-user-state.cjs');
 
 const identityOf = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
 
@@ -52,7 +53,7 @@ class StandingYes {
   constructor({ registryOptions, repositoryId, given = null }) {
     this.#registryOptions = registryOptions;
     this.#id = repositoryId;
-    this.#words = new OwnerWords({ registryOptions });
+    this.#words = new OwnerWords({ folder: userStateDirectory(registryOptions) });
     this.#given = given;
   }
 
