@@ -667,10 +667,15 @@ function spellingReadings(text) {
 // ref (FILLED_REF where it is filled in), and gh given its words by xargs or parallel (FED_GH).
 const LANDS = /merge|push|\brepo[^\S\n][^;|&\n]{0,200}\bsync\b|\bgit\/refs\/heads\/|\b(?:updateRefs?|enqueuePullRequest)\b/i;
 // The words xargs or parallel gives gh stand nowhere in the text, so any gh on its line counts. On a later line (a
-// script of `sh -c`) a gh counts only where its own words, past its options, are filled in or run out, so under an
-// xargs line `gh pr view 5`, `gh -R o/a issue list` and `gh --version` pass.
-const GH_OPTIONS = '(?:\\s+(?:(?:-R|--repo|--hostname)[\\s=]+[^\\s-]\\S*|--?(?!repo\\b|hostname\\b)[a-z][\\w-]*(?:=\\S+)?)){0,4}';
-const FED_GH = new RegExp(`\\b(?:xargs|parallel)\\b(?:[^;|&\\n]{0,200}\\b[gG][hH]\\b|[^;|&]{0,200}\\b[gG][hH]\\b(?!${GH_OPTIONS}\\s+(?:(?!pr\\b|repo\\b)[a-z]|(?:pr|repo)${GH_OPTIONS}\\s+[a-z]|--(?:version|help)\\b)))`);
+// script of `sh -c`) a gh counts unless its own words, past its options, are written out whole, so under an xargs line
+// `gh pr view 5`, `gh -R o/a issue list` and `gh --version` pass, and `gh pr me{} 5` and `gh alias {}` do not. Every
+// repeat is bounded, so the read stays linear.
+const GH_OPTIONS = '(?:\\s{1,64}(?:(?:-R\\s{0,64}=?|--(?:repo|hostname)(?:=|\\s{1,64}))[^\\s=-]\\S{0,200}|--?(?!repo\\b|hostname\\b)[a-z][\\w-]{0,64}(?:=\\S{1,200})?)){0,4}';
+const GH_WORD = '[a-z][a-z-]{0,64}(?![\\w\\x01$`{%!*?[-])';
+const FED_GH = new RegExp(`\\b(?:xargs|parallel)\\b(?:[^;|&\\n]{0,200}\\b[gG][hH]\\b|[^;|&]{0,200}\\b[gG][hH]\\b(?!${GH_OPTIONS}\\s{1,64}(?:(?!(?:pr|repo|alias)\\b)${GH_WORD}|(?:pr|repo)${GH_OPTIONS}\\s{1,64}${GH_WORD}|alias\\s{1,64}(?!import\\b)${GH_WORD}(?![^;|&\\n]{0,200}[\\x01{%])|--(?:version|help)\\b)))`);
+// The name xargs or parallel puts its input in, when it is not {} (-I X, -iX, --replace=X).
+const FED_NAME = /\b(?:xargs|parallel)(?:\s{1,16}-[\w-]{1,32}(?:=\S{0,64}|\s{1,16}\d{1,9})?){0,8}?\s{1,16}-(?:\w{0,16}[IJ]\s{0,16}|i|-replace=)([\w%@]{1,64})/;
+const named = (text) => { const name = FED_NAME.exec(text)?.[1]; return name ? text.replaceAll(name, '\x01') : text; };
 // The screen reads the call as JSON, where a line break, a return and a tab are a backslash and a letter: the text
 // with them as line ends and a blank, so the word after one stands by itself (`mutation {\n updateRef(...)`).
 const brokenLines = (text) => text.replace(/\\\\(?:\\r)?\\n/g, '').replace(/\\([nrt])/g, (match, letter) => (letter === 't' ? ' ' : '\n'));
@@ -687,8 +692,9 @@ function mentionsMergeOrPush(input) {
   try { text = JSON.stringify(input || {}); } catch { return true; }
   // The spelling readings drop the marks of what the shell fills in, so they also read the text with those kept.
   const spelled = (one) => [one, ...spellingReadings(one), ...spellingReadings(one.replace(/\$(?=[\w{(@*#?!])|`|\{\}/g, '\x01'))];
-  const lined = spelled(brokenLines(text));
-  if (lined.some((reading) => FED_GH.test(reading))) return true;
+  // A backtick with no command after it closes a pair, so in x=`gh pr list` the word list is whole.
+  const lined = spelled(brokenLines(text).replace(/`(?![\w$./(~])/g, ' '));
+  if (lined.some((reading) => FED_GH.test(reading) || FED_GH.test(named(reading)))) return true;
   const readings = [...spelled(text), ...lined];
   // GitHub decodes a path's percent escapes (`git/refs/heads%2Fmain`) and reads a doubled slash as one.
   const paths = readings.flatMap((reading) => [reading, reading.replace(/%([2-7][0-9A-Fa-f])/g, (match, hex) => String.fromCharCode(parseInt(hex, 16)))]);

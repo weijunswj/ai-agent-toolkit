@@ -17,6 +17,7 @@ const hold = require('../scripts/toolkit-merge-hold.cjs');
 const claude = require('../scripts/toolkit-governance-hook.cjs');
 const codex = require('../scripts/toolkit-codex-helper-hook.cjs');
 const landing = require('../scripts/toolkit-landing-reader.cjs');
+const { HostLaunches } = require('../scripts/toolkit-host-launch.cjs');
 const { scriptCommands } = require('../scripts/toolkit-shell-call.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 const closureGuard = { checkPullRequest: () => ({ status: 'allowed' }) };
@@ -231,7 +232,7 @@ test('another program\'s own api words pass, and a renamed gh whose path or gh t
     // A folder named repos is no path of GitHub's (PR 2206 G2 L1). Red before: each was refused.
     'cd ~/repos/app && node server.js api -X PUT "$URL"', 'cd /home/me/repos/app && node server.js api -X PUT "$URL"; git merge main', 'cd "C:/Users/me/repositories/app"; node server.js api -X PUT "$URL"', 'node --cwd=/srv/repos/app server.js api -X PUT "$URL"', 'cd "$HOME/repos/app" && node server.js api -X PUT "$URL"', 'cd C:\\src\\repos\\app; node server.js api -X PUT "$URL"',
     // Another program's host and token, and a comparison (row 79).
-    'node server.js api -X PUT "$URL" --hostname localhost', 'node server.js api -X PUT "$URL" --hostname github-mock.test', 'API_TOKEN=$T node server.js api -X PUT "$URL"', '[ "$KIND" = repos ] && node server.js api -X PUT "$URL"', '$kind = "users"; node server.js api -X PUT "$URL"',
+    'node server.js api -X PUT "$URL" --hostname localhost', 'node server.js api -X PUT "$URL" --hostname github-mock.test', 'API_TOKEN=$T node server.js api -X PUT "$URL"', '[ "$KIND" = repos ] && node server.js api -X PUT "$URL"', '$kind = "users"; node server.js api -X PUT "$URL"', 'node x.js --host $env:GH_HOST; node server.js api -X PUT "$URL"', 'if ($env:GH_TOKEN -eq $null) { node server.js api -X PUT "$URL" }', 'cmd /c "node server.js api -X PUT %URL%"',
   ]), []);
   assert.deepEqual(passing(ctx, [BASH[0], BASH[2]], [
     'U=repos/owner/a/pulls/5/merge; ./hub api -X PUT "$U"', 'W=merge; U=repos/owner/a/pulls/5/$W; ./hub api -X PUT "$U"', 'U=repos/owner/a/pulls/5/mer"ge"; ./hub api -X PUT "$U"', 'U="repos"/owner/a/pulls/5/$W; ./hub api -X PUT "$U"', 'U=/repos/owner/a/merges; ./hub api "$U" -f base=main -f head=x',
@@ -241,6 +242,8 @@ test('another program\'s own api words pass, and a renamed gh whose path or gh t
     './hub api -X PUT "$U" -f merge_method=squash', 'U="https://api.github.com/$X"; ./hub api -X PUT "$U"', './hub api -X PUT "$U" -H "Accept: application/vnd.github+json"', './hub api -X PUT "$U" -H "X-GitHub-Api-Version: 2022-11-28"', 'R=repos; P=pulls; U=$R/o/a/$P/5/merge; ./hub api -X PUT "$U"',
     // gh's own option and settings, and PowerShell's spaced assignment (#1807 row 79, PR 2206 G2 L6). Red before: each passed.
     './hub api -X PUT "$U" --hostname github.com', './hub api --hostname=octo.ghe.com -X PUT "$U"', 'GH_HOST=github.com ./hub api -X PUT "$U"', 'GH_TOKEN=$T ./hub api -X PUT "$U"', 'export GH_ENTERPRISE_TOKEN=$T; ./hub api -X PUT "$U"', "$R = 'repos'; $P = 'pulls'; $U = \"$R/o/a/$P/5/merge\"; ./hub api -X PUT \"$U\"",
+    // PowerShell's and cmd's own ways to set them (PR 2209 G2 L1). Red before: each passed.
+    '$env:GH_HOST = "github.com"; ./hub api -X PUT "$U"', "$env:GH_HOST='github.com'; ./hub api -X PUT $U", '$env:GH_TOKEN = $T; ./hub api -X PUT "$U"', '$Env:GH_ENTERPRISE_TOKEN ??= $T; ./hub api -X PUT "$U"', "$R= 'repos'; ./hub api -X PUT \"$U\"", 'cmd /c "set GH_HOST=github.com&& hub api -X PUT %U%"', 'set GH_TOKEN=%T%&& hub api -X PUT "%U%"', 'cmd /v /c "set GH_HOST=github.com&& hub api -X PUT !U!"',
     // Beside a folder named repos, and on a server of its own.
     'cd ~/repos/app && U=repos/owner/a/pulls/5/$W; ./hub api -X PUT "$U"', 'U=https://ghe.example.com/api/v3/repos/owner/a/$K/5; ./hub api -X PUT "$U"', 'U=/repos/owner/a/$K/5; ./hub api -X PUT "$U"', 'U=$B/repos/owner/a/$K/5; ./hub api -X PUT "$U"',
   ]), []);
@@ -312,6 +315,9 @@ const REF_WRITES = [
   ...['\n', '\t', '\r\n', '\n\t', '\\n', '\\t'].flatMap(gap => ['updateRef', 'updateRefs', 'enqueuePullRequest', 'update\'"Ref"\''].map(field => `gh api graphql -f query='mutation {${gap}${field}(input:{refId:"x"}){clientMutationId}}'`)),
   `gh api graphql -f query='mutation {\n  a: viewer\n\tup\\\ndateRef(input:{refId:"x"}){clientMutationId}}'`, 'M=update\ngh api graphql -f query="\nmutation {\n\t${M}Ref(input:{refId:\\"x\\"}){clientMutationId}}"',
   `R=heads/main\ngh\tapi -X PATCH repos/owner/a/git/refs/$R -f sha=${SHA}`, 'gh repo\tsync owner/a', 'cat words |\nxargs gh pr', "cat words | xargs -I{} sh -c '\ngh pr {} 5'", "cat words | xargs -I{} sh -c '\n  gh -R owner/a pr {} 5'", "cat words | xargs -IX sh -c '\ngh pr X 5'",
+  // Half a word that xargs completes, a gh alias it fills in, and the same under another name (PR 2209 G2 M2). Red before: each passed.
+  ...['gh pr me{} 5', 'gh -R owner/a pr me{} 5', 'gh pr -R owner/a m{}e 5', 'gh alias {} 5', 'gh alias set a {}', 'gh alias import {}', 'gh pr me`cat {}` 5'].flatMap(line => ["\n", 'echo a\n  '].map(start => `cat words | xargs -I{} sh -c '${start}${line}'`)),
+  ...['-IX', '-I X', '-n 1 -I X', '-iX', '--replace=X'].map(name => `cat words | xargs ${name} sh -c '\n  gh pr meX 5'`), "cat words | xargs -I item sh -c '\n  gh pr meitem 5'", "cat words | xargs -I% sh -c '\n  gh -R owner/a alias % 5'",
   // The path filled in at two places, and with a slash doubled.
   `G=git; H=heads; gh api -X PATCH repos/owner/a/$G/refs/$H/main -f sha=${SHA}`, `G=git/refs; gh api -X PATCH repos/owner/a/$G/heads/main -f sha=${SHA}`, `gh api -X PATCH repos/owner/a/\${G:-git}/refs/h$H/main -f sha=${SHA}`,
   // Filled in by the shell's own words or by find (#1807 row 77), or at its start. Red before: the first three passed.
@@ -322,7 +328,7 @@ const REF_WRITES = [
 // Each hook keeps its own copy of that screen, since a module they share may be what failed to load: a copy changed
 // alone would leave one host narrower than the other.
 test('both hooks screen a merge hold that cannot load with the same lines', () => {
-  const copied = file => ['^const LANDS = .*$', '^const GH_OPTIONS = .*$', '^const FED_GH = .*$', '^const API_WRITE = .*$', '^const brokenLines = .*$','^const FILLED_REF = .*$', '^const FILLED_FIELD = .*$', '^const landsIn = .*$', '^function mentionsMergeOrPush\\(input\\) \\{\\n[\\s\\S]*?\\n\\}$']
+  const copied = file => ['^const LANDS = .*$', '^const GH_OPTIONS = .*$', '^const GH_WORD = .*$', '^const FED_GH = .*$', '^const FED_NAME = .*$', '^const named = .*$', '^const API_WRITE = .*$', '^const brokenLines = .*$','^const FILLED_REF = .*$', '^const FILLED_FIELD = .*$', '^const landsIn = .*$', '^function mentionsMergeOrPush\\(input\\) \\{\\n[\\s\\S]*?\\n\\}$']
     .map(line => new RegExp(line, 'm').exec(fs.readFileSync(path.join(__dirname, '..', 'scripts', file), 'utf8').replace(/\r\n/g, '\n'))?.[0]);
   assert.ok(copied('toolkit-governance-hook.cjs').every(Boolean));
   assert.deepEqual(copied('toolkit-codex-helper-hook.cjs'), copied('toolkit-governance-hook.cjs'));
@@ -356,7 +362,8 @@ test('with the merge hold unable to load, a write to a branch\'s ref is refused 
       'gh api repos/owner/a/git/refs -f ref="refs/heads/$B" -f sha=abc', 'cat "$ROOT/.git/$F"', 'cat .git/refs/$B', 'curl https://raw.githubusercontent.com/o/api/refs/heads/main/a.md', 'npm run api -- --ref "$B"',
       // A line's end is a command's end: the next line's words are its own.
       // #1807 row 78 (PR 2206 G2 L5). Red before: each of these but the one after a return was refused.
-      ...['gh -R owner/a issue list', 'gh --version', '  gh pr view 5', 'x=$(gh pr view 5 --json title)', 'gh pr -R owner/a view 5', 'gh --repo "$R" pr view 5', '\r\ngh pr view 5'].map(next => `git ls-files | xargs wc -l\n${next}`),
+      ...['gh -R owner/a issue list', 'gh --version', '  gh pr view 5', 'x=$(gh pr view 5 --json title)', 'gh pr -R owner/a view 5', 'gh --repo "$R" pr view 5', '\r\ngh pr view 5', 'gh pr update-branch 5', 'gh alias list', 'x=`gh pr list`', 'gh alias set co "pr checkout"', 'gh repo view owner/a'].map(next => `git ls-files | xargs wc -l\n${next}`),
+      "ls | xargs -I{} sh -c '\n  gh pr view {} --json title'", "ls | xargs -I item sh -c '\n  gh pr view item\n  gh issue list'",
       'ls "$X/heads/"; gh api repos/owner/a/pulls/5', 'ls "$(dirname "$0")/heads/"; gh api repos/owner/a/pulls/5', 'ls "$X/heads/main"; gh api -X GET repos/owner/a/pulls/5 --jq .state', 'find . -name "*.json" -exec gh api repos/owner/a/contents/{} \\;',
       'git ls-files | xargs wc -l\ngh pr view 5 --json title', 'git ls-files | xargs wc -l\ngh api "repos/$O/$R/issues/5"', 'cd repo\nnpm run sync', 'echo "The `git` tool and its api"', 'gh api repos/owner/a/pulls/5\n\tgh api "repos/$O/$R/git/matching-refs/heads/$B"', `gh api graphql -f query="{ repository(owner: \\"$O\\", name: \\"$R\\") { id } }"`,
     ]), [], `${host} refuses`);
@@ -500,6 +507,25 @@ test('hostile shapes beside an unread landing never let it through, and the read
   for (const screen of [landing.landingWords, command => codex.flagged({ tool_name: 'Bash', tool_input: { command } })]) for (const piece of ['<&>', '>|', 'pr ', 'pr >&1 ', '1']) {
     const result = growth(screen, size => `merge pr ${piece.repeat(Math.floor(size / piece.length))}`, { maxSize: 1 << 17 });
     assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
+  }
+});
+
+// PR 2209 G2 L2. Red before: each coproc looked through all the words after it, and with the hold unable to load, a run of
+// = after gh's repository option was read from each of its places (80,000 took 12 seconds). Both hooks hold the same short
+// check (the test above), and each reader is timed alone, where a slow one is not hidden by the rest of the decision.
+test('the launch reader and the short check for a hold that cannot load read long odd text in step with its length', t => {
+  const ctx = context(t);
+  const launches = new HostLaunches({ commandsOf: text => [{ words: text.split(' ') }], segmentOf: command => command.words, spelledOut: text => [text] });
+  const broken = { decide() { throw new Error('boom'); }, mayMerge() { throw new Error('boom'); } };
+  const short = command => claude.respond('PreToolUse', { cwd: os.tmpdir(), tool_name: 'Bash', tool_input: { command } }, { environment: {}, ...ctx.options, mergeHold: broken });
+  const cases = [
+    ...['coproc ', 'start ', 'start "a b" ', 'start /b ', 'start "'].map(piece => [text => launches.starts(text, 'posix'), '', piece]),
+    ...['=', '-R =', '-R gh ', '-a ', ' ', 'gh alias ', 'gh pr m', 'xargs gh ', '-I X ', 'a-'].map(piece => [short, 'ls | xargs -n1 ls\ngh -R ', piece]),
+  ];
+  for (const [read, lead, piece] of cases) {
+    const result = growth(read, size => lead + piece.repeat(Math.floor(size / piece.length)), { startSize: 1 << 14, maxSize: 1 << 18 });
+    assert.ok(result.ok, `${JSON.stringify(lead + piece)}: ${result.message}`);
+    t.diagnostic(`${JSON.stringify(lead + piece)}: ${result.message}`);
   }
 });
 

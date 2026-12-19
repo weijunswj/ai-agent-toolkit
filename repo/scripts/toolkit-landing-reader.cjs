@@ -135,10 +135,14 @@ function withHoles(text, spans) {
   return [out.join(''), ...inner].join('\n');
 }
 
+// A text with what cmd, or a program that fills in {}, puts there as holes; `cmd` says whether the command names cmd.
+const NAMES_CMD = /\bcmd\b/i;
+const cmdHoles = (text, cmd) => { const read = text.replace(/\{\}/g, HOLE).replace(CMD_VARIABLE, HOLE); return cmd ? read.replace(CMD_DELAYED, HOLE) : read; };
+
 // The readings of a command's text a shell may make, holes in place.
 function readingsOf(text) {
-  let plain = text.replace(/\^/g, '').replace(/\$(?:\{IFS\}|IFS\b)/g, ' ').replace(/\{\}/g, HOLE).replace(CMD_VARIABLE, HOLE);
-  if (/\bcmd\b/i.test(plain)) plain = plain.replace(CMD_DELAYED, HOLE);
+  let plain = text.replace(/\^/g, '').replace(/\$(?:\{IFS\}|IFS\b)/g, ' ');
+  plain = cmdHoles(plain, NAMES_CMD.test(plain));
   if (/%\S\s{1,8}in\b/i.test(plain)) plain = plain.replace(CMD_LOOP, HOLE);
   if (/\bparallel\b/.test(plain)) plain = plain.replace(/\{[\d./#%-]{1,8}\}/g, HOLE);
   // A quoted list is one word after another: ["gh", "pr"], 'pr','merge', 'gh',['pr'.
@@ -394,9 +398,11 @@ function pathMayLand(word, method, names, heads, hidden) {
 
 // What points at GitHub's API. A folder named repos (`~/repos/app`, `/srv/repos/app`, `C:/Users/me/repos/app`) is no
 // path of its own: what stands before it, from the word's start, is a home, a drive or a folder.
-// PowerShell's spaced assignment (`$R = 'repos'`) starts a statement, which `[ "$X" = repos ]` does not.
-const NAMES_GITHUB = /(?<![\w.-]|(?:^|[\s=])(?:~|[A-Za-z]:|\/[\w.-]{1,64})(?:\/[\w.-]{1,64}){0,16}\/)(?:repos|repositories)\/|(?<![\w.-])pulls\/|(?:=|(?:^|[\n;&|({\]])[ \t]{0,8}\u0001[ \t]{1,8}=[ \t]{0,8})\/?(?:repos|repositories|pulls)(?![\w./-])/;
+// PowerShell's assignment (`$R = 'repos'`) starts a statement, which `[ "$X" = repos ]` does not.
+const NAMES_GITHUB = /(?<![\w.-]|(?:^|[\s=])(?:~|[A-Za-z]:|\/[\w.-]{1,64})(?:\/[\w.-]{1,64}){0,16}\/)(?:repos|repositories)\/|(?<![\w.-])pulls\/|(?:=|(?:^|[\n;&|({\]])[ \t]{0,8}\u0001[ \t]{0,8}=[ \t]{0,8})\/?(?:repos|repositories|pulls)(?![\w./-])/;
 const GITHUB_MARK = /\bmerge_method\b|\bapi\.github\.com\b|\bvnd\.github\b|\bx-github-|\bGH_(?:HOST|TOKEN|ENTERPRISE_TOKEN)\b|--hostname[\s=]{1,4}(?:github\.com|[\w-]{1,64}\.ghe\.com)(?![\w.-])/i;
+// PowerShell's way to set one of gh's settings ($env:GH_HOST = ...), where reading its value names nothing.
+const GH_SETTING = /\$(?=env:GH_(?:HOST|TOKEN|ENTERPRISE_TOKEN)[ \t]{0,8}(?:\?\?|\+)?=(?!=))/gi;
 const HOME_FOLDER = /\$(?:HOME\b|\{HOME\}|env:(?:HOME|USERPROFILE)\b)(?=["']?[/\\])/gi;
 
 // The methods that land nothing.
@@ -533,14 +539,14 @@ class Reading {
 // `g repo sync`, and for `g api` where its words, as `reading` answers for gh's own, are a write that may land
 // (`namesGithub` says whether the text names GitHub).
 const LOOPS = /^(?:for|foreach|select|case)$/i;
-function renamedGh(commands, reading, namesGithub) {
+function renamedGh(commands, cmd, reading, namesGithub) {
   return commands.some(({ words }) => {
     const program = words.findIndex(word => !/^[A-Za-z_]\w*=/.test(word));
     if (program < 0 || PRINTS.test(words[program])) return false;
     const gh = words.findIndex(word => fitsGh(word) === 2);
     // A command's first api word answers for its later ones.
     const api = words.indexOf('api', program + 1);
-    if (api > 0 && (gh < 0 || gh > api) && reading().apiLands(words.slice(api + 1).map(word => withHoles(word.replace(/\{\}/g, HOLE), true).split('\n')[0]), namesGithub)) return true;
+    if (api > 0 && (gh < 0 || gh > api) && reading().apiLands(words.slice(api + 1).map(word => withHoles(cmdHoles(word, cmd), true).split('\n')[0]), namesGithub)) return true;
     return words.some((word, at) => {
       if ((word !== 'merge' && word !== 'sync') || at <= program + 1 || (gh >= 0 && gh < at)) return false;
       // Past gh's own -R between pr and merge.
@@ -577,8 +583,8 @@ function mayHoldUnreadLanding(given, { judged = [], commands = [], alwaysRefused
   for (const { pattern, keep } of judged) rest = rest.replace(new RegExp(pattern.source, `${pattern.flags.replace('g', '')}g`), (...match) => `${READ}${keep ? match[keep] : ''}`);
   let whole = null; let github = null;
   const readings = readingsOf(rest);
-  const namesGithub = () => (github ??= readingsOf(rest.replace(HOME_FOLDER, '~')).some(reading => new Reading(reading, alwaysRefused, headNames).namesGithub()));
-  if (renamedGh(commands, () => (whole ??= new Reading(rest, alwaysRefused, headNames)), namesGithub)) return true;
+  const namesGithub = () => (github ??= readingsOf(rest.replace(HOME_FOLDER, '~').replace(GH_SETTING, '')).some(reading => new Reading(reading, alwaysRefused, headNames).namesGithub()));
+  if (renamedGh(commands, NAMES_CMD.test(rest), () => (whole ??= new Reading(rest, alwaysRefused, headNames)), namesGithub)) return true;
   return readings.some(reading => {
     const fed = fedNames(reading);
     return fed === false ? landingWords(text) : [reading, ...(fed ? [fed] : [])].some(one => MAY_NAME_GH.test(one) && new Reading(one, alwaysRefused, headNames).lands());

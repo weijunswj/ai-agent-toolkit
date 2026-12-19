@@ -155,6 +155,10 @@ test('a host spelled another way, behind coproc, start or a dot, or piped to a s
     // What may stand before the program.
     [`. claude ${L}`, everywhere], [`coproc claude ${L}`, everywhere], [`coproc C { claude ${L}; }`, [['claude', 'Bash'], ['codex', 'Bash']]], [`start '' claude ${L}`, everywhere], [`start "" /b claude ${L}`, everywhere],
     [`start "a title" claude ${L}`, everywhere], [`start "title" claude ${L}`, everywhere], [`start /d C:/x /wait claude ${L}`, everywhere], [`cmd /c start "a title" claude ${L}`, everywhere], [`cmd /c start /b claude ${L}`, everywhere],
+    // A quoted host is never start's title, whatever stands before it (PR 2209 G2 M1). Red before: each started.
+    [`start "claude" ${L}`, everywhere], [`start "" "claude" ${L}`, everywhere], [`start 'codex' exec "merge 5"`, everywhere], [`start /b "claude" ${L}`, everywhere], [`cmd /c start "" "claude" ${L}`, everywhere], [`cmd /c start "" "C:/tools/claude.exe" ${L}`, everywhere],
+    [`cmd /c start "a title" /wait "claude" ${L}`, everywhere], [`cmd /c start "npx claude" x ${L}`, everywhere], [`X="claude"; start claude ${L}`, everywhere], [`echo 'claude'; cmd /c start claude ${L}`, everywhere], [`start 'claude' -ArgumentList '${L}'`, everywhere],
+    [`bash -c "cmd /c start \\"a title\\" claude -p merge"`, [['claude', 'Bash'], ['codex', 'Bash']]],
     // A script printed into a shell, by itself, past another program and with its line breaks escaped.
     [`echo 'claude ${L}' | bash`, everywhere], ['echo claude -p "merge 5" | sh', everywhere], [`printf '%s' 'claude ${L}' | sh`, everywhere], [`printf 'cd x\\nclaude ${L}\\n' | bash`, everywhere], [`echo 'claude ${L}' | sudo bash -s`, everywhere],
     [`echo 'claude ${L}' | tee x.sh | bash -`, everywhere], [`echo 'git status' | cat; echo 'npx codex exec "merge 5"' | bash /dev/stdin`, everywhere], [`echo 'claude ${L}' | pwsh`, everywhere], [`'claude ${L}' | pwsh -Command -`, everywhere], [`bash -c "echo 'claude -p merge' | bash"`, everywhere],
@@ -168,7 +172,7 @@ test('a host spelled another way, behind coproc, start or a dot, or piped to a s
   // What only prints, stores or searches such text, and a name that is a variable, a title or a file, starts nothing.
   const others = [
     `echo 'claude ${L}' > notes.md`, `echo 'claude ${L}' | grep x`, `echo 'claude ${L}' | tee notes.md`, `echo 'claude ${L}'; echo 'git merge main' | bash`, `echo 'echo "claude merge"' | bash`, `echo 'claude ${L}' || bash`, "echo 'git merge main' | bash",
-    '. ./env.sh; git merge main', 'start notepad claude.md; git merge main', 'start "claude notes" notepad merge.md', 'coproc cat claude.md; git merge main', '$claude = "merge"; git status', 'grep "claude$" notes.md; git merge main', 'ls claude | grep merge', 'cat .claude/x.sh | bash; git merge main',
+    '. ./env.sh; git merge main', 'start notepad claude.md; git merge main', 'start "claude notes" notepad merge.md', 'echo "notepad"; start notepad claude merge.md', 'coproc cat claude.md; git merge main', '$claude = "merge"; git status', 'grep "claude$" notes.md; git merge main', 'ls claude | grep merge', 'cat .claude/x.sh | bash; git merge main',
   ];
   assert.deepEqual(others.flatMap(command => everywhere.filter(([host, tool]) => launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${command}`)), []);
 });

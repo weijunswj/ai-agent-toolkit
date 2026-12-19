@@ -22,33 +22,35 @@ const HOST_NAMED = /\b(?:claude|codex)\b/i;
 // The launch wrappers the launch rule reads past to the program a command runs, with their dash options.
 // PowerShell's `.` runs the program after it, and bash's coproc may give it a name (`coproc C { claude; }`).
 const LAUNCH_WRAPPER = /^(?:env|npx|bunx|pnpm|dlx|exec|nohup|start|coproc|\.)$/i;
-// What a text holds between two quote marks next to each other, worked out once when asked.
-function quotedPieces(text) {
-  let pieces = null;
-  return piece => (pieces ??= new Set(['"', "'"].flatMap(mark => text.split(mark).slice(1, -1).map(one => one.replace(/\\$/, ''))))).has(piece);
-}
-// The place of the program cmd's start runs: past its options (/d's folder too) and the window title, its first
-// argument when that is written in quotes (`quoted`). Read again as cmd's own words, a title is no longer one word.
+// The window titles a text gives cmd's start: what stands in quotes right after a start and its options. Read again as
+// cmd's own words a title has lost its quotes, so each is looked for in the text, in that place alone.
+const START_TITLE = /\bstart(?:\s{1,16}(?:\/d\s{1,16}(?:[^\s"']{1,200}|"[^"\n]{0,200}")|\/[a-z]{1,16}(?::[^\s"']{0,64})?)){0,8}\s{1,16}\\?(["'])([^"'\n]{0,200}?)\\?\1/gi;
+const startTitles = text => new Set([...text.matchAll(START_TITLE)].map(([, , title]) => title));
+// The place of the program cmd's start runs: past its options (/d's folder too) and its window title. A host's own name
+// is never stepped over: PowerShell's start takes no title, and bash hands start its words without their quotes.
 const MOST_TITLE_WORDS = 16;
-function afterStart(words, from, quoted) {
+function afterStart(words, from, titles) {
   let index = from;
-  const options = () => { while (/^\/[a-z]+(?::\S*)?$/i.test(words[index] || '')) index += /^\/d$/i.test(words[index]) ? 2 : 1; };
+  const options = () => { while (/^\/[a-z]+(?::\S*)?$/i.test(words[index] || '') && !hostProgram(words[index])) index += /^\/d$/i.test(words[index]) ? 2 : 1; };
   options();
-  for (let end = Math.min(words.length - 1, index + MOST_TITLE_WORDS); end > index; end -= 1) if (quoted(words.slice(index, end).join(' '))) { index = end; break; }
+  if (titles.size && !hostProgram(words[index])) for (let end = Math.min(words.length - 1, index + MOST_TITLE_WORDS); end > index; end -= 1) if (titles.has(words.slice(index, end).join(' '))) { index = end; break; }
   options();
   return index;
 }
-// Whether a command's words start a host: the first word after NAME=value assignments and the
-// wrappers is a host program. The words inside an assignment are never the program.
-function startsHost(words, quoted) {
+// The word a command runs: the first after NAME=value assignments and the wrappers. Given the text's `titles`, what
+// start and coproc may take before their program is passed over too.
+function programOf(words, titles = null) {
   let index = 0;
   while (index < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]) || LAUNCH_WRAPPER.test(words[index]) || (words[index].startsWith('-') && index > 0))) {
     index += 1;
-    if (/^start$/i.test(words[index - 1])) index = afterStart(words, index, quoted);
-    else if (/^coproc$/i.test(words[index - 1]) && words.indexOf('{', index) >= 0 && words.indexOf('{', index) <= index + 1) index = words.indexOf('{', index) + 1;
+    if (titles && /^start$/i.test(words[index - 1])) index = afterStart(words, index, titles);
+    else if (titles && /^coproc$/i.test(words[index - 1])) index += words[index] === '{' ? 1 : words[index + 1] === '{' ? 2 : 0;
   }
-  return hostProgram(words[index]);
+  return words[index];
 }
+// Whether a command's words start a host, read both ways: which of them a title is can be a guess, so a host in the
+// first place always counts.
+const startsHost = (words, titles) => hostProgram(programOf(words)) || hostProgram(programOf(words, titles));
 // A shell that reads its script from what is piped to it: no script option and no file named. PowerShell's
 // `-Command -` leaves the `-` alone.
 const READS_STDIN = /^(?:-.*|\/dev\/stdin|\/proc\/self\/fd\/0)$/;
@@ -86,8 +88,8 @@ class HostLaunches {
   // $'claude' are one word), so a text with one is read without it too.
   starts(text, shell, read = this.read(text, shell), depth = 0) {
     const { shared, cut } = read;
-    const quoted = quotedPieces(text);
-    if ((shared || []).some(command => startsHost(this.segmentOf(command), quoted) || startsHost(command.words, quoted))) return true;
+    const titles = startTitles(text);
+    if ((shared || []).some(command => startsHost(this.segmentOf(command), titles) || startsHost(command.words, titles))) return true;
     if ((shared === null || cut) && this.spelledOut(text).some(reading => HOST_NAMED.test(reading))) return true;
     if (depth > 3) return false;
     const inner = [...(/\$['"]/.test(text) ? [text.replace(/\$(?=['"])/g, '')] : []), ...pipedScripts(shared || [])];
