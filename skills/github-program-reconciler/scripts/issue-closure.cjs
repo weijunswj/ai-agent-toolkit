@@ -25,24 +25,26 @@ function closingReferences(text, repository) {
     return lo;
   };
   const result = [];
-  const add = (target, offset, pattern) => {
+  const add = (target, offset, pattern, word) => {
     if (result.length >= 1000) throw new Error('Too many closing targets to inspect.');
     const url = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/(\d+)/i.exec(target);
     const short = /^(?:([^#]+))?#(\d+)/.exec(target);
     const number = Number((url || short)[2]);
     if (!Number.isSafeInteger(number)) throw new Error('Invalid issue number.');
     result.push({ repository: (url?.[1] || short?.[1] || repository).toLowerCase(), number,
-      offset, line: lineAt(offset), pattern });
+      offset, line: lineAt(offset), wordLine: lineAt(word), pattern });
   };
-  // GitHub's documented short forms, with defensive URL/Markdown matching. Lists continue
-  // only across explicit list separators, never arbitrary intervening prose.
-  const adjacent = new RegExp(`${KEYWORD}[ \\t]*(?::[ \\t]*)?(${REFERENCE}(?:[ \\t]*(?:,|and\\b|&)[ \\t]*${REFERENCE})*)`, 'gi');
+  // GitHub's documented short forms, with defensive URL/Markdown matching. The closing word reaches its
+  // first target across any white space, line breaks and blank lines included: GitHub closed #1808 from a
+  // commit message whose subject ended "the same fix" and whose body began "#1808 row 132" (c6c0524,
+  // 18 Dec 2026). Lists continue only across explicit list separators, never arbitrary intervening prose.
+  const adjacent = new RegExp(`${KEYWORD}\\s*(?::\\s*)?(${REFERENCE}(?:[ \\t]*(?:,|and\\b|&)[ \\t]*${REFERENCE})*)`, 'gi');
   for (const match of text.matchAll(adjacent)) {
-    for (const ref of match[1].matchAll(new RegExp(REFERENCE, 'gi'))) add(ref[1] || ref[2], match.index + match[0].indexOf(match[1]) + ref.index, 'closing-keyword');
+    for (const ref of match[1].matchAll(new RegExp(REFERENCE, 'gi'))) add(ref[1] || ref[2], match.index + match[0].indexOf(match[1]) + ref.index, 'closing-keyword', match.index);
   }
   // Incident defence, not a claim about independently verified GitHub grammar.
   const incident = new RegExp(`\\b(?:closed|resolved)\\b[ \\t]*(?::[ \\t]*)?\\(see[ \\t]+${REFERENCE}[ \\t]*\\)`, 'gi');
-  for (const match of text.matchAll(incident)) add(match[1] || match[2], match.index, 'incident-record-link');
+  for (const match of text.matchAll(incident)) add(match[1] || match[2], match.index, 'incident-record-link', match.index);
   return result;
 }
 
