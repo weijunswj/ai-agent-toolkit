@@ -389,7 +389,7 @@ test('the finder: an in-place fix boards on its carried PASS; a fix with lines t
   assert.deepEqual(result.ready, ['#1', '#4'], JSON.stringify(result));
   const short = reviewed.slice(0, 12);
   const member = JSON.parse(fs.readFileSync(out, 'utf8')).members[0];
-  assert.deepEqual([member.pr, member.g2], [1, `https://example.test/c/1 (PASS at ${short}, carried over main merges that are clean, generated-only or fixed in place, and version bumps)`]);
+  assert.deepEqual([member.pr, member.g2], [1, `https://example.test/c/1 (PASS at ${short}, carried over main merges that are clean, generated-only or fixed in place, version bumps and new words in its own changelog note)`]);
   assert.match(reasons['#2'] || '', new RegExp(`its PASS at ${short} does not carry to it: a main merge since fixed a conflict in src/guard\\.js with lines to check, so it needs a short resolution review of only those lines \\(brief and verdict: Review class: merge-resolution from=${reviewed}\\), listed by node "[^"]+/repo/scripts/toolkit-merge-resolution\\.cjs" --from ${reviewed} --to ${heads.guardMoved} --repo ${REPOSITORY}$`));
   assert.match(reasons['#3'] || '', new RegExp(`its PASS at ${short} does not carry to it \\(a commit since is more than a version bump or a main merge whose conflict fixes alone hold lines to check\\): it needs a delta review$`));
   assert.match(reasons['#5'] || '', new RegExp(`is a short resolution review from ${short}, but the commits since ${short} are more than main merges whose conflict fixes alone hold lines to check: it needs a full delta review from its last full PASS$`));
