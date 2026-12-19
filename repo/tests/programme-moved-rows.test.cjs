@@ -143,7 +143,7 @@ test('#1467 row 180: --untick opens a moved row again in its place, with its num
     assert.equal(command(fake, { untick: ['5'] }).outcome, 'DONE');
     const now = bodyOf(fake);
     assert.deepEqual(onPage(now), [...open, 5].sort((a, b) => a - b));
-    assert.ok(now.replace(/\r/g, '').includes(lineOf(page, 5).replace('\r', '').replace('[x]', '[ ]')));
+    assert.ok(now.replace(/\r/g, '').includes(lineOf(page, 5).replace(/\r/g, '').replace('[x]', '[ ]')));
     assert.ok(!offPage(now).includes(5));
     assert.deepEqual(done(now), { ticked: 8 - open.length - 1, total: 8 });
     assert.equal(command(fake, { untick: ['5'] }).outcome, 'NOOP');
