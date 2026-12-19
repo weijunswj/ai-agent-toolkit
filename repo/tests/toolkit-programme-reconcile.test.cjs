@@ -1588,7 +1588,7 @@ test('a second repository orders native sub-issues like the Programme Graph, inc
   assert.equal(settled.summary, 'No changes');
 });
 
-test('native sub-issues follow the status bands: a task in progress moves ahead of a queued task with a lower number', () => {
+test('native sub-issues follow the queue numbers: a task in progress never moves ahead of a lower number', () => {
   const outcomes = [{ issue: 8, class: 'COMMITTED', parent: 7, order: 1 }, { issue: 9, class: 'COMMITTED', parent: 7, order: 2 }];
   const { github, store, reconciler } = setup({ repository: 'other/tool', parentIssue: 7, outcomes,
     issues: gh => { for (const outcome of outcomes) gh.addIssue(outcome.issue, { parent: 7 }); } });
@@ -1598,9 +1598,9 @@ test('native sub-issues follow the status bands: a task in progress moves ahead 
   store.mutate('child', 8, { writer, parentDoc, change: doc => ({ ...doc, lifecycle: 'ACTIVE', blockers: ['waits for #9'] }) });
   store.mutate('child', 9, { writer, parentDoc, change: doc => state.assignGate(doc, { assignment: 'g1-9', role: 'G1' }) });
   const dry = reconciler().run();
-  assert.deepEqual(dry.findings.filter(finding => finding.code === 'NATIVE_ORDER_DRIFT').map(finding => finding.issue), [7]);
+  assert.deepEqual(dry.findings.filter(finding => finding.code === 'NATIVE_ORDER_DRIFT'), []);
   reconciler().run({ apply: true });
-  assert.deepEqual(github.issues.get(7).subs, [9, 8], 'WORKING · IN PROGRESS (its G1 just launched), then the started task with only a note (WORKING · NEXT UP)');
+  assert.deepEqual(github.issues.get(7).subs, [8, 9], 'the started task with only a note (WORKING · NEXT UP), then the one whose G1 just launched (WORKING · IN PROGRESS)');
 });
 
 test('merged PRs with green checks list open issues for the controller without closing them', () => {

@@ -948,7 +948,7 @@ test('agent UAT first: a readable blocker makes a merged task BLOCKED and shows 
   assert.equal(owedOn(f).current,undefined,'a BLOCKED task leaves CURRENT');
 });
 
-test('agent UAT first: a task owing the agent\'s UAT is next up, after work in progress and before a task awaiting sign-off',()=>{
+test('agent UAT first: a task owing the agent\'s UAT is next up, between its neighbours by queue number',()=>{
   const f=fixture([2,3,4]);
   pr(f,22,merged('2026-11-07T00:00:00Z','Refs #2',{head:UAT_HEAD})); pr(f,33,{head:NEW,body:'Refs #3'}); pr(f,44,merged('2026-11-07T00:00:00Z','Refs #4',{head:OTHER_HEAD}));
   owing(f, doc=>({pr:{...doc.pr,number:22},uat:{state:'PENDING',at_head:UAT_HEAD}}));
@@ -956,8 +956,8 @@ test('agent UAT first: a task owing the agent\'s UAT is next up, after work in p
   f.store.mutate('child',4,{writer:holder,parentDoc:f.parent(),change:doc=>({...doc,pr:{...doc.pr,number:44}})});
   f.run();
   const rows=f.github.issues.get(1).body.split('\n').filter(line=>/^\|[^|]*\|#\d+\|/.test(line)).map(line=>line.split('|').slice(2,4).join(' '));
-  assert.deepEqual(rows,['#3 WORKING · IN PROGRESS','#2 WORKING · NEXT UP','#4 WORKING · AWAITING SIGN-OFF'],'#3 was just assigned, so its G1 is starting');
-  assert.match(f.github.issues.get(1).body,/Order: WORKING · IN PROGRESS, WORKING · NEXT UP, WORKING · AWAITING SIGN-OFF, BLOCKED, QUEUED, WORKING · ON HOLD, each by Queue #, lowest first/);
+  assert.deepEqual(rows,['#2 WORKING · NEXT UP','#3 WORKING · IN PROGRESS','#4 WORKING · AWAITING SIGN-OFF'],'#3 was just assigned, so its G1 is starting');
+  assert.match(f.github.issues.get(1).body,/Order: every open task by Queue #, lowest first, whatever its status/);
 });
 
 const OWNER_PASS = {uat:{state:'PASSED',at_head:UAT_HEAD}};
