@@ -1021,7 +1021,9 @@ function eject(cwd, manifest, options) {
       ejected: [...(manifest.ejected || []), { pr: member.pr, head: member.head, reason, merge: board, reverts: made, ...(member.regenerated ? { regenerated: member.regenerated } : {}) }],
     };
     fs.writeFileSync(options.out || options.manifest, `${JSON.stringify(out, null, 2)}\n`);
-    const stray = commitClosings(cwd, out, main, head);
+    // The member is off the train now, so this eject cannot run again: verify checks what is left (task 1030 row 124).
+    const again = `run ${commands.train('verify', `--manifest "${path.resolve(cwd, options.out || options.manifest).replace(/\\/g, '/')}" --head ${head} --main ${options.main}`)}`;
+    const stray = commitClosings(cwd, out, main, head, { again });
     // An ejected member is a failed boarding: the train takes no more joiners, recorded at once for find.
     const recorded = failures(options).record(manifest.repository, branch, { ...member, reason });
     const comment = ejectedComment(member.pr, member.head, reason);
@@ -1239,13 +1241,13 @@ function memberOverlap(cwd, members, main) {
 }
 
 // Every commit message the train would carry to main, read for closing words (toolkit-merge-train-closing.cjs):
-// { pr, problem } each. `closers` are the pull requests whose Closes lines count.
-function commitClosings(cwd, manifest, main, head, { closers = landing(manifest), without = held => rebuildWithout(held, landing(manifest)), finished } = {}) {
+// { pr, problem } each. `closers` are the pull requests whose Closes lines count, `again` the step that checks one added.
+function commitClosings(cwd, manifest, main, head, { closers = landing(manifest), without = held => rebuildWithout(held, landing(manifest)), finished, again } = {}) {
   // A carried pull request's own commits are also inside its carrier's head: it is named first, as their author.
   const aboard = [...(manifest.carried || []), ...manifest.members, ...boardedThenEjected(manifest).map(entry => ({ ...entry, ejected: true }))];
   const commits = git(cwd, ['log', '--format=%x1e%H%x00%B', `${main}..${head}`]).stdout.split('\x1e').filter(Boolean)
     .map(record => { const [sha, message = ''] = record.split('\0'); return { sha: sha.trim(), message }; });
-  return new ClosingWords(manifest.repository, closers).commits(commits, { aboard, holds: (sha, held) => isAncestor(cwd, sha, held), without, finished });
+  return new ClosingWords(manifest.repository, closers).commits(commits, { aboard, holds: (sha, held) => isAncestor(cwd, sha, held), without, finished, again });
 }
 
 // The manifest's ejected rows as plain table cells (a pull request number, a full SHA, a fixed reason).

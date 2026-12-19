@@ -200,3 +200,21 @@ test('round 3 red-first: a shape never ticks a row: ticking one that was not tic
   assert.match(ticked.error.message, /rows ticked that were not \(a shape never ticks a row\): "Every page has the parts"/);
   assert.equal(fx.page(), before);
 });
+
+// PR 2177 G2 L6 (rows 196 and 200): a row's number is the id pull requests and verdicts name, so a shape never moves one to
+// another row. Words alone cannot tell: swapping two numbers keeps every word. Red on 12d024d: the swap was written.
+test('PR 2177 G2 L6: shape refuses a change that moves a row number to another row, and keeps numbers that stay put', () => {
+  const numbered = OLD.replace('## Done when\n\n- [ ] Every page has the parts\n- [x] The filing command exists\n', '## Done when\n<!-- programme-rows last=3 -->\n\n- [ ] **1.** Every page has the parts\n- [x] **2.** The filing command exists\n- [ ] **3.** Each part has words\n');
+  const kept = SHAPED.replace('## DONE WHEN\n\n- Every page has the parts\n- [x] The filing command exists\n', '## DONE WHEN\n<!-- programme-rows last=3 -->\n\n- [ ] **1.** Every page has the parts\n- [x] **2.** The filing command exists\n- [ ] **3.** Each part has words\n');
+  for (const [name, text, refused] of [
+    ['two open rows swap', kept.replace('**1.** Every page', '**3.** Every page').replace('**3.** Each part', '**1.** Each part'), /row numbers moved: 1, 3/],
+    ['a number moves to the ticked row', kept.replace('**1.** Every page', '**2.** Every page').replace('**2.** The filing', '**1.** The filing'), /row numbers moved: 1, 2/],
+    ['every number stays', kept, null],
+  ]) {
+    const fx = fixture();
+    fx.github.issues.get(30).body = numbered;
+    const run = fx.shape(text, ['--dry-run']);
+    if (refused) { assert.equal(run.error?.code, 'SHAPE_REFUSED', name); assert.match(run.error.message, refused, name); assert.doesNotMatch(run.error.message, /words (added|dropped)/, name); }
+    else assert.equal(run.error, null, `${name}: ${run.error?.message}`);
+  }
+});

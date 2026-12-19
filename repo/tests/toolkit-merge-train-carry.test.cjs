@@ -156,7 +156,7 @@ test('row 11: a PASS carries over a clean main merge (PR 1608 shape); hand-resol
   assert.deepEqual(result.ready, ['#1', '#8'], JSON.stringify(result));
   const short = reviewed.slice(0, 12);
   const member = JSON.parse(fs.readFileSync(out, 'utf8')).members[0];
-  assert.deepEqual([member.pr, member.head, member.g2], [1, heads.clean, `https://example.test/c/pass (PASS at ${short}, carried over main merges that are clean, generated-only or fixed in place, and version bumps)`]);
+  assert.deepEqual([member.pr, member.head, member.g2], [1, heads.clean, `https://example.test/c/pass (PASS at ${short}, carried over main merges that are clean, generated-only or fixed in place, version bumps and new words in its own changelog note)`]);
   const notCarried = new RegExp(`^no review verdict comment for its head [0-9a-f]{12}; its PASS at ${short} does not carry to it \\(a commit since is more than a version bump or a main merge whose conflict fixes alone hold lines to check\\): it needs a delta review$`);
   // The hand-resolved heads (#3 to #5) merge `busy`, which this scratch's default branch (`quiet`) does not
   // hold, so they are not main merges at all; toolkit-merge-resolution.test.cjs judges hand fixes of main.
