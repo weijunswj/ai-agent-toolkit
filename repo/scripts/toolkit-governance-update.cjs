@@ -101,15 +101,17 @@ const RAISE_LANDS_OWNER = 'It only raises min_toolkit, so with task auto-merge o
 
 // Writes the programme file update: prepared as one pull request, raised in place, or brought level with its base
 // branch. `transport` is the GitHub switch transport (null where GitHub cannot be reached), `refuse(message)`
-// makes the error the caller reports, and `status` is the status command as the owner types it.
+// makes the error the caller reports, `status` is the status command as the owner types it, and `beforeWrite` is
+// called just before the update is published (toolkit-governance-later-words.cjs).
 class ProgrammeUpdateWriter {
-  #registryOptions; #transport; #refuse; #status;
+  #registryOptions; #transport; #refuse; #status; #beforeWrite;
 
-  constructor({ registryOptions, transport, refuse, status }) {
+  constructor({ registryOptions, transport, refuse, status, beforeWrite = () => {} }) {
     this.#registryOptions = registryOptions;
     this.#transport = transport;
     this.#refuse = refuse;
     this.#status = status;
+    this.#beforeWrite = beforeWrite;
   }
 
   // An open update behind its base branch: GitHub's own update brings it level, and the line says it is
@@ -138,6 +140,7 @@ class ProgrammeUpdateWriter {
     if (!proposal || governance.bindingProblems(proposal, identity).length) throw this.#refuse('The updated binding would not be valid, so no pull request was prepared. Nothing was written.');
     // Whether task auto-merge may land it: the merge hold's own rule on the same two texts.
     const raiseOnly = require('./toolkit-auto-merge-eligible.cjs').minToolkitRaise(entry.text, text) !== null;
+    this.#beforeWrite();
     try {
       const prepared = raise
         ? this.#transport.raiseProgrammeUpdate(proposal.repository, raise, entry.text, text, update)

@@ -5,6 +5,7 @@
 // BankTickets (toolkit-governance-bank.cjs) and KeptAnswers (toolkit-governance-words.cjs); this object binds them
 // to the chat and its run.
 
+const crypto = require('node:crypto');
 const gate = require('./toolkit-governance-gate.cjs');
 const governanceBank = require('./toolkit-governance-bank.cjs');
 const summary = require('./toolkit-governance-summary.cjs');
@@ -15,7 +16,7 @@ const { userStateDirectory } = require('./toolkit-user-state.cjs');
 // What the owner is told when a read their answer needs did not finish: the answer is kept, neither used nor
 // refused, and used by itself once a read works and shows nothing changed (owner decision INT-TK421-1775).
 const MERGED_SETTINGS = 'the settings merged for this repository';
-const heldLines = (what, again = false) => [`Your answer is ${again ? 'still ' : ''}kept, not used yet: a read of ${what} ran out of time on this computer (as when it is busy) or failed, so Toolkit cannot tell whether what it showed has changed. Nothing was written.`, 'Toolkit uses it by itself once the read works and shows nothing changed, so it need not be said again. To change it or take it back, just say so here: once you write anything else in this chat, it is not used, and Toolkit shows the table and asks again.'];
+const heldLines = (what, again = false) => [`Your answer is ${again ? 'still ' : ''}kept, not used yet: a read of ${what} ran out of time on this computer (as when it is busy) or failed, so Toolkit cannot tell whether what it showed has changed. Nothing was written.`, 'Toolkit uses it by itself once the read works and shows nothing changed, so it need not be said again. To change it or take it back, just say so here: once you write anything else in this chat, Toolkit asks you once before it uses it.'];
 
 // ---- an answer against what stands now ----
 
@@ -57,7 +58,7 @@ function changedLead(entry, parts) {
 }
 
 class ChatReplies {
-  #registryOptions; #tickets; #epochs; #kept; #words;
+  #registryOptions; #tickets; #epochs; #kept;
 
   // `session` this chat's id where the host gave one; `cloud` a cloud session, which skips the reply check, so the
   // owner's chat answer there can never be recorded.
@@ -67,7 +68,7 @@ class ChatReplies {
     this.#epochs = new gate.SessionEpochs({ registryOptions });
     const folder = userStateDirectory(registryOptions);
     this.#kept = new KeptAnswers({ folder });
-    this.#words = new OwnerWords({ folder });
+    this.words = new OwnerWords({ folder });
     this.session = typeof session === 'string' && session !== '' ? session : null;
     this.cloud = cloud;
   }
@@ -86,7 +87,6 @@ class ChatReplies {
     try { entry = this.session ? this.#tickets.take(ticket, this.session, this.epoch()) : null; } catch (error) {
       if (error.code === governanceBank.SENDER_REFUSED) throw error;
     }
-    if (entry) { try { this.#kept.drop(this.session); } catch { /* this newer answer already ended it (OwnerWords) */ } }
     return entry && entry.repository_id === repositoryId ? entry : null;
   }
 
@@ -98,10 +98,42 @@ class ChatReplies {
     } catch { return false; }
   }
 
-  // The answer kept for this run and repository ({ entry, newest }, KeptAnswers.of), or null.
-  kept(repositoryId) { return this.session && !this.cloud ? this.#kept.of(this.session, this.epoch(), repositoryId) : null; }
+  #waiting(repositoryId) { return this.session && !this.cloud ? this.#kept.of(this.session, this.epoch(), repositoryId) : null; }
 
-  // The same, taken off the record for this run alone to use; null where it is gone or cannot be taken.
+  // The answer kept for this run and repository (KeptAnswers.of), or null. A yes that stands is kept with its offer, so
+  // only its question waits here (ask).
+  kept(repositoryId) {
+    const entry = this.#waiting(repositoryId);
+    return entry?.kinds ? null : entry;
+  }
+
+  // What the question a ticket (`entry`) replies to asked about (ask), or null where it was no such question.
+  asked(entry) {
+    const waiting = this.#waiting(entry.repository_id);
+    return waiting?.question && waiting.question === entry.bank_reference ? waiting : null;
+  }
+
+  // Notes the question whether `answer` still goes ahead (toolkit-governance-later-words.cjs), open for the owner's next
+  // reply: the answer waits with it. `entry` is its spent ticket; for yeses that stand (`kinds`), what was shown now
+  // (`state`, `reference`, `parts`). False where it could not be noted.
+  ask({ entry = null, answer = 'yes', kinds = null, state = null, reference = null, parts = null }) {
+    const question = `still-${crypto.randomBytes(5).toString('hex')}`;
+    try {
+      const about = entry || { epoch: this.epoch(), repository_mark: this.#epochs.repository(state.repository_id), repository_id: state.repository_id, root: state.root, bank_reference: reference, shown_parts: parts, kinds };
+      if (!this.session || !about.epoch) return false;
+      // `asked` is the mark the question is put under: after a yes to it, only what was said since counts.
+      this.#kept.keep(this.session, { ...about, question, asked: this.words.mark(about.repository_id) }, answer);
+      return this.#tickets.shown(this.session, { epoch: about.epoch, repositoryMark: about.repository_mark ?? null, repositoryId: about.repository_id, root: about.root, bankReference: question });
+    } catch { return false; }
+  }
+
+  // Whether this chat was asked if its yeses that stand still go ahead.
+  askedYes(repositoryId) { return Boolean(this.#waiting(repositoryId)?.kinds); }
+
+  // Ends the answer kept for this chat: a newer one takes its place.
+  drop() { try { this.#kept.drop(this.session); } catch { /* the newer words are asked about before it is ever used */ } }
+
+  // The kept answer taken off the record for this run alone to use; null where it is gone or cannot be taken.
   claim(repositoryId) { return this.#kept.claim(this.session, this.epoch(), repositoryId); }
 
   // Opens what a kept answer answers for a new one, where this chat no longer has it open (the owner typed toolkit
@@ -111,10 +143,15 @@ class ChatReplies {
     this.rearm(entry, { bankReference: entry.bank_reference, parts: entry.shown_parts || null });
   }
 
-  // The owner's answer typed in their own terminal: their newest words too, whichever chat an older one is kept in.
+  // The owner's answer typed in their own terminal, heard as any words of theirs; the mark it is given under.
   typed(text, repositoryId) {
-    try { this.#words.heard({ text, repositories: [repositoryId] }); } catch { this.#kept.endAll(); }
-    return this.#words.marks(repositoryId);
+    try { this.words.heard({ text, repositories: [repositoryId] }); } catch { this.#kept.endAll(); }
+    return this.words.mark(repositoryId);
+  }
+
+  // Notes that this chat was shown the one line about a table, so what the owner says under it counts.
+  lineShown(repositoryId) {
+    try { if (this.session) this.words.shown(this.session, [repositoryId]); } catch { /* words that name governance still count */ }
   }
 
   // Notes the same questions again for this run, so the owner's next own reply answers them; false where that failed.

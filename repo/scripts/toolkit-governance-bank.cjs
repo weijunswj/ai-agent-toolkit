@@ -272,6 +272,9 @@ const agentsWait = () => `Agents: this line is for you alone. Show the owner the
 // background, and the answer is used by itself, so the owner never says it again.
 const agentsHeld = () => `Agents: this line is for you alone. Show the owner the lines above exactly as printed, leaving out this line. Then, in this same turn, run node "${script()}" setup --wait once, in the background where your app has one, and ask the owner nothing meanwhile: it reads again by itself, up to ${require('./toolkit-governance-journey.cjs').SWEEP_WAIT_MINUTES} minutes, and uses the kept answer once nothing shown has changed. Show its result as printed and follow its own Agents line. Where a wait you started for it still runs, start no second one. If their next own message comes back with a Toolkit ticket, send it as that ticket says.`;
 
+// Under the question whether an earlier answer still goes ahead (toolkit-governance-later-words.cjs).
+const agentsStill = () => `Agents: this line is for you alone. Put the question above in your closing message as printed, leaving out this line, and end your turn; how it shows (text, a card or the end-of-turn box) is the app's choice. The reply, typed or tapped, comes back to you with a one-use ticket: send it as that ticket says. Never answer for them. ${unheard()}`;
+
 // A prompt check the host stopped or never started cannot say so itself, so the agent is told beforehand
 // what a reply that comes with nothing from Toolkit means.
 const unheard = () => `If their reply comes with no Toolkit line, Toolkit's check did not run for it: tell them in one line that it was not recorded, then run node "${script()}" setup and show its output again.`;
@@ -451,14 +454,14 @@ class BankTickets {
   // where the host records who sent it. Returns the ticket, or null. `late` takes a note shown over half an
   // hour ago (within the day a late reply is still heard): the answer command reads GitHub again and uses
   // the answer only if what was shown is unchanged, as for any answer (#1546 row 160). The ticket carries the
-  // marks the answer is given under (OwnerWords), so one used later is known to be the owner's newest word.
+  // mark the answer is given under (OwnerWords), so what the owner says after it is known when it is used.
   issue(sessionId, epoch, sender = null, { late = false } = {}) {
     const data = this.#read();
     const entry = Object.hasOwn(data.shown, sessionId) ? data.shown[sessionId] : null;
     if (!this.#fresh(entry, late ? LATE_MS : MAX_AGE_MS) || entry.epoch !== epoch) return null;
     const ticket = crypto.randomBytes(16).toString('hex');
     delete data.shown[sessionId];
-    data.tickets[sessionId] = { hash: hash(ticket), epoch, repository_mark: entry.repository_mark ?? null, repository_id: entry.repository_id, root: entry.root, bank_reference: entry.bank_reference, ...(validParts(entry.shown_parts) ? { shown_parts: entry.shown_parts } : {}), ...(entry.used === true ? { used: true } : {}), ...(sender ? { sender } : {}), words: this.#words.marks(entry.repository_id), shown_at: entry.at, at: this.#now().toISOString() };
+    data.tickets[sessionId] = { hash: hash(ticket), epoch, repository_mark: entry.repository_mark ?? null, repository_id: entry.repository_id, root: entry.root, bank_reference: entry.bank_reference, ...(validParts(entry.shown_parts) ? { shown_parts: entry.shown_parts } : {}), ...(entry.used === true ? { used: true } : {}), ...(sender ? { sender } : {}), words: this.#words.mark(entry.repository_id), shown_at: entry.at, at: this.#now().toISOString() };
     this.#save(data);
     return ticket;
   }
@@ -628,5 +631,5 @@ function removeTicketCommand(text, sessionId, tickets) {
 
 module.exports = Object.freeze({
   APP_NAMES, BANK_HOST, BEHIND_NOTE, REMOVE_QUESTION, REMOVE_TURN_OFF, SENDER_REFUSED, TICKETS_BASENAME, UNHEARD_REPLY, BankTickets, governanceBankSpecs, bankReference, shownParts, changedParts,
-  agentsAfterAnswer, agentsAfterTurnOff, agentsAfterTurnOn, agentsHeld, agentsJourney, agentsMerge, MERGE_TICKET, agentsSummary, agentsWait, bankTicketContext, bankTicketCommand, removeReference, removeTicketCommand,
+  agentsAfterAnswer, agentsAfterTurnOff, agentsAfterTurnOn, agentsHeld, agentsJourney, agentsMerge, MERGE_TICKET, agentsStill, agentsSummary, agentsWait, bankTicketContext, bankTicketCommand, removeReference, removeTicketCommand,
 });

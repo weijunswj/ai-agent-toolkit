@@ -1,16 +1,14 @@
 'use strict';
 
-// The owner's newest own words win (#1546). An answer of theirs can be used later with no new message: one kept
-// because a read ran out of time (KeptAnswers below), or a yes that stands until its fix is done
-// (toolkit-governance-standing.cjs StandingYes). Both may be used only while nothing they said since could take it
-// back. OwnerWords is the one place that decides it: the prompt check tells it every own message (and the
-// governance command each answer typed in a terminal), each answer carries the marks that stood when it was given,
-// and an answer whose mark is no longer the current one is never used: the owner is asked again.
+// What the owner said, in their own words, where it may bear on a governance answer of theirs (#1546). OwnerWords
+// is the one record of it: the prompt check tells it every own message in a chat that was shown the question (and the
+// governance command each answer typed in a terminal), each answer carries the mark that stood when it was given, and
+// `since` gives what they said after that mark. Whether an answer may still be used is decided from it in one place,
+// in front of every write (toolkit-governance-later-words.cjs). KeptAnswers holds an answer that waits: for a read
+// that ran out of time, or for the owner to say whether it still goes ahead.
 //
-// The failures this prevents: a kept 1A wrote a ruleset after the owner's 1B in the same chat, after their 1B in
-// another chat, and after "cancel that" (PR 2205 G2 H1). No list of phrases tells a withdrawal from other words,
-// so for a kept answer any own message in a chat that was shown the question ends it, and one in any other chat
-// does where it names governance. A standing yes lasts for days, so it ends on words that may say no.
+// The failures this prevents: a kept 1A, and one used at once, wrote a ruleset after the owner's 1B in the same
+// chat, after their 1B in another chat, and after "cancel that" (PR 2205 G2 H1 and H2).
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -22,8 +20,15 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // Words about every repository's governance question, said in a chat that was shown none.
 const ANY = '*';
 const NAMES_IT = /\b(?:governance|settings?|rulesets?|branch protection|programme file|instruction copies|answers?)\b/i;
-// Words that may say no, a choice of B included. Read widely: one too many only asks the owner again.
-const MAY_SAY_NO = /\b(?:no|nope|not|don'?t|don\u2019t|never|stop|cancel|undo|withdraw|revert|leave|skip|wait|hold|back|later|instead|changed my mind)\b|\b\d{1,2}\s?[.:]?\s?b\b|^\s*b\b/i;
+const MAX_WORDS = 200;
+// A record past this starts afresh, so it never grows without end; an answer given before that is asked about once.
+const MAX_RECORD = 64 * 1024;
+// The words as they are kept, only to be read as an answer and quoted back: on one line, cut short, with anything
+// that could be a key or a token left out.
+const keptWords = text => {
+  const line = String(text).replace(/[\s\p{C}]+/gu, ' ').trim().replace(/[\w+/=.-]{24,}/g, '[...]');
+  return line.length > MAX_WORDS ? `${line.slice(0, MAX_WORDS)}...` : line;
+};
 
 const short = value => crypto.createHash('sha256').update(String(value)).digest('hex').slice(0, 16);
 
@@ -56,8 +61,8 @@ function prune(folder, kind, at) {
   }
 }
 
-// One small file per repository and kind, only ever added to, so two chats that speak at once never lose one
-// another's words; a mark is how long that file is and what was added last.
+// One small file per repository, only ever added to, so two chats that speak at once never lose one another's
+// words; a mark is how long that file is and the id of what was added last.
 class OwnerWords {
   #folder; #now;
 
@@ -69,29 +74,41 @@ class OwnerWords {
 
   #file(kind, key) { return path.join(this.#folder, `${kind}-${key === ANY ? 'any' : short(key)}`); }
 
-  #mark(kind, key) {
-    try {
-      const text = fs.readFileSync(this.#file(kind, key), 'utf8');
-      return `${text.length}:${text.slice(-9)}`;
-    } catch (error) {
+  #record(key) {
+    try { return fs.readFileSync(this.#file('said', key), 'utf8'); } catch (error) {
       if (error.code === 'ENOENT') return '';
       throw error;
     }
   }
 
-  #add(kind, key) { whileHeld(() => fs.appendFileSync(this.#file(kind, key), `${crypto.randomBytes(4).toString('hex')}\n`, { mode: 0o600 })); }
+  static #mark(record) { return record ? `${record.length}:${record.slice(-11, -3)}` : ''; }
 
-  // The marks an answer about this repository given now carries: { answer, yes }, or null where they cannot be
-  // read, which matches nothing.
-  marks(repositoryId) {
-    const of = kind => `${this.#mark(kind, repositoryId)}/${this.#mark(kind, ANY)}`;
-    try { return { answer: of('answer'), yes: of('yes') }; } catch { return null; }
+  #entry(value) { return { at: this.#now().getTime(), ...value, id: crypto.randomBytes(4).toString('hex') }; }
+
+  #add(key, text) {
+    const file = this.#file('said', key);
+    if ((fs.statSync(file, { throwIfNoEntry: false })?.size || 0) > MAX_RECORD) writeWhole(file, this.#entry({ afresh: true }));
+    whileHeld(() => fs.appendFileSync(file, `${JSON.stringify(this.#entry({ text }))}\n`, { mode: 0o600 }));
   }
 
-  // Whether nothing the owner said since the marks `given` (marks) may end that 'answer' or 'yes'.
-  stands(kind, repositoryId, given) {
-    const now = this.marks(repositoryId);
-    return Boolean(now) && typeof given?.[kind] === 'string' && given[kind] === now[kind];
+  // The mark an answer about this repository given now carries, or null where it cannot be read.
+  mark(repositoryId) {
+    try { return [repositoryId, ANY].map(key => OwnerWords.#mark(this.#record(key))).join('/'); } catch { return null; }
+  }
+
+  // What the owner said after `mark` that may bear on an answer about this repository, the oldest first; null where
+  // that cannot be told.
+  since(repositoryId, mark) {
+    const marks = typeof mark === 'string' ? mark.split('/') : [];
+    if (marks.length !== 2) return null;
+    try {
+      const entries = [repositoryId, ANY].flatMap((key, index) => {
+        const record = this.#record(key), given = marks[index] ? Number.parseInt(marks[index], 10) : 0;
+        if (OwnerWords.#mark(record.slice(0, given)) !== marks[index]) throw new Error('not the record the mark was read from');
+        return record.slice(given).split('\n').filter(Boolean).map(line => JSON.parse(line));
+      });
+      return entries.some(entry => entry.afresh) ? null : entries.sort((a, b) => a.at - b.at).map(entry => String(entry.text));
+    } catch { return null; }
   }
 
   // The repositories whose question chat `sessionId` was shown in the last day, also while its answer is being used.
@@ -102,32 +119,36 @@ class OwnerWords {
     } catch (error) { return error.code === 'ENOENT' ? [] : [ANY]; }
   }
 
-  // The owner's own message: `text` in chat `sessionId`, which was shown the question of `repositories` (by id);
-  // `asked` where they asked for it there and were not shown it yet. Throws where it cannot be saved.
-  heard({ text, sessionId = null, repositories = [], asked = false }) {
-    const ids = [...new Set([...repositories, ...(sessionId ? this.#shownTo(sessionId) : [])])];
-    const keys = [...new Set([...ids, ...(asked || NAMES_IT.test(text) ? [ANY] : [])])];
-    if (!keys.length) return;
-    fs.mkdirSync(this.#folder, { recursive: true });
-    const kinds = ['answer', ...(MAY_SAY_NO.test(text) ? ['yes'] : [])];
-    const add = all => kinds.forEach(kind => all.forEach(key => this.#add(kind, key)));
-    // Where one repository's file cannot be written, the words count for every repository.
-    try { add(keys); } catch { add([ANY]); }
-    if (!sessionId || !ids.length) return;
+  // Notes that chat `sessionId` was shown the question of `repositories` (by id), or a line that names it.
+  shown(sessionId, repositories) {
+    const ids = [...new Set([...repositories, ...this.#shownTo(sessionId)])];
+    if (!ids.length) return;
     prune(this.#folder, /^chat-/, this.#now().getTime());
     writeWhole(this.#file('chat', sessionId), { at: this.#now().getTime(), repositories: ids });
   }
+
+  // The owner's own message: `text` in chat `sessionId`, which was shown the question of `repositories`; `asked`
+  // where they asked for it there and were not shown it yet. Throws where it cannot be saved.
+  heard({ text, sessionId = null, repositories = [], asked = false }) {
+    const ids = [...new Set([...repositories, ...(sessionId ? this.#shownTo(sessionId) : [])])];
+    const keys = asked || ids.includes(ANY) || NAMES_IT.test(text) ? [ANY] : ids;
+    if (!keys.length) return;
+    fs.mkdirSync(this.#folder, { recursive: true });
+    const words = keptWords(text);
+    // Where one repository's file cannot be written, the words count for every repository.
+    try { keys.forEach(key => this.#add(key, words)); } catch { this.#add(ANY, words); }
+    if (sessionId) this.shown(sessionId, repositories);
+  }
 }
 
-// An owner's answer kept because a read it needs did not finish (owner decision INT-TK421-1775), one file per chat.
-// It is used only by the run of the chat it was given in, only for exactly what that run was shown, within a day,
-// only while it is their newest word (OwnerWords), and once.
+// An owner's answer that waits, one file per chat: for a read it needs that did not finish (owner decision
+// INT-TK421-1775), or for their word on whether it still goes ahead. It is used only by the run of the chat it was
+// given in, only for exactly what that run was shown, within a day, and once.
 class KeptAnswers {
-  #folder; #words; #now;
+  #folder; #now;
 
   constructor({ folder, now = () => new Date() }) {
     this.#folder = path.join(folder, KEPT_FOLDER);
-    this.#words = new OwnerWords({ folder, now });
     this.#now = now;
   }
 
@@ -139,29 +160,33 @@ class KeptAnswers {
     return entry && typeof entry.answer === 'string' && typeof entry.epoch === 'string' && Date.parse(entry.at) > this.#now().getTime() - DAY_MS ? entry : null;
   }
 
-  // `entry` is the spent ticket's (BankTickets.take): what the answer answers, and the marks it was given under.
+  // `entry` is the spent ticket's (BankTickets.take): what the answer answers, and the mark it was given under.
   keep(sessionId, entry, answer) {
     // With what a run that stopped halfway left.
     prune(this.#folder, /./, this.#now().getTime());
-    writeWhole(this.#file(sessionId), { ...entry, answer: String(answer).slice(0, 400), at: this.#now().toISOString() });
+    writeWhole(this.#file(sessionId), { ...entry, answer: String(answer).slice(0, 400), at: this.#now().toISOString(), id: crypto.randomBytes(8).toString('hex') });
   }
 
-  // The answer kept for this run and repository: { entry, newest }, `newest` false once the owner said anything
-  // that may end it; or null.
-  of(sessionId, epoch, repositoryId) { return this.#judged(this.#entry(this.#file(sessionId)), epoch, repositoryId); }
-
-  #judged(entry, epoch, repositoryId) {
-    return entry && entry.epoch === epoch && entry.repository_id === repositoryId ? { entry, newest: this.#words.stands('answer', repositoryId, entry.words) } : null;
+  // The answer kept for this run and repository, or null.
+  of(sessionId, epoch, repositoryId) {
+    const entry = this.#entry(this.#file(sessionId));
+    return entry && entry.epoch === epoch && entry.repository_id === repositoryId ? entry : null;
   }
 
-  // Takes the kept answer off the record for this one run, as `of` gives it, or null where it is gone or cannot be
-  // taken. The rename is the claim: of two runs at once only one finds the file (PR 2205 G2 L2).
+  // Takes the kept answer off the record for this one run, or null where it is gone, another run has it or it
+  // cannot be taken. Only one run can make the claim file: on Windows two renames of one file can both succeed (PR
+  // 2205 G2 L2). It goes only once the answer itself is gone.
   claim(sessionId, epoch, repositoryId) {
-    const taken = `${this.#file(sessionId)}.taken-${crypto.randomBytes(4).toString('hex')}`;
-    try { fs.renameSync(this.#file(sessionId), taken); } catch { return null; }
-    const entry = this.#entry(taken);
-    fs.rmSync(taken, { force: true });
-    return this.#judged(entry, epoch, repositoryId);
+    const file = this.#file(sessionId), entry = this.of(sessionId, epoch, repositoryId);
+    if (!entry) return null;
+    const claim = `${file}.claim-${entry.id}`;
+    try {
+      fs.closeSync(fs.openSync(claim, 'wx', 0o600));
+      const still = this.of(sessionId, epoch, repositoryId);
+      if (still?.id === entry.id) whileHeld(() => fs.rmSync(file));
+      fs.rmSync(claim, { force: true });
+      return still?.id === entry.id ? entry : null;
+    } catch { return null; }
   }
 
   drop(sessionId) { fs.rmSync(this.#file(sessionId), { force: true }); }

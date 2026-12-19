@@ -32,8 +32,9 @@ const turnoff = require('./toolkit-governance-turnoff.cjs');
 const { AnswerError } = journey;
 const summary = require('./toolkit-governance-summary.cjs');
 const takeoverCheck = require('./toolkit-governance-takeover.cjs');
+const { AnswerCheck, noLine, placed, unsureLine } = require('./toolkit-governance-later-words.cjs');
 const { CHOSEN_PART, ChatReplies, MERGED_SETTINGS, REFERENCE_PREFIX, answered, changedLead, heldLines, notTold, saidIn } = require('./toolkit-governance-replies.cjs');
-const { STANDS, WAITS, StandingYes, settled } = require('./toolkit-governance-standing.cjs');
+const { WAITS, StandingYes, settled } = require('./toolkit-governance-standing.cjs');
 const cleanupRoute = require('./toolkit-governance-cleanup.cjs');
 const { mergedUpdate, ProgrammeUpdateWriter, UPDATE_LANDS, RAISE_LANDS, RAISE_LANDS_OWNER } = require('./toolkit-governance-update.cjs');
 const { LiveLanes, MAX_LANES } = require('./toolkit-governance-lanes.cjs');
@@ -158,6 +159,7 @@ class ToolkitGovernanceCli {
     this.#permissionsChecker = permissionsChecker || (root => require('./toolkit-permissions-cli.cjs').permissionsWithReview(root));
     this.#environment = environment || {};
     this.#replies = new ChatReplies({ registryOptions, session: this.#environment.TOOLKIT_HOST_SESSION || this.#environment.CODEX_THREAD_ID, cloud: this.#environment.CLAUDE_CODE_REMOTE === 'true' });
+    this.#later = new AnswerCheck({ replies: this.#replies, yes: state => this.#yes(state), print: lines => this.#print(false, {}, lines), expected: error => error instanceof GovernanceCliError });
     this.#adoptionWriter = adoptionWriter || (registryOptions.testOnly || process.env.TOOLKIT_GOVERNANCE_OFFLINE === '1' ? null : new adopt.GitHubAdoptionWriter());
     this.#plainTextInstaller = plainTextInstaller;
     this.#doneWhen = new DoneWhenBackfillStep({ registryOptions, backfill: doneWhenBackfill || (registryOptions.testOnly || process.env.TOOLKIT_GOVERNANCE_OFFLINE === '1' ? null
@@ -264,7 +266,7 @@ class ToolkitGovernanceCli {
         const code = wait ? await this.#waitForStep() : await this.#bank(json, answers, ticket);
         // Every output that follows an answer ends with the one Agents line: after the answer that
         // prepared the setup pull request, the steps that carry the setup through.
-        if (answers !== null || this.#heldEnd) this.#stdout.write(`\n${this.#heldEnd === 'kept' ? governanceBank.agentsHeld() : this.#turnOnNumber ? governanceBank.agentsAfterTurnOn(this.#turnOnNumber) : this.#turnOffNumber ? governanceBank.agentsAfterTurnOff(this.#turnOffNumber) : this.#mergeNumber ? governanceBank.agentsMerge(this.#mergeNumber, governanceBank.MERGE_TICKET.answer) : governanceBank.agentsAfterAnswer()}\n`);
+        if (this.#answered || this.#heldEnd || this.#later.asking) this.#stdout.write(`\n${this.#heldEnd === 'kept' ? governanceBank.agentsHeld() : this.#later.asking ? governanceBank.agentsStill() : this.#turnOnNumber ? governanceBank.agentsAfterTurnOn(this.#turnOnNumber) : this.#turnOffNumber ? governanceBank.agentsAfterTurnOff(this.#turnOffNumber) : this.#mergeNumber ? governanceBank.agentsMerge(this.#mergeNumber, governanceBank.MERGE_TICKET.answer) : governanceBank.agentsAfterAnswer()}\n`);
         return code;
       }
       return await this.#decide(command, json);
@@ -571,6 +573,7 @@ class ToolkitGovernanceCli {
     const kept = withoutRetired(entry.text, parsed);
     const proposal = governance.withSwitchChanges(kept.binding, changes);
     if (governance.bindingProblems(proposal, identity).length) throw new GovernanceCliError('The changed binding would not be valid, so no pull request was prepared. Nothing was written.');
+    this.#later.beforeWrite();
     try {
       return this.#switchTransport.publishSwitch(proposal.repository, entry.text, switchText(kept.text, kept.binding, changes), changes);
     } catch (error) {
@@ -596,37 +599,45 @@ class ToolkitGovernanceCli {
     }
     // Still unread: no bank and no governed write from an old read. The bank's own line asks the owner
     // to type it again; an answer is kept for a later read, except where the cause stays until it is fixed.
+    const cause = unread && refreshed.refreshed === false ? refreshed.error : null;
+    const lasting = LASTING_REFRESH_CAUSES.includes(cause);
+    let entry = null, instead = false;
+    this.#answered = answers !== null;
+    if (answers !== null && !lasting) {
+      ({ entry, answers, instead } = this.#later.replied(state, this.#taken(state, ticket), answers));
+      if (entry === false) return 0;
+    }
     if (unread) {
-      const cause = refreshed.refreshed === false ? refreshed.error : null;
-      const lasting = LASTING_REFRESH_CAUSES.includes(cause);
-      if (answers !== null && !lasting) return this.#hold(this.#taken(state, ticket), answers, MERGED_SETTINGS);
-      const held = answers === null && !json && !lasting ? this.#replies.kept(state.repository_id) : null;
-      if (held?.newest) return this.#stillHeld(held.entry, MERGED_SETTINGS);
+      if (entry && !instead) return this.#hold(entry, answers, MERGED_SETTINGS);
+      const held = !json && !lasting ? this.#replies.kept(state.repository_id) : null;
+      if (held) return this.#stillHeld(held, MERGED_SETTINGS);
       this.#print(json, { state: state.state, writes: 0 }, answers === null ? [bankUnreadLine(cause, refreshed), '', BANK_UNREAD_AGENTS] : [bankUnreadLine(cause, refreshed, true)]);
       return 1;
     }
     // let: an answer whose first read did not match what was shown reads once more (below).
     let { view, found, reference, referenceOf, parts, specs } = this.#readView(state);
+    // Words that are no answer to the table either leave the earlier answer as it was, so that question is put again.
+    if (instead && !placed(view, answers)) answers = null;
+    this.#answered = answers !== null;
     if (answers === null) {
       // A row not read is read once more before anything is shown, as a takeover's check does (#1546
       // row 159: "Your agent finds out why and reads them again" was shown and never done).
       if (view.kind === 'summary' && view.standing().unread.length) ({ view, found, reference, referenceOf, parts, specs } = this.#readView(state));
       const held = json ? null : this.#replies.kept(state.repository_id);
       if (held) {
-        const unsure = held.newest ? notTold(held.entry, { view, reference, parts }) : null;
-        if (unsure) return this.#stillHeld(held.entry, unsure);
+        const unsure = notTold(held, { view, reference, parts });
+        if (unsure) return this.#stillHeld(held, unsure);
         // An answer this run cannot take off the record is never used: it could be used twice.
         const taken = this.#replies.claim(state.repository_id);
-        if (!taken && this.#replies.kept(state.repository_id)) return this.#stillHeld(held.entry, 'the record of your answer');
+        if (!taken && this.#replies.kept(state.repository_id)) return this.#stillHeld(held, 'the record of your answer');
         this.#heldEnd = 'used';
         if (!taken) { this.#print(false, {}, ['Another run of Toolkit on this computer just took your earlier answer, so this one did nothing.']); return BANK_SHOWN; }
-        if (!taken.newest) return this.#changedSince(state, { view, reference, parts }, taken.entry, `You wrote something after your earlier answer (${saidIn(taken.entry)}), so it was not used and nothing was written.`);
-        if (taken.entry.bank_reference !== reference) return this.#changedSince(state, { view, reference, parts }, taken.entry);
-        this.#print(false, {}, ['The read works now and nothing Toolkit showed has changed, so your earlier answer is used:', '']);
-        return await this.#useAnswer(state, { view, found, reference, parts }, taken.entry, taken.entry.answer);
+        if (taken.bank_reference !== reference) return this.#changedSince(state, { view, reference, parts }, taken);
+        return await this.#useAnswer(state, { view, found, reference, parts }, taken, taken.answer, ['The read works now and nothing Toolkit showed has changed, so your earlier answer is used:', '']);
       }
       if (!json && view.kind === 'summary' && view.due.length && !this.#replies.cloud) {
-        await this.#doAgreed(view.due);
+        if (await this.#later.agreed(state, { view, reference, parts })) return BANK_SHOWN;
+        this.#mergeNumber = null;
         ({ view, found, reference, referenceOf, parts, specs } = this.#readView(state));
       }
       if (json) { this.#print(true, { state: state.state, bank_reference: reference, questions: specs }, []); return BANK_SHOWN; }
@@ -639,7 +650,6 @@ class ToolkitGovernanceCli {
       this.#nextView = null;
       return code === 0 && last ? this.#askOwner(last, state, referenceOf(last), governanceBank.shownParts(last.parts), found) : code;
     }
-    const entry = this.#taken(state, ticket);
     // A row this read could not make though the one shown could (on a computer at full load, a read that ran
     // out of time) is read once more, and never counts as a change: the answer is kept, never used on the
     // half-read table (SQAG takeover review A2: answers were refused over and over as "changed").
@@ -651,7 +661,7 @@ class ToolkitGovernanceCli {
       this.#print(false, {}, [...(view.lines || ['Setup is carrying on with its own steps here, which take no answer: say toolkit governance to see them.']), 'The answer was not used.']);
       return 0;
     }
-    if (entry.bank_reference !== reference) return this.#changedSince(state, this.#unagreed(state, { view, reference, parts }), entry);
+    if (entry.bank_reference !== reference) return this.#changedSince(state, { view, reference, parts }, entry);
     return await this.#useAnswer(state, { view, found, reference, parts }, entry, answers);
   }
 
@@ -682,38 +692,28 @@ class ToolkitGovernanceCli {
   }
 
   // What was shown changed since (another session, or GitHub): the answer is not used, what changed is named
-  // where the note says, and what stands now is shown in its place, open for the owner's next reply. `why` is said
-  // in place of that where something else ended the answer.
-  #changedSince(state, { view, reference, parts }, entry, why = null) {
-    const lead = why || changedLead(entry, parts);
+  // where the note says, and what stands now is shown in its place, open for the owner's next reply.
+  #changedSince(state, { view, reference, parts }, entry) {
+    const lead = changedLead(entry, parts);
     if (!view.show) { this.#print(false, {}, [lead, '', ...(view.lines || ['Say toolkit governance to see setup\'s next step.'])]); return BANK_SHOWN; }
     if (view.kind === 'summary') this.#replies.tableShown(state, reference, parts);
     return this.#again(entry, reference, [`${lead} Here it is as it stands now:`, '', view.show()], view.kind === 'summary' ? CHANGE_ANOTHER : REPLY_AGAIN, parts);
   }
 
-  // Words of the owner's that Toolkit cannot place may take an earlier yes back, so none stands after them: what the
-  // yeses covered is asked again, in the table as read now.
-  #unagreed(state, read) {
-    const { kinds = [] } = read.view;
-    for (const kind of kinds) this.#yes(state).spend(kind);
-    return kinds.length ? this.#readView(state) : read;
-  }
-
   // The owner's answer to exactly what stands now, parsed and applied. Shown once: a reply that cannot be used
-  // gets a short line, and the same run waits for the owner's next own reply (BankTickets.rearm).
-  async #useAnswer(state, { view, found, reference, parts }, entry, answers) {
+  // gets a short line, and the same run waits for the owner's next own reply (BankTickets.rearm). `lead` is said first
+  // where the answer is used.
+  async #useAnswer(state, { view, found, reference, parts }, entry, answers, lead = null) {
     const again = (lines, reply) => this.#again(entry, reference, lines, reply, parts);
     const answer = answers.replace(REFERENCE_PREFIX, '');
-    this.#given = entry.words || {};
-    const unplaced = why => this.#changedSince(state, this.#unagreed(state, { view }), entry, `${why} Your earlier yes no longer stands, and nothing was written.`);
+    this.#given = entry.given ?? entry.words ?? null;
     // After an answer was used, a plain yes, no or later meant for something else is never read as a
     // second one (a stray yes after "later" once made the store, parent issue and pull request).
-    if (entry.used === true && PLAIN_WORD.test(answer)) return view.kinds?.length ? unplaced('This was not read as an answer.') : again([ANSWER_USED], view.kind === 'summary' ? CHANGE_ANOTHER : REPLY_AGAIN);
+    if (entry.used === true && PLAIN_WORD.test(answer)) return again([ANSWER_USED], view.kind === 'summary' ? CHANGE_ANOTHER : REPLY_AGAIN);
     let chosen;
     try { chosen = view.parse(answer); }
     catch (error) {
       if (!(error instanceof AnswerError)) throw error;
-      if (view.kinds?.length) return unplaced(error.message);
       // After a used answer, a reply that is not one (a bare ok) is not a lost answer.
       if (entry.used === true) return again([ANSWER_USED], CHANGE_ANOTHER);
       return again([`${error.message} Nothing was written.`], view.kind === 'summary' ? CHANGE_ANOTHER : REPLY_AGAIN);
@@ -721,12 +721,18 @@ class ToolkitGovernanceCli {
     // Open after an answer too, so the owner's next own reply (another change) gets a new one-use
     // ticket and its own line, never a spent ticket. An answer that did what it said is noted as used.
     // A setup step that led to the next one notes that one fresh, so the next reply answers it.
-    let code = null;
+    let code = null, more = null;
+    this.#replies.drop();
     try {
-      code = await this.#applyView(view, state, chosen, found);
-      return code;
+      ({ result: code = null, more = null } = await this.#later.under(state, { mark: entry.words ?? null, chosen, parse: view.parse, first: saidIn({ answer }), asked: Boolean(entry.question) }, () => {
+        if (lead) this.#print(false, {}, lead);
+        return this.#applyView(view, state, chosen, found);
+      }));
+      // Nothing was written: a clear no ends the answer, and anything else is asked about once.
+      if (more?.no) return again([noLine(more)], view.kind === 'summary' ? CHANGE_ANOTHER : 'Say toolkit governance to see this step again.');
+      return more ? this.#later.ask(more, { entry: { ...entry, bank_reference: reference, shown_parts: parts }, answer }, chosen) : code;
     } finally {
-      const next = this.#nextView;
+      const next = more ? null : this.#nextView;
       this.#nextView = null;
       if (next && code === 0) this.#replies.next(entry, next.reference, next.parts);
       else if (code === 0 && view.kind === 'summary') {
@@ -744,7 +750,7 @@ class ToolkitGovernanceCli {
           }
         } catch { /* the owner can type toolkit governance */ }
         this.#replies.rearm(entry, { bankReference: now.reference, used: true, parts: now.parts });
-      } else this.#replies.rearm(entry, { bankReference: reference, used: code === 0, parts });
+      } else if (!more) this.#replies.rearm(entry, { bankReference: reference, used: code === 0, parts });
     }
   }
 
@@ -836,7 +842,11 @@ class ToolkitGovernanceCli {
         this.#print(false, {}, [`${error.message} Nothing was written. ${current.kind === 'summary' ? CHANGE_ANOTHER : REPLY_AGAIN}`]);
         continue;
       }
-      const code = await this.#applyView(current, state, chosen, found);
+      const { result: code, more } = await this.#later.under(state, { mark: this.#given, chosen, parse: current.parse, first: reply }, () => this.#applyView(current, state, chosen, found));
+      if (more) {
+        this.#print(false, {}, [more.no ? noLine(more) : unsureLine(more, 'To go ahead, type your answer again.')]);
+        continue;
+      }
       const next = this.#nextView;
       this.#nextView = null;
       if (code !== 0 || !next) return code;
@@ -1012,6 +1022,7 @@ class ToolkitGovernanceCli {
     const problem = adopt.storeProblem(plan);
     if (problem) { this.#print(false, {}, [journey.stoppedLine(problem, 'name a separate private repository you can write to')]); return null; }
     if (!this.#adoptionWriter) { this.#print(false, {}, [journey.stoppedLine('GitHub cannot be written from here', 'say toolkit governance where gh is signed in')]); return null; }
+    this.#later.beforeWrite();
     try { return adopt.ensureStore(plan, this.#adoptionWriter, made); } catch (error) {
       if (!(error instanceof adopt.AdoptError)) throw error;
       this.#print(false, {}, [journey.stoppedLine(error.message, chosen.store ? 'name a private repository of yours that this computer can write to, or say use it' : 'say toolkit governance again once that is fixed')]);
@@ -1370,22 +1381,9 @@ class ToolkitGovernanceCli {
 
   #yes(state) { return new StandingYes({ registryOptions: this.#registryOptions, repositoryId: state.repository_id, given: this.#given }); }
 
-  // The marks the answer being applied was given under (toolkit-governance-words.cjs).
-  #given = null;
-
-  // Does what the owner's earlier yes covers (`due`), each said first. One that fails says why and keeps its yes.
-  async #doAgreed(due) {
-    for (const { kind, run } of due) {
-      this.#print(false, {}, [STANDS[kind]]);
-      try { await run(); }
-      catch (error) {
-        if (!(error instanceof GovernanceCliError)) throw error;
-        this.#print(false, {}, [error.message]);
-      }
-      this.#stdout.write('\n');
-    }
-    this.#mergeNumber = null;
-  }
+  // The mark the answer being applied was given under (toolkit-governance-words.cjs), the one check in front of every
+  // write under an answer (toolkit-governance-later-words.cjs), and whether this run's output follows an answer.
+  #given = null; #later; #answered = false;
 
   // The settings writer the post-merge finish and the summary's settings fix share (migrate asks its own
   // question in the owner's terminal, so it builds its own).
@@ -1395,7 +1393,7 @@ class ToolkitGovernanceCli {
       rulesetReader: this.#rulesetReader, rulesetCreator: this.#rulesetCreator, dependabotExclusionWriter: this.#dependabotExclusionWriter, stateRulesetCreator: this.#stateRulesetCreator,
       protectionReader: this.#protectionReader, protectionWriter: this.#protectionWriter, ownRulesetWriter: this.#ownRulesetWriter,
       securityReader: this.#securityReader, securityWriter: this.#securityWriter, securityFileWriter: this.#securityFileWriter,
-      workflowReader: this.#workflowReader, workflowWriter: this.#workflowWriter, firstSweep, weaknessTasks: this.#weaknessTasks,
+      workflowReader: this.#workflowReader, workflowWriter: this.#workflowWriter, firstSweep, weaknessTasks: this.#weaknessTasks, beforeWrite: () => this.#later.beforeWrite(),
     });
   }
 
@@ -1432,7 +1430,7 @@ class ToolkitGovernanceCli {
   }
 
   #updateWriter() {
-    return new ProgrammeUpdateWriter({ registryOptions: this.#registryOptions, transport: this.#switchTransport, refuse: message => new GovernanceCliError(message), status: CMD('status') });
+    return new ProgrammeUpdateWriter({ registryOptions: this.#registryOptions, transport: this.#switchTransport, refuse: message => new GovernanceCliError(message), status: CMD('status'), beforeWrite: () => this.#later.beforeWrite() });
   }
 
   // The answer applied: a setup step, or a change after setup.
@@ -1491,7 +1489,7 @@ class ToolkitGovernanceCli {
   // reply (typed, or tapped on a card the app chose to show) can answer them.
   // A summary the owner was already shown, unchanged, is one line naming what is owed and by whom (#1546 row
   // 159: the same table shown again and again was read past). In the chat that showed it, it stays open for the
-  // owner's reply as shown; in another chat it takes no answer, since nothing was shown there to answer.
+  // owner's reply as shown; in another chat it takes no answer, but what the owner says under it counts.
   #showBank(view, state, reference, parts = null) {
     if (this.#replies.cloud) {
       this.#stdout.write(`${view.show()}\n\n${CLOUD_BANK}\n`);
@@ -1499,6 +1497,7 @@ class ToolkitGovernanceCli {
     }
     const seen = view.kind === 'summary' ? this.#replies.seen(state, reference, parts) : null;
     if (seen?.chat === 'another') {
+      this.#replies.lineShown(state.repository_id);
       this.#stdout.write(`${view.unchanged(seen.at)}\n\n${view.agents}\n`);
       return BANK_SHOWN;
     }
@@ -1592,6 +1591,7 @@ class ToolkitGovernanceCli {
       return 0;
     }
     if (chosen.liveLanes) {
+      this.#later.beforeWrite();
       const set = this.#lanes().set(state, chosen);
       this.#print(false, {}, [set.line]);
       return set.ok ? 0 : 2;
@@ -1605,7 +1605,7 @@ class ToolkitGovernanceCli {
       return 0;
     }
     if (chosen.convertRows) {
-      const converted = this.#doneWhen.apply(state);
+      const converted = this.#doneWhen.apply(state, () => this.#later.beforeWrite());
       this.#print(false, {}, converted.lines);
       return converted.ok ? 0 : 1;
     }
@@ -1617,6 +1617,7 @@ class ToolkitGovernanceCli {
     if (chosen.cleanCopies) {
       const found = this.#cleanup(state.root, false);
       if (found.ok && !chosen.agreed) this.#yes(state).say('copies', [state.root, found.offer]);
+      this.#later.beforeWrite();
       const cleaned = this.#cleanup(state.root, true);
       if (cleaned.ok) this.#yes(state).spend('copies');
       this.#print(false, {}, cleaned.lines);
@@ -1679,6 +1680,7 @@ class ToolkitGovernanceCli {
       return 2;
     }
     let adopted;
+    this.#later.beforeWrite();
     try {
       adopted = adopt.adopt({ root: state.root, into: this.#rendered, plan, writer: this.#adoptionWriter, switches, ...(this.#plainTextInstaller ? { plainText: into => this.#plainTextInstaller(state.root, into) } : {}) });
     } catch (error) {
@@ -1722,6 +1724,7 @@ class ToolkitGovernanceCli {
       this.#print(false, {}, ['Already ' + before.state.toLowerCase() + ' on the default branch. Nothing was written.']);
       return 0;
     }
+    this.#later.beforeWrite();
     const sessionId = 'bank-' + crypto.randomBytes(16).toString('hex'), epoch = crypto.randomBytes(16).toString('hex');
     const request = this.#proposals.request(this.#cwd, 'yes', { sessionId, epoch });
     try { return this.#publish(false, request.run, switches, adopted, true, app); }
@@ -1782,6 +1785,7 @@ class ToolkitGovernanceCli {
       this.#proposals.prepare(this.#cwd, answer);
     } catch (error) { return this.#offFailed(json, answer, error, failures); }
     let removed;
+    this.#later.beforeWrite();
     try { removed = turnoff.removeRulesets(state.repository, this.#offRulesets); } catch { removed = { ok: false, reason: 'unread', removed: [] }; }
     // GitHub Free has no rulesets on a private repository: there are none to remove.
     if (!removed.ok && removed.reason !== 'plan-has-no-rulesets') {
@@ -1908,6 +1912,7 @@ class ToolkitGovernanceCli {
     if (chosen.value === 'keep') { records.forget(state.repository_id); this.#print(false, {}, ['Done: kept.']); return 0; }
     if (!this.#appRemover || !state.repository) { this.#print(false, {}, [journey.stoppedLine('GitHub cannot be written from here, so the App was not removed', 'say toolkit governance off where gh is signed in')]); return 2; }
     let removed;
+    this.#later.beforeWrite();
     try { removed = this.#appRemover(state.repository); } catch { removed = { ok: false, reason: 'the App could not be removed' }; }
     if (!removed.ok) { this.#print(false, {}, [journey.stoppedLine(removed.reason || 'the App could not be removed', 'check that this account administers the repository, then say toolkit governance off again')]); return 2; }
     records.forget(state.repository_id);

@@ -820,22 +820,23 @@ function cloudLayoutFindings(context, deps = {}) {
 }
 
 // The backfill's plan, and with apply its writes, as one result. The caller decides who may apply.
-function runDoneWhenBackfill(context, { issue = null, apply = false, pause } = {}) {
+function runDoneWhenBackfill(context, { issue = null, apply = false, pause, beforeWrite = () => {} } = {}) {
   const { DoneWhenBackfill, planLines } = require('./programme-done-when-backfill.cjs');
   const backfill = new DoneWhenBackfill({ transport: context.transport, repository: context.repository, parents: state.registeredParents(context.binding), store: context.store, pause });
   const plan = backfill.plan({ issue });
   const result = { mode: apply ? 'apply' : 'dry-run', read: plan.read, pages: plan.pages.map(page => ({ issue: page.issue, title: page.title, rows: page.rows })),
     missing: plan.missing, lines: planLines(plan) };
   if (!apply) return { ...result, next_action: plan.pages.length ? 'The parent holder runs it again with --apply --controller --session <id>; the pages with no rows get DONE_WHEN_ROWS_MISSING for their controller.' : 'Nothing to convert.' };
+  if (plan.pages.length) beforeWrite();
   return { ...result, ...backfill.apply(plan) };
 }
 
 // The backfill on the owner's own answer in the governance summary: the governed checkout at root,
 // opened as any programme command opens it, and an apply is held like any programme write while
 // setup is not complete. No parent holder is needed, because the owner's answer decides; the page
-// checks are the same.
-function ownerDoneWhenBackfill(root, { apply = false } = {}, deps = {}) {
-  return runDoneWhenBackfill(openContext({ command: 'done-when-rows', 'repo-root': root, ...(apply ? { apply: true } : {}) }, deps), { apply });
+// checks are the same. `beforeWrite` is called between reading the pages and the first change: it throws where the owner said more.
+function ownerDoneWhenBackfill(root, { apply = false, beforeWrite } = {}, deps = {}) {
+  return runDoneWhenBackfill(openContext({ command: 'done-when-rows', 'repo-root': root, ...(apply ? { apply: true } : {}) }, deps), { apply, beforeWrite });
 }
 
 // The parent document, for governance setup, the summary's Controller row and memory tidy: { holder (the holding session's

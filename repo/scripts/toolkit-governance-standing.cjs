@@ -6,11 +6,10 @@
 // with the readiness parts (toolkit-governance-parts.cjs).
 
 const crypto = require('node:crypto');
+const util = require('node:util');
 const records = require('./toolkit-governance-parts.cjs');
 const protection = require('./toolkit-governance-protection.cjs');
 const security = require('./toolkit-governance-security.cjs');
-const { OwnerWords } = require('./toolkit-governance-words.cjs');
-const { userStateDirectory } = require('./toolkit-user-state.cjs');
 
 const identityOf = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
 
@@ -20,6 +19,14 @@ const STANDS = Object.freeze({
   update: 'Programme file: your earlier yes to this same update stands (it changes nothing else), so Toolkit prepares it now and does not ask again. An update that changes is asked once. To take the yes back, say do not update the programme file.',
   copies: 'Toolkit instruction copies: your earlier yes to removing these same copies stands, so Toolkit removes them now and does not ask again. A list that changes is asked once. To take the yes back, say do not clean up copies.',
 });
+// The same, as they are named to the owner and as their answers are parsed.
+const YESES = Object.freeze({
+  settings: { name: 'the GitHub settings fix', chosen: { fix: 'yes' } },
+  update: { name: 'the programme file update', chosen: { update: 'yes' } },
+  copies: { name: 'the instruction copies cleanup', chosen: { cleanCopies: true } },
+});
+// The yes an answer (`chosen`, as parsed) is, or null.
+const yesIn = chosen => Object.keys(YESES).find(kind => util.isDeepStrictEqual(YESES[kind].chosen, chosen)) || null;
 const WAITS = 'GitHub settings: your earlier yes to this same fix is kept. Part of it could not be read just now, so nothing was written and it is not asked again; Toolkit applies it once every part of it reads. To take the yes back, say do not fix the settings.';
 
 // Whether one part of a settings fix (toolkit-governance-summary.cjs settingsRows `fixParts`) now reads back
@@ -43,23 +50,29 @@ function inPlace(reads, part) {
 // The owner's yes answers for one repository, by what each is a yes to: 'settings' (the GitHub settings
 // fix), 'update' (the programme file update) or 'copies' (the instruction copies cleanup). A yes is bound to
 // exactly what was offered, is used only while that is still offered, and is gone once any part of it is
-// done: the same offer coming back later is a new one, asked again. It is gone too once the owner said
-// anything since that may take it back (toolkit-governance-words.cjs). Anything that cannot be read or
-// saved means the owner is asked.
+// done: the same offer coming back later is a new one, asked again. What the owner said since is checked in
+// front of the write (toolkit-governance-later-words.cjs), from the mark the yes was given under. Anything that
+// cannot be read or saved means the owner is asked.
 class StandingYes {
-  #registryOptions; #id; #words; #given;
+  #registryOptions; #id; #given;
 
-  // `given` is the marks the answer being applied was given under, so words said while it was still being read count.
+  // `given` is the mark the answer being applied was given under, so words said while it was still being read count.
   constructor({ registryOptions, repositoryId, given = null }) {
     this.#registryOptions = registryOptions;
     this.#id = repositoryId;
-    this.#words = new OwnerWords({ folder: userStateDirectory(registryOptions) });
     this.#given = given;
   }
 
   // Saves the owner's yes to `offer`; `parts` ({ part: what it changes }) names what it covers where one part can be done alone.
   say(kind, offer, parts = {}) {
-    this.#record(kind, { words: (this.#given || this.#words.marks(this.#id))?.yes, of: identityOf(offer), parts: Object.fromEntries(Object.entries(parts).map(([part, what]) => [part, identityOf(what)])) });
+    this.#record(kind, { words: this.#given, of: identityOf(offer), parts: Object.fromEntries(Object.entries(parts).map(([part, what]) => [part, identityOf(what)])) });
+  }
+
+  // The mark the yes was given under, and a new one once the owner said it still goes.
+  mark(kind) { return records.yesOf(this.#registryOptions, this.#id, kind)?.words ?? null; }
+  renew(kind, mark) {
+    const yes = records.yesOf(this.#registryOptions, this.#id, kind);
+    if (yes) this.#record(kind, { ...yes, words: mark });
   }
 
   spend(kind) { if (this.#id && records.yesOf(this.#registryOptions, this.#id, kind)) this.#record(kind, null); }
@@ -70,7 +83,6 @@ class StandingYes {
   judge(kind, offer, { parts = {}, unread = false } = {}) {
     const yes = this.#id ? records.yesOf(this.#registryOptions, this.#id, kind) : null;
     if (!yes || !offer) return null;
-    if (!this.#words.stands('yes', this.#id, { yes: yes.words })) { this.spend(kind); return null; }
     if (yes.of === identityOf(offer)) return 'stands';
     const covered = Object.entries(parts);
     if (unread && covered.length && covered.every(([part, what]) => yes.parts[part] === identityOf(what))) return 'waits';
@@ -140,4 +152,4 @@ class LastShown {
   }
 }
 
-module.exports = Object.freeze({ LastShown, STANDS, WAITS, StandingYes, settled });
+module.exports = Object.freeze({ LastShown, STANDS, WAITS, YESES, StandingYes, settled, yesIn });
