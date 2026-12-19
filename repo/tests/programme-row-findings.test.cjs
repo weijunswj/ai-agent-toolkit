@@ -14,6 +14,7 @@ const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
 const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
 const cli = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme.cjs'));
 const order = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-holder-order.cjs'));
+const { BLOCKER_PARTS_READERS_SINCE } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-readers.cjs'));
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 
 const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
@@ -237,7 +238,7 @@ test('red-first (PR 2211 L1): an owner record on the parent answers a ready clos
 
 test('red-first (PR 2211 L2): a blocker on something that does not exist is dead, and hides no due close', () => {
   for (const text of ['pr #999: its reader lands first', 'task #999: lands first', 'task #999 row 5: lands first', 'task #60: lands first']) {
-    const fx = ready({ minToolkit: '3.332.0' });
+    const fx = ready({ minToolkit: BLOCKER_PARTS_READERS_SINCE });
     const { doc, sha: blob } = fx.store.read('child', 30);
     fx.store.write('child', 30, { ...doc, blockers: [text] }, { sha: blob, previous: doc });
     const report = fx.pass();

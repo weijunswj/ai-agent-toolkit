@@ -40,7 +40,7 @@ const ROW_NUMBERS_READERS_SINCE = '3.330.0';
 // (programme-blockers.cjs, #1808 rows 49 and 118); an older copy takes both for free text that holds the whole task.
 // update writes them only once the binding's min_toolkit is at or above it; the merge bump sets it to the release that
 // ships those readers.
-const BLOCKER_PARTS_READERS_SINCE = '3.332.0';
+const BLOCKER_PARTS_READERS_SINCE = '3.333.0';
 
 // True when every Toolkit copy the binding lets run here reads what `since` added: the binding's
 // min_toolkit is at or above it.
