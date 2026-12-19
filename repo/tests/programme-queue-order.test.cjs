@@ -1,7 +1,7 @@
 'use strict';
 
 // Every open task keeps one fixed queue number (programme-queue-numbers.cjs), and work is taken by it: only the
-// controller's number command gives or changes one, the page shows each status in number order, the pick is the
+// controller's number command gives or changes one, the page lists the open tasks in number order, the pick is the
 // lowest number that can start, and a task with none or a shared one raises QUEUE_NUMBER_DUE. Driven through the
 // real reconcile pass and the real command.
 const assert = require('node:assert/strict');
@@ -79,16 +79,59 @@ const byStatus = lines => lines.reduce((found, line) => { const [, status, numbe
 
 // The page of 17 December 2026: with numbers 1, 2 and 4 saved on three tasks in one status, it showed 1, 4, 2,
 // because each number was a place worked out again from the statuses and a row drawn alone kept its neighbours'.
-test('red-first: every status shows its own tasks\' queue numbers in order, a blocked task its number too, and one write keeps them so (17 Dec: 1, 4, 2)', () => {
+test('red-first: the page shows the queue numbers in order, a blocked task its number too, and one write keeps them so (17 Dec: 1, 4, 2)', () => {
   const f = fixture([{ issue: 2, order: 1, lifecycle: 'ACTIVE' }, { issue: 3, order: 4, lifecycle: 'ACTIVE' }, { issue: 4, order: 2, lifecycle: 'ACTIVE' }, { issue: 5, order: 3, lifecycle: 'ACTIVE' }, { issue: 6, order: 5 }]);
   f.mutate(5, () => ({ blockers: ['task #6: lands first'] }));
   f.run();
-  assert.deepEqual(f.queue(), ['#2 WORKING · NEXT UP 1', '#4 WORKING · NEXT UP 2', '#3 WORKING · NEXT UP 4', '#5 BLOCKED 3', '#6 QUEUED 5'], 'status first, then the number');
-  // The blocker goes: the one row drawn on that write takes its number into its new status, in order.
+  assert.deepEqual(f.queue(), ['#2 WORKING · NEXT UP 1', '#4 WORKING · NEXT UP 2', '#5 BLOCKED 3', '#3 WORKING · NEXT UP 4', '#6 QUEUED 5'], 'the number alone');
+  // The blocker goes: the one row drawn on that write keeps its number and its place under its new status.
   const patch = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-patch-')), 'patch.json'); temps.push(path.dirname(patch));
   fs.writeFileSync(patch, JSON.stringify({ blockers: [] }));
   assert.equal(f.command(['update', '--issue', '5', '--patch', patch]).code, 0);
   assert.deepEqual(f.queue(), ['#2 WORKING · NEXT UP 1', '#4 WORKING · NEXT UP 2', '#5 WORKING · NEXT UP 3', '#3 WORKING · NEXT UP 4', '#6 QUEUED 5']);
+});
+
+// INT-TK421-1783 (#1808 row 147): the page listed the open tasks by status first, so a blocked 3 sat below a
+// running 4 and the top rows were not 1, 2, 3.
+test('red-first (INT-TK421-1783): a blocked 3 sits between a running 2 and a running 4, on the page, in CURRENT, in the native order and after one write; the pick is unchanged', () => {
+  const f = fixture([{ issue: 11, order: 1 }, { issue: 12, order: 2, lifecycle: 'ACTIVE' }, { issue: 13, order: 3, lifecycle: 'ACTIVE' }, { issue: 14, order: 4, lifecycle: 'ACTIVE' },
+    { issue: 15, order: 5, lifecycle: 'HOLD' }, { issue: 16, order: 6, lifecycle: 'ACTIVE' }, { issue: 17, order: 7, after: [13] }, { issue: 18, order: 8, lifecycle: 'DONE' }]);
+  Object.assign(f.github.issues.get(18), { state: 'closed', state_reason: 'completed', closed_at: new Date(epoch).toISOString() });
+  for (const issue of [12, 14]) f.mutate(issue, doc => state.assignGate(doc, { assignment: `g1-${issue}`, role: 'G1', now: new Date(epoch).toISOString() }));
+  f.mutate(13, () => ({ blockers: ['task #17: lands first'] }));
+  f.run();
+  const page = ['#11 QUEUED 1', '#12 WORKING · IN PROGRESS 2', '#13 BLOCKED 3', '#14 WORKING · IN PROGRESS 4', '#15 WORKING · ON HOLD 5', '#16 WORKING · NEXT UP 6', '#17 QUEUED 7', '#18 COMPLETED -'];
+  assert.deepEqual(f.queue(), page);
+  const current = f.github.issues.get(1).body.split('**In progress**')[1].split('\n\n')[0].trim().split('\n');
+  assert.deepEqual(current.map(line => line.split(' ')[1]), ['#12', '#14'], 'the In progress list in the same order');
+  assert.deepEqual(f.github.issues.get(1).subs.filter(issue => issue !== 18), [11, 12, 13, 14, 15, 16, 17], 'the native sub-issues too');
+  const { parent, children, facts } = boardOf(f);
+  assert.equal(state.freeLanePick(parent, children, facts), 11, 'a free lane still takes the lowest number that can start');
+  assert.deepEqual(state.pickOrder(parent, children, facts).rows.filter(row => row.waits || row.working).map(row => row.outcome.issue), [12, 13, 14, 15, 17]);
+  // One controller write draws one row: the blocked 3 becomes next up and keeps its place.
+  const patch = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-patch-')), 'patch.json'); temps.push(path.dirname(patch));
+  fs.writeFileSync(patch, JSON.stringify({ blockers: [] }));
+  assert.equal(f.command(['update', '--issue', '13', '--patch', patch]).code, 0);
+  assert.deepEqual(f.queue(), page.map(line => line.replace('#13 BLOCKED', '#13 WORKING · NEXT UP')));
+});
+
+// PR 2193 G2 L2 (#1808 row 136): between two Toolkit releases the page holds a status word this copy does not
+// know; the painter sorted it below the finished rows and blanked its Queue #.
+test('red-first (row 136): one write on a page another release drew keeps a status word this copy does not know in its place, with its Queue #', () => {
+  const f = fixture([{ issue: 2, order: 1, lifecycle: 'ACTIVE' }, { issue: 3, order: 2, lifecycle: 'ACTIVE' }, { issue: 4, order: 3, lifecycle: 'ACTIVE' }, { issue: 5, order: 4, lifecycle: 'DONE' }]);
+  Object.assign(f.github.issues.get(5), { state: 'closed', state_reason: 'completed', closed_at: new Date(epoch).toISOString() });
+  f.run();
+  const page = f.github.issues.get(1);
+  const { block } = state.findStateBlock(page.body);
+  const other = block.body.replace('|#3|WORKING · NEXT UP|', '|#3|WORKING · ANOTHER WORD|');
+  assert.notEqual(other, block.body);
+  page.body = page.body.slice(0, block.start) + state.renderBlock(other, VERSION, state.BLOCK_NAME) + page.body.slice(block.end);
+  const patch = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-patch-')), 'patch.json'); temps.push(path.dirname(patch));
+  fs.writeFileSync(patch, JSON.stringify({ lifecycle: 'HOLD' }));
+  assert.equal(f.command(['update', '--issue', '2', '--patch', patch]).code, 0);
+  assert.deepEqual(f.queue(), ['#2 WORKING · ON HOLD 1', '#3 WORKING · ANOTHER WORD 2', '#4 WORKING · NEXT UP 3', '#5 COMPLETED -']);
+  assert.equal(f.command(['number', '--set', '3=3,4=2', '--reason', 'swapped']).code, 0);
+  assert.deepEqual(f.queue(), ['#2 WORKING · ON HOLD 1', '#4 WORKING · NEXT UP 2', '#3 WORKING · ANOTHER WORD 3', '#5 COMPLETED -'], 'the number command draws it the same way');
 });
 
 test('red-first: the queue, the page and the native order go by the number alone: no class, wait or size moves a task', () => {
@@ -96,7 +139,7 @@ test('red-first: the queue, the page and the native order go by the number alone
   f.run();
   assert.deepEqual(f.queue(), ['#8 QUEUED 1', '#3 QUEUED 2', '#6 QUEUED 3', '#5 QUEUED 4', '#2 QUEUED 5', '#7 QUEUED 6', '#9 QUEUED 7', '#4 QUEUED 8']);
   assert.deepEqual(f.github.issues.get(1).subs, [8, 3, 6, 5, 2, 7, 9, 4], 'native sub-issues follow the page');
-  assert.match(f.github.issues.get(1).body, /Order: WORKING · IN PROGRESS, WORKING · NEXT UP, WORKING · AWAITING SIGN-OFF, BLOCKED, QUEUED, WORKING · ON HOLD, each by Queue #, lowest first, then the latest \d+ COMPLETED/);
+  assert.match(f.github.issues.get(1).body, /Order: every open task by Queue #, lowest first, whatever its status, then the latest \d+ COMPLETED/);
   assert.equal(f.pass().plan().effects.filter(effect => effect.kind === 'reorder').length, 0, 'a second pass plans no reorder');
 });
 
@@ -260,7 +303,7 @@ test('red-first: the first pass of this release takes away the automatic orders 
 
 // ---- the pick -------------------------------------------------------------------------------
 
-test('started tasks stay above the queue: a gate starting over a note, a sign-off, the agent\'s owed UAT and a readable blocker; CURRENT lists only work in flight', () => {
+test('the page lists every status by queue number: a gate starting over a note, a sign-off, the agent\'s owed UAT and a readable blocker; CURRENT lists only work in flight', () => {
   const MERGED = { merged: true, mergedAt: '2026-11-07T00:00:00Z' };
   const f = fixture([{ issue: 2 }, { issue: 3, lifecycle: 'ACTIVE' }, { issue: 4, lifecycle: 'ACTIVE' }, { issue: 5, lifecycle: 'ACTIVE' }, { issue: 6, lifecycle: 'ACTIVE' }]);
   f.github.addPr(33, { head: SHA, body: 'Refs #3', ...MERGED }); f.github.addPr(44, { head: SHA, body: 'Refs #4', ...MERGED });
@@ -269,8 +312,8 @@ test('started tasks stay above the queue: a gate starting over a note, a sign-of
   f.mutate(5, doc => ({ ...state.assignGate(doc, { assignment: 'g1-a1', role: 'G1', now: new Date(epoch).toISOString() }), blockers: ['Waiting for a key'] }));
   f.mutate(6, () => ({ blockers: ['task #2: lands first'] }));
   f.run();
-  assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`), ['#5 WORKING · IN PROGRESS G1 starting', '#3 WORKING · NEXT UP Agent: UAT on PR #33 owed, not started',
-    '#4 WORKING · AWAITING SIGN-OFF Controller: close it', '#6 BLOCKED Blocked: task #2: lands first', '#2 QUEUED -']);
+  assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`), ['#2 QUEUED -', '#3 WORKING · NEXT UP Agent: UAT on PR #33 owed, not started',
+    '#4 WORKING · AWAITING SIGN-OFF Controller: close it', '#5 WORKING · IN PROGRESS G1 starting', '#6 BLOCKED Blocked: task #2: lands first']);
   const current = f.github.issues.get(1).body.split('**In progress**')[1].split('\n\n')[0];
   assert.deepEqual(current.trim().split('\n').map(line => line.split(' ')[1]), ['#5'], 'only work a session is at leaves the holds');
   assert.match(f.github.issues.get(1).body, /Holds: 3 /, 'the sign-off, the owed agent UAT and the blocked task are holds');
@@ -289,14 +332,14 @@ test('the same state always gives the same bytes, whatever order the catalogue l
   assert.deepEqual(state.pickOrder(shuffled, children, facts(parent)).rows.map(row => row.outcome.issue), state.pickOrder(parent, children, facts(parent)).rows.map(row => row.outcome.issue));
 });
 
-const boardOf = f => { const parent = f.parent(); const children = new Map(parent.outcomes.map(outcome => [outcome.issue, f.child(outcome.issue)])); return { parent, children, facts: state.boardFacts(parent, children, { now: epoch }) }; };
+const boardOf = f => { const parent = f.parent(); const children = new Map(parent.outcomes.map(outcome => [outcome.issue, f.child(outcome.issue)])); return { parent, children, facts: new state.BoardFactsReader({ store: f.store, now: new Date(epoch).toISOString() }).facts(parent, children) }; };
 // INT-TK421-1744: the pick is the lowest number that can start. A started task is not ahead of a lower number
 // (INT-TK421-1507 put it first), and a task that waits is skipped and keeps its number (INT-TK421-1473).
 test('red-first: the lowest number that can start wins over a started task; one that waits is skipped, keeps its number and is taken once it can start', () => {
   const f = fixture([{ issue: 2, after: [9] }, { issue: 3 }, { issue: 4 }, { issue: 5, after: [2] }, { issue: 9, lifecycle: 'ACTIVE' }]);
   f.run();
   assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`),
-    ['#9 WORKING · NEXT UP Nobody on it', '#2 QUEUED waits on #9', '#3 QUEUED -', '#4 QUEUED -', '#5 QUEUED waits on #2']);
+    ['#2 QUEUED waits on #9', '#3 QUEUED -', '#4 QUEUED -', '#5 QUEUED waits on #2', '#9 WORKING · NEXT UP Nobody on it']);
   const { parent, children, facts } = boardOf(f);
   const queue = state.explainQueue(parent, children, facts);
   assert.deepEqual(queue.rows.map(row => [row.number, row.issue, row.band, row.waits]),
@@ -381,7 +424,7 @@ test('a dependency loop is reported once and sets its own after aside: each task
 test('a finished prerequisite is met; one already started (NOW) is not, so the dependent waits and keeps its number', () => {
   const f = fixture([{ issue: 2, after: [4, 5] }, { issue: 3 }, { issue: 4, lifecycle: 'ACTIVE' }, { issue: 5, lifecycle: 'DONE' }]);
   f.run();
-  assert.deepEqual(issuesOf(f.rows()), [4, 2, 3, 5]);
+  assert.deepEqual(issuesOf(f.rows()), [2, 3, 4, 5]);
   assert.equal(f.rows().find(([issue]) => issue === '#2')[2], 'waits on #4');
   const g = fixture([{ issue: 2, after: [5] }, { issue: 3 }, { issue: 5, lifecycle: 'DONE' }]);
   g.run();

@@ -103,6 +103,8 @@ class Refused extends Unread {}
 // merged into it by hand waited for the owner, and running the merge again did not help.
 class GitHubTrainFacts {
   #repository; #transport; #left; #rest = false;
+  // The numbers REST has shown to be pull requests.
+  #pulls = new Set();
 
   constructor({ repository, transport, left }) {
     this.#repository = repository;
@@ -112,8 +114,8 @@ class GitHubTrainFacts {
 
   // { main: the default branch's commit, open: [{ number, head }], comments: Map<number, its comments> }, the
   // comments being those of `numbers`: one GraphQL read, and one more per further page of open pull requests.
-  // Where GitHub refuses GraphQL: one REST read for the default branch, one a page of open pull requests and
-  // one for each member's comments.
+  // Where GitHub refuses GraphQL: one REST read for the default branch, one a page of open pull requests, one for
+  // each member's comments and one for each member that is not among the open ones.
   read(numbers) {
     return this.#either(() => this.#readGraphql(numbers), () => ({ main: this.#mainRest(), open: this.#openRest(), comments: this.#commentsRest(numbers) }));
   }
@@ -185,15 +187,19 @@ class GitHubTrainFacts {
     for (let page = 1; ; page += 1) {
       const pulls = this.#get(`repos/${this.#repository}/pulls?state=open&sort=created&direction=asc&per_page=100&page=${page}`);
       if (pulls.some(pull => !Number.isSafeInteger(pull?.number) || !SHA.test(pull.head?.sha || ''))) throw new Unread('the open pull requests could not be read');
-      open.push(...pulls.map(pull => ({ number: pull.number, head: pull.head.sha })));
+      for (const { number, head } of pulls) { this.#pulls.add(number); open.push({ number, head: head.sha }); }
       if (pulls.length < 100) return open;
       if (page === MAX_OPEN_PAGES) throw new Unread('this repository has more open pull requests than Toolkit reads');
     }
   }
 
-  // Each pull request's comments, oldest first: more than a hundred is not read in full, as through GraphQL.
+  // Each pull request's comments, oldest first: more than a hundred is not read in full, as through GraphQL. GitHub
+  // keeps an issue's comments at the same address, so each number is first shown to be a pull request: a comment on
+  // an issue would else count as the review of a member nobody reviewed.
   #commentsRest(numbers) {
     return new Map(numbers.map(number => {
+      if (!this.#pulls.has(number)) this.#get(`repos/${this.#repository}/pulls/${number}`, { holds: pull => pull?.number === number, unread: `#${number} could not be read as a pull request` });
+      this.#pulls.add(number);
       const page = at => this.#get(`repos/${this.#repository}/issues/${number}/comments?per_page=100&page=${at}`);
       const comments = page(1);
       if (comments.length >= 100 && page(2).length) throw new Unread(`the review comments of #${number} could not be read in full`);
@@ -201,12 +207,13 @@ class GitHubTrainFacts {
     }));
   }
 
-  #get(endpoint) {
-    const unread = new Unread('GitHub did not answer the read of its members');
+  // What GitHub answers at `endpoint`, refused as `message` unless it `holds` what is read.
+  #get(endpoint, { holds = Array.isArray, unread: message = 'GitHub did not answer the read of its members' } = {}) {
+    const unread = new Unread(message);
     const timeoutMs = this.#left();
     let response;
     try { response = this.#transport().request('GET', endpoint, undefined, { timeoutMs }); } catch { this.#left(); throw unread; }
-    if (response?.status !== 200 || !Array.isArray(response.json)) throw unread;
+    if (response?.status !== 200 || !holds(response.json)) throw unread;
     return response.json;
   }
 }

@@ -108,8 +108,8 @@ test('N-ack: an ack is due at most 24 hours out, a stored longer one counts for 
   const entry = (code, issue, kind) => ({ id: state.findingId('reconcile', code, issue, null, kind), source: 'reconcile', code, issue, head: null, state: 'new', first_seen: now, changed_at: now, ...(kind ? { kind } : {}) });
   const doc = { attention: [entry('READY_TO_CLOSE', 8), entry('CLOSE_DUE', 9, 'g1-9-one')], private: {} };
   for (const [index, code] of [[0, 'READY_TO_CLOSE'], [1, 'CLOSE_DUE']]) {
-    assert.throws(() => state.answerFinding(doc, { id: doc.attention[index].id, state: 'acknowledged', next: 'wait for the owner', due: at(72), now }), new RegExp(`at most 24 hours ahead for ${code}`), code);
-    assert.equal(state.answerFinding(doc, { id: doc.attention[index].id, state: 'acknowledged', next: 'wait for the owner', due: at(24), now }).attention[index].due, at(24), code);
+    assert.throws(() => state.answerFinding(doc, { id: doc.attention[index].id, state: 'acknowledged', next: 'wait for the owner', owner: true, due: at(72), now }), new RegExp(`at most 24 hours ahead for ${code}`), code);
+    assert.equal(state.answerFinding(doc, { id: doc.attention[index].id, state: 'acknowledged', next: 'wait for the owner', owner: true, due: at(24), now }).attention[index].due, at(24), code);
   }
   // An ack stored with a 3-day due (before this rule) is overdue, so new again, a day after it was made.
   const stored = { ...doc.attention[0], state: 'acknowledged', due: at(72) };
@@ -129,8 +129,8 @@ test('N-ack: an ack is due at most 24 hours out, a stored longer one counts for 
 test('red-first (G2 L1 on PR 1731, round 4): a second ack before the due time replaces the next step and keeps the due time', () => {
   const now = '2026-11-23T10:00:00.000Z';
   const at = hours => new Date(Date.parse(now) + hours * HOUR).toISOString();
-  const id = state.findingId('reconcile', 'READY_TO_CLOSE', 8, null, undefined);
-  const doc = { attention: [{ id, source: 'reconcile', code: 'READY_TO_CLOSE', issue: 8, head: null, state: 'new', first_seen: now, changed_at: now }], private: {} };
+  const id = state.findingId('reconcile', 'CHECKS_RED', 8, null, undefined);
+  const doc = { attention: [{ id, source: 'reconcile', code: 'CHECKS_RED', issue: 8, head: null, state: 'new', first_seen: now, changed_at: now }], private: {} };
   const owned = state.answerFinding(doc, { id, state: 'acknowledged', next: 'the owner runs the UAT on the installed build', owner: true, due: at(20), now });
   const later = at(2);
   const own = state.answerFinding(owned, { id, state: 'acknowledged', next: 'wait for the release, then ask the owner', now: later });
@@ -157,8 +157,8 @@ test('red-first (G2 L1 on PR 1731, round 4): a second ack before the due time re
 test('red-first (G2 L1 on PR 1731, round 5): restating an ack stored with a 72-hour due never moves its due time later', () => {
   const t0 = '2026-11-23T10:00:00.000Z';
   const at = hours => new Date(Date.parse(t0) + hours * HOUR).toISOString();
-  const id = state.findingId('reconcile', 'READY_TO_CLOSE', 8, null, undefined);
-  const doc = { attention: [{ id, source: 'reconcile', code: 'READY_TO_CLOSE', issue: 8, head: null, state: 'acknowledged', first_seen: t0, changed_at: t0, due: at(72) }],
+  const id = state.findingId('reconcile', 'CHECKS_RED', 8, null, undefined);
+  const doc = { attention: [{ id, source: 'reconcile', code: 'CHECKS_RED', issue: 8, head: null, state: 'acknowledged', first_seen: t0, changed_at: t0, due: at(72) }],
     private: { attention_notes: { [id]: 'wait for the owner' } } };
   const effective = entry => state.ackOverdue(entry, Date.parse(at(24)) - 1) ? 'early' : state.ackOverdue(entry, Date.parse(at(24))) ? at(24) : 'later';
   assert.equal(effective(doc.attention[0]), at(24), 'stored with a 72-hour due, it counts for 24 hours');

@@ -250,14 +250,14 @@ test('row 2 control: a head-bound finding at a new head is a new finding; the di
 test('row 3 control: an acknowledged finding past its due comes back overdue with its promise, however full the list is', () => {
   let doc = write(parentDoc(), [fold([{ code: 'READY_TO_CLOSE', issue: 1047 }])], at(T0)).doc;
   const id = doc.attention[0].id;
-  doc = state.answerFinding(doc, { id, state: 'acknowledged', next: 'close it after the owner OK', due: at(T0 + 2 * HOUR), now: at(T0) });
+  doc = state.answerFinding(doc, { id, state: 'acknowledged', owner: true, next: 'close it after the owner OK', due: at(T0 + 2 * HOUR), now: at(T0) });
   doc = prune(doc, T0 + HOUR);
   doc = write(doc, [fold([{ code: 'READY_TO_CLOSE', issue: 1047 }])], at(T0 + 3 * HOUR)).doc;
   const listed = doc.attention.find(item => item.id === id);
   assert.equal(listed.state, 'new');
   assert.equal(listed.due, at(T0 + 2 * HOUR));
   assert.equal(state.ackOverdue(listed, T0 + 3 * HOUR), true, 'it lists as a missed promise');
-  assert.equal(doc.private.attention_notes[id], 'close it after the owner OK');
+  assert.equal(doc.private.attention_notes[id], 'Owner: close it after the owner OK');
 });
 
 test('work queue: a kept disposal clears once a complete pass neither sees nor holds it, so the next stall is new', () => {
@@ -540,7 +540,7 @@ test('S2, red-first, 19 Nov: an acknowledged BODY_OVER_BUDGET resolved by a veri
 test('S2, red-first: the same for a finding an unseen complete pass resolved', () => {
   let doc = parentDoc(listFold([], [{ code: 'READY_TO_CLOSE', issue: 1047 }], false, T0));
   const id = doc.attention[0].id;
-  doc = state.answerFinding(doc, { id, state: 'acknowledged', next: 'close it after the owner OK', due: at(T0 + 10 * HOUR), now: at(T0) });
+  doc = state.answerFinding(doc, { id, state: 'acknowledged', owner: true, next: 'close it after the owner OK', due: at(T0 + 10 * HOUR), now: at(T0) });
   doc.attention = listFold(doc.attention, [], true, T0 + HOUR);
   assert.deepEqual([doc.attention[0].state, doc.attention[0].due], ['resolved', at(T0 + 10 * HOUR)], 'a resolve keeps the due time');
   doc.attention = listFold(doc.attention, [{ code: 'READY_TO_CLOSE', issue: 1047 }], true, T0 + 2 * HOUR);
@@ -550,7 +550,7 @@ test('S2, red-first: the same for a finding an unseen complete pass resolved', (
 test('S2, red-first: past its due time it comes back new with the due time kept, so it lists as a missed promise', () => {
   let doc = parentDoc(listFold([], [{ code: 'READY_TO_CLOSE', issue: 1047 }], false, T0));
   const id = doc.attention[0].id;
-  doc = state.answerFinding(doc, { id, state: 'acknowledged', next: 'close it', due: at(T0 + 2 * HOUR), now: at(T0) });
+  doc = state.answerFinding(doc, { id, state: 'acknowledged', owner: true, next: 'close it', due: at(T0 + 2 * HOUR), now: at(T0) });
   doc.attention = listFold(doc.attention, [], true, T0 + HOUR);
   doc.attention = listFold(doc.attention, [{ code: 'READY_TO_CLOSE', issue: 1047 }], true, T0 + 3 * HOUR);
   const back = doc.attention[0];
@@ -571,6 +571,20 @@ test('S2, red-first, row 2: a disposed CLOSED_WITHOUT_ACCEPTANCE reported with a
   assert.equal(kept.private.attention_kept[id].answer, 'disposed');
   assert.equal(find(write(kept, [fold([closed], true)], at(T0 + 3 * HOUR)).doc, id).state, 'disposed');
   assert.equal(find(write(kept, [fold([reclosed], true)], at(T0 + 3 * HOUR)).doc, id).state, 'new');
+});
+
+// PR 2207 G2 L2: only a ready close is handed over past its due time, so only there does a newer fact end a
+// missed promise. Red on deb22f3: the other codes went quiet for up to a day.
+test('red-first (#1808 row 145): a newer fact ends a missed hand-over of a ready close and leaves every other missed promise called out', () => {
+  for (const [code, due] of [['READY_TO_CLOSE', undefined], ['CLOSED_WITHOUT_ACCEPTANCE', at(T0 + 2 * HOUR)], ['CHILD_STATE_CONFLICT', at(T0 + 2 * HOUR)]]) {
+    const seen = { code, issue: 1004, fact_at: at(T0 - HOUR) };
+    let doc = parentDoc(listFold([], [seen], false, T0));
+    doc = state.answerFinding(doc, { id: doc.attention[0].id, state: 'acknowledged', owner: true, next: 'do it', due: at(T0 + 2 * HOUR), now: at(T0) });
+    const missed = listFold(doc.attention, [seen], true, T0 + 3 * HOUR);
+    const [entry] = listFold(missed, [{ ...seen, fact_at: at(T0 + 4 * HOUR) }], true, T0 + 5 * HOUR);
+    assert.deepEqual([entry.state, entry.due], ['new', due], code);
+    assert.equal(state.netCallout([entry], at(T0 + 5 * HOUR)).entries.length, due ? 1 : 0, code);
+  }
 });
 
 test('S2, red-first: a new merge on a task with a disposed READY_TO_CLOSE lists new; the merge it answered does not', () => {
@@ -677,15 +691,18 @@ test('closure matrix, pass events: a finding reads the same as a list entry and 
 
 const ANSWERS = {
   ack: { state: 'acknowledged', next: 'next step', due: at(T0 + 5 * HOUR) },
+  handover: { state: 'acknowledged', next: 'next step', due: at(T0 + 5 * HOUR), owner: true },
   dispose: { state: 'disposed', reason: 'reason' },
 };
 const ANSWER_MATRIX = [
   // [code, state, answer, outcome: the reading after, 'no change', or the refusal code]
-  ['READY_TO_CLOSE', 'entry new', 'ack', 'acknowledged'], ['READY_TO_CLOSE', 'entry new', 'dispose', 'disposed'],
+  ['READY_TO_CLOSE', 'entry new', 'handover', 'acknowledged'], ['READY_TO_CLOSE', 'entry new', 'dispose', 'disposed'],
+  // A ready close takes only an ack that hands it to the owner (#1808 row 145).
+  ['READY_TO_CLOSE', 'entry new', 'ack', 'FINDING_ACK_OWNER_ONLY'], ['READY_TO_CLOSE', 'entry acked', 'ack', 'FINDING_ACK_OWNER_ONLY'],
   // An ack on a current ack restates its step, keeping its due time or an earlier one (G2 L1 on PR 1731, round 4).
-  ['READY_TO_CLOSE', 'entry acked', 'ack', 'acknowledged'], ['READY_TO_CLOSE', 'entry acked', 'dispose', 'disposed'],
-  ['READY_TO_CLOSE', 'entry resolved, due kept', 'ack', 'FINDING_STATE'], ['READY_TO_CLOSE', 'entry resolved, due kept', 'dispose', 'FINDING_STATE'],
-  ['READY_TO_CLOSE', 'entry disposed', 'ack', 'FINDING_STATE'], ['READY_TO_CLOSE', 'entry disposed', 'dispose', 'no change'],
+  ['READY_TO_CLOSE', 'entry acked', 'handover', 'acknowledged'], ['READY_TO_CLOSE', 'entry acked', 'dispose', 'disposed'],
+  ['READY_TO_CLOSE', 'entry resolved, due kept', 'handover', 'FINDING_STATE'], ['READY_TO_CLOSE', 'entry resolved, due kept', 'dispose', 'FINDING_STATE'],
+  ['READY_TO_CLOSE', 'entry disposed', 'handover', 'FINDING_STATE'], ['READY_TO_CLOSE', 'entry disposed', 'dispose', 'no change'],
   ['TASK_IDLE', 'entry new', 'ack', 'QUEUE_FINDING_NEEDS_ACTION'], ['TASK_IDLE', 'entry disposed', 'ack', 'QUEUE_FINDING_NEEDS_ACTION'], ['TASK_IDLE', 'entry disposed', 'dispose', 'no change'],
   ['OWNER_OK_CLOSE', 'entry new', 'dispose', 'FINDING_NO_DISPOSE'],
   ...['record disposed', 'record acked', 'absent'].flatMap(form => ['ack', 'dispose'].map(answer => ['READY_TO_CLOSE', form, answer, 'FINDING_UNKNOWN'])),
@@ -704,14 +721,14 @@ test('closure matrix, controller answers: ack and dispose on every state', () =>
   }
   assert.deepEqual(wrong, []);
   const { id, doc } = start('READY_TO_CLOSE', 'entry resolved, due kept');
-  assert.throws(() => state.answerFinding(doc, { id, ...ANSWERS.ack, now: at(T0 + HOUR) }), error => /raises it again, it lists acknowledged until/.test(error.message), 'the refusal names what the next pass does');
+  assert.throws(() => state.answerFinding(doc, { id, ...ANSWERS.handover, now: at(T0 + HOUR) }), error => /raises it again, it lists acknowledged until/.test(error.message), 'the refusal names what the next pass does');
 });
 
 test('S2 heal: a kept acknowledgement an older copy raised again comes back acknowledged with its due time and step', () => {
   const finding = { code: 'READY_TO_CLOSE', issue: 1539 };
   let doc = write(parentDoc(), [fold([finding])], at(T0)).doc;
   const id = doc.attention[0].id;
-  doc = state.answerFinding(doc, { id, state: 'acknowledged', next: 'close after the owner OK', due: at(T0 + 20 * HOUR), now: at(T0) });
+  doc = state.answerFinding(doc, { id, state: 'acknowledged', owner: true, next: 'close after the owner OK', due: at(T0 + 20 * HOUR), now: at(T0) });
   doc = write(doc, [fold([], true)], at(T0 + HOUR)).doc;
   doc = prune(doc, T0 + 2 * HOUR);
   assert.equal(doc.private.attention_kept[id].answer, 'acknowledged');
@@ -719,7 +736,7 @@ test('S2 heal: a kept acknowledgement an older copy raised again comes back ackn
   older.attention = state.foldAttention(older.attention, { ...fold([finding]), now: at(T0 + 3 * HOUR) });
   const healed = write(older, [fold([])], at(T0 + 4 * HOUR)).doc;
   const back = healed.attention.find(item => item.id === id);
-  assert.deepEqual([back.state, back.due, healed.private.attention_notes[id]], ['acknowledged', at(T0 + 20 * HOUR), 'close after the owner OK']);
+  assert.deepEqual([back.state, back.due, healed.private.attention_notes[id]], ['acknowledged', at(T0 + 20 * HOUR), 'Owner: close after the owner OK']);
   assert.equal(Object.hasOwn(healed.private.attention_kept || {}, id), false, 'one answer per id');
 });
 
@@ -727,7 +744,7 @@ test('S2 G2 L1, I4: a newer close or merge lists an acknowledged finding new and
   const merged = { code: 'READY_TO_CLOSE', issue: 1047, fact_at: at(T0 - HOUR) };
   let doc = write(parentDoc(), [fold([merged])], at(T0)).doc;
   const id = doc.attention[0].id;
-  doc = state.answerFinding(doc, { id, state: 'acknowledged', next: 'close after the owner OK', due: at(T0 + 20 * HOUR), now: at(T0) });
+  doc = state.answerFinding(doc, { id, state: 'acknowledged', owner: true, next: 'close after the owner OK', due: at(T0 + 20 * HOUR), now: at(T0) });
   const next = { ...merged, fact_at: at(T0 + 2 * HOUR) };
   const listed = write(doc, [fold([next], true)], at(T0 + 3 * HOUR)).doc.attention.find(item => item.id === id);
   assert.deepEqual([listed.state, listed.due], ['new', undefined], 'listed: a new merge needs a new answer');
@@ -744,7 +761,7 @@ test('S2 G2 L2: the heal brings back no acknowledgement more than 72 hours past 
   const finding = { code: 'READY_TO_CLOSE', issue: 1539 };
   let doc = write(parentDoc(), [fold([finding])], at(T0)).doc;
   const id = doc.attention[0].id;
-  doc = state.answerFinding(doc, { id, state: 'acknowledged', next: 'close after the owner OK', due: at(T0 + 10 * HOUR), now: at(T0) });
+  doc = state.answerFinding(doc, { id, state: 'acknowledged', owner: true, next: 'close after the owner OK', due: at(T0 + 10 * HOUR), now: at(T0) });
   doc = write(doc, [fold([], true)], at(T0 + HOUR)).doc;
   doc = prune(doc, T0 + 2 * HOUR);
   const raisedAt = hours => {
@@ -762,7 +779,7 @@ test('S2 G2 L4: a merge newer than a kept acknowledgement drops its promise even
   const merged = { code: 'READY_TO_CLOSE', issue: 1467, fact_at: at(T0 - HOUR) };
   let doc = write(parentDoc(), [fold([merged])], at(T0)).doc;
   const id = doc.attention[0].id;
-  doc = state.answerFinding(doc, { id, state: 'acknowledged', next: 'close after the owner OK', due: at(T0 + 20 * HOUR), now: at(T0) });
+  doc = state.answerFinding(doc, { id, state: 'acknowledged', owner: true, next: 'close after the owner OK', due: at(T0 + 20 * HOUR), now: at(T0) });
   doc = write(doc, [fold([], true)], at(T0 + HOUR)).doc;
   doc = prune(doc, T0 + 2 * HOUR);
   assert.equal(doc.private.attention_kept[id].answer, 'acknowledged');
