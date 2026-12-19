@@ -820,15 +820,14 @@ function cloudLayoutFindings(context, deps = {}) {
 }
 
 // The backfill's plan, and with apply its writes, as one result. The caller decides who may apply.
-function runDoneWhenBackfill(context, { issue = null, apply = false, pause, beforeWrite = () => {} } = {}) {
+function runDoneWhenBackfill(context, { issue = null, apply = false, pause, beforeWrite } = {}) {
   const { DoneWhenBackfill, planLines } = require('./programme-done-when-backfill.cjs');
   const backfill = new DoneWhenBackfill({ transport: context.transport, repository: context.repository, parents: state.registeredParents(context.binding), store: context.store, pause });
   const plan = backfill.plan({ issue });
   const result = { mode: apply ? 'apply' : 'dry-run', read: plan.read, pages: plan.pages.map(page => ({ issue: page.issue, title: page.title, rows: page.rows })),
     missing: plan.missing, lines: planLines(plan) };
   if (!apply) return { ...result, next_action: plan.pages.length ? 'The parent holder runs it again with --apply --controller --session <id>; the pages with no rows get DONE_WHEN_ROWS_MISSING for their controller.' : 'Nothing to convert.' };
-  if (plan.pages.length) beforeWrite();
-  return { ...result, ...backfill.apply(plan) };
+  return { ...result, ...backfill.apply(plan, beforeWrite) };
 }
 
 // The backfill on the owner's own answer in the governance summary: the governed checkout at root,
