@@ -211,6 +211,44 @@ test('a second read in a row that gives no answer goes to the owner with GitHub\
   assert.equal(new hold.MergeApprovals({ registryOptions: pc.f.opts.registryOptions }).triedAgain(SLUG, 12, HEAD), false, 'the one retry is still unused');
 });
 
+// Task 1030 row 120 (PR 2201 G2 L4). Red before: the retry was noted in one write and the count of failed reads
+// cleared in a second, so when that one failed the run named no merge, and the next told the owner GitHub had
+// refused again after the one retry, which never ran.
+test('the one retry and the cleared count are saved in one write, so a write that fails never uses the retry up', async t => {
+  const late = new Error('the read ran out of time after 3 minutes');
+  const words = UNEXPLAINED['not mergeable'];
+  // The approvals store's writes: `fail` is the one that fails, as on a computer at full load.
+  const store = { writes: 0, fail: 0 };
+  const rename = fs.renameSync;
+  t.after(() => { fs.renameSync = rename; });
+  fs.renameSync = (from, to) => {
+    if (path.basename(String(to)).startsWith('merge-approvals') && (store.writes += 1) === store.fail) throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' });
+    return rename(from, to);
+  };
+  const started = async () => {
+    const pc = computer(t, { pulls: [late, READY] });
+    assert.equal((await pc.run(words)).state, 'unread');
+    store.writes = 0;
+    return pc;
+  };
+  store.fail = 0;
+  const whole = await started();
+  assert.equal((await whole.run(words)).state, 'retry');
+  assert.equal(store.writes, 1, 'one write for both');
+  for (const fail of [1, 2]) {
+    const pc = await started();
+    store.fail = fail;
+    const first = await pc.run(words).catch(error => error);
+    store.fail = 0;
+    if (fail === 1) {
+      assert.match(first.message, /EPERM/);
+      assert.equal((await pc.run(words)).state, 'retry', 'nothing was saved, so the next run names the retry');
+    } else assert.equal(first.state, 'retry');
+    // Only now has the retry been named, so only a refusal after it goes to the owner.
+    assert.match((await pc.run(words)).summary, /again after the one retry/);
+  }
+});
+
 test('a gh that never answers is stopped and said to have run out of time', () => {
   const seen = [];
   const reader = new retry.GitHubReader(SLUG, { spawn: (program, args) => { seen.push([program, ...args].join(' ')); return { status: 0, stdout: JSON.stringify(READY), stderr: '' }; } });

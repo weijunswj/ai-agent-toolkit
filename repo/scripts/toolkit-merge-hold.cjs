@@ -1006,7 +1006,9 @@ class MergeApprovals {
 
   // The one further try of a merge GitHub refused without a reason (toolkit-merge-retry.cjs, its only caller): notes
   // it, and the approval that merge used counts once more, for that full head alone and within its own day.
-  // `noted` is false when this head was tried before; `approval` says whether one was given back.
+  // `noted` is false when this head was tried before; `approval` says whether one was given back. The same write
+  // clears the count of failed reads (unreadBefore): a second write that failed lost the retry, and the owner was
+  // told GitHub refused again although no second merge ran (task 1030 row 120).
   tryAgain(repository, pr, sha) {
     const state = this.#read();
     if (state.retries.some(entry => ofHead(entry, repository, pr, sha))) return { noted: false, approval: false };
@@ -1016,6 +1018,7 @@ class MergeApprovals {
       approvals: used ? [...state.approvals, { ...used, sha }] : state.approvals,
       spent: state.spent.filter(entry => entry !== used),
       retries: [...state.retries, { repository, pr, sha, at: this.#now().toISOString() }],
+      unread: state.unread.filter(entry => !ofHead(entry, repository, pr, sha)),
     });
     return { noted: true, approval: Boolean(used) };
   }
