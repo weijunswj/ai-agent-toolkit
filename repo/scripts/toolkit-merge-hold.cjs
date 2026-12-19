@@ -2553,7 +2553,7 @@ function unreadableMayGuard(call, registryOptions) {
   const tight = call.text.replace(/[\\^]\r?\n/g, '').replace(/`\r?\n/g, ' ').replace(STOP_PARSING, '$1');
   return mentions(/merge|push|\.ai-agent-toolkit\b/i, text) || landingWords(text) || landingWords(tight) || [text, tight].some(reading => stateWords(reading) || stateWords(unescaped(reading))) || MOVES_TARGET.test(text) || new ToolkitFolders(registryOptions).holds(call.folder);
 }
-function decideCall(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, startedBySession = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs = new Map(), closureGuard, transport, loneLanding = null, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
+function decideCall(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, startedBySession = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs = new Map(), closureGuard, transport, loneLanding = null, closingReads = null, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
   deadline ??= globalThis.performance.now() + (host ? HOOK_CALL_MS : deadlineMs);
   const tool = String(input && (input.tool_name || input.toolName) || '');
   let merges;
@@ -2705,9 +2705,11 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     } catch (error) { return refuse(error.unmatched ? 'this merge sits inside an assignment, script block or wrapper Toolkit does not read, or a quoted mention sits beside it, so its merge text stays generated or unresolved and it was refused. The approval is kept. Run the merge as its own command.' : error.code === 'MERGE_TEXT_UNRESOLVED' ? 'merge-message content is generated or unresolved. Provide literal text, or write the body file in a separate command before retrying.' : 'the merge-message file could not be read. Provide a readable body file or literal heredoc.'); }
     let read;
     try {
-      const reads = closureGuard ? null : require('./toolkit-closing-read.cjs').closingRead(merge, { transport: github(), registryOptions });
+      // `closingReads` (toolkit-closing-read.cjs closingRead, passed in by each hook entry) reads in one call what the
+      // guard otherwise reads one at a time.
+      const reads = closureGuard ? null : closingReads?.(merge, { transport: github(), registryOptions });
       const guard = closureGuard || new IssueClosureGuard({ repository: merge.repository, deadlineMs, deadline, maxRequests, readFloorMs: READ_FLOOR_MS,
-        rows: closureRows, transport: reads, onTargets: targets => reads.closes(targets) });
+        rows: closureRows, transport: reads || github(), onTargets: targets => reads?.closes(targets) });
       read = guard.checkPullRequest(merge.pr, { head: merge.sha, mergeTexts });
       if (read.status !== 'allowed') return refuse(read.reason);
     } catch { return refuse('gh is unavailable for issue closure safety. Run setup toolkit and gh auth login, then retry.'); }
