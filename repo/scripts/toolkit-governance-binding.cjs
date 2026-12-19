@@ -489,11 +489,13 @@ function refreshLockFolder(stateDirectory, repositoryId) {
   return path.join(cacheDirFor(stateDirectory), REFRESH_LOCKS_DIR, cacheNameFor(repositoryId));
 }
 
-// The lock for one folder: { acquired, release }. Throws when the folder cannot be written.
+// The lock for one folder: { acquired, refused, release }. Throws when the folder cannot be written; `refused`
+// is Windows not letting the lock file be made, which it answers alike while another session removes the last one
+// (that passes, so takeRefreshLock tries again) and where this account may not write there (that does not).
 function defaultRefreshLock(folder) {
   const updateLock = require('./toolkit-update-lock.cjs');
-  const lock = updateLock.acquireLock(folder, { hook: true, syncSource: 'governance-refresh', overdueAfterMs: updateLock.LOCK_STALE_MS });
-  return { acquired: lock.acquired === true, release: () => updateLock.releaseLock(lock) };
+  const lock = updateLock.acquireLock(folder, { hook: true, syncSource: 'governance-refresh', overdueAfterMs: updateLock.LOCK_STALE_MS, createWaits: [] });
+  return { acquired: lock.acquired === true, refused: lock.refused === true, release: () => updateLock.releaseLock(lock) };
 }
 
 function sleepMs(ms) {
@@ -501,7 +503,8 @@ function sleepMs(ms) {
 }
 
 // { acquired: true, waited, release } or { acquired: false, error }: 'refresh-busy' when another
-// session still held the lock at `waitUntil`, 'cache-unwritable' when the lock folder cannot be written.
+// session still held the lock at `waitUntil`, 'cache-unwritable' when the lock folder cannot be written, which
+// is also the cause when Windows still refuses the lock file then.
 function takeRefreshLock(folder, { lock, waitUntil, sleep, clock }) {
   let waited = false;
   for (;;) {
@@ -509,7 +512,7 @@ function takeRefreshLock(folder, { lock, waitUntil, sleep, clock }) {
     try { held = lock(folder); } catch { return { acquired: false, error: 'cache-unwritable' }; }
     if (held && held.acquired) return { acquired: true, waited, release: held.release };
     const left = waitUntil - clock();
-    if (!(left > 0)) return { acquired: false, error: 'refresh-busy' };
+    if (!(left > 0)) return { acquired: false, error: held?.refused ? 'cache-unwritable' : 'refresh-busy' };
     waited = true;
     sleep(Math.min(REFRESH_WAIT_POLL_MS, Math.ceil(left)));
   }
