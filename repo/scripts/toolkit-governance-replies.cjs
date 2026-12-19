@@ -121,7 +121,7 @@ class ChatReplies {
     try {
       const about = entry || { epoch: this.epoch(), repository_mark: this.#epochs.repository(state.repository_id), repository_id: state.repository_id, root: state.root, bank_reference: reference, shown_parts: parts, kinds };
       if (!this.session || !about.epoch) return false;
-      // `asked` is the mark the question is put under: after a yes to it, only what was said since counts.
+      // `asked` is the mark the question is put under: what was said between it and the reply counts too.
       this.#kept.keep(this.session, { ...about, question, asked: this.words.mark(about.repository_id) }, answer);
       return this.#tickets.shown(this.session, { epoch: about.epoch, repositoryMark: about.repository_mark ?? null, repositoryId: about.repository_id, root: about.root, bankReference: question });
     } catch { return false; }

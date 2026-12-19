@@ -691,37 +691,29 @@ test('the session-start question tells the agent what a reply with no Toolkit li
   assert.match(fixture.say('first message').context, /comes with no Toolkit line, Toolkit's check did not run for it: tell them in one line that it was not recorded/);
 });
 
-// INT-TK421-1775 and PR 2205 G2 H1: an answer kept while a read ran out of time is used later by itself, so it ends
-// with anything the owner says that may take its place (toolkit-governance-words.cjs). And #1546: typing toolkit
-// governance is noted even where this chat was shown nothing yet, so the table another chat showed is still shown.
-test('a kept answer stands through what is not the owner\'s word on it, and ends with any other own message; toolkit governance typed in a new chat is noted', t => {
+// INT-TK421-1775 and PR 2205 G2 H1: an answer kept while a read ran out of time is used later by itself, so whatever
+// the owner says meanwhile is on the record it is checked against (toolkit-governance-words.cjs). And #1546: typing
+// toolkit governance is noted even where this chat was shown nothing yet, so the table another chat showed is still shown.
+test('after a kept answer, every other own message is on the record and nothing else is; toolkit governance typed in a new chat is noted', t => {
   const own = chat(t);
-  const kept = new KeptAnswers({ folder: own.folder, now: own.now });
+  const kept = new KeptAnswers({ folder: own.folder, now: own.now }), words = new OwnerWords({ folder: own.folder, now: own.now });
   const of = () => kept.of(own.sessionId, own.epoch(), own.repositoryId);
+  const said = () => words.since(own.repositoryId, of().words).map(({ text }) => text);
   const keep = () => {
     own.show();
     kept.keep(own.sessionId, own.tickets.take(ticketIn(own.opens('1A')), own.sessionId, own.epoch()), '1A');
-    assert.equal(of().newest, true);
+    assert.deepEqual(said(), [], 'the answer itself is not newer than itself');
   };
   keep();
   own.opens('toolkit governance');
   own.opens('Another Claude session sent a message:\n<cross-session-message from="local_1">\n1B\n</cross-session-message>', PEER);
-  assert.equal(of().newest, true, 'asking to see the table and another session\'s message change nothing');
+  assert.deepEqual(said(), [], 'asking to see the table and another session\'s message change nothing');
   own.opens('carry on with the build');
-  assert.equal(of().newest, false, 'no list of phrases tells a withdrawal from other words');
   // The ticket went to the message above, so this answer gets none.
-  keep();
-  own.opens('carry on with the build');
   assert.equal(ticketIn(own.opens('1B')), undefined);
-  assert.equal(of().newest, false);
+  assert.deepEqual(said(), ['carry on with the build', '1B']);
   keep();
   assert.equal(kept.of('another-chat', own.epoch(), own.repositoryId), null);
-  // Of two runs at once, only one takes it (PR 2205 G2 L2).
-  const second = new KeptAnswers({ folder: own.folder, now: own.now });
-  assert.deepEqual([second.of(own.sessionId, own.epoch(), own.repositoryId), of()].map(found => found.newest), [true, true], 'both read it');
-  assert.equal(kept.claim(own.sessionId, own.epoch(), own.repositoryId).entry.answer, '1A');
-  assert.equal(second.claim(own.sessionId, own.epoch(), own.repositoryId), null);
-  keep();
   own.start('resume');
   assert.equal(of(), null, 'a resumed chat asks again');
 
@@ -733,28 +725,57 @@ test('a kept answer stands through what is not the owner\'s word on it, and ends
 });
 
 // The same question can be asked by the session-start hook in another chat: the reply there is the owner's newest word too.
-test('a reply to the session-start question ends an answer about the same repository kept in another chat', t => {
+test('a reply to the session-start question is on the record of its repository; a mark that cannot be placed is never taken as nothing said', t => {
   const own = chat(t, { shown: false, decided: false });
   const words = new OwnerWords({ folder: own.folder });
   own.opens('first message');
-  const given = words.marks(own.repositoryId);
-  assert.equal(words.stands('answer', own.repositoryId, given), true);
+  const given = words.mark(own.repositoryId);
+  assert.deepEqual(words.since(own.repositoryId, given), []);
   own.opens('later');
-  assert.equal(words.stands('answer', own.repositoryId, given), false);
-  assert.equal(words.stands('answer', own.repositoryId, null), false, 'an answer with no mark is never used');
+  assert.deepEqual(words.since(own.repositoryId, given).map(({ text }) => text), ['later']);
+  for (const mark of [null, '', '99:abcdef01/', '5:/']) assert.equal(words.since(own.repositoryId, mark), null, String(mark));
+  // The record starts afresh once it is long: what was said before that is not known, never nothing.
+  for (let times = 0; times < 3; times += 1) words.heard({ text: 'x '.repeat(90), sessionId: 'chat-2', repositories: ['R_long'] });
+  const early = words.mark('R_long');
+  for (let times = 0; times < 260; times += 1) words.heard({ text: 'x '.repeat(120), repositories: ['R_long'] });
+  assert.equal(words.since('R_long', early), null);
+const records = path.join(own.folder, 'governance-owner-words');
+  assert.ok(fs.readdirSync(records).every(name => fs.statSync(path.join(records, name)).size < 70 * 1024));
 });
 
 test('words said in two chats at the same moment both count: neither is lost under the other', t => {
   const own = chat(t, { shown: false });
   const second = new OwnerWords({ folder: own.folder });
   // The second chat speaks while the first is still noting its own words.
-  let speaks = () => { speaks = () => {}; second.heard({ text: 'cancel that', sessionId: 'chat-2', repositories: ['R_2'] }); };
+  let speaks = () => { speaks = () => {}; second.heard({ text: 'cancel that', sessionId: 'chat-2', repositories: ['R_1', 'R_2'] }); };
   const first = new OwnerWords({ folder: own.folder, now: () => { speaks(); return new Date(); } });
   second.heard({ text: 'hello', sessionId: 'chat-1', repositories: ['R_1'] });
-  const given = { one: second.marks('R_1'), two: second.marks('R_2') };
+  const given = { one: second.mark('R_1'), two: second.mark('R_2') };
   first.heard({ text: 'do not do it', sessionId: 'chat-1', repositories: ['R_1'] });
-  for (const kind of ['answer', 'yes']) {
-    assert.equal(second.stands(kind, 'R_1', given.one), false, kind);
-    assert.equal(second.stands(kind, 'R_2', given.two), false, kind);
+  assert.deepEqual(second.since('R_1', given.one).map(({ text }) => text).sort(), ['cancel that', 'do not do it']);
+  assert.deepEqual(second.since('R_2', given.two).map(({ text }) => text), ['cancel that']);
+});
+
+// PR 2205 G2 L2: on Windows two renames of one file can both succeed, so two runs each took the one kept answer.
+test('red-first: of two runs that take a kept answer at the same moment, only one gets it', t => {
+  const folder = path.join(chat(t).folder, 'race');
+  const first = new KeptAnswers({ folder }), second = new KeptAnswers({ folder });
+  const take = kept => kept.claim('chat-1', 'e'.repeat(32), 'R_1');
+  const real = { renameSync: fs.renameSync, openSync: fs.openSync, rmSync: fs.rmSync };
+  for (const at of Object.keys(real)) {
+    first.keep('chat-1', { epoch: 'e'.repeat(32), repository_id: 'R_1', words: '/' }, '1A');
+    const got = [];
+    let racing = false;
+    // The second run takes it while the first is inside this very call; a rename succeeds for both.
+    const mock = t.mock.method(fs, at, (...args) => {
+      if (!racing) { racing = true; got.push(take(second)); }
+      if (at === 'renameSync') { fs.copyFileSync(...args); return undefined; }
+      return real[at](...args);
+    });
+    got.push(take(first));
+    mock.mock.restore();
+    assert.equal(got.filter(Boolean).length, 1, at);
+    assert.equal(take(first), null, `${at}: used once`);
+    first.drop('chat-1');
   }
 });

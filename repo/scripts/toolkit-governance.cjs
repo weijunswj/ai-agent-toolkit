@@ -706,7 +706,7 @@ class ToolkitGovernanceCli {
   async #useAnswer(state, { view, found, reference, parts }, entry, answers, lead = null) {
     const again = (lines, reply) => this.#again(entry, reference, lines, reply, parts);
     const answer = answers.replace(REFERENCE_PREFIX, '');
-    this.#given = entry.given ?? entry.words ?? null;
+    this.#given = entry.words ?? null;
     // After an answer was used, a plain yes, no or later meant for something else is never read as a
     // second one (a stray yes after "later" once made the store, parent issue and pull request).
     if (entry.used === true && PLAIN_WORD.test(answer)) return again([ANSWER_USED], view.kind === 'summary' ? CHANGE_ANOTHER : REPLY_AGAIN);

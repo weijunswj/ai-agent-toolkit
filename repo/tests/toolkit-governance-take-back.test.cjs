@@ -2,8 +2,8 @@
 
 // PR 2205 G2 M1: an owner's yes stands until its fix is done, so a run GitHub refused is tried again by the next
 // setup. Their later no was refused ("What Toolkit showed has changed"), because the yes had taken its question out
-// of the table, and the fix was tried again. A no now ends the yes for each kind it can stand for, and words Toolkit
-// cannot place end it too: the owner is asked again. And L1: a yes to the programme file update ends once its pull
+// of the table, and the fix was tried again. A no now ends the yes for each kind it can stand for, and after words
+// Toolkit cannot place the owner is asked first whether it still goes ahead. And L1: a yes to the programme file update ends once its pull
 // request is seen open, also where GitHub's answer to making it was lost.
 
 const assert = require('node:assert/strict');
@@ -13,6 +13,7 @@ const test = require('node:test');
 
 const { answers, askAgain, fakeGitHub, fixture, governedSince, healthy, QUIET, reply, rowOf, run, says } = require('./support/governance-summary-fixture.cjs');
 
+const STILL = /^1\. \*\*Question: Still go ahead\?\*\*$/m;
 const SETTINGS = /\*\*Question: Fix the drifted GitHub settings\?\*\*/;
 const UPDATE = /\*\*Question: Bring the programme file up to date\?\*\*/;
 
@@ -47,18 +48,16 @@ test('red-first: 1B after a yes whose settings fix GitHub refused ends the yes, 
   assert.equal(tries.length, 1);
 });
 
-test('red-first: after a yes that stands, words Toolkit cannot place end it: the table is shown with the question again', async t => {
+test('red-first: after a yes that stands, a reply Toolkit cannot place is asked about before the fix is tried again', async t => {
   const { ctx, tries } = settingsRefused(t);
   await run(ctx, ['setup']);
   await reply(ctx, '1A');
-  const said = await reply(ctx, 'change 1.5');
-  assert.match(said.out, /Your earlier yes no longer stands, and nothing was written\. Here it is as it stands now:$/m);
-  assert.match(said.out, SETTINGS);
-  askAgain(ctx);
-  assert.match((await run(ctx, ['setup'])).out, SETTINGS);
+  assert.match((await answers(ctx, 'change 1.5')).out, /Nothing was written\./);
+  const next = await run(ctx, ['setup']);
+  assert.ok(next.out.includes('You said yes to the GitHub settings fix, then: "change 1.5". Nothing was written.'), next.out);
+  assert.match(next.out, STILL);
   assert.equal(tries.length, 1);
-  // A yes to that table is a new yes.
-  await reply(ctx, '1A');
+  await answers(ctx, 'A');
   assert.equal(tries.length, 2);
 });
 
@@ -85,23 +84,21 @@ test('a plain yes after an answer was used is never taken as a yes to the other 
   assert.equal(tries.length, 1);
   await reply(ctx, 'change store');
   const stray = await reply(ctx, 'yes');
-  assert.match(stray.out, /^This was not read as an answer\. Your earlier yes no longer stands, and nothing was written\./m);
-  assert.match(stray.out, UPDATE);
+  assert.match(stray.out, /^Your earlier answer was already used, and this reply changes nothing\. Nothing more was written\.$/m);
   assert.deepEqual([github.writes, tries.length], [[], 1]);
 });
 
-test('red-first: a no said in a message that got no ticket ends the yes before the next setup acts on it; other work does not', async t => {
+test('red-first: a no said in a message that got no ticket is asked about before the next setup acts on the yes', async t => {
   const { ctx, tries } = updateRefused(t);
   await run(ctx, ['setup']);
   await answers(ctx, '1A');
-  says(ctx, 'carry on with the build');
-  await run(ctx, ['setup']);
-  assert.equal(tries.length, 2, 'the yes stands through other work');
   says(ctx, 'thanks');
   assert.doesNotMatch(says(ctx, 'actually, do not touch the programme file'), /--ticket/);
   askAgain(ctx);
-  assert.match((await run(ctx, ['setup'])).out, UPDATE);
-  assert.equal(tries.length, 2);
+  const next = await run(ctx, ['setup']);
+  assert.ok(next.out.includes('then: "thanks" and "actually, do not touch the programme file". Nothing was written.'), next.out);
+  assert.match(next.out, STILL);
+  assert.equal(tries.length, 1);
 });
 
 test('red-first: the same for the instruction copies cleanup', async t => {

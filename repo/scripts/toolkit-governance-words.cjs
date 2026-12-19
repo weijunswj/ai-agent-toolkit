@@ -85,10 +85,11 @@ class OwnerWords {
 
   #entry(value) { return { at: this.#now().getTime(), ...value, id: crypto.randomBytes(4).toString('hex') }; }
 
-  #add(key, text) {
+  // `by` is the chat it was said in, or null for a terminal.
+  #add(key, text, by) {
     const file = this.#file('said', key);
     if ((fs.statSync(file, { throwIfNoEntry: false })?.size || 0) > MAX_RECORD) writeWhole(file, this.#entry({ afresh: true }));
-    whileHeld(() => fs.appendFileSync(file, `${JSON.stringify(this.#entry({ text }))}\n`, { mode: 0o600 }));
+    whileHeld(() => fs.appendFileSync(file, `${JSON.stringify(this.#entry({ text, by }))}\n`, { mode: 0o600 }));
   }
 
   // The mark an answer about this repository given now carries, or null where it cannot be read.
@@ -96,8 +97,8 @@ class OwnerWords {
     try { return [repositoryId, ANY].map(key => OwnerWords.#mark(this.#record(key))).join('/'); } catch { return null; }
   }
 
-  // What the owner said after `mark` that may bear on an answer about this repository, the oldest first; null where
-  // that cannot be told.
+  // What the owner said after `mark` that may bear on an answer about this repository, the oldest first, as
+  // [{ id, text, by }]; null where that cannot be told.
   since(repositoryId, mark) {
     const marks = typeof mark === 'string' ? mark.split('/') : [];
     if (marks.length !== 2) return null;
@@ -107,8 +108,18 @@ class OwnerWords {
         if (OwnerWords.#mark(record.slice(0, given)) !== marks[index]) throw new Error('not the record the mark was read from');
         return record.slice(given).split('\n').filter(Boolean).map(line => JSON.parse(line));
       });
-      return entries.some(entry => entry.afresh) ? null : entries.sort((a, b) => a.at - b.at).map(entry => String(entry.text));
+      return entries.some(entry => entry.afresh) ? null : entries.sort((a, b) => a.at - b.at);
     } catch { return null; }
+  }
+
+  // The same between a question (`asked`, its mark) and the reply chat `sessionId` then gave (`mark`, its ticket's),
+  // without that reply, which its ticket reads.
+  between(repositoryId, asked, mark, sessionId) {
+    const all = this.since(repositoryId, asked), after = this.since(repositoryId, mark);
+    if (!all || !after) return null;
+    const before = all.filter(entry => !after.some(({ id }) => id === entry.id));
+    const reply = before.findLastIndex(({ by }) => by === short(sessionId));
+    return before.filter((_entry, index) => index !== reply);
   }
 
   // The repositories whose question chat `sessionId` was shown in the last day, also while its answer is being used.
@@ -134,9 +145,9 @@ class OwnerWords {
     const keys = asked || ids.includes(ANY) || NAMES_IT.test(text) ? [ANY] : ids;
     if (!keys.length) return;
     fs.mkdirSync(this.#folder, { recursive: true });
-    const words = keptWords(text);
+    const words = keptWords(text), by = sessionId ? short(sessionId) : null;
     // Where one repository's file cannot be written, the words count for every repository.
-    try { keys.forEach(key => this.#add(key, words)); } catch { this.#add(ANY, words); }
+    try { keys.forEach(key => this.#add(key, words, by)); } catch { this.#add(ANY, words, by); }
     if (sessionId) this.shown(sessionId, repositories);
   }
 }

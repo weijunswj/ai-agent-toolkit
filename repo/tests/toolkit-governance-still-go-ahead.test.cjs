@@ -10,6 +10,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const test = require('node:test');
 
+const gate = require(path.join(__dirname, '..', 'scripts', 'toolkit-governance-gate.cjs'));
 const protection = require(path.join(__dirname, '..', 'scripts', 'toolkit-governance-protection.cjs'));
 const { agentsLast, answers, askAgain, fakeGitHub, fixture, governedSince, inChat, otherChat, QUIET, run, says, SESSION } = require('./support/governance-summary-fixture.cjs');
 
@@ -131,6 +132,32 @@ test('red-first: A to that one question uses the answer, with no other word need
   says(ctx, 'wait, not yet');
   askedOnce(await send(ctx, again, 'A'), '1A', 'wait, not yet');
   assert.deepEqual(github.writes, []);
+});
+
+test('red-first: a tap on that question, and a longer yes the agent sends as A, are read by their ticket and never asked about again; words in another chat before the yes are', async t => {
+  const { ctx, github } = repository(t);
+  const ask = async () => {
+    github.own = null;
+    askAgain(ctx);
+    await run(ctx, ['setup']);
+    const context = says(ctx, '1A');
+    says(ctx, 'thanks');
+    askedOnce(await send(ctx, context, '1A'), '1A', 'thanks');
+  };
+  await ask();
+  const tapped = new gate.PromptHold({ registryOptions: ctx.registryOptions, environment: {} }).carded({ cwd: ctx.repo, sessionId: SESSION, toolResponse: { answers: { 'Still go ahead?': 'A. Yes' } } });
+  await send(ctx, tapped.context, 'A');
+  assert.equal(github.writes.length, 1, 'the tap');
+  await ask();
+  await send(ctx, says(ctx, 'sure, do it and then carry on with the build'), 'A');
+  assert.equal(github.writes.length, 2, 'the longer yes');
+  await ask();
+  otherChat(ctx, 'session-other');
+  says(ctx, 'leave the GitHub settings alone', 'session-other');
+  const doubted = await send(ctx, says(ctx, 'A'), 'A');
+  assert.match(doubted.out, STILL);
+  assert.match(doubted.out, /"thanks" and "leave the GitHub settings alone"/);
+  assert.equal(github.writes.length, 2);
 });
 
 test('the same answer said again, and what the app or another session wrote, ask nothing: the 1A is used', async t => {

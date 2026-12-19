@@ -23,6 +23,8 @@ const NO = new Set(['no', 'later', 'none', 'keep']);
 // turn off governance, which only shows its own card. Keep is checked: on a turn-off whose pull request was closed it
 // puts Toolkit's rulesets back.
 const writes = chosen => !Object.values(chosen).some(value => value !== 'keep' && NO.has(value)) && !chosen.kept && !chosen.changeStore && chosen.governance !== 'off';
+// A tap on a card that put one of these questions: what was picked follows.
+const CARD = /^"(?:\d\. )?(?:Question: )?(?:Still go ahead|Fix the drifted GitHub settings|Bring the programme file up to date)\?": /;
 const SHOWN = 80;
 const listed = names => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]);
 
@@ -48,7 +50,7 @@ class LaterWords {
   #since; #chosen; #parse; #first; #asked; #writing = false;
 
   constructor({ words, repositoryId, mark, chosen, parse, first, asked = false }) {
-    this.#since = () => words.since(repositoryId, mark);
+    this.#since = () => words.since(repositoryId, mark)?.map(entry => String(entry.text)) ?? null;
     this.#chosen = LaterWords.#meant(chosen);
     this.#parse = parse;
     this.#first = first;
@@ -60,7 +62,8 @@ class LaterWords {
 
   // 'same' (this answer again, or a yes), 'no' (a no to all of it) or 'unclear'. A yes to another question takes
   // nothing back; a no to one might, since the numbers of the questions change.
-  #bears(text) {
+  #bears(words) {
+    const text = words.replace(CARD, '');
     const still = this.#asked ? stillAnswer(text, this.#first) : null;
     if (still) return still === 'yes' ? 'same' : 'no';
     let meant;
@@ -186,10 +189,11 @@ class AnswerCheck {
       if (!kinds) this.#replies.rearm(asked, { bankReference: asked.bank_reference, used: true, parts: asked.shown_parts || null });
       return { entry: false };
     }
-    // Words said between the question and this yes count, so the answer is checked from the question on.
-    for (const kind of kinds || []) this.#yes(state).renew(kind, asked.asked);
-    const taken = kinds ? null : this.#replies.claim(state.repository_id);
-    return taken ? { entry: { ...taken, words: taken.asked, given: entry.words }, answers: taken.answer } : { entry: null, answers: null };
+    // Words said in another chat between the question and this yes may take it back, so the question is put again.
+    const alone = this.#replies.words.between(state.repository_id, asked.asked, entry.words, this.#replies.session)?.length === 0;
+    for (const kind of alone && kinds || []) this.#yes(state).renew(kind, entry.words);
+    const taken = !alone || kinds ? null : this.#replies.claim(state.repository_id);
+    return taken ? { entry: { ...taken, words: entry.words }, answers: taken.answer } : { entry: null, answers: null };
   }
 
   // Does what the owner's earlier yeses cover (`view.due`), each said first. One that fails says why and keeps its yes.
