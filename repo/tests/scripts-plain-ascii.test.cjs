@@ -33,7 +33,6 @@ const KNOWN = Object.freeze({
   'repo/scripts/toolkit-governance-gate.cjs': 8,
   'repo/scripts/toolkit-governance-state.cjs': 5,
   'repo/scripts/toolkit-governance-summary.cjs': 2,
-  'repo/scripts/toolkit-governance.cjs': 2,
   'repo/scripts/toolkit-install-health.cjs': 1,
   'repo/scripts/toolkit-keep-this.cjs': 1,
   'repo/scripts/toolkit-managed-block.cjs': 1,

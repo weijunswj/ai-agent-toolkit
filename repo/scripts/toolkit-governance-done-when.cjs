@@ -46,11 +46,12 @@ class DoneWhenBackfillStep {
   }
 
   // The owner's word: the backfill on every page the dry run lists, read afresh. { ok, lines }.
-  apply(state) {
+  // `beforeWrite` is called once the pages are read: what it throws stops the change and goes on to the caller.
+  apply(state, beforeWrite = () => {}) {
     if (!this.#backfill || !state?.root) return { ok: false, lines: ['The DONE WHEN rows cannot be converted from here. Nothing was written.'] };
-    let result;
-    try { result = this.#backfill(state.root, { apply: true }); }
-    catch (error) { return { ok: false, lines: [`The DONE WHEN rows were not converted (${error.code || 'unavailable'}). Nothing was written; say ${SAY} again in a moment.`] }; }
+    let result, stopped = null;
+    try { result = this.#backfill(state.root, { apply: true, beforeWrite: () => { try { beforeWrite(); } catch (error) { stopped = error; throw error; } } }); }
+    catch (error) { if (stopped) throw stopped; return { ok: false, lines: [`The DONE WHEN rows were not converted (${error.code || 'unavailable'}). Nothing was written; say ${SAY} again in a moment.`] }; }
     const done = (result.results || []).filter(entry => entry.outcome === 'DONE');
     const refused = (result.results || []).filter(entry => entry.outcome !== 'DONE');
     if (!refused.length) this.#note(state.repository_id);
