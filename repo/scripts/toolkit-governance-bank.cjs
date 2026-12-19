@@ -36,7 +36,7 @@ const bank = require('./toolkit-question-bank.cjs');
 const { managedScript } = require('./toolkit-user-state.cjs');
 const { notOwner, refusal, sayOnce } = require('./toolkit-message-sender.cjs');
 const { UnheardReply } = require('./toolkit-governance-unheard.cjs');
-const { OwnerWords } = require('./toolkit-governance-words.cjs');
+const { OwnerWords, REMOVE_QUESTION } = require('./toolkit-governance-words.cjs');
 
 const BANK_HOST = 'governance';
 // What a yes to Turn on also covers: the settings Toolkit adds on its own after the merge
@@ -595,7 +595,8 @@ function bankTicketCommand(text, sessionId, tickets) {
 // lists as governed. Its plan notes that question the same way, under this name in place of a
 // repository's id, so the owner's next own reply gets the one-use ticket its turn-off needs: an agent's
 // turn-off without one removes no ruleset and opens no pull request.
-const REMOVE_QUESTION = 'toolkit-remove';
+// How the reference of the question Still go ahead? starts (toolkit-governance-replies.cjs ChatReplies.ask).
+const STILL_PREFIX = 'still-';
 const UNHEARD_REPLY = new UnheardReply({ managedScript, removeQuestion: REMOVE_QUESTION });
 const OWN_REMOVE_SCRIPT = path.join(__dirname, 'toolkit-remove.cjs');
 const removeScript = () => managedScript('toolkit-remove.cjs');
@@ -609,7 +610,8 @@ function removeReference(code, repositories) {
 function removeTicketContext(entry, ticket, what) {
   return [
     `Toolkit removal: ${what} It is their first since the remove toolkit list asked Turn governance off first?. It may answer that, answer the removal itself, or be ordinary work. Read what they mean first.`,
-    '- If it answers Turn governance off first?: put it as A (turn off all), C (keep all on), or B with the owner/name of each repository they chose, such as B example-owner/example-repo. Tell them "Sending: <answer>" and run exactly this once, with --app and --confirm as the plan\'s own agent steps gave them and the answer in place of ANSWER:',
+    ...(entry.bank_reference.startsWith(STILL_PREFIX) ? ['- Toolkit asked them last whether an earlier answer still goes ahead (Still go ahead?): if it answers that, put it as A (yes) or B (no), in place of ANSWER in the command below.'] : []),
+    `- If it answers Turn governance off first?: put it as A (turn off all), C (keep all on), or B with the owner/name of each repository they chose, such as B example-owner/example-repo. Tell them "Sending: <answer>" and run exactly this once, with --app and --confirm as the plan's own agent steps gave them and the answer in place of ANSWER:`,
     `  node "${removeScript()}" turn-off --app <app> --confirm <plan code> --answers "${entry.bank_reference}: ANSWER" --ticket ${ticket}`,
     '- Toolkit checks it and prints what it did; do what its Agents line says. If it is clearly about something else, run nothing with the ticket and carry on.',
     'The ticket works once, only in this session, and only for this list. Never act as the user: never answer for them or change their answer.',
@@ -630,6 +632,6 @@ function removeTicketCommand(text, sessionId, tickets) {
 }
 
 module.exports = Object.freeze({
-  APP_NAMES, BANK_HOST, BEHIND_NOTE, REMOVE_QUESTION, REMOVE_TURN_OFF, SENDER_REFUSED, TICKETS_BASENAME, UNHEARD_REPLY, BankTickets, governanceBankSpecs, bankReference, shownParts, changedParts,
+  APP_NAMES, BANK_HOST, BEHIND_NOTE, REMOVE_QUESTION, REMOVE_TURN_OFF, SENDER_REFUSED, STILL_PREFIX, TICKETS_BASENAME, UNHEARD_REPLY, BankTickets, governanceBankSpecs, bankReference, shownParts, changedParts,
   agentsAfterAnswer, agentsAfterTurnOff, agentsAfterTurnOn, agentsHeld, agentsJourney, agentsMerge, MERGE_TICKET, agentsStill, agentsSummary, agentsWait, bankTicketContext, bankTicketCommand, removeReference, removeTicketCommand,
 });

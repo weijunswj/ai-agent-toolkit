@@ -24,6 +24,9 @@ const KEPT_FOLDER = 'governance-kept-answers';
 const DAY_MS = 24 * 60 * 60 * 1000;
 // Words about every repository's governance question, said in a chat that was shown none.
 const ANY = '*';
+// The name remove toolkit's question goes by in place of a repository's id (toolkit-remove.cjs). It is about every
+// governed repository, so words about any of them count for it too.
+const REMOVE_QUESTION = 'toolkit-remove';
 const NAMES_IT = /\b(?:governance|settings?|rulesets?|branch protection|programme file|instruction copies|answers?)\b/i;
 const MAX_WORDS = 200;
 // A record past this starts afresh, so it never grows without end; an answer given before that is asked about once.
@@ -169,7 +172,7 @@ class OwnerWords {
   // the pointer to it; `asked` where they asked for it there and were not shown it yet. Throws where it cannot be saved.
   heard({ text, sender = null, sessionId = null, repositories = [], asked = false }) {
     const ids = [...new Set([...repositories, ...(sessionId ? this.#shownTo(sessionId) : [])])];
-    const keys = asked || ids.includes(ANY) || NAMES_IT.test(text) ? [ANY] : ids;
+    const keys = asked || ids.includes(ANY) || NAMES_IT.test(text) ? [ANY] : ids.length ? [...new Set([...ids, REMOVE_QUESTION])] : ids;
     if (!keys.length) return;
     fs.mkdirSync(this.#folder, { recursive: true });
     const said = { by: sessionId ? short(sessionId) : null, sender, answer: answerIn(text) };
@@ -242,4 +245,4 @@ class KeptAnswers {
   }
 }
 
-module.exports = Object.freeze({ KeptAnswers, OwnerWords });
+module.exports = Object.freeze({ KeptAnswers, OwnerWords, REMOVE_QUESTION });

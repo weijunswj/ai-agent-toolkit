@@ -117,7 +117,7 @@ class ChatReplies {
   // reply: the answer waits with it. `entry` is its spent ticket; for yeses that stand (`kinds`), what was shown now
   // (`state`, `reference`, `parts`). False where it could not be noted.
   ask({ entry = null, answer = 'yes', kinds = null, state = null, reference = null, parts = null }) {
-    const question = `still-${crypto.randomBytes(5).toString('hex')}`;
+    const question = `${governanceBank.STILL_PREFIX}${crypto.randomBytes(5).toString('hex')}`;
     try {
       const about = entry || { epoch: this.epoch(), repository_mark: this.#epochs.repository(state.repository_id), repository_id: state.repository_id, root: state.root, bank_reference: reference, shown_parts: parts, kinds };
       if (!this.session || !about.epoch) return false;

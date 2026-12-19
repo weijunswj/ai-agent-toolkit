@@ -8,7 +8,8 @@
 //   - anything else: Toolkit neither writes nor drops the answer. It asks once, quoting both, and the answer waits.
 // No list of phrases decides it: one let "forget it" through and ended an answer on "thanks" at the same time.
 // AnswerCheck runs an answer's work under it, and the work's writers call beforeWrite: the words are read once more
-// just before the first write, since they can arrive while GitHub is being read.
+// just before the first write, since they can arrive while GitHub is being read. Every command that spends an answer
+// goes through it: toolkit-governance.cjs and remove toolkit's turn-off (toolkit-remove.cjs).
 
 const util = require('node:util');
 const { ownerFormat } = require('./toolkit-owner-format.cjs');
@@ -23,6 +24,9 @@ const NO = new Set(['no', 'later', 'none', 'keep']);
 // turn off governance, which only shows its own card. Keep is checked: on a turn-off whose pull request was closed it
 // puts Toolkit's rulesets back.
 const writes = chosen => !Object.values(chosen).some(value => value !== 'keep' && NO.has(value)) && !chosen.kept && !chosen.changeStore && chosen.governance !== 'off';
+// A turn-off whose no was given before the command ran: none of the turn-off cards' letters mean the same on each, so
+// anything said since is asked about at the card.
+const SAID_OFF = Object.freeze({ chosen: Object.freeze({ value: 'off' }), parse: () => { throw new AnswerError('said since'); }, first: 'turn off governance' });
 const SHOWN = 80;
 const listed = names => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]);
 
@@ -102,12 +106,15 @@ class LaterWords {
 const together = mores => ({ no: false, first: listed(mores.map(({ first }) => first)), said: mores.some(({ said }) => said === null) ? null : mores.map(({ said }) => said).sort((a, b) => b.length - a.length)[0] });
 
 const then = ({ first, said }) => `You said ${first}, ${said ? `then: ${quoted(said)}` : 'and wrote more since that Toolkit could not read back'}.`;
+// What was written: where part of the work was done before the words came (`more.part`), only the rest was stopped.
+const nothing = ({ part }) => (part ? 'nothing more' : 'nothing');
+const nothingLine = more => `${more.part ? 'Nothing more' : 'Nothing'} was written.`;
 // After a clear no.
-const noLine = more => `${then(more)} Your newest word is no, so nothing was written.`;
+const noLine = more => `${then(more)} Your newest word is no, so ${nothing(more)} was written.`;
 // Where nothing can be asked: in the owner's own terminal, or in a chat nothing can be noted for.
-const unsureLine = (more, next) => `${then(more)} Nothing was written. ${next}`;
+const unsureLine = (more, next) => `${then(more)} ${nothingLine(more)} ${next}`;
 // The one question: `what` the answer does, where that is not plain from the answer itself.
-const stillLines = (more, what = null) => [`${then(more)} Nothing was written.`, '', ...ownerFormat.questionLines({ text: 'Still go ahead?', choices: [
+const stillLines = (more, what = null) => [`${then(more)} ${nothingLine(more)}`, '', ...ownerFormat.questionLines({ text: 'Still go ahead?', choices: [
   { label: 'Yes', reason: `Toolkit does what you said first${what ? `: ${what}` : ` (${more.first})`}.` },
   { label: 'No', reason: 'nothing is written, and Toolkit asks about it again next time.' },
 ] })];
@@ -131,13 +138,13 @@ function placed(view, text) {
 
 // The check itself, for one run of the governance command: `replies` is this chat's side (ChatReplies), `yes(state)` the
 // owner's yeses that stand (StandingYes), `print(lines)` shows the owner lines, and `expected(error)` says whether a
-// refusal's own message is for the owner.
+// refusal's own message is for the owner. `yes` and `expected` are left out where no answer stands (toolkit-remove.cjs).
 class AnswerCheck {
   #replies; #yes; #print; #expected; #current = null;
   // Whether this run ended with the question (ask), for its Agents line.
   asking = false;
 
-  constructor({ replies, yes, print, expected }) {
+  constructor({ replies, yes = null, print, expected = null }) {
     this.#replies = replies;
     this.#yes = yes;
     this.#print = print;
@@ -164,11 +171,12 @@ class AnswerCheck {
   // after the owner's merge) has nothing to check.
   beforeWrite() { this.#current?.beforeWrite(); }
 
-  // Asks once whether an earlier answer (`chosen`, as parsed) still goes ahead (ChatReplies.ask `about`). Returns the exit code.
-  ask(more, about, chosen = {}) {
+  // Asks once whether an earlier answer (`chosen`, as parsed) still goes ahead (ChatReplies.ask `about`); `again` says how
+  // the owner sees the question where that cannot be noted. Returns the exit code.
+  ask(more, about, chosen = {}, again = 'Type toolkit governance to see it again.') {
     const kind = yesIn(chosen);
     this.asking = this.#replies.ask(about);
-    this.#print(this.asking ? stillLines(more, kind && YESES[kind].name) : [unsureLine(more, 'Toolkit could not note the question (its user-state folder could not be written), so your answer is not used. Type toolkit governance to see it again.')]);
+    this.#print(this.asking ? stillLines(more, kind && YESES[kind].name) : [unsureLine(more, `Toolkit could not note the question (its user-state folder could not be written), so your answer is not used. ${again}`)]);
     return 0;
   }
 
@@ -225,4 +233,4 @@ class AnswerCheck {
   }
 }
 
-module.exports = Object.freeze({ AnswerCheck, noLine, placed, unsureLine });
+module.exports = Object.freeze({ AnswerCheck, SAID_OFF, noLine, placed, unsureLine });

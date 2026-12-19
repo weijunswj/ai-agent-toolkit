@@ -32,7 +32,7 @@ const turnoff = require('./toolkit-governance-turnoff.cjs');
 const { AnswerError } = journey;
 const summary = require('./toolkit-governance-summary.cjs');
 const takeoverCheck = require('./toolkit-governance-takeover.cjs');
-const { AnswerCheck, noLine, placed, unsureLine } = require('./toolkit-governance-later-words.cjs');
+const { AnswerCheck, SAID_OFF, noLine, placed, unsureLine } = require('./toolkit-governance-later-words.cjs');
 const { CHOSEN_PART, ChatReplies, MERGED_SETTINGS, REFERENCE_PREFIX, answered, changedLead, heldLines, notTold, saidIn } = require('./toolkit-governance-replies.cjs');
 const { WAITS, StandingYes, settled } = require('./toolkit-governance-standing.cjs');
 const cleanupRoute = require('./toolkit-governance-cleanup.cjs');
@@ -253,7 +253,7 @@ class ToolkitGovernanceCli {
       if (command === 'check') return this.#check(json, offline);
       if (command === 'security') return this.#security(json);
       if (command === 'finish') return await this.#finish(json);
-      if (command === 'publish') return this.#publishPending(json, requestedRun);
+      if (command === 'publish') return await this.#publishPending(json, requestedRun);
       if (command === 'off') return await this.#offCommand(json);
       if (command === 'programme-update') return this.#programmeUpdateCommand(json);
       if (command === 'takeover-check') return this.#takeoverCheck({ file: fileTasks });
@@ -479,9 +479,8 @@ class ToolkitGovernanceCli {
     return outcome.result === 'done' ? 0 : 2;
   }
 
-  // `publish`: an agent publishes the answer the owner's card or message recorded, for the run named or
-  // for this session. It records nothing itself. A recorded no goes the one off route.
-  #publishPending(json, requestedRun) {
+  // `publish`: an agent publishes the answer recorded for the run named or for this session; it records nothing itself.
+  async #publishPending(json, requestedRun) {
     const pending = this.#proposals.pending(this.#cwd, { sessionId: this.#replies.session, epoch: this.#replies.epoch() });
     const run = requestedRun || (pending?.kind === 'preparing' ? pending.run : null);
     if (!run) throw new GovernanceCliError(pending?.text || 'No pending owner answer for this run. Ask the owner in this chat; an agent cannot answer for them.');
@@ -490,8 +489,16 @@ class ToolkitGovernanceCli {
     if (this.#proposals.answerFor(this.#cwd, run) !== 'no') return this.#publish(json, run);
     // Only a live receipt goes on: an expired one changes nothing on GitHub.
     this.#proposals.prepare(this.#cwd, run);
+    return this.#offUnless(json, this.#proposals.wordsFor(this.#cwd, run), state => (state.state === 'ENABLED' ? this.#offPullRequest(state, { json, failures: this.#stderr, run }) : this.#prepareOff({ json, failures: this.#stderr })));
+  }
+
+  // A turn-off under a no from a receipt or the owner's own `disable`: whatever they said since `mark` stops it.
+  async #offUnless(json, mark, work) {
     const state = this.#state();
-    return state.state === 'ENABLED' ? this.#offPullRequest(state, { json, failures: this.#stderr, run }) : this.#prepareOff({ json, failures: this.#stderr });
+    this.#given = mark;
+    const { result, more } = await this.#later.under(state, { mark, ...SAID_OFF }, () => work(state));
+    if (more) this.#print(json, { state: state.state, writes: 0, error: 'owner-said-more' }, [unsureLine(more, 'Type toolkit governance off to be asked again.')]);
+    return more ? 1 : result;
   }
 
   // Publication uses only a live receipt from an accepted owner answer.
@@ -505,7 +512,7 @@ class ToolkitGovernanceCli {
     if (!adopted) try { binding = JSON.parse(fs.readFileSync(path.join(this.#cwd, governance.BINDING_FILE), 'utf8')); } catch { /* prepare explains missing adoption */ }
     // setup governance asks the switch with yes; it joins the same proposal, never a local file.
     if (switches && binding && typeof binding === 'object') binding = governance.withSwitchChanges(binding, switches);
-    const result = this.#proposals.publish(this.#cwd, run, binding, bank, bank ? this.#rendered : null);
+    const result = this.#proposals.publish(this.#cwd, run, binding, bank, bank ? this.#rendered : null, () => this.#later.beforeWrite());
     // A bank turn-on is finished after its merge: protection, rulesets and security settings.
     if (bank && result.proposal?.answer === 'yes') {
       try { finishing.markPending(this.#registryOptions, this.#state().repository_id, { proposal: result.proposal.number, firstSweep: result.added ? result.added.includes('personal-data-guard') : null }); } catch { /* the owner can run migrate */ }
@@ -1777,16 +1784,14 @@ class ToolkitGovernanceCli {
     if (!state.repository) return stop('this repository is not on GitHub', 'run it in a GitHub repository');
     if (!this.#offRulesets) return stop('GitHub cannot be written from here, so nothing was turned off', 'say toolkit governance off where gh is signed in');
     const sessionId = 'owner-' + crypto.randomBytes(16).toString('hex'), epoch = crypto.randomBytes(16).toString('hex');
-    const answer = run || this.#proposals.request(this.#cwd, 'no', { sessionId, epoch }).run;
+    const answer = run || this.#proposals.request(this.#cwd, 'no', { sessionId, epoch, words: this.#given }).run;
     // What would stop the pull request stops the turn-off first, while nothing has changed on GitHub.
     try {
       this.#proposals.preflightOff(this.#cwd);
       // The reads can end the receipt (its pull request closed): it must still be live.
       this.#proposals.prepare(this.#cwd, answer);
     } catch (error) { return this.#offFailed(json, answer, error, failures); }
-    let removed;
-    this.#later.beforeWrite();
-    try { removed = turnoff.removeRulesets(state.repository, this.#offRulesets); } catch { removed = { ok: false, reason: 'unread', removed: [] }; }
+    const removed = turnoff.removeRulesets(state.repository, this.#offRulesets, () => this.#later.beforeWrite());
     // GitHub Free has no rulesets on a private repository: there are none to remove.
     if (!removed.ok && removed.reason !== 'plan-has-no-rulesets') {
       if (removed.removed?.length) this.#unprotected(state);
@@ -1921,19 +1926,16 @@ class ToolkitGovernanceCli {
     return 0;
   }
 
-  // The one route that turns governance off: the bank's Turn off, the owner's own terminal and the
-  // card's No (its agent runs publish) all publish the owner's no through here, so each makes the same
-  // one off pull request, says the same, and fails the same way. A failure is an error line on stderr, as
-  // every other command's, but the bank's goes with its other lines on stdout, before its Agents line; an
-  // unexpected error keeps its name (main).
+  // The one route that turns governance off: the bank's Turn off, the owner's own terminal and a recorded no
+  // (publish) each make the same one off pull request, say the same, and fail the same way: on stderr, or with the
+  // bank's other lines on stdout.
   #turnOff(json, run, failures = this.#stderr) {
     try { return this.#publish(json, run); }
     catch (error) { return this.#offFailed(json, run, error, failures); }
   }
 
-  // A turn-off that GitHub stopped: an error line on stderr, or the bank's stream. Only where GitHub could
-  // not be read or written is the same recorded no published later as it is; an unexpected error keeps
-  // its name (main).
+  // A turn-off that GitHub stopped. Only where GitHub could not be read or written is the same recorded no
+  // published later as it is; an unexpected error keeps its name (main).
   #offFailed(json, run, error, failures) {
     if (!publishStopped(error)) throw error;
     const retry = !PROPOSAL_ERRORS[error.code];
@@ -1968,7 +1970,7 @@ class ToolkitGovernanceCli {
     // No in the owner's own terminal is the answer itself, as the card's No is: no second Enter, and the
     // same off pull request through the same route (#turnOff).
     const heading = ownerTerminal.facts([['Turns off', 'repository governance, on every computer'], ['Applies', 'only after the owner merges the pull request']]);
-    return this.#prepareOff({ json, failures: this.#stderr, heading });
+    return this.#offUnless(json, this.#replies.words.mark(before.repository_id), () => this.#prepareOff({ json, failures: this.#stderr, heading }));
   }
 }
 
