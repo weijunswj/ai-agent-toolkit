@@ -69,12 +69,6 @@ function progressNote(doc, body) {
   const { done, counted } = rowsReader().rowsCount(doc.private.rows);
   return `; ${done} of ${counted} row${counted === 1 ? '' : 's'} done`;
 }
-// What a ready close says of the page's FIX part (#1808 row 146): its items, to check against the rows first.
-function fixNote(body) {
-  const { fixItems, fixLine } = require('./programme-fix-items.cjs');
-  const line = fixLine(fixItems(body));
-  return line ? `; check each against the rows before the close, ${line}` : '';
-}
 function uncheckedNote(body) {
   const count = childRows().uncheckedRows(body);
   return count ? `; ${count} unchecked DONE WHEN row${count === 1 ? '' : 's'}` : '';
@@ -1352,24 +1346,6 @@ function settleQueueFinding(doc, problems, now) {
   return result.changed ? { ...doc, attention: result.attention, private: result.private } : doc;
 }
 
-// Why `reason` does not show that the owner keeps the task of this ready close open, or null when it does (#1808 row
-// 148): any words used to end the finding until the next merge, with nothing to check them by. It names an owner record
-// on the task or on the programme's parent, no older than this finding, in a blocker's own words; `ownerSince(n, day)`
-// is BlockerFacts.ownerSince, undefined when it could not be read.
-function keptOpenProblem(entry, reason, parentIssue, ownerSince) {
-  const { blockerWait, utcDay } = require('./programme-blockers.cjs');
-  const wait = blockerWait(reason);
-  // A finding a later merge raised again is new since then, and an acknowledged one since it was first seen.
-  const day = utcDay(entry.state === 'new' && !entry.due ? entry.changed_at : entry.first_seen);
-  const form = `--reason "owner #${entry.issue} after ${day}: <why it stays open>"`;
-  if (wait?.kind !== 'owner' || wait.holds) return `post their decision as an OWNER-DECISION record on #${entry.issue}, then give ${form}`;
-  if (![entry.issue, parentIssue].includes(wait.target)) return `the record is read on #${entry.issue} or #${parentIssue}, not #${wait.target}`;
-  if (wait.after < day) return `a record from before this finding (${day}) does not answer it: give ${form}`;
-  const found = ownerSince(wait.target, wait.after);
-  if (found === undefined) return `the records on #${wait.target} could not be read, so nothing was written: run the command again`;
-  return found ? null : `#${wait.target} has no owner record (OWNER-DECISION or SCOPE-CONFIRMED) since ${wait.after}`;
-}
-
 // The holder's answer to one finding: acknowledged (still listed, with its next step and due time)
 // or disposed, the next step or reason kept only in `private.attention_notes`.
 function answerFinding(doc, { id, state, reason = null, next = null, due = null, owner = false, now, readChild = () => null, ownerSince = () => undefined }) {
@@ -1402,7 +1378,7 @@ function answerFinding(doc, { id, state, reason = null, next = null, due = null,
   }
   // Nothing is written yet, so a resolved finding still says so below, and the same reason again is no change.
   if (state === 'disposed' && row.owner_ack && ['new', 'acknowledged'].includes(entry.state)) {
-    const wrong = keptOpenProblem(entry, reason, doc.parent_issue, ownerSince);
+    const wrong = require('./programme-blockers.cjs').keptOpenProblem(entry, reason, doc.parent_issue, ownerSince);
     if (wrong) throw new ProgrammeError('FINDING_REASON_UNCHECKED', `Finding ${id} (${entry.code}) is disposed only once the owner has decided that #${entry.issue} stays open: ${wrong}. Else ${row.owner_ack}.`);
   }
   let dueAt = null;
@@ -3691,16 +3667,6 @@ function listsBlocker(child) {
   return blockerWaits(child).some(entry => !entry.wait?.holds) || holdingWaits(child).length > 0;
 }
 
-// What each blocker that holds only a part of the task adds to its row (#1808 row 118): which part waits, and on what;
-// or, once an UNBLOCKED says its blockers are met, that the part is ready. '' with none.
-function partsNote(child, facts, met) {
-  const { heldPhrase } = require('./programme-blockers.cjs');
-  return splitWaits(child, facts.parent).parts.map(({ wait }) => {
-    const several = wait.holds.rows?.length > 1;
-    return met ? `${heldPhrase(wait.holds)} ${several ? 'are' : 'is'} ready: ${waitPhrase(wait)} met` : `${heldPhrase(wait.holds)} ${several ? 'wait' : 'waits'} on ${waitPhrase(wait)}`;
-  }).join('; ');
-}
-
 // The owner's decision a task waits on, from its stored next action: the action itself (without a
 // leading `Owner:`), or `decision` when it is empty or starts with another actor's name and a colon
 // (`Controller:`, `Executor:`).
@@ -3748,7 +3714,7 @@ function afterLiveGate(outcome, child, facts) {
 // go on: its row keeps the status above and ends with the part that waits (partsNote).
 function taskBand(outcome, child, facts) {
   const band = wholeBand(outcome, child, facts);
-  const note = child && graphClass(outcome, child) !== '-' ? partsNote(child, facts, facts.unblocked.has(outcome.issue)) : '';
+  const note = child && graphClass(outcome, child) !== '-' ? require('./programme-blockers.cjs').partsNote(splitWaits(child, facts.parent).parts, facts.unblocked.has(outcome.issue)) : '';
   return note ? { ...band, reason: band.reason === '-' ? note : `${band.reason}; ${note}` } : band;
 }
 
@@ -9284,73 +9250,11 @@ class Reconciler {
     }
   }
 
-  // Work queue: BOARD_ROW_STALE (owner, INT-TK421-1533: the owner kept catching stale rows by eye). On every
-  // refresh pass that is not single-task, each NOW row is compared with the facts this pass already read
-  // (nothing is read for it), whether or not the pass read the task itself, and one finding per task names
-  // every contradiction: it reads BLOCKED on a `task #n` the pass read closed or a `pr #n` it read
-  // merged, or WORKING · IN PROGRESS or NEXT UP with nobody at work on a `pr #n` naming its own pull request (ownPrWait) it read merged (unless this
-  // pass raised UNBLOCKED for it); or, for a task no later read is queued for, its issue
-  // reads closed or its tracked PR merged or closed while its state still says otherwise (a status older
-  // than its newest event). It is a code older Toolkit copies refuse, so it waits for the binding's
-  // min_toolkit (programme-readers.cjs).
+  // Work queue: BOARD_ROW_STALE, a board row that contradicts a fact this pass read (programme-blocker-findings.cjs).
   diffBoard(parent, docs, observed, only, findings) {
     if (only || !this.refreshFacts || !newReadersReady(this.binding)) return;
-    const { blockerWait, checkBlocker, heldPhrase } = require('./programme-blockers.cjs');
-    const { compareVersions } = require('../../../repo/scripts/toolkit-version.cjs');
-    const facts = this.boardFactsFor(parent, docs, observed);
-    const unblocked = new Set(findings.filter(entry => entry.code === 'UNBLOCKED').map(entry => entry.issue));
-    const known = this.passBlockerFacts || this.blockerFacts(observed);
-    // Every PR this pass read, by number: the tracked ones and each task's discovered PR history.
-    const prsRead = new Map();
-    for (const pr of observed.prs?.values() || []) if (pr && isInt(pr.number, 1)) prsRead.set(pr.number, { state: pr.state, head: pr.head || null });
-    for (const result of observed.prGraph?.discovery?.values() || []) for (const pr of result?.prs || []) if (isInt(pr?.number, 1) && !prsRead.has(pr.number)) prsRead.set(pr.number, { state: pr.state, head: pr.head || null });
-    for (const outcome of parent.outcomes) {
-      const doc = docs.get(outcome.issue);
-      if (!doc || graphClass(outcome, doc) !== 'NOW') continue;
-      const { status, reason, atWork } = taskBand(outcome, doc, facts);
-      const said = [];
-      if (status === NOW_BLOCKED && !unblocked.has(outcome.issue)) {
-        for (const text of doc.blockers || []) {
-          const wait = blockerWait(text);
-          if (wait?.row || wait?.holds) continue;
-          if (wait?.kind === 'task' && known.known('issue', wait.target)?.state === 'closed') said.push(`it is shown blocked on task #${wait.target}, which closed`);
-          const pr = wait?.kind === 'pr' ? known.known('pr', wait.target) ?? prsRead.get(wait.target) : null;
-          if (pr && (pr.merged === true || pr.state === 'MERGED')) said.push(`it is shown blocked on PR #${wait.target}, which merged`);
-        }
-      }
-      // An idle row waiting on its own PR: a note keeps UNBLOCKED from being raised once it merges (PR 1823 G2 L5).
-      if (!atWork && [NOW_IN_PROGRESS, NOW_NEXT_UP].includes(status) && !unblocked.has(outcome.issue)) {
-        const own = ownPrSteps().ownPrWait(doc, facts);
-        for (const text of doc.blockers || []) {
-          const wait = blockerWait(text);
-          if (wait?.holds || !own({ wait })) continue;
-          const pr = known.known('pr', wait.target) ?? prsRead.get(wait.target);
-          if (pr && (pr.merged === true || pr.state === 'MERGED')) said.push(`it is shown waiting on its own PR #${wait.target}, which merged`);
-        }
-      }
-      // A blocker on a row, or one that holds only a part of the task, is checked itself: met beside one that is not, no
-      // UNBLOCKED says so (#1808 rows 49 and 118).
-      for (const text of unblocked.has(outcome.issue) ? [] : doc.blockers || []) {
-        const wait = blockerWait(text);
-        if (!(wait?.row || wait?.holds) || checkBlocker(text, known, compareVersions, { issue: outcome.issue, parent: parent.parent_issue }).result !== 'met') continue;
-        said.push(`it still lists ${waitPhrase(wait)}${wait.holds ? ` holding ${heldPhrase(wait.holds)}` : ''}, which is met: remove that blocker`);
-      }
-      if (!this.sweepLeft?.has(outcome.issue)) {
-        const issue = observed.issues.get(outcome.issue);
-        if (issue?.state === 'closed') said.push(`its issue closed${issue.closed_at ? ` at ${String(issue.closed_at).slice(0, 16)}Z` : ''} while its state still shows it started and unfinished`);
-        const pr = isInt(doc.pr?.number, 1) && ['OPEN', 'DRAFT'].includes(doc.pr.state) ? prsRead.get(doc.pr.number) : null;
-        if (pr && ['MERGED', 'CLOSED'].includes(pr.state)) said.push(`its PR #${doc.pr.number} is ${pr.state.toLowerCase()} while its state still says open`);
-      }
-      // An agent UAT recorded STARTED reads as work in progress for a day (liveWork); past that, or with no
-      // start time recorded (written before this binding read it), the row still says started with no result.
-      if (uatOwer(doc) === 'agent' && agentUatAt(doc, doc.uat.at_head) === 'STARTED') {
-        const started = Date.parse(String(doc.private.agent_uat.at ?? ''));
-        if (!Number.isFinite(started) || facts.now - started >= LIVE_WINDOW_HOURS * HOUR_MS) {
-          said.push(`its agent UAT at ${shortSha(doc.uat.at_head)} ${Number.isFinite(started) ? `started ${sgtMinute(started)} SGT and has no result after ${LIVE_WINDOW_HOURS} hours` : 'reads started with no start time recorded, so it never shows as at work'}: record its result, restart it, or dispose with the reason`);
-        }
-      }
-      if (said.length) findings.push({ code: 'BOARD_ROW_STALE', issue: outcome.issue, detail: `shown ${status} (${cutText(reason, 120)}), but ${said.join('; ')}` });
-    }
+    findings.push(...require('./programme-blocker-findings.cjs').boardRowFindings({ parent, docs, observed, findings, board: this.boardFactsFor(parent, docs, observed),
+      facts: this.passBlockerFacts || this.blockerFacts(observed), unread: this.sweepLeft, helpers: module.exports }));
   }
 
   // Work queue: WAIT_AGED (INT-TK421-1507), a task nobody is at work on (shown WORKING · NEXT UP, WORKING · AWAITING
@@ -9796,39 +9700,10 @@ class Reconciler {
     return left(this.recordedClaims(outcome.issue, comments));
   }
 
-  // Blocked tasks are rechecked on every pass (INT-TK421-1425). For each started task that lists blockers
-  // (programme-blockers.cjs clauses), a session at work on it or not (blockerRecheckDue): UNBLOCKED (work queue) when every entry is readable and
-  // met, so the controller resumes it at its own queue number; BLOCKED_RECHECK (net, acked for at most a
-  // day) when an entry no check can read is listed, for a hand recheck each day. A fact this pass could
-  // not read decides nothing: the task's open finding is carried as it stands. A task never started
-  // (QUEUED) raises neither; one that waits on a row raises BLOCKER_DEAD alone, as a renamed or removed row is no
-  // state change another check sees. Facts come from what the pass read, else one read each, kept for the pass.
+  // Work queue and net: what each task's blockers read as now (programme-blocker-findings.cjs), on every pass.
   diffBlockers(parent, docs, observed, findings) {
-    const { recheck, blockerWait } = require('./programme-blockers.cjs');
-    const { compareVersions } = require('../../../repo/scripts/toolkit-version.cjs');
-    const open = openFindings(parent.attention || []).filter(entry => ['UNBLOCKED', 'BLOCKER_DEAD', 'BLOCKED_RECHECK'].includes(entry.code));
-    const facts = this.passBlockerFacts ||= this.blockerFacts(observed);
-    for (const outcome of parent.outcomes) {
-      if (this.scope && !this.scope.has(outcome.issue)) continue;
-      const doc = docs.get(outcome.issue);
-      const due = blockerRecheckDue(outcome, doc);
-      if (!due && (!doc || isFinished(outcome, doc) || !(doc.blockers || []).some(text => blockerWait(text)?.row))) continue;
-      const checked = recheck(doc.blockers, facts, compareVersions, { issue: outcome.issue, parent: parent.parent_issue });
-      const list = results => checked.entries.filter(entry => results.includes(entry.result)).map(entry => `"${cutText(entry.text, 120)}"`).join('; ');
-      if (checked.unknown && !checked.unreadable) {
-        findings.push(...open.filter(entry => entry.issue === outcome.issue).map(entry => ({ code: entry.code, issue: entry.issue, detail: entry.detail })));
-        continue;
-      }
-      // A blocker that is the lane's own wait (laneWait, INT-TK421-1675, -1702; #1808 row 63): it never held
-      // the task, so it is cleared like a met one and the task goes back to the pick.
-      const lanes = checked.entries.some(entry => entry.result === 'lane')
-        ? [list(['met']), `its lane's own wait, not a prerequisite (put it in next_action): ${list(['lane'])}`].filter(Boolean).join('; ') : null;
-      const detail = lanes ? `every blocker it lists is met now or is its lane's own wait: ${lanes}` : `every blocker it lists is met now: ${list(['met'])}`;
-      if (checked.unblocked && due) findings.push({ code: 'UNBLOCKED', issue: outcome.issue, detail, ...(doc.private?.blockers_at ? { since: doc.private.blockers_at } : {}) });
-      if (checked.dead && newReadersReady(this.binding)) findings.push({ code: 'BLOCKER_DEAD', issue: outcome.issue, detail: checked.entries.filter(entry => entry.result === 'dead').map(entry => `${entry.why}, so this can never be met: "${cutText(entry.text, 120)}"`).join('; ') });
-      const whys = [...new Set(checked.entries.filter(entry => entry.result === 'unreadable' && entry.why).map(entry => entry.why))];
-      if (checked.unreadable && due) findings.push({ code: 'BLOCKED_RECHECK', issue: outcome.issue, detail: `no check can read ${list(['unreadable'])}${whys.length ? ` (${whys.join('; ')})` : ''}${checked.entries.some(entry => entry.result !== 'unreadable') ? `; the rest: ${checked.entries.filter(entry => entry.result !== 'unreadable').map(entry => `${entry.kind} ${entry.target}${entry.row ? ` row ${entry.row}` : ''} ${entry.result}`).join(', ')}` : ''}` });
-    }
+    findings.push(...require('./programme-blocker-findings.cjs').blockerFindings({ parent, docs, scope: this.scope, facts: this.passBlockerFacts ||= this.blockerFacts(observed),
+      readers: newReadersReady(this.binding), helpers: module.exports }));
   }
 
   // Whether a readable blocker that is not the owner's still holds the task's close. Each is checked itself, never
@@ -9850,7 +9725,7 @@ class Reconciler {
   blockerFacts(observed) {
     const { BlockerFacts } = require('./programme-blockers.cjs');
     return new BlockerFacts({ request: (...args) => this.reader.transport.request(...args), repository: this.binding.repository, prefix: this.binding.record_prefix,
-      history: require('./decision-history.cjs'), readComments: n => this.reader.comments(n), issues: observed.issues, comments: observed.comments, stops: STOPS_PASS });
+      history: require('./decision-history.cjs'), readComments: n => this.reader.comments(n), issues: observed.issues, comments: observed.comments, stops: STOPS_PASS, pageRows: rowsReader().pageRows });
   }
 
   // Work queue: AGENT_UAT_UNSTARTED, a landed task whose owed agent UAT has not started
@@ -10342,7 +10217,7 @@ class Reconciler {
         // An accepted known limit that does not hold counts as an open row (INT-TK421-1583). A task that waits on
         // a readable blocker that is not met, and not the owner's, is not ready either (closeHeld).
         if (!this.closeHeld(desired, observed) && (desired.private?.rows ? !rowsReader().rowsLeft(desired.private.rows).length : !childRows().uncheckedRows(issue.body)) && !this.openLimitsOf(issueNumber, issue.body, observed).length) findings.push({ code: 'READY_TO_CLOSE', issue: issueNumber, pr: pr.number, head: pr.head, fact_at: pr.merged_at || null, gate, gate_accepted: gateAccepted, accepted, closable, uat, review,
-          detail: `PR #${pr.number} merged, checks GREEN at ${shortSha(pr.head)}; ${gate || 'unassigned gate'} ${gateAccepted ? 'acceptance recorded' : 'not accepted'}${progressNote(desired, issue.body)}${fixNote(issue.body)}` });
+          detail: `PR #${pr.number} merged, checks GREEN at ${shortSha(pr.head)}; ${gate || 'unassigned gate'} ${gateAccepted ? 'acceptance recorded' : 'not accepted'}${progressNote(desired, issue.body)}${require('./programme-fix-items.cjs').fixNote(issue.body, pageLayout())}` });
       }
       if (desired.candidate.head && pr.state !== 'MERGED' && pr.state !== 'CLOSED' && desired.candidate.head !== pr.head) {
         findings.push({ code: 'PR_HEAD_MOVED', issue: issueNumber, head: pr.head, detail: `candidate ${shortSha(desired.candidate.head)}, PR #${pr.number} head ${shortSha(pr.head)}; review and UAT evidence at the old head is STALE_HEAD` });
@@ -12885,5 +12760,5 @@ module.exports = Object.freeze({
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
   SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, CHILD_REOPEN_PER_PASS, childReopenNotice, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, findingNextAction, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, workingGates, unseenReturns, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, heldLandings, buildTasks, buildLoad, BuildCapReader, reviewDueOf, fixDueOf, prBuilders,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
-  DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText, publicText, splitWaits, holdingWaits, laneParked, canStart, ownerAsk,
+  DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText, publicText, graphClass, agentUatAt, shortSha, splitWaits, holdingWaits, laneParked, canStart, ownerAsk,
 });

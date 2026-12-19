@@ -113,7 +113,7 @@ class TaskStatusReader {
     const snapshot = store.readSnapshot();
     const docs = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, store.snapshotDoc(snapshot, 'child', outcome.issue).doc || null]));
     const facts = new BlockerFacts({ request: (...args) => this.reader.transport.request(...args), repository: binding.repository, prefix: binding.record_prefix,
-      history: this.history, readComments: n => this.reader.comments(n), version: () => (installedVersion || undefined) });
+      history: this.history, readComments: n => this.reader.comments(n), version: () => (installedVersion || undefined), pageRows: require('./programme-rows.cjs').pageRows });
     const board = this.boardFacts(parentDoc, docs);
     const blocked = state.graphOrder(parentDoc, docs, new Map())
       .filter(outcome => state.blockerRecheckDue(outcome, docs.get(outcome.issue)))

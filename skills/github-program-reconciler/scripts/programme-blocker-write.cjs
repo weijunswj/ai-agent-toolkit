@@ -13,6 +13,7 @@
 // refuses the write, and a plain retry works.
 
 const { blockerWait, BlockerFacts } = require('./programme-blockers.cjs');
+const { pageRows } = require('./programme-rows.cjs');
 const { BLOCKER_PARTS_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
 
 // The numbers a text gives after the word row or rows: `row 5`, `rows 5, 6 and 7`.
@@ -30,7 +31,7 @@ function rowsNamed(text, page) {
 }
 
 class BlockerWrite {
-  constructor({ ProgrammeError, binding, request, repository, facts = new BlockerFacts({ request, repository }) }) {
+  constructor({ ProgrammeError, binding, request, repository, facts = new BlockerFacts({ request, repository, pageRows }) }) {
     Object.assign(this, { ProgrammeError, binding, facts });
   }
 
@@ -47,7 +48,6 @@ class BlockerWrite {
   // Checks the blockers `next` adds to `previous` on task `issue`. Returns the task's own page text when one of `next`
   // holds rows of it, for its open rows (programme-state.cjs noteOpenRows), else null.
   check({ issue, previous = [], next = [] }) {
-    const { pageRows } = require('./programme-rows.cjs');
     const waits = next.filter(text => typeof text === 'string').map(text => ({ text, wait: blockerWait(text), added: !previous.includes(text) }));
     for (const { text, wait, added } of waits) {
       if (!added || !wait) continue;
@@ -55,8 +55,8 @@ class BlockerWrite {
         throw new this.ProgrammeError('READERS_NOT_READY', `A blocker on a row, or one that holds only a part of the task, is read only by Toolkit ${BLOCKER_PARTS_READERS_SINCE} or later, so it waits until the programme file's min_toolkit is that release. Nothing was written.`);
       }
       if (wait.row) this.waitsOnRow(text, wait);
-      else if (wait.kind === 'task' && wait.target !== issue) this.waitsOnWhole(text, wait, pageRows);
-      if (wait.holds?.rows) this.holdsRows(text, wait, issue, pageRows);
+      else if (wait.kind === 'task' && wait.target !== issue) this.waitsOnWhole(text, wait);
+      if (wait.holds?.rows) this.holdsRows(text, wait, issue);
     }
     const own = waits.find(({ wait }) => wait?.holds?.rows);
     return own ? this.page(issue, own.text)?.body ?? null : null;
@@ -70,7 +70,7 @@ class BlockerWrite {
     if (row.state !== 'open') this.refuse(text, `${row.why}: name an open row by the number its page shows, or by its whole bold label`);
   }
 
-  waitsOnWhole(text, wait, pageRows) {
+  waitsOnWhole(text, wait) {
     const page = this.page(wait.target, text);
     const read = page && pageRows(page.body);
     const named = read?.rows ? rowsNamed(text.slice(text.indexOf(': ') + 2), read) : [];
@@ -79,7 +79,7 @@ class BlockerWrite {
     this.refuse(text, `it waits for the whole of #${wait.target}, but its words name ${named.length === 1 ? 'a row' : 'rows'} of it. Write ${named.map(form).join(' and ')}, met when that row is ticked; for a row of this task that the wait holds, write \`task #${wait.target} holds row <id>: ...\`; when the whole task must close first, say why without naming a row`);
   }
 
-  holdsRows(text, wait, issue, pageRows) {
+  holdsRows(text, wait, issue) {
     const page = this.page(issue, text);
     const read = page ? pageRows(page.body) : { unreadable: `#${issue} is no task here` };
     if (read.unreadable) this.refuse(text, `the rows of #${issue} cannot be read: ${read.unreadable}`);

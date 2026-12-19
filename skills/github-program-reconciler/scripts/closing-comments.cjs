@@ -69,7 +69,7 @@ class ClosingComments {
     const text = this.guard(`${body.trim()}\n\n${STORY}`);
     const item = this.item(kind, number);
     if (item.raw.state !== 'closed') throw new ProgrammeError('ITEM_OPEN', 'Wait until the item is merged or closed before posting its story.');
-    const unchecked = kind === 'issue' && item.raw.state_reason === 'completed' ? storyRefusal(number, item.raw.body, body) : null;
+    const unchecked = kind === 'issue' && item.raw.state_reason === 'completed' ? storyRefusal(number, item.raw.body, body, require('./programme-page-layout.cjs')) : null;
     if (unchecked) throw new ProgrammeError('FIX_UNCHECKED', unchecked);
     const result = this.comments(item);
     if (!result.complete) throw new ProgrammeError('CLOSING_INCOMPLETE', 'The comment read cap was reached; no story was posted.');

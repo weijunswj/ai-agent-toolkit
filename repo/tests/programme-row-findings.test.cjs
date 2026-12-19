@@ -178,12 +178,13 @@ test('red-first (row 146): the closing story of a task with FIX items needs its 
 
 test('row 146: the FIX reader takes every list line, table row and sentence, and never guesses from a page that is no task', () => {
   const { fixItems, shownItems } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-fix-items.cjs'));
-  const on = text => fixItems(PAGE.replace('### FIX\n\nF.', `### FIX\n\n${text}`));
+  const layout = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-page-layout.cjs'));
+  const on = text => fixItems(PAGE.replace('### FIX\n\nF.', `### FIX\n\n${text}`), layout);
   assert.deepEqual(on('1. One\n   - nested\n2. [x] Two\n\n| Part | What |\n| --- | --- |\n| a | b |'), ['One', 'nested', 'Two', '| Part | What |', '| a | b |']);
   assert.deepEqual(on('Use `a.cjs` v3.2 here; then switch it on. (After e.g. a release.)'), ['Use `a.cjs` v3.2 here', 'then switch it on.', '(After e.g. a release.)']);
   assert.deepEqual(on('Do it. In two steps:\n\n- a\n- b'), ['Do it.', 'a', 'b']);
   assert.deepEqual(on('One.\n\n```\n- sample\n```\n<!-- - hidden -->'), ['One.']);
-  assert.deepEqual([on('Not written yet.'), fixItems('## WHY\n\n### FIX\n\nA bug report.'), fixItems('')], [[], [], []]);
+  assert.deepEqual([on('Not written yet.'), fixItems('## WHY\n\n### FIX\n\nA bug report.', layout), fixItems('', layout)], [[], [], []]);
   assert.equal(on('```\nnever closed'), null, 'a page that cannot be split is said, never read as no FIX part');
   const many = shownItems(on(Array.from({ length: 23 }, (_, i) => `- item ${i + 1} ${'x'.repeat(i ? 0 : 400)}`).join('\n')));
   assert.deepEqual([many.length, many[0].length, many.at(-1)], [21, 300, 'and 3 more: read the FIX part on the page']);

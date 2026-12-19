@@ -151,12 +151,12 @@ function checkBlocker(text, facts, compare, own = {}) {
 }
 
 // One row of a task page as a blocker names it: { state, number?, why? }, read from the rows the closing check reads
-// (programme-rows.cjs pageRows). 'ticked' only for a row the page shows settled on this task; 'gone' for one that is not
+// (programme-rows.cjs `pageRows`, passed in, not required back). 'ticked' only for a row the page shows settled on this task; 'gone' for one that is not
 // on the page under that name, was dropped, moved to another task, or is unticked on a closed task, so a renamed or
 // removed row never reads met; 'unsure' when the page cannot be read for certain, gives its rows no numbers (a place
 // moves when a row is added) or has two rows of that name.
-function rowOn(page, issue, id) {
-  const read = require('./programme-rows.cjs').pageRows(page.body);
+function rowOn(page, issue, id, pageRows) {
+  const read = pageRows(page.body);
   if (read.unreadable) return { state: 'unsure', why: `#${issue}: ${read.unreadable}` };
   const numeric = /^[1-9][0-9]{0,3}$/.test(id);
   if (numeric && !read.numbered && read.rows.length) return { state: 'unsure', why: `the rows of #${issue} have no numbers yet` };
@@ -192,11 +192,11 @@ function recheck(blockers, facts, compare, own = {}) {
 // GitHub transport's request, `comments(n)` reads an issue's comments, `issues` and `comments` maps hold
 // what the caller read already, and `version` gives the version to compare against (a function
 // returning 'x.y.z', null when none applies, undefined when unread), else this repository's main
-// version file is read. A read that fails is undefined (not read); a missing issue, pull request or
+// version file is read. `pageRows` reads the rows of a page (programme-rows.cjs). A read that fails is undefined (not read); a missing issue, pull request or
 // version file null. An error whose code is in `stops` (a pass stop) is never swallowed.
 class BlockerFacts {
-  constructor({ request, repository, prefix, history, readComments, issues = new Map(), comments = new Map(), version = null, stops = new Set() }) {
-    Object.assign(this, { request, repository, prefix, history, readComments, seenIssues: issues, seenComments: comments, versionOf: version, stops });
+  constructor({ request, repository, prefix, history, readComments, issues = new Map(), comments = new Map(), version = null, stops = new Set(), pageRows }) {
+    Object.assign(this, { request, repository, prefix, history, readComments, seenIssues: issues, seenComments: comments, versionOf: version, stops, pageRows });
     this.cache = new Map();
   }
 
@@ -220,7 +220,7 @@ class BlockerFacts {
   row(n, id) {
     return this.once(`row ${n} ${id}`, () => {
       const page = this.page(n);
-      return page && rowOn(page, n, id);
+      return page && rowOn(page, n, id, this.pageRows);
     });
   }
 
@@ -273,6 +273,23 @@ class BlockerFacts {
   }
 }
 
+// Why `reason` does not show that the owner keeps the task of this ready close open, or null when it does (#1808 row
+// 148): any words used to end the finding until the next merge, with nothing to check them by. It names an owner record
+// on the task or on the programme's parent, no older than this finding, in a blocker's own words; `ownerSince(n, day)`
+// is BlockerFacts.ownerSince, undefined when it could not be read.
+function keptOpenProblem(entry, reason, parentIssue, ownerSince) {
+  const wait = blockerWait(reason);
+  // A finding a later merge raised again is new since then, and an acknowledged one since it was first seen.
+  const day = utcDay(entry.state === 'new' && !entry.due ? entry.changed_at : entry.first_seen);
+  const form = `--reason "owner #${entry.issue} after ${day}: <why it stays open>"`;
+  if (wait?.kind !== 'owner' || wait.holds) return `post their decision as an OWNER-DECISION record on #${entry.issue}, then give ${form}`;
+  if (![entry.issue, parentIssue].includes(wait.target)) return `the record is read on #${entry.issue} or #${parentIssue}, not #${wait.target}`;
+  if (wait.after < day) return `a record from before this finding (${day}) does not answer it: give ${form}`;
+  const found = ownerSince(wait.target, wait.after);
+  if (found === undefined) return `the records on #${wait.target} could not be read, so nothing was written: run the command again`;
+  return found ? null : `#${wait.target} has no owner record (OWNER-DECISION or SCOPE-CONFIRMED) since ${wait.after}`;
+}
+
 // The task's blockers, each with what a check reads in it (blockerWait; null for free text) and whether it
 // is the lane's own wait (`lane`, laneWait: a `task #<n>` naming the task itself or
 // the programme's parent `parent`, or a wait for a build slot, a free lane or the pick order, never a
@@ -310,4 +327,13 @@ function splitWaits(child, parent = null, left = {}) {
   return { lane, holding, parts: parts.filter(entry => !holding.includes(entry)) };
 }
 
-module.exports = Object.freeze({ CLAUSES, blockerWait, waitPhrase, heldPhrase, laneWait, blockerWaits, splitWaits, isOwnerRecord, utcDay, checkBlocker, recheck, rowOn, BlockerFacts });
+// What each blocker that holds only a part of the task adds to its row (#1808 row 118): which part waits, and on what;
+// or, once an UNBLOCKED says its blockers are met, that the part is ready. '' with none.
+function partsNote(parts, met) {
+  return parts.map(({ wait }) => {
+    const several = wait.holds.rows?.length > 1;
+    return met ? `${heldPhrase(wait.holds)} ${several ? 'are' : 'is'} ready: ${waitPhrase(wait)} met` : `${heldPhrase(wait.holds)} ${several ? 'wait' : 'waits'} on ${waitPhrase(wait)}`;
+  }).join('; ');
+}
+
+module.exports = Object.freeze({ CLAUSES, blockerWait, waitPhrase, heldPhrase, laneWait, blockerWaits, splitWaits, isOwnerRecord, utcDay, checkBlocker, recheck, partsNote, keptOpenProblem, BlockerFacts });
