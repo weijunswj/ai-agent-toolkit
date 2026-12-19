@@ -58,6 +58,10 @@ function childRows() {
 function rowsReader() {
   return require('./programme-rows.cjs');
 }
+// What refuses a gate's start, with the command that works instead.
+function gateStart() {
+  return require('./programme-gate-start.cjs');
+}
 // Frozen task pages: their mark, and the text a reopened one is laid out from.
 function freezer() {
   return require('./programme-freeze.cjs');
@@ -2477,11 +2481,8 @@ function assignmentUsed(doc, id) {
 }
 
 // The controller (or the lane holding this child) issues an assignment. Only the session bound to the
-// current assignment may journal; nothing else can make a gate live. A G2 never takes over a live G1
-// that has not returned (ASSIGNED or ACTIVE, no unconsumed return of its own): its READY could then no longer be
-// recorded (only the live assignment returns), so REVIEW_DUE could never name it. A reviewer parked
-// with its builder (INT-TK421-1452) is launched early but assigned here at its go-ahead, after the
-// READY return is recorded; to review without one, the builder is interrupted first.
+// current assignment may journal; nothing else can make a gate live. What refuses the start is
+// programme-gate-start.cjs refuseAssign.
 function assignGate(doc, { assignment, role, supersede = false, reason = null, now = null, forPr = null }) {
   if (!ASSIGNMENT_ID.test(String(assignment || ''))) throw new ProgrammeError('USAGE', 'assign needs --assignment <id> (letters, digits, dot, dash or underscore; up to 60).');
   if (!GATE_ROLES.includes(role)) throw new ProgrammeError('USAGE', '--role must be G0, G1 or G2.');
@@ -2493,27 +2494,9 @@ function assignGate(doc, { assignment, role, supersede = false, reason = null, n
   }
   if (assignmentUsed(next, assignment)) throw new ProgrammeError('USAGE', `Assignment ${assignment} was used before; every assignment needs a new id.`);
   if (next.lifecycle === 'RETIRED') throw new ProgrammeError('GATE_STATE', `#${next.issue} is retired. Controller: change its lifecycle before assigning a gate.`);
-  const live = LIVE_GATE_STATES.includes(gate.state);
-  // An accepted gate's own role again is a correction: the refusal names the reopen that starts it, with this same id.
-  const accepted = gate.state === 'RETIRED' && gate.role === role;
-  const reopen = `The ${role} gate of #${next.issue} was accepted. Controller: reopen it instead of assigning it again (reopen --issue ${next.issue} --role ${role} --assignment ${assignment} --reason <why>${role === 'G1' ? `, with --for-pr ${forPr ?? '<n>'} for a fix round on its open PR` : ''}).`;
-  if (supersede) {
-    if (!live) throw new ProgrammeError('GATE_STATE', `--supersede replaces a live assignment, and #${next.issue} has none (${gate.state || 'no gate'}). ${accepted ? reopen : `Controller: assign it without --supersede and --reason (assign --issue ${next.issue} --role ${role} --assignment ${assignment}).`}`);
-    const submitted = gate.returns.some(entry => entry.assignment === gate.assignment?.id && !entry.consumed);
-    if (role === 'G2' && gate.role === 'G1' && ['ASSIGNED', 'ACTIVE'].includes(gate.state) && !submitted) {
-      const builder = gate.assignment?.id || '(none recorded)';
-      // A return consumed as REOPEN is spent: its ID never counts again, so the same head needs a second return.
-      const spent = gate.returns.filter(entry => entry.assignment === gate.assignment?.id && entry.verdict === 'REOPEN').at(-1);
-      throw new ProgrammeError('READY_NOT_RECORDED', `#${next.issue}'s builder ${builder} has not returned READY (${gate.state}), so its review is not assigned yet.${spent ? ` Its return ${spent.return_id} was sent back (REOPEN) and no longer counts: the same head needs a second return, under a new ID.` : ''} Controller: record its READY return first (return --record ${spent ? '<new id>' : '<id>'} --issue ${next.issue} --assignment ${builder} --at-head ${spent?.at_head || '<sha>'}), then assign the G2; a reviewer parked with its builder is launched early but assigned at its go-ahead. To review without a return, interrupt the builder first (interrupt --issue ${next.issue} --reason <why>).`);
-    }
-    endAssignment(next, 'SUPERSEDED', needsReason(reason, 'assign --supersede'));
-  } else if (live) {
-    throw new ProgrammeError('ASSIGNMENT_LIVE', `#${next.issue} has a live ${gate.role} assignment ${gate.assignment?.id || '(none recorded)'} (${gate.state}). Controller: interrupt it first, or assign with --supersede --reason.`);
-  } else if (accepted) {
-    throw new ProgrammeError('GATE_STATE', reopen);
-  } else if (gate.state === 'RETIRED') {
-    endAssignment(next, 'ACCEPTED');
-  }
+  gateStart().refuseAssign(next, { assignment, role, supersede, forPr, live: LIVE_GATE_STATES.includes(gate.state) });
+  if (supersede) endAssignment(next, 'SUPERSEDED', needsReason(reason, 'assign --supersede'));
+  else if (gate.state === 'RETIRED') endAssignment(next, 'ACCEPTED');
   gate.assignment = { id: assignment, role };
   gate.role = role;
   gate.state = 'ASSIGNED';
