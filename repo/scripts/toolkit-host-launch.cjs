@@ -22,7 +22,10 @@ const HOST_NAMED = /\b(?:claude|codex)\b/i;
 const ASSIGNS = /^[A-Za-z_][A-Za-z0-9_]*=/;
 // The programs the launch rule reads past to the program they run, with their dash options. `source`
 // and PowerShell's `.` run the file after them, and bash's coproc may give its program a name (`coproc C { claude; }`).
-const LAUNCH_WRAPPER = /^(?:env|npx|bunx|npm|pnpm|yarn|dlx|exec|nohup|start|coproc|source|\.)$/i;
+const LAUNCH_WRAPPER = /^(?:env|npx|bunx|pnpm|dlx|exec|nohup|start|coproc|source|\.)$/i;
+// npm and yarn run a program only by these (`npm exec claude`): `npm start claude` gives a package's own script a word.
+const PACKAGE_RUNNER = /^(?:npm|yarn)(?:\.cmd)?$/;
+const PACKAGE_RUNS = /^(?:exec|x|dlx)$/;
 // More of them, under any path, each with the options that take the next word as their value.
 const RUNNERS = Object.freeze({ setsid: [], stdbuf: ['-i', '-o', '-e', '--input', '--output', '--error'], ionice: ['-c', '-n', '--class', '--classdata'], watch: ['-n', '-q', '--interval', '--equexit'] });
 const lastPart = word => String(word || '').split(/[\\/]/).pop().toLowerCase();
@@ -73,10 +76,12 @@ function startsHost(words, { titles, hosts, folders }, scripts) {
     if (!LAUNCH_WRAPPER.test(word)) {
       if (hostProgram(word) || endsOf(words, at, hosts).length) return true;
       if (name === 'find' && !found) { found = true; words.forEach((one, index) => { if (index > at && FIND_RUNS.test(one)) places.push(index + 1); }); }
-      if (!Object.hasOwn(RUNNERS, name)) continue;
+      const packages = PACKAGE_RUNNER.test(name);
+      if (!packages && !Object.hasOwn(RUNNERS, name)) continue;
       let next = at + 1;
-      while (words[next]?.startsWith('-')) next += RUNNERS[name].includes(words[next]) ? 2 : 1;
-      places.push(next);
+      while (words[next]?.startsWith('-')) next += !packages && RUNNERS[name].includes(words[next]) ? 2 : 1;
+      if (packages && !PACKAGE_RUNS.test(words[next] || '')) continue;
+      places.push(packages ? next + 1 : next);
       if (name === 'watch' && /\s/.test(words[next] || '')) scripts.add(words[next]);
       continue;
     }

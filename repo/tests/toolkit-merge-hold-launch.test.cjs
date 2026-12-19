@@ -197,7 +197,7 @@ test('a launch is read past the options of a shell, start and cmd, and behind th
     // A title inside a nested shell, in the quotes that shell reads.
     ["pwsh -c 'start ''a title'' claude -p merge'", everywhere], ["bash -c 'start '\\''a title'\\'' claude -p merge'", posix], ['pwsh -c "start `"a title`" claude -p merge"', [['claude', 'PowerShell']]],
     // The programs that run the words after them.
-    ...['source', 'setsid', 'setsid -f', '/usr/bin/setsid', 'stdbuf -oL', 'stdbuf -o L', 'ionice -c 3', 'watch', 'watch -n 5', 'npm exec', 'yarn dlx'].map(runner => [`${runner} claude ${L}`, everywhere]), ['npm exec -- @anthropic-ai/claude-code -p "merge 5"', everywhere],
+    ...['source', 'setsid', 'setsid -f', '/usr/bin/setsid', 'stdbuf -oL', 'stdbuf -o L', 'ionice -c 3', 'watch', 'watch -n 5', 'npm exec', 'npm --yes exec', 'npm x', 'yarn dlx'].map(runner => [`${runner} claude ${L}`, everywhere]), ['npm exec -- @anthropic-ai/claude-code -p "merge 5"', everywhere],
     ["watch 'claude -p merge'", everywhere], ['watch -n 5 "claude -p merge"', everywhere],
     [`find . -name x -exec claude ${L} \\;`, everywhere], ['find . -execdir codex exec merge {} +', everywhere], [`find . -ok claude ${L} \\;`, everywhere],
   ];
@@ -206,7 +206,7 @@ test('a launch is read past the options of a shell, start and cmd, and behind th
   const others = [
     'node x.js; echo "claude merge"', 'find . -name claude -exec grep merge {} +', 'find . -name "claude*" -exec cat {} \\; | grep merge', 'watch -n 5 grep claude merge.md', 'watch "git log --merges | grep claude"', 'source ./claude.sh; git merge main', 'setsid node claude.js merge', 'stdbuf -oL grep claude merge.md',
     'echo "claude merge" | bash x.sh', 'echo "claude merge" | bash -o pipefail x.sh', 'echo "claude merge" | sh ./run -s', 'echo "claude merge" | python -s', 'cmd //c dir claude; echo merge', 'cmd //c type claude.md && git merge main', 'cmd //c start "" notepad "claude merge.md"',
-    'cmd //c start "" "C:/Program Files/x/notepad.exe" claude merge', 'start "" /node 1 notepad claude merge', 'echo \'start "" "C:/Program Files/x/claude.exe"\' merge', 'ls //claude/merge', 'npm run claude:check; git merge main',
+    'cmd //c start "" "C:/Program Files/x/notepad.exe" claude merge', 'start "" /node 1 notepad claude merge', 'echo \'start "" "C:/Program Files/x/claude.exe"\' merge', 'ls //claude/merge', 'npm run claude:check; git merge main', 'npm start claude merge', 'yarn start claude merge', 'npm install @anthropic-ai/claude-code; git merge main',
   ];
   assert.deepEqual(others.flatMap(command => everywhere.filter(([host, tool]) => launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${command}`)), []);
   // cmd as Git Bash starts it runs any other landing too.
