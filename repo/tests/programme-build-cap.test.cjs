@@ -817,3 +817,17 @@ test('S2 fix 1 L1: an ENABLED repository whose merged binding read is stale is n
   assert.equal('governance' in load, false);
   assert.match(load.error, /^governance is ENABLED here but programme commands cannot run yet \(the merged binding read is stale or incomplete\), so the open-PR cap's load is unknown and assign refuses new builds: read it again online with .*status.*, then retry$/);
 });
+
+// #1030 row 47 (PR 1933 G2 L6): ERROR governance (here a merged binding that asks for a newer Toolkit) is not a
+// stale or incomplete binding read, so the unknown-load message must not say it is. Red on 12d024d: it did.
+test('PR 1933 G2 L6: ERROR governance gives the unknown load without the stale-read reason, naming the status step', t => {
+  const governance = require('../scripts/toolkit-governance-state.cjs');
+  const f = trainFixture(t);
+  f.governed(null, { min_toolkit: '999.0.0' });
+  assert.equal(governance.governanceState(f.repo, f.opts.registryOptions).state, 'ERROR', 'the binding asks for a newer Toolkit');
+  const result = f.cli('load');
+  assert.equal(result.status, 2, result.stdout);
+  const load = JSON.parse(result.stdout);
+  assert.equal(load.ok, false);
+  assert.match(load.error, /^governance is ERROR here, so programme commands cannot run and the open-PR cap's load is unknown; assign refuses new builds: run .*status.* to see why \(such as an invalid merged binding, or one that asks for a newer Toolkit\), fix that, then retry$/);
+});
