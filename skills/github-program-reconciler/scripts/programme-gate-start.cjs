@@ -4,7 +4,8 @@
 // - refuseAssign: what the task's own gate refuses (programme-state.cjs assignGate).
 // - refuseNewBuild: layer 2 of the start check, the open-PR cap and ready pull requests
 //   (programme.cjs refuseStart, after the lane cap).
-// Nothing is written here: the document and the live reads are passed in, and a refusal is thrown.
+// Nothing is written here: the document and the live reads are passed in, and a refusal is thrown. The scripts
+// that start gates require this one, so it requires none of them back.
 
 const { ProgrammeError } = require('./resolve-executable.cjs');
 
@@ -46,24 +47,22 @@ function refuseAssign(child, { assignment, role, supersede, forPr, live }) {
 // (SUCCESSOR_STATES: ASSIGNED or ACTIVE, a lost builder session) on the same open task, since it replaces a
 // build already counted. `again` is this start as a command without --for-pr, which a G0 or G2 is refused with. A G1 that returned (SUBMITTED) or waits on the owner (WAITING_OWNER) is no build
 // to replace: a new G1 over it is held like any other, or goes as a fix round with --for-pr. A read that
-// fails refuses the build (READ_FAILED); a G0 or G2 reads nothing. `fixRoundPr(number)` and `openWork()` are
-// those live reads (programme.cjs buildCapReader and buildCapRead).
+// fails refuses the build (READ_FAILED); a G0 or G2 reads nothing. `fixRoundPr(number)` and `buildRefusal()`
+// make those live reads (programme.cjs refuseStart passes them in).
 const SUCCESSOR_STATES = Object.freeze(['ASSIGNED', 'ACTIVE']);
-function refuseNewBuild({ issue, role, forPr = null, successor = false, again }, { fixRoundPr, openWork, findStep }) {
+function refuseNewBuild({ role, forPr = null, successor = false, again }, { fixRoundPr, buildRefusal }) {
   if (role !== 'G1') {
     if (forPr !== null) throw new ProgrammeError('USAGE', `--for-pr goes with a G1 fix round; a ${role} starts without it: ${again}.${role === 'G2' ? ' Its review is of the pull request the task already tracks.' : ''} Nothing was written.`);
     return;
   }
   if (successor && forPr === null) return;
-  const { buildRefusal } = require('./landing-route.cjs');
   let refusal = null;
   try {
     if (forPr !== null) {
       fixRoundPr(forPr);
       return;
     }
-    const interruptStep = require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand('interrupt --issue <n> --reason <why>');
-    refusal = buildRefusal({ ...openWork(), issue, interruptStep, findStep });
+    refusal = buildRefusal();
   } catch (error) {
     if (!error.code || error.code === 'USAGE') throw error;
     throw new ProgrammeError('READ_FAILED', `G1 build not assigned: the live read of the open PRs and task states did not finish (${error.code}), so the open-PR cap and the ready PRs could not be checked. Nothing was written; run it again.`);

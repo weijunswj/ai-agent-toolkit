@@ -612,9 +612,12 @@ function refuseUnstartedAgentUat(context, parentDoc, role) {
 function refuseStart(context, parentDoc, { issue, role, forPr = null, successor = false, again, next }, deps) {
   const lanes = laneCapRefusal(context, parentDoc, { issue, role, newWork: role === 'G0' || (role === 'G1' && forPr === null && !successor), next }, deps);
   if (lanes?.code) throw new ProgrammeError(lanes.code, lanes.message);
-  gateStart.refuseNewBuild({ issue, role, forPr, successor, again }, {
+  gateStart.refuseNewBuild({ role, forPr, successor, again }, {
     fixRoundPr: number => buildCapReader(context, deps).fixRoundPr({ issue, doc: context.store.read('child', issue).doc, number }),
-    openWork: () => buildCapRead(context, parentDoc, deps), findStep: findCommand,
+    buildRefusal: () => {
+      const interruptStep = require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand('interrupt --issue <n> --reason <why>');
+      return require('./landing-route.cjs').buildRefusal({ ...buildCapRead(context, parentDoc, deps), issue, interruptStep, findStep: findCommand });
+    },
   });
   return lanes?.decision || null;
 }
