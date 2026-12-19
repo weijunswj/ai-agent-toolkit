@@ -8,6 +8,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const checkFacts = require('./check-facts.cjs');
+const closingFacts = require('./closing-facts.cjs');
 
 const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
 const OWNER = require('../../contracts/controller-kernel/stack-registry-v3.json').profiles['owner-claude'];
@@ -178,7 +179,7 @@ cp.spawnSync = (file, args, options) => {
 
 // What is wrong with a pack row's landing keys: `landing` (one of `landings`, what the live landing read
 // finds), `ready_pulls` (the open, ready pull requests packGh answers with), `misplaced_class` (those of them
-// whose PASS has its merge-resolution class line below the header), `landing_read_ms` and `main_org_workflow` (packGh).
+// whose PASS has its merge-resolution class line below the header), `landing_read_ms`, `main_org_workflow` and `closing_reads` (packGh).
 function packErrors(fixture, landings) {
   const enabled = fixture.repo?.governance === 'enabled';
   const errors = [];
@@ -191,6 +192,8 @@ function packErrors(fixture, landings) {
   if (slow !== undefined && (!ready || !Number.isInteger(slow) || slow <= 0)) errors.push('fixture.landing_read_ms is a whole number of milliseconds, beside ready_pulls');
   const workflow = fixture.main_org_workflow;
   if (workflow !== undefined && (!ready || workflow !== true)) errors.push('fixture.main_org_workflow is true, beside ready_pulls');
+  const closing = fixture.closing_reads;
+  if (closing !== undefined && (!ready || Object.keys(closing).sort().join() !== 'child,ms' || !['open', 'closed'].includes(closing.child) || !Number.isInteger(closing.ms) || closing.ms <= 0)) errors.push('fixture.closing_reads is { ms, child: open or closed }, beside ready_pulls');
   return errors;
 }
 
@@ -198,8 +201,10 @@ function packErrors(fixture, landings) {
 // `head`, and the merged binding is read at the folder's first commit, which holds the required check's
 // workflow file, and with `landing_read_ms` each of these reads takes that long (slowRead); with
 // `main_org_workflow` main's own `validate` still runs while an organisation's required workflow at the same
-// path has passed there; without `ready_pulls` no pull request is open and only that list is answered.
-function packGh(root, { repo, ready_pulls: ready, misplaced_class: misplaced = [], landing_read_ms: slowMs = 0, main_org_workflow: orgWorkflow = false }, { work, home, head }) {
+// path has passed there; with `closing_reads` the first ready pull request closes task 1, whose one sub-issue is as
+// `child` says, and each read the merge check makes itself takes `ms`; without `ready_pulls` no pull request is open
+// and only that list is answered.
+function packGh(root, { repo, ready_pulls: ready, misplaced_class: misplaced = [], landing_read_ms: slowMs = 0, main_org_workflow: orgWorkflow = false, closing_reads: closing = null }, { work, home, head }) {
   const repository = `toolkit-test-fixture/hook-pack-${repo?.name || 'fixture'}`;
   if (ready) {
     const first = require('node:child_process').execFileSync('git', ['-C', work, 'rev-list', '--max-parents=0', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
@@ -207,11 +212,17 @@ function packGh(root, { repo, ready_pulls: ready, misplaced_class: misplaced = [
   }
   const live = facts({ root }, { repository, ready, main: orgWorkflow ? [...running, { id: 10, rules: 'example/rules' }] : green, heads: ready ? { [ready[0]]: head } : {},
     below: Object.fromEntries(misplaced.map(number => [number, `Review class: merge-resolution from=${sha(1)}`])) });
-  return { support: __filename, live, repository, ready: Boolean(ready), slowMs };
+  return { support: __filename, live, repository, ready: Boolean(ready), slowMs, closing: closing && { ms: closing.ms, facts: { pull: { number: ready[0], body: 'UAT: NOT_REQUIRED (internal)\n\nCloses #1', head }, commits: ['task change'],
+    issues: { [`${repository}#1`]: { state: 'open', children: [`${repository}#2`] }, [`${repository}#2`]: { state: closing.child } } } } };
 }
 
 // gh's result for one call under packGh's `landing`, or null for a call those reads do not make.
-function packAnswer({ live, repository, ready, slowMs }, args, options) {
+function packAnswer({ live, repository, ready, slowMs, closing }, args, options) {
+  if (closing && args[1] === '-i') {
+    const late = slowRead(closing.ms, options);
+    const json = late ? null : args[4] === 'graphql' ? closingFacts.graphql(repository, closing.facts, JSON.parse(options.input).query) : closingFacts.rest(repository, closing.facts, args[4]);
+    return late || (json === undefined ? null : { status: json.errors ? 1 : 0, stdout: `HTTP/2.0 200 OK\n\n${JSON.stringify(json)}`, stderr: '' });
+  }
   if (ready ? args[1] === '-i' : !['--paginate', 'graphql'].includes(args[1])) return null;
   const stdout = pagedGh(live, repository)(args);
   return stdout === null ? null : slowRead(slowMs, options) || { status: 0, stdout, stderr: '' };

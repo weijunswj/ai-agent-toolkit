@@ -326,4 +326,4 @@ class KeptQuestions {
   }
 }
 
-module.exports = Object.freeze({ KeptQuestions, KeptReads, OpenPullsRead, QUESTIONS_MINUTES });
+module.exports = Object.freeze({ KeptFiles, KeptQuestions, KeptReads, OpenPullsRead, QUESTIONS_MINUTES, userOf });

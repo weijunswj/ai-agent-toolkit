@@ -193,9 +193,11 @@ class IssueClosureGuard {
   // `readFloorMs`: the time one GitHub read needs; with less than this left of the deadline no read
   // starts, and the reason says Toolkit ran out of its own time, not GitHub. GitHub's owner and
   // repository names are case-insensitive, so the lower-cased name reads the same repository.
-  constructor({ transport, repository, maxRequests = 500, maxPages = 50, deadlineMs = 30000, deadline, now = () => performance.now(), uatState = null, trainBump = null, readFloorMs = 0, rows = null }) {
+  // `onTargets`, when given, is told every issue the texts close before the first is read, so a transport can
+  // read them together.
+  constructor({ transport, repository, maxRequests = 500, maxPages = 50, deadlineMs = 30000, deadline, now = () => performance.now(), uatState = null, trainBump = null, readFloorMs = 0, rows = null, onTargets = null }) {
     if (!REPOSITORY.test(repository)) throw new Error('Invalid repository.');
-    Object.assign(this, { transport, repository: repository.toLowerCase(), maxRequests, maxPages, deadlineMs, deadline, now, uatState, trainBump, readFloorMs, rows });
+    Object.assign(this, { transport, repository: repository.toLowerCase(), maxRequests, maxPages, deadlineMs, deadline, now, uatState, trainBump, readFloorMs, rows, onTargets });
   }
 
   // Merged PRs in the same repository that reference the task and still say UAT: OWNER_TEST_NEEDED.
@@ -438,6 +440,7 @@ class IssueClosureGuard {
       const references = texts.flatMap((text, i) => closingReferences(text, this.repository).map(ref => ({ ...ref, source: sources[i] || `text ${i + 1}` })));
       const targets = new Map();
       for (const ref of references) targets.set(`${ref.repository}#${ref.number}`, ref);
+      this.onTargets?.([...targets.values()]);
       let incomplete;
       for (const target of targets.values()) {
         let result;

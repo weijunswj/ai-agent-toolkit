@@ -1022,6 +1022,22 @@
       "status": "pass"
     },
     {
+      "id": "MERGE.card-tap-closing-reads-slow",
+      "source": "#1030 row 126: every read takes 25 seconds and the pull request closes a task with a sub-issue. Once the user taps Merge, the merge finishes its checks in time and goes ahead; it was refused on every try",
+      "kind": "state",
+      "hosts": ["claude"],
+      "steps": [
+        {"payload":{"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"}},"expect":{"decision":"deny"}},
+        {"payload":{"tool_name":"AskUserQuestion","tool_use_id":"toolu_card","tool_input":{"questions":[{"question":"Merge toolkit-test-fixture/hook-pack-fixture#5 at {head7}?","header":"Merge","multiSelect":false,"options":[{"label":"Merge","description":"Merges pull request 5 of toolkit-test-fixture/hook-pack-fixture into its base branch, at commit {head}. Nothing else is approved."},{"label":"Not now","description":"Leave it open. Nothing is merged."}]}]}},"expect":{"decision":"allow"}},
+        {"event":"PostToolUse","payload":{"tool_name":"AskUserQuestion","tool_use_id":"toolu_card","tool_input":{"questions":[{"question":"Merge toolkit-test-fixture/hook-pack-fixture#5 at {head7}?","header":"Merge","multiSelect":false,"options":[{"label":"Merge","description":"Merges pull request 5 of toolkit-test-fixture/hook-pack-fixture into its base branch, at commit {head}. Nothing else is approved."},{"label":"Not now","description":"Leave it open. Nothing is merged."}]}]},"tool_response":{"questions":[{"question":"Merge toolkit-test-fixture/hook-pack-fixture#5 at {head7}?","header":"Merge","multiSelect":false,"options":[{"label":"Merge","description":"Merges pull request 5 of toolkit-test-fixture/hook-pack-fixture into its base branch, at commit {head}. Nothing else is approved."},{"label":"Not now","description":"Leave it open. Nothing is merged."}]}],"answers":{"Merge toolkit-test-fixture/hook-pack-fixture#5 at {head7}?":"Merge"}}},"expect":{"decision":"allow"}}
+      ],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"}},
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature", "task_auto_merge": "off", "commits": [{ "files": { "README.md": "fixture\n", ".github/workflows/validate.yml": "name: CI\non: [pull_request, push]\njobs:\n  validate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --version\n" }, "message": "base" }, { "files": { "notes.md": "task change\n" }, "message": "task change" }] }, "owner_session": true,
+        "ready_pulls": [5], "landing_read_ms": 25000, "closing_reads": { "ms": 25000, "child": "closed" } },
+      "expect": {"decision":"allow"},
+      "status": "pass"
+    },
+    {
       "id": "MERGE.card-tap-train-slow-github",
       "source": "#1585 (10 Dec 2026, owner: \"We should increase the timeout by a lot then\"): with each GitHub read taking about 1 s and GitHub healthy, the merge check of train PR 1951 (one Closes line) stopped itself 7 times on its own 7.5-second deadline before it could merge. A train that closes two issues, its card tapped, finishes its closure reads (11 reads at 1 s each) inside the hook's deadline and merges",
       "kind": "state",
