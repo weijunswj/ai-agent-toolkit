@@ -160,7 +160,6 @@ test('a reason found on the pull request, before the wait or after it, stops the
 });
 
 test('a read that fails, runs out of time or gives no answer decides nothing and never reads as a pass', async t => {
-  const f = fixture(t);
   const late = new Error('the read ran out of time after 3 minutes');
   for (const [name, setup, text] of [
     ['the pull request, before the wait', { pulls: [late] }, /ran out of time after 3 minutes/],
@@ -169,12 +168,13 @@ test('a read that fails, runs out of time or gives no answer decides nothing and
     ['an answer with no head', { pulls: [{ state: 'OPEN' }] }, /names no state or head/],
     ['GitHub still working out a conflict after the wait', { pulls: [{ ...READY, mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }] }, /has not worked out yet whether it conflicts/],
   ]) {
+    // Each on its own computer: an unanswered read is kept, so a second one in a row goes to the owner (below).
     await t.test(name, async t => {
-      const pc = computer(t, { f, ...setup });
+      const pc = computer(t, setup);
       const result = await pc.run(UNEXPLAINED['not mergeable']);
       assert.deepEqual([result.state, result.exit], ['unread', 2], result.summary);
       assert.match(result.summary, text);
-      assert.match(result.summary, /nothing was decided: run this command again before any merge/);
+      assert.match(result.summary, /nothing was decided: run this command again before any merge \(a second read like this goes to the owner\)$/);
       assert.doesNotMatch(result.summary, /gh pr merge \d/);
       assert.equal(new hold.MergeApprovals({ registryOptions: pc.f.opts.registryOptions }).triedAgain(SLUG, 12, HEAD), false);
     });
@@ -187,6 +187,28 @@ test('a read that fails, runs out of time or gives no answer decides nothing and
   const told = await pc.run(UNEXPLAINED['not mergeable']);
   assert.equal(told.state, 'owner', told.summary);
   assert.match(told.summary, /could not be read just now, so its state is not known/);
+});
+
+// #1030 row 114 (PR 2182 G2 L1): reads that keep failing on a busy computer looped the retry with no limit and
+// the owner never heard GitHub's refusal. Red before: the second run said to run it again, as the first did.
+test('a second read in a row that gives no answer goes to the owner with GitHub\'s words; an answered read starts over', async t => {
+  const late = new Error('the read ran out of time after 3 minutes');
+  const words = UNEXPLAINED['not mergeable'];
+  const pc = computer(t, { pulls: [late, late, late, { ...READY, isDraft: true }, late] });
+  const first = await pc.run(words);
+  assert.deepEqual([first.state, first.exit], ['unread', 2], first.summary);
+  // Another head keeps its own count.
+  const other = await pc.run(words, { head: NEXT });
+  assert.deepEqual([other.state, other.exit], ['unread', 2], other.summary);
+  const second = await pc.run(words);
+  assert.deepEqual([second.state, second.exit], ['owner', 1], second.summary);
+  assert.equal(second.summary, `#12 at ${HEAD.slice(0, 12)} could not be read twice in a row (the read ran out of time after 3 minutes), so the merge is not tried again from here. Tell the owner now, with GitHub's own words: "${words}". Say too that the pull request could not be read just now, so its state is not known. The owner decides what happens next`);
+  assert.deepEqual(pc.waits, [], 'no wait for a read that never answered');
+  // A read that answers (here a draft, a named reason) clears the count, so the next failed read decides nothing again.
+  assert.equal((await pc.run(words)).state, 'named');
+  const again = await pc.run(words);
+  assert.deepEqual([again.state, again.exit], ['unread', 2], again.summary);
+  assert.equal(new hold.MergeApprovals({ registryOptions: pc.f.opts.registryOptions }).triedAgain(SLUG, 12, HEAD), false, 'the one retry is still unused');
 });
 
 test('a gh that never answers is stopped and said to have run out of time', () => {

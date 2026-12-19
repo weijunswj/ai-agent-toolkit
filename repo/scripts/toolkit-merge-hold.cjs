@@ -933,12 +933,12 @@ class MergeApprovals {
   #read() {
     let text;
     try { text = fs.readFileSync(this.#file, 'utf8'); } catch (error) {
-      if (error && error.code === 'ENOENT') return { approvals: [], deliveries: [], spent: [], retries: [] };
+      if (error && error.code === 'ENOENT') return { approvals: [], deliveries: [], spent: [], retries: [], unread: [] };
       throw new MergeHoldError('MERGE_APPROVALS_UNREADABLE');
     }
     let parsed = null;
     try { parsed = JSON.parse(text); } catch { parsed = null; }
-    if (!parsed || parsed.schema !== APPROVALS_SCHEMA || !Array.isArray(parsed.approvals)) return { approvals: [], deliveries: [], spent: [], retries: [] };
+    if (!parsed || parsed.schema !== APPROVALS_SCHEMA || !Array.isArray(parsed.approvals)) return { approvals: [], deliveries: [], spent: [], retries: [], unread: [] };
     const oldest = this.#now().getTime() - MAX_AGE_MS;
     const current = list => (Array.isArray(list) ? list : []).filter(entry => entry && Number.isInteger(entry.pr) && typeof entry.repository === 'string' && Date.parse(entry.at) >= oldest);
     return {
@@ -948,14 +948,16 @@ class MergeApprovals {
       // The approvals merges used, each with the head that merge named, and the heads tried once more (tryAgain).
       spent: current(parsed.spent).filter(entry => /^[0-9a-f]{7,40}$/.test(entry.sha)),
       retries: current(parsed.retries).filter(entry => /^[0-9a-f]{40}$/.test(entry.sha)),
+      // The heads whose last merge retry could not read GitHub (unreadBefore).
+      unread: current(parsed.unread).filter(entry => /^[0-9a-f]{40}$/.test(entry.sha)),
     };
   }
 
-  #write({ approvals, deliveries, spent, retries }) {
+  #write({ approvals, deliveries, spent, retries, unread }) {
     fs.mkdirSync(path.dirname(this.#file), { recursive: true });
     const temp = `${this.#file}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
     try {
-      const kept = { schema: APPROVALS_SCHEMA, approvals: approvals.slice(-MAX_APPROVALS), deliveries, spent: spent.slice(-MAX_APPROVALS), retries: retries.slice(-MAX_APPROVALS) };
+      const kept = { schema: APPROVALS_SCHEMA, approvals: approvals.slice(-MAX_APPROVALS), deliveries, spent: spent.slice(-MAX_APPROVALS), retries: retries.slice(-MAX_APPROVALS), unread: unread.slice(-MAX_APPROVALS) };
       fs.writeFileSync(temp, `${JSON.stringify(kept, null, 2)}\n`, { mode: 0o600 });
       fs.renameSync(temp, this.#file);
     } finally { fs.rmSync(temp, { force: true }); }
@@ -1016,6 +1018,17 @@ class MergeApprovals {
       retries: [...state.retries, { repository, pr, sha, at: this.#now().toISOString() }],
     });
     return { noted: true, approval: Boolean(used) };
+  }
+
+  // Whether the merge retry's run before this one, for this full head, could not read GitHub either
+  // (toolkit-merge-retry.cjs, its only caller). `unread` notes this run's read as failed (kept within its own
+  // day until a read answers); false clears the note.
+  unreadBefore(repository, pr, sha, unread) {
+    const state = this.#read();
+    const before = state.unread.some(entry => ofHead(entry, repository, pr, sha));
+    const others = state.unread.filter(entry => !ofHead(entry, repository, pr, sha));
+    if (before || unread) this.#write({ ...state, unread: unread ? [...others, { repository, pr, sha, at: this.#now().toISOString() }] : others });
+    return before;
   }
 
   // Removes every unused approval for this repository and number, and the used ones tryAgain could give back;

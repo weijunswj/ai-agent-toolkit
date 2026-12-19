@@ -64,13 +64,13 @@ function fixture(t) {
   git('add', '--all');
   git('commit', '--quiet', '-m', 'base');
   const main = git('rev-parse', 'HEAD');
-  // `notes` is the branch's changelog fragment (a fix unless given; null for none).
-  const branch = (name, files, notes = FIXED) => {
+  // `notes` is the branch's changelog fragment (a fix unless given; null for none); `message` its commit message.
+  const branch = (name, files, notes = FIXED, message = `work on ${name}`) => {
     git('switch', '--quiet', '-c', name, main);
     for (const [rel, text] of Object.entries(files)) write(rel, text);
     if (notes) write(notesFile(name), notes);
     git('add', '--all');
-    git('commit', '--quiet', '-m', `work on ${name}`);
+    git('commit', '--quiet', '-m', message);
     const head = git('rev-parse', 'HEAD');
     git('switch', '--quiet', 'main');
     return head;
