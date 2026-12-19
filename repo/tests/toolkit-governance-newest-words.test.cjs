@@ -9,8 +9,9 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const test = require('node:test');
 
+const gate = require(path.join(__dirname, '..', 'scripts', 'toolkit-governance-gate.cjs'));
 const protection = require(path.join(__dirname, '..', 'scripts', 'toolkit-governance-protection.cjs'));
-const { answers, fakeGitHub, governedSince, otherChat, run, says } = require('./support/governance-summary-fixture.cjs');
+const { answers, fakeGitHub, governedSince, otherChat, run, says, SESSION } = require('./support/governance-summary-fixture.cjs');
 
 const timedOut = () => ({ status: null, signal: 'SIGTERM', stdout: '', stderr: '', error: Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' }) });
 const USED = /so your earlier answer is used:$/m;
@@ -111,6 +112,36 @@ test('red-first: an answer typed in the owner\'s own terminal ends the one kept 
   const terminal = await run({ ...repo.ctx, cli: { ...repo.ctx.cli, environment: {} } }, ['setup'], { interactive: true, answers: ['1B'] });
   assert.match(terminal.out, /^GitHub settings: not changed\./m);
   assert.match((await run(repo.ctx, ['setup'])).out, ENDED);
+  assert.deepEqual(repo.github.writes, []);
+});
+
+test('red-first: a tap on a question card in another chat ends the kept answer', async t => {
+  const repo = repository(t);
+  await kept(repo);
+  repo.load.busy = false;
+  const other = otherChat(repo.ctx, 'session-other');
+  says(repo.ctx, 'toolkit governance', 'session-other');
+  await run(other, ['setup']);
+  const asked = 'Fix the drifted GitHub settings?';
+  new gate.PromptHold({ registryOptions: repo.ctx.registryOptions, environment: {} }).carded({ cwd: repo.ctx.repo, sessionId: 'session-other',
+    toolResponse: { questions: [{ question: asked, header: 'Settings', options: [{ label: 'A. Yes' }, { label: 'B. No' }] }], answers: { [asked]: 'B. No' } } });
+  assert.match((await run(repo.ctx, ['setup'])).out, ENDED);
+  assert.deepEqual(repo.github.writes, []);
+});
+
+test('red-first: the background setup --wait, and a chat cleared since, do not use an answer the owner took back', async t => {
+  const repo = repository(t);
+  await kept(repo);
+  const clock = { now: () => 0, sleep: async () => { repo.load.busy = false; } };
+  // Said while the background run waits: the agent need not send it on.
+  says(repo.ctx, 'cancel that');
+  const waited = await run({ ...repo.ctx, cli: { ...repo.ctx.cli, waitClock: clock } }, ['setup', '--wait']);
+  assert.match(waited.out, ENDED);
+  await kept(repo);
+  new gate.SessionEpochs({ registryOptions: repo.ctx.registryOptions }).start(SESSION, 'clear');
+  says(repo.ctx, 'cancel that');
+  repo.load.busy = false;
+  assert.doesNotMatch((await run(repo.ctx, ['setup'])).out, USED);
   assert.deepEqual(repo.github.writes, []);
 });
 
