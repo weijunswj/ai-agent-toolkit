@@ -737,8 +737,11 @@ test('a reply to the session-start question is on the record of its repository; 
   for (const mark of [null, '', '99:abcdef01/', '5:/']) assert.equal(words.since(own.repositoryId, mark), null, String(mark));
   // The record starts afresh once it is long: what was said before that is not known, never nothing.
   const records = path.join(own.folder, 'governance-owner-words');
-  const size = () => fs.readdirSync(records).reduce((all, name) => all + fs.statSync(path.join(records, name)).size, 0);
+  const others = fs.readdirSync(records);
   words.heard({ text: 'before', repositories: ['R_long'] });
+  const added = fs.readdirSync(records).filter(name => !others.includes(name));
+  assert.equal(added.length, 1, 'one record for the repository');
+  const size = () => fs.statSync(path.join(records, added[0])).size;
   const early = words.mark('R_long');
   let full = 0;
   do { full = size(); words.heard({ text: 'more words', repositories: ['R_long'] }); } while (size() > full && full < 200 * 1024);
