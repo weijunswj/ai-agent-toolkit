@@ -20,6 +20,7 @@ const HOOK = path.join(__dirname, '..', 'scripts', 'toolkit-governance-hook.cjs'
 const SLUG = 'example/repo';
 const OLD = 'e'.repeat(40), MAIN = 'd'.repeat(40);
 const amend = (file, change) => { const value = JSON.parse(fs.readFileSync(file, 'utf8')); change(value); fs.writeFileSync(file, JSON.stringify(value)); return file; };
+const FRONT = { pr: 50, branch: 'toolkit-train/one', members: [1] };
 const REVIEWS = [5, 6, 7, 8, 9, 10, 11, 12];
 const inReview = numbers => ({ waiting: numbers, changed: Object.fromEntries(numbers.map(number => [number, ['src/change.cjs']])) });
 
@@ -53,16 +54,37 @@ test('in the hook, nine open pull requests cost the check two reads, so a slow c
   assert.equal(two.calls.length, 2);
 });
 
+// Task 1030 row 121, seen live on 18 Dec 2026 at 100% CPU: four tries in a row were refused and the merge card never
+// showed. Red before: each try made the same two or three calls one after another, so each ran out of time alike.
+test('in the hook, a check whose second read runs out of time gets the merge card on the next try, in one read', t => {
+  const f = fixture(t);
+  const live = facts(f, { ready: [2], ...inReview(REVIEWS) });
+  const first = mergeHook(f, live, 35000);
+  assert.match(first.reason, /whether #2 may land alone could not be read \(Toolkit ran out of its own time for reading GitHub\), so this merge is refused\. Retry it; within 30 minutes the next try asks GitHub for all of this in one read\. /);
+  assert.equal(first.calls.length, 2);
+  const second = mergeHook(f, live, 35000);
+  assert.match(second.reason, /^Toolkit: Toolkit.s merge card is how the user approves this merge/);
+  assert.equal(second.calls.length, 1);
+});
+
+test('in the hook, what changed between the tries is what decides: one that became ready since is seen on the next try', t => {
+  const f = fixture(t);
+  assert.match(mergeHook(f, facts(f, { ready: [2], ...inReview(REVIEWS) }), 35000).reason, /Retry it; within 30 minutes/);
+  const second = mergeHook(f, facts(f, { ready: [2], trains: [FRONT], ...inReview(REVIEWS) }), 35000);
+  assert.match(second.reason, /^Toolkit: train #50 is open, so #2 lands with a merge train, not alone/);
+  assert.equal(second.calls.length, 1);
+});
+
 test('in the hook, a read that runs out of time refuses, says so and to retry, and blames neither GitHub nor the sign-in', t => {
   const f = fixture(t);
   const { reason, calls } = mergeHook(f, facts(f, { ready: [2] }), 500000);
-  assert.match(reason, /whether #2 may land alone could not be read \(Toolkit ran out of its own time for reading GitHub\), so this merge is refused\. Retry it; /);
+  assert.match(reason, /whether #2 may land alone could not be read \(Toolkit ran out of its own time for reading GitHub\), so this merge is refused\. Retry it; the first read did not finish in this check's time, as on a busy computer\. If that repeats, stop other work on this computer first, or the owner can merge #2 with GitHub's own Merge button\.$/);
   assert.doesNotMatch(reason, /gh auth|GitHub did not answer|merge card/);
   assert.equal(calls.length, 1, 'and asks nothing more');
 });
 
 // One check through a gh that answers `budget` calls and then runs out of time, and the calls it answered.
-function check(f, live, { budget = Infinity, refuse = () => null, batch = true, bump = false } = {}) {
+function check(f, live, { budget = Infinity, refuse = () => null, batch = true, bump = false, landing = null } = {}) {
   const gh = pagedGh(live);
   const calls = [];
   const run = (file, args) => {
@@ -74,7 +96,7 @@ function check(f, live, { budget = Infinity, refuse = () => null, batch = true, 
   };
   const { registryOptions } = f.opts;
   const step = new LoneLanding({ cwd: f.repo, registryOptions, facts: repository => new GitHubFacts(repository,
-    { batch, keepIn: registryOptions, spawn: boundedGh({ ghPath: 'gh', timeLeft: () => (calls.length < budget ? 60000 : 0), run }) }) });
+    { batch, keepIn: registryOptions, landing, spawn: boundedGh({ ghPath: 'gh', timeLeft: () => (calls.length < budget ? 60000 : 0), run }) }) });
   const answer = bump ? step.bump('main') : step.merge(SLUG, 2);
   return { answer, calls: calls.map(args => (args[1] === 'graphql' ? 'graphql' : args.at(-1).replace(`repos/${SLUG}/`, ''))) };
 }
@@ -99,13 +121,14 @@ test('a retry goes on from the answers about exact commits a late check finished
   const live = carried(f);
   const late = check(f, live, { budget: 5 });
   assert.match(late.answer, /ran out of its own time.*Retry it;/);
-  assert.deepEqual(late.calls, ['graphql', 'graphql', `compare/${OLD}...${sha(4)}`, `compare/${MAIN}...main?per_page=1`, `compare/${MAIN}...${OLD}`]);
+  // What a commit holds against main is asked of main's head as just read, so that answer is kept while main stands.
+  assert.deepEqual(late.calls, ['graphql', 'graphql', `compare/${OLD}...${sha(4)}`, `compare/${MAIN}...${sha(0)}?per_page=1`, `compare/${MAIN}...${OLD}`]);
   const retry = check(f, live, { budget: 5 });
   assert.match(retry.answer, /^#4 is ready too/);
-  assert.deepEqual(retry.calls, ['graphql', 'graphql', `compare/${MAIN}...main?per_page=1`, `compare/${OLD}...${MAIN}`, `compare/${MAIN}...${sha(4)}`]);
-  assert.deepEqual(check(f, live).calls, ['graphql', 'graphql', `compare/${MAIN}...main?per_page=1`]);
+  assert.deepEqual(retry.calls, ['graphql', 'graphql', `compare/${OLD}...${MAIN}`, `compare/${MAIN}...${sha(4)}`]);
+  assert.deepEqual(check(f, live).calls, ['graphql', 'graphql']);
   // The same commits, with main rewritten since: the kept answers never say the merge came from main.
-  const rewritten = amend(carried(f), value => { value.api[`repos/${SLUG}/compare/${MAIN}...main?per_page=1`].status = 'diverged'; });
+  const rewritten = amend(carried(f), value => { value.main_head = 'f'.repeat(40); value.api[`repos/${SLUG}/compare/${MAIN}...main?per_page=1`].status = 'diverged'; });
   assert.equal(check(f, rewritten).answer, null, 'so #4 is not ready and #2 lands alone');
   // A new head is read afresh, and a failed read was never kept.
   const moved = carried(f, 'c'.repeat(40));
@@ -121,20 +144,103 @@ test('a kept answer that is damaged, another read\'s or over a day old is read a
   check(f, live);
   const folder = path.join(f.root, 'home', '.ai-agent-toolkit', 'user-state', 'merge-train', 'landing-reads');
   const files = fs.readdirSync(folder).map(name => path.join(folder, name));
-  assert.equal(files.length, 4);
+  assert.equal(files.length, 5);
   const texts = files.map(file => fs.readFileSync(file, 'utf8'));
   fs.writeFileSync(files[0], texts[0].slice(0, 20));
   fs.writeFileSync(files[1], texts[2]);
   const again = check(f, live);
   assert.match(again.answer, /^#4 is ready too/);
-  assert.equal(again.calls.length, 5, 'the two, and the three that are never kept');
+  assert.equal(again.calls.length, 4, 'the two, and the two that are never kept');
   for (const file of files) fs.utimesSync(file, new Date(0), new Date(0));
   assert.equal(check(f, live).calls.length, 7, 'an old answer is never used');
   assert.ok(fs.readdirSync(folder).every(name => fs.statSync(path.join(folder, name)).mtimeMs > 0), 'and is removed when a new one is kept');
 });
 
+// What a retry of one landing asks in one call: the questions the last try of it kept, never an answer.
+const LANDING = { pr: 2, head: sha(2) };
+const withRows = live => amend(live, value => {
+  for (const number of [2, 4]) value.comments[number][0].body = value.comments[number][0].body.replace('Lows: 0\nMediums: 0', 'Lows: 1\nMediums: 0\nFinding: L1 kind=real family=small then=row');
+  value.issues = Object.fromEntries([2, 4].map(number => [number + 100, { number: number + 100, body: `# DONE WHEN\n\n- [ ] **PR ${number} G2 L1 (real, then=row):** a small thing\n` }]));
+});
+
+test('a retry of the same landing asks for the open pull requests, their checks and their task pages in one call, and each is read now', t => {
+  const f = fixture(t);
+  const live = withRows(facts(f, { ready: [2, 4] }));
+  const late = check(f, live, { budget: 1, landing: LANDING });
+  assert.match(late.answer, /ran out of its own time.*Retry it; within 30 minutes the next try asks GitHub for all of this in one read/);
+  assert.deepEqual(late.calls, ['graphql']);
+  const retry = check(f, live, { budget: 1, landing: LANDING });
+  assert.match(retry.answer, /^#4 is ready too/);
+  assert.deepEqual(retry.calls, ['graphql']);
+  // Each thing that can change, changed since the questions were kept: the answer is the one a first check gives.
+  const changes = [
+    ['#4\'s check failed since', null, [{ id: 3, conclusion: 'failure' }]],
+    ['#4\'s check is running again', null, running],
+    ['#4\'s row was taken off its task page', value => { value.issues[104].body = '# DONE WHEN\n'; }],
+    ['#4\'s task page is gone', value => { delete value.issues[104]; }],
+    ['#4\'s verdict is a FAIL now', value => { value.comments[4][0].body = value.comments[4][0].body.replace('PASS', 'FAIL'); }],
+    ['#4 is a draft now', value => { value.pulls.find(pull => pull.number === 4).draft = true; }],
+    ['#4 closed', value => { value.pulls = value.pulls.filter(pull => pull.number !== 4); }],
+    ['main has a check running', value => Object.assign(value, checkFacts.live(null, running))],
+  ];
+  for (const [what, change, runs] of changes) {
+    const fresh = withRows(facts(f, { ready: [2, 4] }));
+    const changed = runs ? checksAt(fresh, sha(4), runs) : amend(fresh, change);
+    const now = check(f, changed, { landing: LANDING });
+    assert.equal(now.calls.length, 1, what);
+    assert.equal(now.answer, check(f, changed, { batch: false }).answer, what);
+    check(f, live, { landing: LANDING });
+  }
+  // One whose head moved, or that became ready since: its checks were not asked for, so they are read too.
+  const moved = amend(withRows(facts(f, { ready: [2, 4, 6] })), value => { value.comments[4] = []; });
+  assert.match(check(f, moved, { landing: LANDING }).answer, /^#6 is ready too/);
+});
+
+test('what is kept is bound to the repository, pull request and head, for 30 minutes, and holds no answer', t => {
+  const f = fixture(t);
+  const live = facts(f, { ready: [2, 4] });
+  const first = landing => check(f, live, { landing }).calls;
+  assert.deepEqual(first(LANDING), ['graphql', 'graphql']);
+  assert.deepEqual(first(LANDING), ['graphql']);
+  assert.deepEqual(first({ ...LANDING, pr: 4 }), ['graphql', 'graphql'], 'another pull request');
+  assert.deepEqual(first({ ...LANDING, head: 'c'.repeat(40) }), ['graphql', 'graphql'], 'another head');
+  assert.deepEqual(first({ ...LANDING, head: '' }), ['graphql', 'graphql'], 'a merge that names no full head');
+  const folder = path.join(f.root, 'home', '.ai-agent-toolkit', 'user-state', 'merge-train', 'landing-questions');
+  const files = () => fs.readdirSync(folder).map(name => path.join(folder, name));
+  assert.equal(files().length, 3);
+  const value = files().map(file => JSON.parse(fs.readFileSync(file, 'utf8'))).find(entry => entry.key.pr === 2 && entry.key.head === sha(2));
+  assert.deepEqual(value, { key: { repository: SLUG, ...LANDING }, value: { heads: [sha(2), sha(4)], tasks: [], beside: 6 } });
+  const old = new Date(Date.now() - 31 * 60 * 1000);
+  for (const file of files()) fs.utimesSync(file, old, old);
+  assert.deepEqual(first(LANDING), ['graphql', 'graphql'], 'over 30 minutes old');
+  for (const file of files()) fs.writeFileSync(file, '{"key":');
+  assert.deepEqual(first(LANDING), ['graphql', 'graphql'], 'damaged');
+});
+
+test('a one call GitHub will not read is asked in parts at once, and the next retry asks for half as many heads there', t => {
+  const f = fixture(t);
+  const ready = [2, 4, 6, 8];
+  const live = facts(f, { ready });
+  const asked = [];
+  const heads = args => (String(args.at(-1)).includes('pullRequests(') ? [...String(args.at(-1)).matchAll(/c\d+: object/g)].length : null);
+  const refuse = limit => args => {
+    if (heads(args) !== null) asked.push(heads(args));
+    return heads(args) > limit ? { stdout: JSON.stringify({ data: { repository: { nameWithOwner: SLUG, pullRequests: null } }, errors: [{ type: 'RESOURCE_LIMITS_EXCEEDED', message: 'Resource limits for this query exceeded.' }] }) } : null;
+  };
+  const tries = limit => check(f, live, { landing: LANDING, refuse: refuse(limit) });
+  tries(3);
+  assert.match(tries(3).answer, /^#4 is ready too/);
+  assert.deepEqual(asked, [0, 4, 0], 'all four, then in parts');
+  assert.deepEqual(tries(3).calls, ['graphql'], 'two beside the pull requests, and they are enough here');
+  assert.equal(asked.at(-1), 2);
+  // A passing failure changes nothing: the next retry asks for as many again.
+  const down = check(f, live, { landing: LANDING, refuse: args => (heads(args) ? 'gh: Server Error (HTTP 502)' : null) });
+  assert.match(down.answer, /^#4 is ready too/);
+  tries(3);
+  assert.equal(asked.at(-1), 2);
+});
+
 // Every shape the one read can meet, answered as one read a fact answers it.
-const FRONT = { pr: 50, branch: 'toolkit-train/one', members: [1] };
 const many = (count, make) => Array.from({ length: count }, (_, index) => make(index));
 const SHAPES = [
   ['two ready', f => facts(f, { ready: [2, 4] }), /^#4 is ready too/],
