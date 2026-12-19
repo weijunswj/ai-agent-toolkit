@@ -242,6 +242,34 @@ test('another program\'s own api words pass, and a renamed gh whose path or gh t
   ]), []);
 });
 
+// #1807 row 75 (PR 2206 G2 L2): what the shell fills in may hold any stretch of an API path, slashes included, not the
+// repository alone. Red before: 37 of these 65 commands passed on both hosts.
+test('an API landing is refused whatever stretch of its path is filled in, and other API calls pass', t => {
+  const ctx = context(t);
+  const readers = [BASH[0], BASH[2], POWERSHELL[0]];
+  // The path with each run of its parts in a variable the command sets.
+  const cut = (path, call) => path.split('/').flatMap((first, from, parts) => parts.slice(from).map((last, more) => {
+    const held = parts.slice(from, from + more + 1);
+    return `P=${held.join('/')}; ${call([...parts.slice(0, from), '$P', ...parts.slice(from + held.length)].join('/'))}`;
+  }));
+  const generated = [...cut('repos/owner/a/pulls/5/merge', path => `gh api -X PUT "${path}"`), ...cut('repos/owner/a/git/refs/heads/main', path => `gh api -X PATCH "${path}" -f sha=${SHA}`)];
+  assert.equal(generated.length, 49);
+  assert.deepEqual(passing(ctx, readers, [...generated,
+    // With nothing in the text to say what it holds, and from a substitution.
+    'gh api -X PUT "$P/5/merge"', 'gh api -X PUT "$(cat path)/5/merge"', `gh api -X PATCH "$P/heads/main" -f sha=${SHA}`, `gh api -X PATCH "$P/refs/$R" -f sha=${SHA}`, 'gh api "$P/5/merge" -X PUT -f merge_method=squash',
+    // Cut inside a word, beside a host, in two places, by the repository's number, and behind a renamed gh.
+    'P=repos/owner/a/pulls/; gh api -X PUT "${P}5/merge"', 'P=repos/owner/a/pu; gh api -X PUT "${P}lls/5/merge"', 'P=/repos/owner/a/pulls; gh api -X PUT "https://api.github.com$P/5/merge"', 'U=api.github.com/repos/owner/a/pulls/5/merge; gh api -X PUT "https://$U"',
+    'H=https://api.github.com; W=merge; gh api -X PUT "$H/repos/owner/a/pulls/5/$W"', 'P=repos/owner/a/pulls; W=merge; gh api -X PUT "$P/5/$W"', 'P=repositories/1/pulls; gh api -X PUT "$P/5/merge"', 'P=repos/owner; gh api -X POST "$P/a/merges" -f base=main -f head=x',
+    'P=repos/owner; gh api "$P/a/merge-upstream" -f branch=main', 'P=repos/owner/a/pulls; ./hub api -X PUT "$P/5/merge"', `P=repos/owner/a/git/refs; ./hub api -X PATCH "$P/heads/main" -f sha=${SHA}`,
+  ]), []);
+  assert.deepEqual(refused(ctx, readers, [
+    'P=repos/owner/a/pulls; gh api "$P/5/merge"', 'P=repos/owner/a/pulls; gh api "$P/5" --jq .merged', 'P=repos/owner/a/git/refs; gh api "$P/heads/main" --jq .object.sha', 'P=repos/owner/a/pulls; gh api -X PATCH "$P/5" -f body="merge notes"',
+    'P=repos/owner/a/pulls; gh api -X PUT "$P/5/update-branch"', 'P=repos/owner/a/pulls; gh api -X POST "$P/5/comments" -f body="merge this"', 'gh api -X PUT "$B/contents/$F" -f message="merge pulls"', 'gh api -X PUT "$B/5/labels" -f note=merge', 'gh api -X DELETE "$P/heads/main"',
+    'gh api -X PATCH "$B/git/refs/tags/$T" -f sha=abc', 'P=repos/owner/a/git/refs; gh api -X PATCH "$P/heads/feature-x" -f sha=abc', 'P=repos/owner/a/git/refs; gh api -X PATCH "$P/heads/feature-$X" -f sha=abc', 'gh api -X PATCH "$B/issues/$N" -f body="git/refs/heads"', 'gh api -X POST "$B/git/refs" -f ref=refs/heads/x -f sha=abc',
+    'node server.js api -X PUT "$B/5/merge"', 'node server.js api -X PATCH "$B/heads/main"', 'gh api -X PUT "orgs/$O/teams/$T/repos/$R" -f permission=push; echo merge pulls',
+  ]), []);
+});
+
 // A variable's letters in a printed string are read one way only. Red before: each variable more took twice as
 // long, so a string of 30 that never closes held the check far past its own time.
 test('a printed string of many variables that never closes is read at once', t => {

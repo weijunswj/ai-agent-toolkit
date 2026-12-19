@@ -312,10 +312,51 @@ function endpointAt(rest) {
   return at < rest.length && !REDIRECT.test(rest[at]) && !JOINED_REDIRECT.test(rest[at]) ? at : -1;
 }
 
-// An API path as GitHub reads it: no query, host or doubled slash, and percent escapes decoded.
-function apiPath(word) {
-  return word.replace(/[?#].*$/, '').replace(/%([2-7][0-9A-Fa-f])/g, (match, hex) => String.fromCharCode(parseInt(hex, 16)))
-    .replace(/\/{2,}/g, '/').replace(/^https?:\/[^/]+(?=\/)/i, '').replace(/^\/|\/$/g, '');
+// An API path as GitHub reads it, as parts: no query, host or doubled slash, and percent escapes decoded. A host with
+// a hole in it (https://api.github.com$P/5/merge) may hold the path's start too, so that is a second reading.
+function apiPaths(word) {
+  const path = word.replace(/[?#].*$/, '').replace(/%([2-7][0-9A-Fa-f])/g, (match, hex) => String.fromCharCode(parseInt(hex, 16))).replace(/\/{2,}/g, '/');
+  const host = /^https?:\/([^/]+)/i.exec(path);
+  const rest = host ? path.slice(host[0].length) : path;
+  return [rest, ...(host?.[1].includes(HOLE) ? [HOLE + rest] : [])].map(one => one.replace(/^\/|\/$/g, '').split('/')).filter(parts => parts.length <= 24);
+}
+// The parts of a landing's path that have no one spelling: an owner's or a repository's name (a word of the API's own,
+// written out, stands for itself), and a pull request's number.
+const NAMED = part => part !== '' && !API_PART.test(part) && part !== 'refs' && part !== 'heads';
+const NUMBERED = part => /^[\d\u0001]+$/.test(part);
+const REPOSITORY = [['repos', NAMED, NAMED], ['repositories', NAMED]];
+const suits = (part, wanted) => (typeof wanted === 'function' ? wanted(part) : fits(part, wanted, 400) > 0);
+// Whether the written parts of a path can be `landing`'s, in order, a hole holding any stretch of it, slashes included:
+// the end of one part, whole parts and the start of another (`${P}lls/5/merge`), or nothing. `at` holds each place in
+// the landing the next written part may stand, so the cost is the two lengths multiplied, both of them short.
+function canBe(parts, landing) {
+  let at = new Set([0]);
+  for (const part of parts) {
+    const next = new Set();
+    const first = part.indexOf(HOLE);
+    for (const place of at) {
+      if (first >= 0 && isHole(part)) next.add(place);
+      if (place === landing.length) continue;
+      if (suits(part, landing[place])) next.add(place + 1);
+      if (first < 0 || !suits(part.slice(0, first + 1), landing[place])) continue;
+      const end = part.slice(part.lastIndexOf(HOLE));
+      for (let to = place + 1; to < landing.length; to += 1) if (suits(end, landing[to])) next.add(to + 1);
+    }
+    at = next;
+  }
+  return at.has(landing.length);
+}
+// Whether a path with holes may be a landing when each may hold any stretch of it. The path shows the landing's own word
+// (`$P/5/merge`, `$P/heads/main`), or the text holds the words it hides (`names`): `"$B/$X"` alone is any path.
+function stretchLands(parts, on, names, heads) {
+  if (!parts.some(part => part.includes(HOLE))) return false;
+  const shows = word => parts.some(part => !isHole(part) && fits(part, word));
+  const told = word => shows(word) || names(word);
+  const lands = (...landing) => REPOSITORY.some(start => canBe(parts, [...start, ...landing]));
+  if (on('PUT') && (shows('merge') || (names('merge') && told('pulls'))) && lands('pulls', NUMBERED, 'merge')) return true;
+  if (on('POST') && ['merges', 'merge-upstream'].some(word => told(word) && lands(word))) return true;
+  return ((on('PATCH') && (shows('heads') || shows('refs') || (names('heads') && names('refs')))) || (on('POST') && shows('heads')))
+    && heads().some(head => lands('git', 'refs', 'heads', ...head.split('/')));
 }
 // What may follow the repository in a path: a hole may be the owner, the name, both or all the rest.
 function repositoryTails(parts) {
@@ -331,12 +372,11 @@ function repositoryTails(parts) {
 }
 // Whether a write of `method` (? when that is filled in) to `word` may land: a pull request's merge path,
 // a branch merge, or the ref of one of `heads`, the default branch's names. `names` says whether the text
-// holds a word somewhere, which a path hidden to its last part needs (`W=merges; gh api repos/o/r/$W`).
-function pathMayLand(word, method, names, heads) {
-  const parts = apiPath(word).split('/');
-  if (parts.length > 24) return false;
+// holds a word somewhere, which a path hidden to its last part needs (`W=merges; gh api repos/o/r/$W`), and `hidden`
+// whether one whose start is filled in may be GitHub's.
+function pathMayLand(word, method, names, heads, hidden) {
   const on = (...methods) => method === '?' || methods.includes(method);
-  return repositoryTails(parts).some(tail => {
+  return apiPaths(word).some(parts => (hidden && stretchLands(parts, on, names, heads)) || repositoryTails(parts).some(tail => {
     const [first, second, third] = tail;
     if (tail.length === 1 && isHole(first)) return (on('PUT') && names('merge')) || (on('POST') && names('merge', 'merges', 'merge-upstream')) || (on('PATCH') && names('heads', 'refs'));
     if (on('PUT') && fits(first, 'pulls') && (tail.length === 3 ? fits(third, 'merge') : tail.length === 2 && second.endsWith(HOLE) && (method === 'PUT' || names('merge')))) return true;
@@ -344,7 +384,7 @@ function pathMayLand(word, method, names, heads) {
     // A written part that cannot begin a default branch's ref (heads/feature-$X) passes.
     return on('PATCH', 'POST') && /^git(?:\/refs(?:\/heads)?)?[/\u0001]|^\u0001\/(?:refs|heads)\//.test(`${tail.join('/')}/`)
       && (method !== 'POST' || /\/heads\//.test(tail.join('/'))) && heads().some(head => fits(tail.join('/'), `git/refs/heads/${head}`, 400));
-  });
+  }));
 }
 
 // What points at GitHub's API. A folder named repos (`~/repos/app`, `/srv/repos/app`, `C:/Users/me/repos/app`) is no
@@ -477,7 +517,7 @@ class Reading {
     else if (method === 'GET' && at >= 0 && rest.some((word, index) => index > at && isHole(word) && !rest[index - 1].startsWith('-')) && this.mentions('PUT', 'POST', 'PATCH')) method = '?';
     if (READS.includes(method)) return false;
     return (at < 0 ? rest : rest.slice(at, at + 1)).some(word => !word.startsWith('-') && !word.replace(/[?#].*$/, '').includes('=')
-      && ((hidden && method === 'PUT' && isHole(word)) || pathMayLand(word, method, (...words) => hidden && this.mentions(...words), this.heads)));
+      && ((hidden && method === 'PUT' && isHole(word.replace(/^https?:\/\//i, ''))) || pathMayLand(word, method, (...words) => hidden && this.mentions(...words), this.heads, hidden)));
   }
 }
 
