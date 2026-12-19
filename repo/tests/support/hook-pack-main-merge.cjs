@@ -85,6 +85,9 @@ function withNoteEdit([before, after], repository, { reviewed, head }, answers) 
     [`repos/${repository}/compare/main...${head}`]: { status: 'ahead', total_commits: 2, commits: [], files: [{ filename: FILE, status: 'modified', patch: patch(['one();'], ['two();']) }, { filename: NOTE, status: 'added', sha: blob(after), patch: patch([], after) }] },
     [`repos/${repository}/contents/${NOTE}?ref=${reviewed}`]: text(before),
     [`repos/${repository}/contents/${NOTE}?ref=${head}`]: text(after),
+    // #2 added the note, at the reviewed head, and no other pull request holds that commit.
+    [`repos/${repository}/commits?sha=${head}&path=${encodeURIComponent(NOTE)}&per_page=100`]: [{ sha: head }, { sha: reviewed }],
+    [`repos/${repository}/commits/${reviewed}/pulls?per_page=100`]: [{ number: 2, state: 'open', head: { sha: head } }],
   };
 }
 

@@ -212,9 +212,9 @@ class OpenPullsRead {
   }
 }
 
-// A read whose answer can never change: what two exact commits hold between them, one exact commit, or a file
-// at one. A branch name, a pull request, its comments and its checks can change, so they are never kept.
-const PINNED = /^repos\/[^/]+\/[^/]+\/(?:compare\/[0-9a-f]{40}\.\.\.[0-9a-f]{40}(?:\?per_page=1)?|commits\/[0-9a-f]{40}|contents\/[^?]+\?ref=[0-9a-f]{40})$/;
+// A read whose answer can never change: what two exact commits hold between them, one exact commit, a file at
+// one, or the commits behind one that changed a file. A branch name, a pull request, its comments and its checks can change, so they are never kept.
+const PINNED = /^repos\/[^/]+\/[^/]+\/(?:compare\/[0-9a-f]{40}\.\.\.[0-9a-f]{40}(?:\?per_page=1)?|commits\/[0-9a-f]{40}|contents\/[^?]+\?ref=[0-9a-f]{40}|commits\?sha=[0-9a-f]{40}&path=[^&]+&per_page=100)$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 // How long a check's questions are kept for its retry.
 const QUESTIONS_MINUTES = 30;
