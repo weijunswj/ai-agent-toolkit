@@ -10,6 +10,7 @@
 // opened the turn, whose row is already there, and its own record is a `queued_command` attachment that
 // comes after the hook. The record fields are those of 14 days of the desktop app's own transcripts.
 
+const childProcess = require('node:child_process');
 const { assert, fs, path, test, scripts, gate, governance, scratch, gitRepo, claudeHook, answerFixture, REAL_THREAD_WAKE } = require('./toolkit-governance-gate-support.cjs');
 const bank = require(path.join(scripts, 'toolkit-governance-bank.cjs'));
 const { KeptAnswers, OwnerWords } = require(path.join(scripts, 'toolkit-governance-words.cjs'));
@@ -777,5 +778,26 @@ test('red-first: of two runs that take a kept answer at the same moment, only on
     assert.equal(got.filter(Boolean).length, 1, at);
     assert.equal(take(first), null, `${at}: used once`);
     first.drop('chat-1');
+  }
+});
+
+// The same with two real processes that start together, many times over.
+test('of two processes that race for one kept answer, exactly one gets it, every time', async t => {
+  const root = path.join(chat(t).folder, 'two');
+  const code = `const { KeptAnswers } = require(${JSON.stringify(path.join(scripts, 'toolkit-governance-words.cjs'))});
+    process.on('message', ({ folder, at }) => {
+      const kept = new KeptAnswers({ folder });
+      while (Date.now() < at) { /* both start together */ }
+      process.send(Boolean(kept.claim('chat-1', 'e'.repeat(32), 'R_1')));
+    });`;
+  const racers = [0, 1].map(() => childProcess.spawn(process.execPath, ['-e', code], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], windowsHide: true }));
+  t.after(() => racers.forEach(racer => racer.kill()));
+  for (let round = 0; round < 60; round += 1) {
+    const folder = path.join(root, String(round));
+    new KeptAnswers({ folder }).keep('chat-1', { epoch: 'e'.repeat(32), repository_id: 'R_1', words: '/' }, '1A');
+    const at = Date.now() + 30;
+    const got = await Promise.all(racers.map(racer => new Promise((resolve, reject) => { racer.once('message', resolve); racer.once('exit', () => reject(new Error('a racer stopped'))); racer.send({ folder, at }); })));
+    racers.forEach(racer => racer.removeAllListeners('exit'));
+    assert.equal(got.filter(Boolean).length, 1, `round ${round}`);
   }
 });

@@ -80,10 +80,10 @@ class LaterWords {
   more() {
     const said = this.#since();
     if (said === null) return { no: false, first: this.#first, said: null };
-    const of = kind => said.filter(text => this.#bears(text) === kind);
-    const no = of('no');
-    if (no.length) return { no: true, first: this.#first, said: no.slice(-1) };
-    const unclear = of('unclear');
+    const bears = said.map(text => this.#bears(text)), no = bears.lastIndexOf('no');
+    if (no >= 0 && !bears.includes('same', no)) return { no: true, first: this.#first, said: [said[no]] };
+    // A yes after a no is as unclear as any other words.
+    const unclear = said.filter((_text, index) => bears[index] !== 'same' || (no >= 0 && index > no));
     return unclear.length ? { no: false, first: this.#first, said: unclear } : null;
   }
 

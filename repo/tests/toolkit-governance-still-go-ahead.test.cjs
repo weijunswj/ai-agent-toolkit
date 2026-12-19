@@ -80,6 +80,18 @@ for (const words of ['cancel that', '1B', 'stop, do not change the GitHub settin
   });
 }
 
+test('a yes said after a no is asked about, never called a no', async t => {
+  const { ctx, github } = repository(t);
+  await run(ctx, ['setup']);
+  const context = says(ctx, '1A');
+  says(ctx, '1B');
+  says(ctx, 'yes');
+  const sent = await send(ctx, context, '1A');
+  assert.deepEqual(github.writes, []);
+  assert.ok(sent.out.includes('You said 1A, then: "1B" and "yes". Nothing was written.'), sent.out);
+  assert.match(sent.out, STILL);
+});
+
 test('red-first: a 1A sent 20 minutes later asks first where the owner said "cancel that" in between', async t => {
   const { ctx, github } = repository(t);
   await run(ctx, ['setup']);
