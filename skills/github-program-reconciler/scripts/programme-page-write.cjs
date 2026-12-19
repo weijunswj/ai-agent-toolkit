@@ -240,6 +240,21 @@ class PageEdit {
   }
 }
 
+// A page without its highest-number line, which follows from the rows.
+const unmarked = body => body.replace(NUMBERS, '');
+
+// The oldest of `olders` (newest first) an edit that left `text` may have been made from, by its place. Where it left words, or a line of
+// a drawn block, that the page under it had and an older page had not, it was not made from that older page, and what it took off there is
+// no 'nothing changed' (PR 2202 G2 M4). Words that stood on a page before that one too show nothing: a command puts its own row back from
+// a page it read too early. An edit that brought no words and left an older page again undid what came since, so what stood before that
+// page is out of the question.
+function oldestBase(text, olders) {
+  const words = body => new Set(linesOf(unmarked(body)).flatMap(line => [line.key, boxless(line.key)])), pages = olders.map(words), held = [...words(text)];
+  const brought = held.some(line => line === boxless(line) && !pages[0].has(line));
+  const again = brought ? -1 : olders.findIndex(page => unmarked(page) === unmarked(text));
+  return Math.min(...[again, ...held.filter(line => pages[0].has(line)).map(line => pages.findLastIndex(page => page.has(line)))].filter(at => at !== -1), olders.length - 1);
+}
+
 // An edit this writer's own edit replaced. `olders` are the page's texts before it, newest first, `through` puts this writer's
 // change on a page, `first` is the page as this run found it and `mine` the pages this run wrote.
 class ReplacedEdit {
@@ -256,9 +271,10 @@ class ReplacedEdit {
     // This edit and the newer ones after it, up to the one that left `left`, as one edit.
     this.upTo = left => from(olders[0], left);
     const [newest] = this.ways;
+    this.plain = newest;
     // The edit may have been made from any older page. When it took a line of the page under it off, or brought back one that page had
     // lost, and another page explains it with something less, it may be a stale page that undid a newer edit.
-    const older = [...new Set(olders.slice(1))];
+    const older = [...new Set(olders.slice(1, oldestBase(text, olders) + 1))];
     const back = !mine.includes(olders[0]) && newest.pairs && newest.came.some(line => !newest.gone.includes(`-${line.slice(1)}`) && older.some(page => linesOf(page).some(({ key }) => key === line.slice(1))));
     // A line new since this run began that only changed places was put in by two writers in two orders: nothing is off.
     const began = new Set(linesOf(first).map(line => `-${line.key}`));
@@ -278,7 +294,7 @@ class ReplacedEdit {
       const ticked = lines => lines.filter(line => /^.\s*[-*+] \[[xX]\]/.test(line)).length;
       const less = (one, two) => (one.gone.length - one.came.length) - (two.gone.length - two.came.length)
         || (ticked(one.gone) - ticked(one.came)) - (ticked(two.gone) - ticked(two.came)) || one.changed.length - two.changed.length;
-      if (other.pairs && page !== text && less(other, this.ways[0]) < 0) this.ways = ways;
+      if (other.pairs && unmarked(page) !== unmarked(text) && less(other, this.ways[0]) < 0) this.ways = ways;
     }
     if (!newest.pairs || !raw.pairs) this.doubt = 'changed too much to compare';
     else if (this.#writtenOver(raw, newest, linesOf(after), linesOf(first))) this.doubt = 'changed the same row as this command, which wrote over it';
@@ -302,6 +318,9 @@ class ReplacedEdit {
     this.doubt ??= 'moved words, or blank lines beside words, that a newer edit changed, so a part of it may be off the page';
     [this.ways, this.again] = [this.upTo(later.text), null];
   }
+
+  // The rows this edit took off the page under it that the reading chosen in doubt keeps.
+  get spared() { return (this.plain.gone || []).filter(line => ROW.test(line.slice(1)) && !this.ways[0].gone.includes(line)).map(line => line.slice(1)); }
 
   on(body) { return [this.ways, this.again].every(ways => !ways || ways.some(edit => edit.onto(body) === body)); }
 
@@ -509,7 +528,8 @@ class PageWriter {
       const over = [];
       let back = false, why = '';
       try { back = this.putBack(issue, before, next, replaced, over); } catch (error) { if (!(error instanceof ProgrammeError)) throw error; why = ` (${error.message.replace(/\.$/, '')})`; }
-      throw new ProgrammeError('BODY_MOVED', `#${issue} took another edit at the moment of this write. ${back ? 'That edit was put back; run the write again.' : `Read the page's edit list: the edit of ${[...new Set(over.map(edit => edit.at))].join(', ')} may no longer be on it${why}.`}`, { lost: !back });
+      const spared = [...new Set(over.flatMap(edit => edit.spared))].map(row => `"${row.trim().slice(0, 160)}"`).join(', ');
+      throw new ProgrammeError('BODY_MOVED', `#${issue} took another edit at the moment of this write. ${back ? 'That edit was put back; run the write again.' : `Read the page's edit list: the edit of ${[...new Set(over.map(edit => edit.at))].join(', ')} may no longer be on it${why}.${spared ? ` Kept, though that edit may have taken it off: ${spared}.` : ''}`}`, { lost: !back });
     }
     if (after.body !== next) throw new ProgrammeError('BODY_READBACK_MISMATCH', `#${issue} did not read back as written.`, { later: true });
     return after;

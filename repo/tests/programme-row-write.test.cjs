@@ -1280,3 +1280,74 @@ test('PR 2177 G2 L5: row commands work under a DONE WHEN heading underlined with
     assert.match(change('add')(['The only row'])(empty), new RegExp(`DONE WHEN\\n${line}\\n\\n- \\[ \\] The only row\\n`));
   }
 });
+
+// ---- PR 2202 G2 M4: what somebody took off stays off (#1467) ----
+
+const bare = NUMBERED.replace('<!-- programme-rows last=5 -->\n', '').replace(/\*\*\d\.\*\* /g, '');
+const GOING = 'Row to go', edited = (github, edit) => { github.request('PATCH', `repos/${repository}/issues/30`, { body: edit(bodyOf(github)) }); github.pageEdits(github.issues.get(30)); };
+const opened = body => body.replace(/- \[x\] ((?:\*\*\d\.\*\* )?Delta row)/, '- [ ] $1');
+const without = body => body.replace(/- \[ \] (?:\*\*\d\.\*\* )?Row to go\n/, ''), ticking = body => body.replace(/- \[ \] ((?:\*\*\d\.\*\* )?Row to go)/, '- [x] $1');
+
+// A person's edit lands between a pass's read and its write. An older page of the edit list had the tick, or the row, off too, so the pass
+// read the edit as made from that one, as no change, and put the tick or the row back. But the edit holds words, or a drawn block, that
+// only newer pages had. The page has a drawing since, only the row added since, or no drawing at all. Red on 60bf69c.
+test('PR 2202 G2 M4: an untick or a removed row that lands under the sweep\'s write stays, and a row ticked there is on the page once', () => {
+  const { replacePage } = require(path.join(SCRIPTS, 'programme-page-write.cjs'));
+  for (const [kind, start] of [['numbered', NUMBERED], ['first numbers', bare]]) for (const since of ['drawn', 'not drawn', 'no drawing']) {
+    for (const [name, hand] of [['untick', opened], ['removed row', without], ['ticked row', ticking]]) {
+      const at = `${kind}, ${since}, ${name}`, github = pages({ 30: since === 'no drawing' ? start : `${start}\n${STAMP}` });
+      for (const args of [{ tick: ['Delta'] }, { add: [GOING] }]) assert.equal(replay(github, 'A', { A: rowCommand(github, args) }).A.error, null, at);
+      if (since === 'drawn') assert.equal(replay(github, 'S', { S: drawing(github, 2) }).S.result.outcome, 'DONE', at);
+      const before = bodyOf(github), next = since === 'no drawing' ? `${before}\n${STAMP}` : before.replace(/stamp \d/, 'stamp 3');
+      let left = null, busy = false;
+      github.intercept(call => {
+        if (busy || left || call.method !== 'PATCH') return null;
+        busy = true; edited(github, hand); left = bodyOf(github); busy = false;
+        return null;
+      });
+      replacePage({ transport: github, repository, issue: 30, before, next, pause: () => {}, stops: new Set() });
+      assert.notEqual(left, before, `${at}: the edit changes the page`);
+      assert.deepEqual(numbers(bodyOf(github)), numbers(left), at);
+    }
+  }
+});
+
+// An untick and a new row in one edit, with nothing drawn since the tick, reads the same as a new row on a page from before the tick: the
+// tick is kept, since a row too many or still ticked never hides a finished change, and the pass names the row. Red on 60bf69c: no name.
+test('PR 2202 G2 M4: a pass that cannot tell an untick from a stale page names the row it kept', () => {
+  const { replacePage } = require(path.join(SCRIPTS, 'programme-page-write.cjs')), github = pages({ 30: `${NUMBERED}\n${STAMP}` });
+  assert.equal(replay(github, 'A', { A: rowCommand(github, { tick: ['Delta'] }) }).A.error, null);
+  const before = bodyOf(github);
+  let busy = false;
+  github.intercept(call => {
+    if (busy || call.method !== 'PATCH' || bodyOf(github) !== before) return null;
+    busy = true; edited(github, body => change('add')([GOING])(opened(body))); busy = false;
+    return null;
+  });
+  const said = replacePage({ transport: github, repository, issue: 30, before, next: before.replace('stamp 1', 'stamp 2'), pause: () => {}, stops: new Set() });
+  assert.deepEqual(ticks(bodyOf(github)).slice(3), ['x Delta row', `  ${GOING}`]);
+  assert.equal(said.outcome, 'UNKNOWN');
+  assert.match(said.detail, /Kept, though that edit may have taken it off: "- \[x\] Delta row"\./);
+});
+
+// One `--untick` command and one pass, the command whole between the pass's last read and its write: it said DONE and the row was ticked.
+// Red on 60bf69c.
+test('PR 2202 G2 M4: an untick command that said DONE under a sweep leaves the row open', () => {
+  for (const [kind, start] of [['numbered', NUMBERED], ['first numbers', bare]]) {
+    const github = pages({ 30: `${start}\n${STAMP}` });
+    edited(github, body => body.replace(/- \[ \] ((?:\*\*\d\.\*\* )?Delta row)/, '- [x] $1'));
+    edited(github, body => body.replace('stamp 1', 'stamp 2'));
+    const run = replay(github, 'SSAAAAAAAAAAAAAAAASSSSSSS', { A: rowCommand(github, { untick: ['Delta'] }), S: drawing(github, 3) });
+    assert.equal(run.A.result?.outcome, 'DONE', kind);
+    assert.ok(ticks(bodyOf(github)).includes('  Delta row'), `${kind}: ${JSON.stringify(ticks(bodyOf(github)))}`);
+  }
+});
+
+// Words an older page had too prove nothing: B puts its own row back from a page it read before A's rows were there again, and that page
+// had no row of A's to take off. Seed 651 of the review's race probe. Guards the rule of M4.
+test('PR 2202 G2 M4: a command putting its own row back from a stale page takes no finished row off', () => {
+  const github = pages({ 30: racePage([1, 2, 4, 5, 7]) }), [one, two] = ['Quick fox ruby thing 00', 'Quick fox azure thing 01'];
+  const run = replay(github, 'SSABSBABAASBBAAAAASSAAASSBASASBBASSSBBSBBBB', { A: rowCommand(github, { add: [one, two] }), B: rowCommand(github, { add: ['Lazy dog ruby thing 10'] }), S: pass(github) });
+  assert.equal(run.A.result?.outcome, 'DONE', 'the order still reaches the case');
+  assert.deepEqual([one, two].map(text => numberOf(github, text)[0]), run.A.result.numbers);
+});
