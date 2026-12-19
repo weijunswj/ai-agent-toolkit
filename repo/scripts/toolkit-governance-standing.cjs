@@ -9,16 +9,17 @@ const crypto = require('node:crypto');
 const records = require('./toolkit-governance-parts.cjs');
 const protection = require('./toolkit-governance-protection.cjs');
 const security = require('./toolkit-governance-security.cjs');
+const { OwnerWords } = require('./toolkit-governance-words.cjs');
 
 const identityOf = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
 
 // Said where a yes given earlier is used, by what it was a yes to.
 const STANDS = Object.freeze({
-  settings: 'GitHub settings: your earlier yes to this same fix stands (it changes nothing else), so Toolkit applies it now and does not ask again. A fix that changes is asked once.',
-  update: 'Programme file: your earlier yes to this same update stands (it changes nothing else), so Toolkit prepares it now and does not ask again. An update that changes is asked once.',
-  copies: 'Toolkit instruction copies: your earlier yes to removing these same copies stands, so Toolkit removes them now and does not ask again. A list that changes is asked once.',
+  settings: 'GitHub settings: your earlier yes to this same fix stands (it changes nothing else), so Toolkit applies it now and does not ask again. A fix that changes is asked once. To take the yes back, say do not fix the settings.',
+  update: 'Programme file: your earlier yes to this same update stands (it changes nothing else), so Toolkit prepares it now and does not ask again. An update that changes is asked once. To take the yes back, say do not update the programme file.',
+  copies: 'Toolkit instruction copies: your earlier yes to removing these same copies stands, so Toolkit removes them now and does not ask again. A list that changes is asked once. To take the yes back, say do not clean up copies.',
 });
-const WAITS = 'GitHub settings: your earlier yes to this same fix is kept. Part of it could not be read just now, so nothing was written and it is not asked again; Toolkit applies it once every part of it reads.';
+const WAITS = 'GitHub settings: your earlier yes to this same fix is kept. Part of it could not be read just now, so nothing was written and it is not asked again; Toolkit applies it once every part of it reads. To take the yes back, say do not fix the settings.';
 
 // Whether one part of a settings fix (toolkit-governance-summary.cjs settingsRows `fixParts`) now reads back
 // in place on GitHub. A part that could not be read, or that only writes into the working tree, is never in
@@ -41,22 +42,26 @@ function inPlace(reads, part) {
 // The owner's yes answers for one repository, by what each is a yes to: 'settings' (the GitHub settings
 // fix), 'update' (the programme file update) or 'copies' (the instruction copies cleanup). A yes is bound to
 // exactly what was offered, is used only while that is still offered, and is gone once any part of it is
-// done: the same offer coming back later is a new one, asked again. Anything that cannot be read or saved
-// means the owner is asked.
+// done: the same offer coming back later is a new one, asked again. It is gone too once the owner said
+// anything since that may take it back (toolkit-governance-words.cjs). Anything that cannot be read or
+// saved means the owner is asked.
 class StandingYes {
-  #registryOptions; #id;
+  #registryOptions; #id; #words; #given;
 
-  constructor({ registryOptions, repositoryId }) {
+  // `given` is the marks the answer being applied was given under, so words said while it was still being read count.
+  constructor({ registryOptions, repositoryId, given = null }) {
     this.#registryOptions = registryOptions;
     this.#id = repositoryId;
+    this.#words = new OwnerWords({ registryOptions });
+    this.#given = given;
   }
 
   // Saves the owner's yes to `offer`; `parts` ({ part: what it changes }) names what it covers where one part can be done alone.
   say(kind, offer, parts = {}) {
-    this.#record(kind, { of: identityOf(offer), parts: Object.fromEntries(Object.entries(parts).map(([part, what]) => [part, identityOf(what)])) });
+    this.#record(kind, { words: (this.#given || this.#words.marks(this.#id))?.yes, of: identityOf(offer), parts: Object.fromEntries(Object.entries(parts).map(([part, what]) => [part, identityOf(what)])) });
   }
 
-  spend(kind) { this.#record(kind, null); }
+  spend(kind) { if (this.#id && records.yesOf(this.#registryOptions, this.#id, kind)) this.#record(kind, null); }
 
   // Whether a saved yes covers `offer` as it stands now: 'stands', 'waits' (the offer is smaller only because
   // part of what the yes covers could not be read, `unread`) or null. A yes to anything else is dropped here,
@@ -64,6 +69,7 @@ class StandingYes {
   judge(kind, offer, { parts = {}, unread = false } = {}) {
     const yes = this.#id ? records.yesOf(this.#registryOptions, this.#id, kind) : null;
     if (!yes || !offer) return null;
+    if (!this.#words.stands('yes', this.#id, { yes: yes.words })) { this.spend(kind); return null; }
     if (yes.of === identityOf(offer)) return 'stands';
     const covered = Object.entries(parts);
     if (unread && covered.length && covered.every(([part, what]) => yes.parts[part] === identityOf(what))) return 'waits';
@@ -84,6 +90,31 @@ class StandingYes {
     if (!this.#id) return;
     try { records.recordYes(this.#registryOptions, this.#id, kind, yes); } catch { /* not saved: the owner is asked again */ }
   }
+}
+
+// The offers of a summary (`facts`) the owner already said yes to (`yes`): { facts, kinds, waits }, `facts` with none of
+// them asked, `kinds` those a yes covers, and `waits` where the settings fix among them waits for a part to be read.
+function settled(yes, facts, { root, copies }) {
+  const kinds = [];
+  const { fix = null, fixParts = {} } = facts.settings || {};
+  const settings = yes.judge('settings', fix, { parts: fixParts, unread: facts.partly });
+  if (settings) {
+    kinds.push('settings');
+    facts = { ...facts, settings: { ...facts.settings, fix: null } };
+  }
+  const { update } = facts;
+  // Its pull request is open, so the yes did its work, also where GitHub's answer to making it ran out of time: once
+  // the owner closes that pull request, the same update is a new question (PR 2205 G2 L1).
+  if (update?.open) yes.spend('update');
+  else if (yes.judge('update', update?.offer && [update.offer, update.raise?.url || null])) {
+    kinds.push('update');
+    facts = { ...facts, update: { ...update, offer: null, agreed: true } };
+  }
+  if (copies?.ok && facts.copies?.files > 0 && yes.judge('copies', [root, copies.offer])) {
+    kinds.push('copies');
+    facts = { ...facts, copies: { ...facts.copies, agreed: true } };
+  }
+  return { facts, kinds, waits: settings === 'waits' };
 }
 
 // The governance table last shown in full for one repository, in any chat on this computer, so a chat the owner
@@ -108,4 +139,4 @@ class LastShown {
   }
 }
 
-module.exports = Object.freeze({ LastShown, STANDS, WAITS, StandingYes });
+module.exports = Object.freeze({ LastShown, STANDS, WAITS, StandingYes, settled });

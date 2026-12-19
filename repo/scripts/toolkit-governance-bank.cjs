@@ -36,6 +36,7 @@ const bank = require('./toolkit-question-bank.cjs');
 const { managedScript } = require('./toolkit-user-state.cjs');
 const { notOwner, refusal, sayOnce } = require('./toolkit-message-sender.cjs');
 const { UnheardReply } = require('./toolkit-governance-unheard.cjs');
+const { OwnerWords } = require('./toolkit-governance-words.cjs');
 
 const BANK_HOST = 'governance';
 // What a yes to Turn on also covers: the settings Toolkit adds on its own after the merge
@@ -306,29 +307,30 @@ function changedParts(before, now) {
 }
 
 class BankTickets {
-  #file; #now;
+  #file; #now; #words;
 
   constructor({ registryOptions = {}, now = () => new Date() } = {}) {
     this.#file = path.join(governance.userStateDirectory(registryOptions), TICKETS_BASENAME);
+    this.#words = new OwnerWords({ registryOptions, now });
     this.#now = now;
   }
 
   // Unreadable or damaged state holds: nothing is shown as answerable and no ticket is given, until the
   // prompt check that found it damaged clears it (clearDamaged). A file an older Toolkit wrote has no
-  // `agreed`, `held` or `asked` record; each reads as none.
+  // `agreed` or `asked` record; each reads as none.
   #read() {
     let text;
     try { text = fs.readFileSync(this.#file, 'utf8'); } catch (error) {
-      if (error && error.code === 'ENOENT') return { schema: TICKETS_SCHEMA, shown: {}, tickets: {}, agreed: {}, held: {}, asked: {} };
+      if (error && error.code === 'ENOENT') return { schema: TICKETS_SCHEMA, shown: {}, tickets: {}, agreed: {}, asked: {} };
       throw Object.assign(new Error('BANK_TICKETS_UNREADABLE'), { code: 'BANK_TICKETS_UNREADABLE' });
     }
     let parsed = null;
     try { parsed = JSON.parse(text); } catch { parsed = null; }
     const map = value => value && typeof value === 'object' && !Array.isArray(value);
-    if (!parsed || parsed.schema !== TICKETS_SCHEMA || !['shown', 'tickets'].every(name => map(parsed[name])) || !['agreed', 'held', 'asked'].every(name => parsed[name] === undefined || map(parsed[name]))) {
+    if (!parsed || parsed.schema !== TICKETS_SCHEMA || !['shown', 'tickets'].every(name => map(parsed[name])) || !['agreed', 'asked'].every(name => parsed[name] === undefined || map(parsed[name]))) {
       throw Object.assign(new Error('BANK_TICKETS_MALFORMED'), { code: 'BANK_TICKETS_MALFORMED' });
     }
-    return { ...parsed, agreed: parsed.agreed || {}, held: parsed.held || {}, asked: parsed.asked || {} };
+    return { ...parsed, agreed: parsed.agreed || {}, asked: parsed.asked || {} };
   }
 
   #fresh(entry, age = MAX_AGE_MS) {
@@ -338,7 +340,7 @@ class BankTickets {
   #save(data) {
     const keep = (record, age) => Object.fromEntries(Object.entries(record).filter(([, entry]) => this.#fresh(entry, age))
       .sort((a, b) => String(b[1].at).localeCompare(String(a[1].at))).slice(0, MAX_SESSIONS));
-    const text = `${JSON.stringify({ schema: TICKETS_SCHEMA, shown: keep(data.shown, LATE_MS), tickets: keep(data.tickets, LATE_MS), agreed: keep(data.agreed), held: keep(data.held, LATE_MS), asked: keep(data.asked, LATE_MS) })}\n`;
+    const text = `${JSON.stringify({ schema: TICKETS_SCHEMA, shown: keep(data.shown, LATE_MS), tickets: keep(data.tickets, LATE_MS), agreed: keep(data.agreed), asked: keep(data.asked, LATE_MS) })}\n`;
     fs.mkdirSync(path.dirname(this.#file), { recursive: true });
     const temp = `${this.#file}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
     try {
@@ -448,14 +450,15 @@ class BankTickets {
   // the first own reply after it gets one. `sender` points at the message (toolkit-message-sender.cjs),
   // where the host records who sent it. Returns the ticket, or null. `late` takes a note shown over half an
   // hour ago (within the day a late reply is still heard): the answer command reads GitHub again and uses
-  // the answer only if what was shown is unchanged, as for any answer (#1546 row 160).
+  // the answer only if what was shown is unchanged, as for any answer (#1546 row 160). The ticket carries the
+  // marks the answer is given under (OwnerWords), so one used later is known to be the owner's newest word.
   issue(sessionId, epoch, sender = null, { late = false } = {}) {
     const data = this.#read();
     const entry = Object.hasOwn(data.shown, sessionId) ? data.shown[sessionId] : null;
     if (!this.#fresh(entry, late ? LATE_MS : MAX_AGE_MS) || entry.epoch !== epoch) return null;
     const ticket = crypto.randomBytes(16).toString('hex');
     delete data.shown[sessionId];
-    data.tickets[sessionId] = { hash: hash(ticket), epoch, repository_mark: entry.repository_mark ?? null, repository_id: entry.repository_id, root: entry.root, bank_reference: entry.bank_reference, ...(validParts(entry.shown_parts) ? { shown_parts: entry.shown_parts } : {}), ...(entry.used === true ? { used: true } : {}), ...(sender ? { sender } : {}), shown_at: entry.at, at: this.#now().toISOString() };
+    data.tickets[sessionId] = { hash: hash(ticket), epoch, repository_mark: entry.repository_mark ?? null, repository_id: entry.repository_id, root: entry.root, bank_reference: entry.bank_reference, ...(validParts(entry.shown_parts) ? { shown_parts: entry.shown_parts } : {}), ...(entry.used === true ? { used: true } : {}), ...(sender ? { sender } : {}), words: this.#words.marks(entry.repository_id), shown_at: entry.at, at: this.#now().toISOString() };
     this.#save(data);
     return ticket;
   }
@@ -464,7 +467,7 @@ class BankTickets {
   // shown: the ticket's message was not the owner's own.
   #putBack(sessionId) {
     const data = this.#read();
-    const { hash: _hash, sender: _sender, shown_at: shownAt, at, told: _told, ...question } = data.tickets[sessionId];
+    const { hash: _hash, sender: _sender, words: _words, shown_at: shownAt, at, told: _told, ...question } = data.tickets[sessionId];
     data.shown[sessionId] = { ...question, at: shownAt || at };
     delete data.tickets[sessionId];
     this.#save(data);
@@ -505,34 +508,6 @@ class BankTickets {
     return Object.hasOwn(asked, sessionId) && this.#fresh(asked[sessionId], LATE_MS);
   }
 
-  // Keeps the owner's answer (`entry`, from take) that a read of GitHub stopped short of using, with what it
-  // answers noted again for a new one. It is used only by this run, only for exactly what was shown, and once
-  // (owner decision INT-TK421-1775). False where it could not be kept.
-  hold(sessionId, entry, answer) {
-    if (!this.rearm(sessionId, entry, { bankReference: entry.bank_reference, parts: entry.shown_parts || null })) return false;
-    const data = this.#read();
-    data.held[sessionId] = { ...data.shown[sessionId], answer: String(answer).slice(0, 400) };
-    this.#save(data);
-    return true;
-  }
-
-  // The answer kept for this run and repository within the day a late reply still counts, or null. Read only.
-  heldFor(sessionId, epoch, repositoryId) {
-    const held = this.#read().held;
-    const entry = typeof sessionId === 'string' && Object.hasOwn(held, sessionId) ? held[sessionId] : null;
-    return this.#fresh(entry, LATE_MS) && entry.epoch === epoch && entry.repository_id === repositoryId && typeof entry.answer === 'string' ? entry : null;
-  }
-
-  // Takes the kept answer off the record, before it is used or because another answer takes its place. False
-  // where none was kept.
-  release(sessionId) {
-    const data = this.#read();
-    if (!Object.hasOwn(data.held, sessionId)) return false;
-    delete data.held[sessionId];
-    this.#save(data);
-    return true;
-  }
-
   // Ends the shown note without a ticket (the reply could not count).
   drop(sessionId) {
     const data = this.#read();
@@ -563,8 +538,6 @@ class BankTickets {
     }
     const data = this.#read();
     delete data.tickets[sessionId];
-    // This answer takes the place of one kept before.
-    delete data.held[sessionId];
     this.#save(data);
     return this.peek(ticket, sessionId) === null ? entry : null;
   }

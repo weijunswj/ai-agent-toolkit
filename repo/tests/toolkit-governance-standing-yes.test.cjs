@@ -18,7 +18,7 @@ const { fixture, healthy, rowOf, run, reply, askAgain, fakeGitHub, governedSince
 
 const refuse = (file, real) => (target, ...rest) => { if (path.resolve(String(target)) === path.resolve(file)) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return real(target, ...rest); };
 const QUESTION = /\*\*Question: Fix the drifted GitHub settings\?\*\*/;
-const STANDS = /^GitHub settings: your earlier yes to this same fix stands \(it changes nothing else\), so Toolkit applies it now and does not ask again\. A fix that changes is asked once\.$/m;
+const STANDS = /^GitHub settings: your earlier yes to this same fix stands \(it changes nothing else\), so Toolkit applies it now and does not ask again\. A fix that changes is asked once\. To take the yes back, say do not fix the settings\.$/m;
 
 // A repository whose branch protection drifted, where GitHub refuses the protection write, so the fix
 // is still there after the owner's yes.

@@ -13,7 +13,7 @@ const test = require('node:test');
 const scripts = path.join(__dirname, '..', 'scripts');
 const protection = require(path.join(scripts, 'toolkit-governance-protection.cjs'));
 const { SessionEpochs } = require(path.join(scripts, 'toolkit-governance-gate.cjs'));
-const { rowOf, SESSION, run, reply, tickets, epochOf, fakeGitHub, governedSince } = require('./support/governance-summary-fixture.cjs');
+const { inChat, rowOf, SESSION, run, reply, tickets, epochOf, fakeGitHub, governedSince } = require('./support/governance-summary-fixture.cjs');
 
 const timedOut = () => ({ status: null, signal: 'SIGTERM', stdout: '', stderr: '', error: Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' }) });
 
@@ -87,4 +87,18 @@ test('red-first: a table unchanged since another chat showed it is one line ther
   epochs.start(NEXT, 'startup', null);
   const changed = await run({ ...ctx, cli: { ...ctx.cli, environment: { TOOLKIT_HOST_SESSION: NEXT } } }, ['setup']);
   assert.match(changed.out, /^\| 1\.5 \|/m);
+});
+
+// PR 2205 G2 M2: a chat the hooks did not mark (a Codex chat whose hooks wait to be trusted again) got the one line
+// each time, and the line's own advice, to say toolkit governance, printed it again.
+test('red-first: a chat Toolkit\'s hooks did not mark gets the whole table each time, and is told a reply there cannot be recorded', async t => {
+  const ctx = governedSince(t);
+  fakeGitHub(ctx);
+  assert.equal((await run(ctx, ['setup'])).code, 0);
+  const unmarked = inChat(ctx, 'session-without-hooks');
+  for (const time of ['first', 'again']) {
+    const shown = await run(unmarked, ['setup']);
+    assert.match(shown.out, /^\| 1\.5 \| Branch protection and rulesets \|/m, time);
+    assert.match(shown.out, /^Toolkit could not note this for this session \(its session-start hook did not mark it/m, time);
+  }
 });

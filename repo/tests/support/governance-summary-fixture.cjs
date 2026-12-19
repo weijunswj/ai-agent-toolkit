@@ -96,6 +96,21 @@ const epochOf = ctx => new gate.SessionEpochs({ registryOptions: ctx.registryOpt
 // The owner typing toolkit governance again: the prompt hook drops what this chat was shown, so the next
 // run shows the table in full rather than its one line for a table already shown unchanged.
 const askAgain = ctx => tickets(ctx).ask(SESSION, epochOf(ctx));
+// The owner's message `prompt` in chat `session`, through the real prompt check: what the agent is told with it.
+const says = (ctx, prompt, session = SESSION) => new gate.PromptHold({ registryOptions: ctx.registryOptions, environment: {} }).decide({ cwd: ctx.repo, prompt, sessionId: session }).context || '';
+// The same, sent on by the agent as an answer where it came with a ticket: { ticket, context, code, out, err }.
+async function answers(ctx, prompt, session = SESSION) {
+  const context = says(ctx, prompt, session);
+  const ticket = /--ticket ([0-9a-f]{32})/.exec(context)?.[1] || null;
+  return { ticket, context, ...(ticket ? await run(inChat(ctx, session), ['setup', '--answers', `${/--answers "([^:"]+): ANSWER"/.exec(context)[1]}: ${prompt}`, '--ticket', ticket]) : {}) };
+}
+// `ctx` as another chat of this repository runs it.
+const inChat = (ctx, session) => ({ ...ctx, cli: { ...(ctx.cli || {}), environment: { TOOLKIT_HOST_SESSION: session } } });
+// The same, once the session-start hook marked that chat.
+function otherChat(ctx, session) {
+  new gate.SessionEpochs({ registryOptions: ctx.registryOptions }).start(session, 'startup', governance.governanceState(ctx.repo, ctx.registryOptions).repository_id);
+  return inChat(ctx, session);
+}
 async function reply(ctx, answer) {
   const shown = tickets(ctx).pendingFor(SESSION, epochOf(ctx));
   assert.ok(shown, 'the summary waits for a change in words');
@@ -239,4 +254,4 @@ function ownRulesetGitHub(t, { requiredChecks, ci = CI, noForcePush = true, depe
   return { ctx, own, github };
 }
 
-module.exports = { CI, ownRulesetGitHub, CI_SKIPPABLE, CI_LINE, RULESET_CHECK, protectedBy, healthy, takeoverCheck, ALL_FILES, CHECKS_OK, CONFORMANT_BRANCH, CONFORMANT_SECURITY, settingsOf, agentsLast, tableOf, cellsOf, rowOf, ownerText, lastLine, running, SESSION, SLUG, RUNNING, NEEDED, fixture, ALL_RUN, QUIET, NO_APP, run, COPIES_MERGED, PLAIN_TEXT, NO_FORCE_PUSH, DEPENDABOT, SETTINGS_ON, OWN_SQAG_RULES, tickets, epochOf, reply, askAgain, fakeGitHub, governedSince };
+module.exports = { answers, inChat, otherChat, says, CI, ownRulesetGitHub, CI_SKIPPABLE, CI_LINE, RULESET_CHECK, protectedBy, healthy, takeoverCheck, ALL_FILES, CHECKS_OK, CONFORMANT_BRANCH, CONFORMANT_SECURITY, settingsOf, agentsLast, tableOf, cellsOf, rowOf, ownerText, lastLine, running, SESSION, SLUG, RUNNING, NEEDED, fixture, ALL_RUN, QUIET, NO_APP, run, COPIES_MERGED, PLAIN_TEXT, NO_FORCE_PUSH, DEPENDABOT, SETTINGS_ON, OWN_SQAG_RULES, tickets, epochOf, reply, askAgain, fakeGitHub, governedSince };

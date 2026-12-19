@@ -32,8 +32,8 @@ const turnoff = require('./toolkit-governance-turnoff.cjs');
 const { AnswerError } = journey;
 const summary = require('./toolkit-governance-summary.cjs');
 const takeoverCheck = require('./toolkit-governance-takeover.cjs');
-const { ChatReplies, MERGED_SETTINGS, heldLines } = require('./toolkit-governance-replies.cjs');
-const { STANDS, WAITS, StandingYes } = require('./toolkit-governance-standing.cjs');
+const { CHOSEN_PART, ChatReplies, MERGED_SETTINGS, REFERENCE_PREFIX, answered, changedLead, heldLines, notTold, saidIn } = require('./toolkit-governance-replies.cjs');
+const { STANDS, WAITS, StandingYes, settled } = require('./toolkit-governance-standing.cjs');
 const cleanupRoute = require('./toolkit-governance-cleanup.cjs');
 const { mergedUpdate, ProgrammeUpdateWriter, UPDATE_LANDS, RAISE_LANDS, RAISE_LANDS_OWNER } = require('./toolkit-governance-update.cjs');
 const { LiveLanes, MAX_LANES } = require('./toolkit-governance-lanes.cjs');
@@ -77,13 +77,6 @@ const REPLY_AGAIN = 'Reply again with one answer for this step.';
 const ANSWER_USED = 'Your earlier answer was already used, and this reply changes nothing. Nothing more was written.';
 const LOCAL_NO_LINE = governance.LOCAL_NO_LINE;
 const CHANGE_ANOTHER = summary.CHANGE_LATER;
-// The merged programme file as the summary read it, kept with what was shown: a reply after it changed
-// meets a change, even where that change makes a row need a read that cannot be made.
-const CHOSEN_PART = 'Programme file as merged';
-// Parts that tell a reply how to read a change, never named to the owner as what changed.
-const QUIET_PARTS = new Set([summary.UNREAD_PART, CHOSEN_PART]);
-// The reference the agent puts in front of the owner's answer, read off before the answer is parsed.
-const REFERENCE_PREFIX = /^\s*[0-9A-Za-z-]{16,19}\s*:\s*/;
 // A plain word that answers only the first time: yes, no or later on its own.
 const PLAIN_WORD = /^\s*(?:yes|y|no|later|not now)\s*[.!]*\s*$/i;
 const ALIASES = Object.freeze({ decline: 'disable' });
@@ -113,18 +106,6 @@ class GovernanceCliError extends Error {
 
 // The opening words for a prepared update: a new pull request, or the open one brought up to date.
 const preparedWords = (prepared, update) => (update.raise ? `Brought the open update ${prepared.url} up to this Toolkit` : `Prepared ${prepared.url}`);
-
-const listed = names => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] || '');
-// What could not be read now that the owner's answer (`entry`, what it was shown) needs, in words, or null
-// where what stands now can be compared with what was shown. A row unread while the programme file itself
-// changed is a change.
-function notTold(entry, { view, reference, parts }) {
-  if (view.kind === 'line') return view.code ? 'this repository on GitHub' : null;
-  if (entry.bank_reference === reference || view.kind !== 'summary') return null;
-  const { unread } = view.standing();
-  const changed = governanceBank.changedParts(entry.shown_parts, parts);
-  return unread.length && changed.includes(summary.UNREAD_PART) && !changed.includes(CHOSEN_PART) ? listed(unread) : null;
-}
 
 class ToolkitGovernanceCli {
   #replies; #proposals; #proposalsLive; #pullOutcome; #stdout; #stderr; #ask; #confirm; #interactive; #cwd; #registryOptions; #discoveryGh; #refresh; #rulesetReader; #rulesetCreator; #dependabotExclusionWriter; #stateRulesetCreator; #protectionReader; #protectionWriter; #ownRulesetWriter; #securityReader; #securityWriter; #securityFileWriter; #hookReader; #queueReader; #appReader; #switchTransport; #permissionsChecker; #environment; #adoptionWriter; #plainTextInstaller; #firstSweep; #weaknessTasks; #copiesReader; #doneWhen; #parentHolder; #parentSeed; #sweepStarter; #sweepRunReader; #finishedSweepReader; #sweepRefusal; #parentPageReader; #offRulesets; #appRemover; #waitClock; #waiting = false; #workflowReader; #workflowWriter; #settingsMaker; #offReaders; #running;
@@ -619,7 +600,8 @@ class ToolkitGovernanceCli {
       const cause = refreshed.refreshed === false ? refreshed.error : null;
       const lasting = LASTING_REFRESH_CAUSES.includes(cause);
       if (answers !== null && !lasting) return this.#hold(this.#taken(state, ticket), answers, MERGED_SETTINGS);
-      if (answers === null && !json && !lasting && this.#replies.kept(state.repository_id)) return this.#stillHeld(MERGED_SETTINGS);
+      const held = answers === null && !json && !lasting ? this.#replies.kept(state.repository_id) : null;
+      if (held?.newest) return this.#stillHeld(held.entry, MERGED_SETTINGS);
       this.#print(json, { state: state.state, writes: 0 }, answers === null ? [bankUnreadLine(cause, refreshed), '', BANK_UNREAD_AGENTS] : [bankUnreadLine(cause, refreshed, true)]);
       return 1;
     }
@@ -631,15 +613,17 @@ class ToolkitGovernanceCli {
       if (view.kind === 'summary' && view.standing().unread.length) ({ view, found, reference, referenceOf, parts, specs } = this.#readView(state));
       const held = json ? null : this.#replies.kept(state.repository_id);
       if (held) {
-        const unsure = notTold(held, { view, reference, parts });
-        // An answer that cannot be taken off the record is never used: it could be used twice.
-        if (unsure || !this.#replies.release()) return this.#stillHeld(unsure || 'the record of your answer');
+        const unsure = held.newest ? notTold(held.entry, { view, reference, parts }) : null;
+        if (unsure) return this.#stillHeld(held.entry, unsure);
+        // An answer this run cannot take off the record is never used: it could be used twice.
+        const taken = this.#replies.claim(state.repository_id);
+        if (!taken && this.#replies.kept(state.repository_id)) return this.#stillHeld(held.entry, 'the record of your answer');
         this.#heldEnd = 'used';
-        if (held.bank_reference === reference) {
-          this.#print(false, {}, ['The read works now and nothing Toolkit showed has changed, so your earlier answer is used:', '']);
-          return await this.#useAnswer(state, { view, found, reference, parts }, held, held.answer);
-        }
-        return this.#changedSince(state, { view, reference, parts }, held);
+        if (!taken) { this.#print(false, {}, ['Another run of Toolkit on this computer just took your earlier answer, so this one did nothing.']); return BANK_SHOWN; }
+        if (!taken.newest) return this.#changedSince(state, { view, reference, parts }, taken.entry, `You wrote something after your earlier answer (${saidIn(taken.entry)}), so it was not used and nothing was written.`);
+        if (taken.entry.bank_reference !== reference) return this.#changedSince(state, { view, reference, parts }, taken.entry);
+        this.#print(false, {}, ['The read works now and nothing Toolkit showed has changed, so your earlier answer is used:', '']);
+        return await this.#useAnswer(state, { view, found, reference, parts }, taken.entry, taken.entry.answer);
       }
       if (!json && view.kind === 'summary' && view.due.length && !this.#replies.cloud) {
         await this.#doAgreed(view.due);
@@ -659,14 +643,15 @@ class ToolkitGovernanceCli {
     // A row this read could not make though the one shown could (on a computer at full load, a read that ran
     // out of time) is read once more, and never counts as a change: the answer is kept, never used on the
     // half-read table (SQAG takeover review A2: answers were refused over and over as "changed").
-    if (notTold(entry, { view, reference, parts })) ({ view, found, reference, parts } = this.#readView(state));
+    ({ view, found, reference, parts } = answered(entry, { view, found, reference, referenceOf, parts }));
+    if (notTold(entry, { view, reference, parts })) ({ view, found, reference, parts } = answered(entry, this.#readView(state)));
     const unsure = notTold(entry, { view, reference, parts });
     if (unsure) return this.#hold(entry, answers, unsure);
     if (view.kind === 'line' || view.kind === 'journey-run') {
       this.#print(false, {}, [...(view.lines || ['Setup is carrying on with its own steps here, which take no answer: say toolkit governance to see them.']), 'The answer was not used.']);
       return 0;
     }
-    if (entry.bank_reference !== reference) return this.#changedSince(state, { view, reference, parts }, entry);
+    if (entry.bank_reference !== reference) return this.#changedSince(state, this.#unagreed(state, { view, reference, parts }), entry);
     return await this.#useAnswer(state, { view, found, reference, parts }, entry, answers);
   }
 
@@ -682,27 +667,36 @@ class ToolkitGovernanceCli {
   // Keeps the owner's answer because a read it needs (`what`) did not finish: not used, not refused, and open
   // for a new answer to what was shown.
   #hold(entry, answer, what) {
-    if (this.#replies.keep(entry, answer)) return this.#stillHeld(what, false);
+    if (this.#replies.keep(entry, answer)) return this.#stillHeld(entry, what, false);
     this.#print(false, {}, [`A read of ${what} ran out of time on this computer or failed, and Toolkit could not keep the answer (its user-state folder could not be written), so it was not used and nothing was written. Type toolkit governance again in a moment.`]);
     return 1;
   }
 
   // Says the kept answer still waits; setup --wait then reads again by itself (#waitForStep).
-  #stillHeld(what, again = true) {
+  #stillHeld(entry, what, again = true) {
     this.#heldEnd = 'kept';
+    this.#replies.reopen(entry);
     this.#running = { step: 0, head: heldLines(what, true)[0], late: `a read still did not finish on this computer after ${journey.SWEEP_WAIT_MINUTES} minutes`, fix: 'say toolkit governance in a while: your answer is still kept and is used then if nothing has changed' };
     this.#print(false, {}, heldLines(what, again));
     return BANK_SHOWN;
   }
 
   // What was shown changed since (another session, or GitHub): the answer is not used, what changed is named
-  // where the note says, and what stands now is shown in its place, open for the owner's next reply.
-  #changedSince(state, { view, reference, parts }, entry) {
-    const changed = governanceBank.changedParts(entry.shown_parts, parts).filter(name => !QUIET_PARTS.has(name));
-    const what = changed.length ? ` What changed: ${listed(changed)}.` : '', said = entry.answer ? `your earlier answer (${entry.answer.replace(REFERENCE_PREFIX, '').replace(/\s+/g, ' ')})` : 'the answer';
-    if (!view.show) { this.#print(false, {}, [`What Toolkit showed has changed since, so ${said} was not used and nothing was written.${what}`, '', ...(view.lines || ['Say toolkit governance to see setup\'s next step.'])]); return BANK_SHOWN; }
+  // where the note says, and what stands now is shown in its place, open for the owner's next reply. `why` is said
+  // in place of that where something else ended the answer.
+  #changedSince(state, { view, reference, parts }, entry, why = null) {
+    const lead = why || changedLead(entry, parts);
+    if (!view.show) { this.#print(false, {}, [lead, '', ...(view.lines || ['Say toolkit governance to see setup\'s next step.'])]); return BANK_SHOWN; }
     if (view.kind === 'summary') this.#replies.tableShown(state, reference, parts);
-    return this.#again(entry, reference, [`What Toolkit showed has changed since, so ${said} was not used and nothing was written.${what} Here it is as it stands now:`, '', view.show()], view.kind === 'summary' ? CHANGE_ANOTHER : REPLY_AGAIN, parts);
+    return this.#again(entry, reference, [`${lead} Here it is as it stands now:`, '', view.show()], view.kind === 'summary' ? CHANGE_ANOTHER : REPLY_AGAIN, parts);
+  }
+
+  // Words of the owner's that Toolkit cannot place may take an earlier yes back, so none stands after them: what the
+  // yeses covered is asked again, in the table as read now.
+  #unagreed(state, read) {
+    const { kinds = [] } = read.view;
+    for (const kind of kinds) this.#yes(state).spend(kind);
+    return kinds.length ? this.#readView(state) : read;
   }
 
   // The owner's answer to exactly what stands now, parsed and applied. Shown once: a reply that cannot be used
@@ -710,13 +704,16 @@ class ToolkitGovernanceCli {
   async #useAnswer(state, { view, found, reference, parts }, entry, answers) {
     const again = (lines, reply) => this.#again(entry, reference, lines, reply, parts);
     const answer = answers.replace(REFERENCE_PREFIX, '');
+    this.#given = entry.words || null;
+    const unplaced = why => this.#changedSince(state, this.#unagreed(state, { view }), entry, `${why} Your earlier yes no longer stands, and nothing was written.`);
     // After an answer was used, a plain yes, no or later meant for something else is never read as a
     // second one (a stray yes after "later" once made the store, parent issue and pull request).
-    if (entry.used === true && PLAIN_WORD.test(answer)) return again([ANSWER_USED], view.kind === 'summary' ? CHANGE_ANOTHER : REPLY_AGAIN);
+    if (entry.used === true && PLAIN_WORD.test(answer) && !view.kinds?.length) return again([ANSWER_USED], view.kind === 'summary' ? CHANGE_ANOTHER : REPLY_AGAIN);
     let chosen;
     try { chosen = view.parse(answer); }
     catch (error) {
       if (!(error instanceof AnswerError)) throw error;
+      if (view.kinds?.length) return unplaced(error.message);
       // After a used answer, a reply that is not one (a bare ok) is not a lost answer.
       if (entry.used === true) return again([ANSWER_USED], CHANGE_ANOTHER);
       return again([`${error.message} Nothing was written.`], view.kind === 'summary' ? CHANGE_ANOTHER : REPLY_AGAIN);
@@ -739,7 +736,8 @@ class ToolkitGovernanceCli {
         let now = { reference, parts };
         try {
           const after = this.#readView(state);
-          if (after.view.kind === 'summary' && after.reference !== reference) {
+          // After a no, what it took back is asked at the next showing, not at once.
+          if (after.view.kind === 'summary' && after.reference !== reference && !Object.values(chosen).includes('no')) {
             this.#print(false, {}, ['', 'With that change, here it is as it stands now:', '', after.view.show()]);
             this.#replies.tableShown(state, after.reference, after.parts);
             now = after;
@@ -829,6 +827,7 @@ class ToolkitGovernanceCli {
     this.#stdout.write(`${current.show()}\n`);
     for (let tries = 1; ; tries += 1) {
       const reply = tries > TERMINAL_TRIES ? '' : String(await this.#ask(current.kind === 'summary' ? 'A change, or Enter for none: ' : 'Your answer: ')).trim();
+      if (reply) this.#given = this.#replies.typed(reply, state.repository_id);
       if (!reply) { this.#print(false, {}, ['Nothing was written.']); return current.kind === 'summary' ? 0 : 1; }
       let chosen;
       try { chosen = current.parse(reply); }
@@ -883,11 +882,17 @@ class ToolkitGovernanceCli {
   }
 
   // The governance summary as a view (#view), from the `facts` read for it; `finished` is setup's last step.
-  #summaryView({ state, merged, read, copies, facts, finished = false }) {
+  // `asked` is the view as it reads with nothing taken as agreed yet, for an answer to the table that asked it.
+  #summaryView({ state, merged, read, copies, facts, finished = false, asked: plain = null }) {
     // An owner's yes stands for the same offer until it is done or changes (#1546 row 162: SQAG's owner was
     // asked the same fix again after saying yes): it is not asked again but done under that yes (#bank).
-    const settled = this.#settled(state, facts, copies);
-    ({ facts } = settled);
+    const before = facts;
+    const agreed = plain ? { facts, kinds: plain, waits: false } : settled(this.#yes(state), facts, { root: state.root, copies });
+    ({ facts } = agreed);
+    const { kinds } = agreed;
+    // What to do now under those yeses, in #bank.
+    const runs = { settings: () => this.#fixSettings(state, before.settings.fix), update: () => this.#applyChange(state, { update: 'yes', agreed: true }, before.update), copies: () => this.#applyChange(state, { cleanCopies: true, agreed: true }) };
+    const due = plain ? [] : kinds.filter(kind => kind !== 'settings' || !agreed.waits).map(kind => ({ kind, run: runs[kind] }));
     let held = false;
     try { const result = require('./toolkit-governance-ready.cjs').readiness(state, this.#registryOptions); held = result.applies && !result.ready; } catch { held = false; }
     // The summary's text, made once, when a run first shows it to the owner: it files each weakness
@@ -921,7 +926,7 @@ class ToolkitGovernanceCli {
     const agents = [named ? governanceBank.agentsMerge(named.number, governanceBank.MERGE_TICKET.summary) : governanceBank.agentsSummary(), this.#unreadRows(state, facts)].filter(Boolean).join(' ');
     // The steps still left once an answer is applied, from the facts as that answer leaves them.
     const left = (adjust = value => value) => summary.stepsLeftLines(adjust(facts));
-    return { kind: 'summary', due: settled.due, waits: settled.waits, show: shown, unchanged, parts: [...summary.summaryParts(facts), [CHOSEN_PART, merged || null]], agents, update: facts.update, fix, fixParts: facts.settings?.fixParts, table, left, standing: () => summary.standing(facts), parse: reply => summary.parseChange(reply, { table: summary.summaryRows(facts).rows, copies: cleanable && !facts.copies?.agreed, rows: summary.rowConversionOffered(facts), update: Boolean(asked.update), fix: Boolean(asked.fix) }) };
+    return { kind: 'summary', kinds, due, waits: agreed.waits, asked: plain || !kinds.length ? null : () => this.#summaryView({ state, merged, read, copies, finished, facts: before, asked: kinds }), show: shown, unchanged, parts: [...summary.summaryParts(facts), [CHOSEN_PART, merged || null]], agents, update: facts.update, fix, fixParts: facts.settings?.fixParts, table, left, standing: () => summary.standing(facts), parse: reply => summary.parseChange(reply, { table: summary.summaryRows(facts).rows, copies: cleanable && !facts.copies?.agreed, rows: summary.rowConversionOffered(facts), update: Boolean(asked.update), fix: Boolean(asked.fix), agreed: kinds }) };
   }
 
   // The setup step that is not done yet (toolkit-governance-journey.cjs), from the answers this
@@ -1363,29 +1368,10 @@ class ToolkitGovernanceCli {
     return outcome.result === 'done' ? 0 : 2;
   }
 
-  #yes(state) { return new StandingYes({ registryOptions: this.#registryOptions, repositoryId: state.repository_id }); }
+  #yes(state) { return new StandingYes({ registryOptions: this.#registryOptions, repositoryId: state.repository_id, given: this.#given }); }
 
-  // The offers the owner already said yes to (toolkit-governance-standing.cjs): { facts, due, waits }, `facts`
-  // with none of them asked, `due` those to do now under that yes, in #bank.
-  #settled(state, facts, copies) {
-    const yes = this.#yes(state);
-    const due = [];
-    const { fix = null, fixParts = {} } = facts.settings || {};
-    const settings = yes.judge('settings', fix, { parts: fixParts, unread: facts.partly });
-    if (settings === 'stands') due.push({ kind: 'settings', run: () => this.#fixSettings(state, fix) });
-    if (settings) facts = { ...facts, settings: { ...facts.settings, fix: null } };
-    const { update } = facts;
-    const offer = update?.offer && !update.open ? update.offer : null;
-    if (yes.judge('update', offer && [offer, update.raise?.url || null])) {
-      due.push({ kind: 'update', run: () => this.#applyChange(state, { update: 'yes' }, update) });
-      facts = { ...facts, update: { ...update, offer: null, agreed: true } };
-    }
-    if (copies?.ok && facts.copies?.files > 0 && yes.judge('copies', [state.root, copies.offer])) {
-      due.push({ kind: 'copies', run: () => this.#applyChange(state, { cleanCopies: true }) });
-      facts = { ...facts, copies: { ...facts.copies, agreed: true } };
-    }
-    return { facts, due, waits: settings === 'waits' };
-  }
+  // The marks the answer being applied was given under (toolkit-governance-words.cjs).
+  #given = null;
 
   // Does what the owner's earlier yes covers (`due`), each said first. One that fails says why and keeps its yes.
   async #doAgreed(due) {
@@ -1573,6 +1559,7 @@ class ToolkitGovernanceCli {
     const without = key => facts => ({ ...facts, ...(key === 'fix' ? { settings: facts.settings ? { ...facts.settings, fix: null } : facts.settings } : { update: null }) });
     const numbered = pull => (Number.isSafeInteger(pull?.number) && pull.number > 0 ? pull.number : null);
     if (chosen.fix === 'no') {
+      this.#yes(state).spend('settings');
       this.#print(false, {}, ['GitHub settings: not changed. Nothing was written; Toolkit asks again next time.', ...stillLeft(without('fix'))]);
       return 0;
     }
@@ -1584,6 +1571,7 @@ class ToolkitGovernanceCli {
       });
     }
     if (chosen.update === 'no') {
+      this.#yes(state).spend('update');
       this.#print(false, {}, ['Programme file: not updated. Nothing was written; Toolkit asks again next time.', ...stillLeft(without('update'))]);
       return 0;
     }
@@ -1594,7 +1582,7 @@ class ToolkitGovernanceCli {
         return 0;
       }
       // The yes stands until the update is prepared, so a run GitHub could not finish is not asked again.
-      this.#yes(state).say('update', [update.offer, update.raise?.url || null]);
+      if (!chosen.agreed) this.#yes(state).say('update', [update.offer, update.raise?.url || null]);
       const prepared = this.#updateWriter().prepare(state.root, update.offer, update.raise);
       this.#yes(state).spend('update');
       const lands = Boolean(prepared.raise_only && update.task_auto_merge);
@@ -1621,9 +1609,14 @@ class ToolkitGovernanceCli {
       this.#print(false, {}, converted.lines);
       return converted.ok ? 0 : 1;
     }
+    if (chosen.cleanCopies === 'no') {
+      this.#yes(state).spend('copies');
+      this.#print(false, {}, ['Toolkit instruction copies: not removed. Nothing was written.']);
+      return 0;
+    }
     if (chosen.cleanCopies) {
       const found = this.#cleanup(state.root, false);
-      if (found.ok) this.#yes(state).say('copies', [state.root, found.offer]);
+      if (found.ok && !chosen.agreed) this.#yes(state).say('copies', [state.root, found.offer]);
       const cleaned = this.#cleanup(state.root, true);
       if (cleaned.ok) this.#yes(state).spend('copies');
       this.#print(false, {}, cleaned.lines);

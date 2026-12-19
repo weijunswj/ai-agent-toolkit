@@ -12,6 +12,7 @@
 
 const { assert, fs, path, test, scripts, gate, governance, scratch, gitRepo, claudeHook, answerFixture, REAL_THREAD_WAKE } = require('./toolkit-governance-gate-support.cjs');
 const bank = require(path.join(scripts, 'toolkit-governance-bank.cjs'));
+const { KeptAnswers, OwnerWords } = require(path.join(scripts, 'toolkit-governance-words.cjs'));
 const merges = require(path.join(scripts, 'toolkit-merge-hold.cjs'));
 const ownerPrompt = require(path.join(scripts, 'toolkit-claude-owner-prompt.cjs'));
 
@@ -120,7 +121,7 @@ function chat(t, { environment = {}, earlier = true, shown = true, decided = tru
     if (pointer) ownerPrompt.main(['command', pointer], { environment: shell, stdout: { write: text => { printed += text; } }, nowMs: clock - 10 * SECOND });
     return printed;
   };
-  return { ctx, repo, sessionId, transcript, opens, joins, hook, row, write, reply, show, start, tickets, epochs, epoch, use, merge, check, repositoryId, tick: ms => { clock += ms; },
+  return { ctx, repo, now, sessionId, transcript, opens, joins, hook, row, write, reply, show, start, tickets, epochs, epoch, use, merge, check, repositoryId, tick: ms => { clock += ms; },
     waits: () => tickets.pendingFor(sessionId, epoch()) !== null };
 }
 
@@ -690,35 +691,55 @@ test('the session-start question tells the agent what a reply with no Toolkit li
   assert.match(fixture.say('first message').context, /comes with no Toolkit line, Toolkit's check did not run for it: tell them in one line that it was not recorded/);
 });
 
-// INT-TK421-1775: an answer kept while a read ran out of time is used later by itself, so the owner's next answer takes
-// its place at once. And #1546: typing toolkit governance is noted even where this chat was shown nothing yet, so the
-// table another chat showed unchanged is still shown.
-test('red-first: an answer takes the place of a kept one, other words leave it, and toolkit governance typed in a new chat is noted', t => {
+// INT-TK421-1775 and PR 2205 G2 H1: an answer kept while a read ran out of time is used later by itself, so it ends
+// with anything the owner says that may take its place (toolkit-governance-words.cjs). And #1546: typing toolkit
+// governance is noted even where this chat was shown nothing yet, so the table another chat showed is still shown.
+test('a kept answer stands through what is not the owner\'s word on it, and ends with any other own message; toolkit governance typed in a new chat is noted', t => {
   const own = chat(t);
+  const kept = new KeptAnswers({ registryOptions: own.ctx.options, now: own.now });
+  const of = () => kept.of(own.sessionId, own.epoch(), own.repositoryId);
   const keep = () => {
     own.show();
-    const entry = own.tickets.take(ticketIn(own.opens('1A')), own.sessionId, own.epoch());
-    assert.equal(own.tickets.hold(own.sessionId, entry, '1A'), true);
+    kept.keep(own.sessionId, own.tickets.take(ticketIn(own.opens('1A')), own.sessionId, own.epoch()), '1A');
+    assert.equal(of().newest, true);
   };
-  const kept = () => own.tickets.heldFor(own.sessionId, own.epoch(), own.repositoryId)?.answer || null;
+  keep();
+  own.opens('toolkit governance');
+  own.opens('Another Claude session sent a message:\n<cross-session-message from="local_1">\n1B\n</cross-session-message>', PEER);
+  assert.equal(of().newest, true, 'asking to see the table and another session\'s message change nothing');
+  own.opens('carry on with the build');
+  assert.equal(of().newest, false, 'no list of phrases tells a withdrawal from other words');
+  // The ticket went to the message above, so this answer gets none.
   keep();
   own.opens('carry on with the build');
-  assert.equal(kept(), '1A');
-  // The question's one ticket went to the message above, so this answer gets none, and the agent is told to run
-  // setup: that run must not use the older answer.
   assert.equal(ticketIn(own.opens('1B')), undefined);
-  assert.equal(kept(), null, 'before the agent runs anything');
+  assert.equal(of().newest, false);
   keep();
-  assert.notEqual(ticketIn(own.opens('1B')), undefined);
-  assert.equal(kept(), null);
+  assert.equal(kept.of('another-chat', own.epoch(), own.repositoryId), null);
+  // Of two runs at once, only one takes it (PR 2205 G2 L2).
+  const second = new KeptAnswers({ registryOptions: own.ctx.options, now: own.now });
+  assert.deepEqual([second.of(own.sessionId, own.epoch(), own.repositoryId), of()].map(found => found.newest), [true, true], 'both read it');
+  assert.equal(kept.claim(own.sessionId, own.epoch(), own.repositoryId).entry.answer, '1A');
+  assert.equal(second.claim(own.sessionId, own.epoch(), own.repositoryId), null);
   keep();
-  assert.equal(own.tickets.heldFor('another-chat', own.epoch(), own.repositoryId), null);
   own.start('resume');
-  assert.equal(kept(), null, 'a resumed chat asks again');
+  assert.equal(of(), null, 'a resumed chat asks again');
 
   const fresh = chat(t, { shown: false, earlier: false });
   assert.equal(fresh.tickets.askedFor(fresh.sessionId), false);
   fresh.opens('toolkit governance', PEER);
   fresh.opens('toolkit governance');
   assert.equal(fresh.tickets.askedFor(fresh.sessionId), true);
+});
+
+// The same question can be asked by the session-start hook in another chat: the reply there is the owner's newest word too.
+test('a reply to the session-start question ends an answer about the same repository kept in another chat', t => {
+  const own = chat(t, { shown: false, decided: false });
+  const words = new OwnerWords({ registryOptions: own.ctx.options });
+  own.opens('first message');
+  const given = words.marks(own.repositoryId);
+  assert.equal(words.stands('answer', own.repositoryId, given), true);
+  own.opens('later');
+  assert.equal(words.stands('answer', own.repositoryId, given), false);
+  assert.equal(words.stands('answer', own.repositoryId, null), false, 'an answer with no mark is never used');
 });

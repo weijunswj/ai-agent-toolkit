@@ -2,19 +2,61 @@
 
 // This chat's side of a governance question (toolkit-governance.cjs): what it was shown, the owner's reply
 // with its one-use ticket, and an answer kept because a read it needs did not finish. The notes themselves are
-// BankTickets (toolkit-governance-bank.cjs); this object binds them to the chat and its run.
+// BankTickets (toolkit-governance-bank.cjs) and KeptAnswers (toolkit-governance-words.cjs); this object binds them
+// to the chat and its run.
 
 const gate = require('./toolkit-governance-gate.cjs');
 const governanceBank = require('./toolkit-governance-bank.cjs');
+const summary = require('./toolkit-governance-summary.cjs');
 const { LastShown } = require('./toolkit-governance-standing.cjs');
+const { KeptAnswers, OwnerWords } = require('./toolkit-governance-words.cjs');
 
 // What the owner is told when a read their answer needs did not finish: the answer is kept, neither used nor
 // refused, and used by itself once a read works and shows nothing changed (owner decision INT-TK421-1775).
 const MERGED_SETTINGS = 'the settings merged for this repository';
-const heldLines = (what, again = false) => [`Your answer is ${again ? 'still ' : ''}kept, not used yet: a read of ${what} ran out of time on this computer (as when it is busy) or failed, so Toolkit cannot tell whether what it showed has changed. Nothing was written.`, 'Toolkit uses it by itself once the read works and shows nothing changed, so it need not be said again. A new answer takes its place.'];
+const heldLines = (what, again = false) => [`Your answer is ${again ? 'still ' : ''}kept, not used yet: a read of ${what} ran out of time on this computer (as when it is busy) or failed, so Toolkit cannot tell whether what it showed has changed. Nothing was written.`, 'Toolkit uses it by itself once the read works and shows nothing changed, so it need not be said again. To change it or take it back, just say so here: once you write anything else in this chat, it is not used, and Toolkit shows the table and asks again.'];
+
+// ---- an answer against what stands now ----
+
+// The merged programme file as the summary read it, kept with what was shown: a reply after it changed
+// meets a change, even where that change makes a row need a read that cannot be made.
+const CHOSEN_PART = 'Programme file as merged';
+// Parts that tell a reply how to read a change, never named to the owner as what changed.
+const QUIET_PARTS = new Set([summary.UNREAD_PART, CHOSEN_PART]);
+// The reference the agent puts in front of the owner's answer, read off before the answer is parsed.
+const REFERENCE_PREFIX = /^\s*[0-9A-Za-z-]{16,19}\s*:\s*/;
+
+const listed = names => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] || '');
+// What could not be read now that the owner's answer (`entry`, what it was shown) needs, in words, or null
+// where what stands now can be compared with what was shown. A row unread while the programme file itself
+// changed is a change.
+function notTold(entry, { view, reference, parts }) {
+  if (view.kind === 'line') return view.code ? 'this repository on GitHub' : null;
+  if (entry.bank_reference === reference || view.kind !== 'summary') return null;
+  const { unread } = view.standing();
+  const changed = governanceBank.changedParts(entry.shown_parts, parts);
+  return unread.length && changed.includes(summary.UNREAD_PART) && !changed.includes(CHOSEN_PART) ? listed(unread) : null;
+}
+
+// The kept answer's own words, as Toolkit names them.
+const saidIn = entry => entry.answer.replace(REFERENCE_PREFIX, '').replace(/\s+/g, ' ');
+
+// The read (#readView) as the table the owner answers (`entry`) had it: a yes that stands takes its question out of
+// the table, and an answer to the table that still asked it goes to that one (PR 2205 G2 M1).
+function answered(entry, read) {
+  const asked = entry.bank_reference === read.reference ? null : read.view.asked?.();
+  const reference = asked ? read.referenceOf(asked) : null;
+  return reference === entry.bank_reference ? { ...read, view: asked, reference, parts: governanceBank.shownParts(asked.parts) } : read;
+}
+
+// Said where what was shown changed since the answer (`entry`), naming what changed where the note says.
+function changedLead(entry, parts) {
+  const changed = governanceBank.changedParts(entry.shown_parts, parts).filter(name => !QUIET_PARTS.has(name));
+  return `What Toolkit showed has changed since, so ${entry.answer ? `your earlier answer (${saidIn(entry)})` : 'the answer'} was not used and nothing was written.${changed.length ? ` What changed: ${listed(changed)}.` : ''}`;
+}
 
 class ChatReplies {
-  #registryOptions; #tickets; #epochs;
+  #registryOptions; #tickets; #epochs; #kept; #words;
 
   // `session` this chat's id where the host gave one; `cloud` a cloud session, which skips the reply check, so the
   // owner's chat answer there can never be recorded.
@@ -22,6 +64,8 @@ class ChatReplies {
     this.#registryOptions = registryOptions;
     this.#tickets = new governanceBank.BankTickets({ registryOptions });
     this.#epochs = new gate.SessionEpochs({ registryOptions });
+    this.#kept = new KeptAnswers({ registryOptions });
+    this.#words = new OwnerWords({ registryOptions });
     this.session = typeof session === 'string' && session !== '' ? session : null;
     this.cloud = cloud;
   }
@@ -40,22 +84,35 @@ class ChatReplies {
     try { entry = this.session ? this.#tickets.take(ticket, this.session, this.epoch()) : null; } catch (error) {
       if (error.code === governanceBank.SENDER_REFUSED) throw error;
     }
+    if (entry) { try { this.#kept.drop(this.session); } catch { /* this newer answer already ended it (OwnerWords) */ } }
     return entry && entry.repository_id === repositoryId ? entry : null;
   }
 
-  // Keeps the owner's answer for a later read; false where it could not be kept.
+  // Keeps the owner's answer for a later read, with what it answers open for a new one; false where it could not be kept.
   keep(entry, answer) {
-    try { return this.#tickets.hold(this.session, entry, answer); } catch { return false; }
+    try {
+      this.#kept.keep(this.session, entry, answer);
+      return this.rearm(entry, { bankReference: entry.bank_reference, parts: entry.shown_parts || null });
+    } catch { return false; }
   }
 
-  // The answer kept for this run and repository, or null.
-  kept(repositoryId) {
-    try { return this.session && !this.cloud ? this.#tickets.heldFor(this.session, this.epoch(), repositoryId) : null; } catch { return null; }
+  // The answer kept for this run and repository ({ entry, newest }, KeptAnswers.of), or null.
+  kept(repositoryId) { return this.session && !this.cloud ? this.#kept.of(this.session, this.epoch(), repositoryId) : null; }
+
+  // The same, taken off the record for this run alone to use; null where it is gone or cannot be taken.
+  claim(repositoryId) { return this.#kept.claim(this.session, this.epoch(), repositoryId); }
+
+  // Opens what a kept answer answers for a new one, where this chat no longer has it open (the owner typed toolkit
+  // governance since), so the new one gets its ticket.
+  reopen(entry) {
+    try { if (this.#tickets.standing(this.session, this.epoch()).entry) return; } catch { return; }
+    this.rearm(entry, { bankReference: entry.bank_reference, parts: entry.shown_parts || null });
   }
 
-  // Takes the kept answer off the record; false where it is not proven off, so it is not used.
-  release() {
-    try { return this.#tickets.release(this.session); } catch { return false; }
+  // The owner's answer typed in their own terminal: their newest words too, whichever chat an older one is kept in.
+  typed(text, repositoryId) {
+    try { this.#words.heard({ text, repositories: [repositoryId] }); } catch { this.#kept.endAll(); }
+    return this.#words.marks(repositoryId);
   }
 
   // Notes the same questions again for this run, so the owner's next own reply answers them; false where that failed.
@@ -86,9 +143,10 @@ class ChatReplies {
   }
 
   // Where the owner last saw this same table, every part of it unchanged: { chat: 'this' }, { chat: 'another', at } or
-  // null, where it is shown. A chat the owner asked for the table in, or that was shown another one, gets it in full.
+  // null, where it is shown. A chat the owner asked for the table in, or that was shown another one, gets it in full,
+  // as does one Toolkit's hooks did not mark: nothing can note there that the owner asked for it.
   seen(state, reference, parts) {
-    if (!this.session) return null;
+    if (!this.epoch()) return null;
     try {
       const standing = this.#tickets.standing(this.session, this.epoch());
       if (standing.entry) return this.#tickets.sameAsShown(this.session, this.epoch(), reference, parts) ? { chat: 'this' } : null;
@@ -99,4 +157,4 @@ class ChatReplies {
   }
 }
 
-module.exports = Object.freeze({ ChatReplies, MERGED_SETTINGS, heldLines });
+module.exports = Object.freeze({ CHOSEN_PART, ChatReplies, MERGED_SETTINGS, REFERENCE_PREFIX, answered, changedLead, heldLines, notTold, saidIn });

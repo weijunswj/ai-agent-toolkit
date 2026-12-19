@@ -1187,8 +1187,9 @@ function changeByNumber(said, rows, refuse) {
 // the cleanup, the DONE WHEN backfill, the programme file update and the settings fix. Its questions are
 // numbered as questionNumbers numbers them; with two open, an answer names its number, one at a time. A
 // whole number with a letter (1A) answers its question while one is open; a row number has a dot, or
-// "change" before it.
-function parseChange(text, { table = [], copies = false, rows = false, update = false, fix = false } = {}) {
+// "change" before it. A no to what was offered, or to one of `agreed` (the offers an earlier yes covers), may name it
+// in words: { cleanCopies: 'no' } for the cleanup.
+function parseChange(text, { table = [], copies = false, rows = false, update = false, fix = false, agreed = [] } = {}) {
   const { AnswerError } = require('./toolkit-governance-journey.cjs');
   const questions = [update ? 'update' : null, fix ? 'fix' : null].filter(Boolean);
   const asked = questions.length === 2 ? ' To answer, say question 1 or 2 with A or B, one at a time (for example 2A).' : questions.length ? ' To answer, say 1A or 1B.' : '';
@@ -1209,6 +1210,10 @@ function parseChange(text, { table = [], copies = false, rows = false, update = 
   if (numbered && questions[Number(numbered[1]) - 1]) return { [questions[Number(numbered[1]) - 1]]: numbered[2] ? 'yes' : 'no' };
   const bare = /^(?:(a)(?:\W+yes)?|(yes)|b(?:\W+no)?|no)$/.exec(lower);
   if (bare && questions.length === 1) return { [questions[0]]: bare[1] || bare[2] ? 'yes' : 'no' };
+  const back = /^(?:do not|don't|stop|cancel)(?: (?:fix|fixing|change|changing|update|updating|bring|clean|cleaning|remove|removing)(?: up)?)?(?: the| my yes to the)? (?:(programme file)(?: update| up to date)?|((?:drifted )?(?:github )?settings(?: fix)?)|(?:instruction )?copies(?: cleanup)?)$/.exec(lower);
+  if (back?.[1] && (update || agreed.includes('update'))) return { update: 'no' };
+  if (back?.[2] && (fix || agreed.includes('settings'))) return { fix: 'no' };
+  if (back && !back[1] && !back[2] && (copies || agreed.includes('copies'))) return { cleanCopies: 'no' };
   if (update && /^(?:update|bring) (?:the )?programme file(?: up to date)?$/.test(lower)) return { update: 'yes' };
   if (fix && /^fix (?:the )?(?:drifted )?(?:github )?settings$/.test(lower)) return { fix: 'yes' };
   const lanes = /^(?:change )?(?:the )?live lanes(?: to| =|:)? (.+)$/.exec(lower);
