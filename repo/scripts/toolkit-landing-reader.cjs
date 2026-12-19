@@ -29,7 +29,9 @@
 // refuses, or a write whose path, with its holes filled in, may be one. A filled-in method is a write. The
 // first two and an API write count behind any other program name too, since it may be a renamed gh (./hub), but a
 // write whose path is hidden whole counts there only where the text names GitHub's API or hands gh on
-// (namesGithub): `node server.js api -X PUT "$URL"` is that program's own.
+// (namesGithub): `node server.js api -X PUT "$URL"` is that program's own. A hole in an API path may be any
+// stretch of a landing's path, its start included (`$P/5/merge`), where the rest shows a whole landing word or the
+// text holds the hidden ones (stretchLands).
 // gh's subcommands are read in their own lower case, so prose such as "the PR merge card" is no landing.
 //
 // The cost is linear in the command's length. The text is only ever read, never run. Text that merely
@@ -40,8 +42,9 @@
 // {= =}), a file's contents (a script, a GraphQL query, a git or gh alias kept by an earlier command), gh
 // extensions, a renamed gh given its words by xargs, a function or a variable, one renamed by an earlier command
 // with nothing in the text that names GitHub's API (`./hub api -X PUT "$U"`), a repository with an API
-// word's own name behind a filled-in owner (`repos/$O/pages/$W`), and a command whose hidden words leave no
-// landing word in the text (`gh repo $V`, `gh api -X POST "$URL"`).
+// word's own name behind a filled-in owner (`repos/$O/pages/$W`), a path that shows only part of a landing's word
+// beside a filled-in start (`$B/re$X`), and a command whose hidden words leave no landing word in the text
+// (`gh repo $V`, `gh api -X POST "$URL"`).
 
 const { commandWord, runAt, runsProgram, spellingReadings } = require('./toolkit-shell-call.cjs');
 
