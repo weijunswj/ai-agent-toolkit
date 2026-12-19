@@ -1060,6 +1060,8 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
     for (const entry of cache.net) {
       if (entry.state !== 'acknowledged' || !entry.owner_next || state.ackOverdue(entry, nowMs)) continue;
+      // A close handed to the owner is already its own owner step.
+      if (entry.code === 'READY_TO_CLOSE' && (cache.owner_steps || []).some(step => step.kind === 'close_ok' && step.issue === entry.issue)) continue;
       items.push({ key: `ownerack:${entry.id}:${entry.changed_at}`, section: 'ownerack', daily: false,
         text: `${entry.code} on ${entry.issue ? `#${entry.issue}` : '-'}: ${oneLine(entry.owner_next, 200)} (finding ${entry.id})` });
     }
@@ -1103,7 +1105,7 @@ function ownerStepsDue({ cache, cacheModule, env, deps, nowMs }) {
     const pr = step.pr ? `PR #${step.pr}` : '';
     let what;
     if (step.kind === 'decision') what = step.merge ? `merge OK owed on #${step.issue}${pr ? ` (${pr})` : ''}` : `a decision on #${step.issue}${pr ? ` (${pr})` : ''}`;
-    else if (step.kind === 'close_ok') what = `your OK to close #${step.issue}${pr ? ` (${pr} merged, agent test passed)` : ''}`;
+    else if (step.kind === 'close_ok') what = `your OK to close #${step.issue}${pr ? ` (${pr} merged)` : ''}`;
     else {
       if (step.needs !== null && step.needs !== 'unknown' && known && compare && compare(step.needs, installed) > 0) continue;
       const version = step.needs === null ? '' : step.needs === 'unknown' ? ' (the Toolkit version it needs is not known)'

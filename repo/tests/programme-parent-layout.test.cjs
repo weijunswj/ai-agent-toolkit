@@ -296,20 +296,21 @@ test('merged and waiting on the owner with a UAT owed: the agent\'s UAT first (N
   assert.equal(t.board(501), `${SIGN_OFF} | Owner: UAT on PR #3501`);
 });
 
-test('bands sort IN PROGRESS, NEXT UP, AWAITING SIGN-OFF, BLOCKED, QUEUED, then ON HOLD, and the order line names them', () => {
+test('the open rows go by queue number across every status, the finished ones after them, and the order line says so', () => {
   const t = mergedFixture();
   t.merge(500);
   Object.assign(t.f.children.get(501).gate, { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-501', role: 'G1' } });
   t.f.children.get(503).blockers = ['task #510: the queued task lands first'];
   const order = t.order();
   const statusOf = issue => t.row(issue)[2];
-  assert.equal(statusOf(order[0]), 'WORKING · IN PROGRESS');
+  assert.equal(statusOf(501), 'WORKING · IN PROGRESS');
   assert.ok(order.map(statusOf).includes(SIGN_OFF), 'the merged task awaits its sign-off');
-  const bands = [...state.GRAPH_BANDS, 'COMPLETED', 'RETIRED'];
-  const ranks = order.map(issue => bands.indexOf(statusOf(issue)));
-  assert.ok(ranks.every(rank => rank >= 0) && ranks.every((rank, i) => i === 0 || rank >= ranks[i - 1]), `bands in order: ${order.map(statusOf).join(', ')}`);
+  const ranks = order.map(issue => ['COMPLETED', 'RETIRED'].indexOf(statusOf(issue)));
+  assert.ok(ranks.every((rank, i) => i === 0 || rank >= ranks[i - 1]), `finished rows after the open ones: ${order.map(statusOf).join(', ')}`);
+  const numbers = order.filter(issue => !['COMPLETED', 'RETIRED'].includes(statusOf(issue))).map(issue => Number(t.row(issue)[5]));
+  assert.ok(numbers.length > 5 && numbers.every((number, i) => i === 0 || number > numbers[i - 1]), `queue numbers in order: ${numbers.join(', ')}`);
   assert.equal(statusOf(503), 'BLOCKED');
-  assert.match(t.graph(), /Order: WORKING · IN PROGRESS, WORKING · NEXT UP, WORKING · AWAITING SIGN-OFF, BLOCKED, QUEUED, WORKING · ON HOLD, each by Queue #, lowest first/);
+  assert.match(t.graph(), /Order: every open task by Queue #, lowest first, whatever its status/);
 });
 
 test('CURRENT agrees with the graph: a merged task waiting for its sign-off is a hold, not work in progress', () => {

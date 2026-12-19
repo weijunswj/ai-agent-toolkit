@@ -377,6 +377,44 @@ test('a PR page status names each task on one line, then one AGENT CONTEXT line'
   assert.match(two, /`programme\.cjs trace 806`, `programme\.cjs trace 807`$/);
 });
 
+// #1808 row 143: the line counted every verdict of the task, so a new PR read as reviewed at an earlier head.
+test('red-first (row 143): a PR STATUS line counts only its own PR\'s verdicts', () => {
+  const [SHA_B, SHA_C] = ['b'.repeat(40), 'c'.repeat(40)];
+  const child = childDoc({ pr: { number: 901, state: 'OPEN', head: SHA_C }, prs: [{ number: 900, state: 'MERGED', head: SHA_A }, { number: 901, state: 'OPEN', head: SHA_C }],
+    review: { state: 'PASSED', verdicts: [{ reviewer: 'g2-900', head: SHA_A, verdict: 'PASSED' }] }, private: { pr_heads: [{ pr: 900, head: SHA_A }, { pr: 901, head: SHA_B }, { pr: 901, head: SHA_C }] } });
+  const review = (pr, head, change = {}) => /Review (.*?) · UAT/.exec(state.renderPrStatusBlockBody(pr, head, [{ issue: 806, child: { ...child, ...change } }]))[1];
+  assert.equal(review(901, SHA_C), 'none yet', 'the task\'s other PR was reviewed, this one never was');
+  assert.equal(review(900, SHA_A), 'PASSED at aaaaaaa');
+  const both = { review: { state: 'PASSED', verdicts: [...child.review.verdicts, { reviewer: 'g2-901', head: SHA_B, verdict: 'PASSED' }] } };
+  assert.equal(review(901, SHA_C, both), 'none at this head (an earlier head was reviewed)', 'its own earlier head');
+  assert.equal(review(901, SHA_C, { review: { state: 'IN_REVIEW', verdicts: child.review.verdicts } }), 'IN_REVIEW', 'the tracked PR\'s review is under way');
+  assert.equal(review(902, SHA_B, { review: { state: 'IN_REVIEW', verdicts: [] } }), 'none yet', 'the state is the tracked PR\'s, not another\'s');
+});
+
+// PR 2207 G2 M2: the heads kept on a task with more than 20 PRs dropped an open PR's reviewed head first, so after
+// one push its line read `none yet`. Red on deb22f3.
+test('red-first (row 143): on a task with more than 20 PRs a reviewed PR never reads as not reviewed', () => {
+  const head = number => number.toString(16).padStart(40, 'd');
+  const merged = Array.from({ length: 25 }, (_, at) => ({ number: 800 + at, state: 'MERGED', head: head(800 + at) }));
+  const at = (sha, change = {}) => { const open = { number: 901, state: 'OPEN', head: sha }; return { pr: open, prs: [...merged, open], ...change }; };
+  const line = child => /Review (.*?) · UAT/.exec(state.renderPrStatusBlockBody(901, child.pr.head, [{ issue: 806, child }]))[1];
+  const pushes = (child, count) => Array.from({ length: count }, (_, push) => head(1000 + push)).reduce((doc, sha) => state.notePrHeads({ ...doc, ...at(sha) }, [{ pr: 901, head: sha }]), child);
+  const [FIRST, SECOND] = [head(901), head(902)];
+  const seen = state.notePrHeads(childDoc(at(FIRST)), merged.map(pr => ({ pr: pr.number, head: pr.head })));
+  assert.equal(line(pushes(seen, 1)), 'none yet', 'never reviewed');
+  const reviewed = { ...seen, review: { state: 'NOT_PASSED', verdicts: [{ reviewer: 'g2-901', head: FIRST, verdict: 'NOT_PASSED' }] } };
+  assert.equal(line(reviewed), `NOT_PASSED at ${FIRST.slice(0, 7)}`);
+  for (const count of [1, 2, 30]) {
+    const pushed = pushes(reviewed, count);
+    assert.equal(line(pushed), 'none at this head (an earlier head was reviewed)', `${count} pushes later`);
+    assert.ok(pushed.private.pr_heads.length <= 20);
+    assert.ok(pushed.private.pr_heads.some(entry => entry.head === pushed.pr.head), 'the present head stays');
+  }
+  // A verdict whose PR the task no longer knows could be this PR's, so the line claims neither.
+  const unknown = { ...pushes(seen, 1), review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: SECOND, verdict: 'PASSED' }] } };
+  assert.equal(line(unknown), 'none at this head');
+});
+
 test('a PR page puts STATUS and AGENT CONTEXT under the description, and moves them back there when text is added below', () => {
   const nav = state.renderBlock(state.renderPrNavBlockBody([[421, 806]], 900), VERSION, state.NAV_BLOCK_NAME);
   const status = state.renderBlock(state.renderPrStatusBlockBody(900, SHA_A, [{ issue: 806, child: null }]), VERSION);

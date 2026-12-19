@@ -568,7 +568,7 @@ test('rendered blocks never contain private values and use the Toolkit marker fo
   assert.equal(managedBlock.blockState(blocks[0], { source: state.BLOCK_SOURCE, name: state.BLOCK_NAME, version: '3.9.1', body: childBody }), 'current');
 });
 
-test('the Programme Graph has six columns, works out the NOW bands and QUEUED, sorts each by queue number with unnumbered tasks last, then COMPLETED by completion, then RETIRED, and flattens nesting', () => {
+test('the Programme Graph has six columns, works out each open status, sorts every open task by queue number with unnumbered tasks last, then COMPLETED by completion, then RETIRED, and flattens nesting', () => {
   const outcomes = [
     { issue: 8, class: 'COMMITTED', parent: 7, order: 9, description: 'One contract for both hosts' },
     { issue: 9, class: 'RETIRED', parent: 7, order: 0, description: 'Old predecessor' },
@@ -609,12 +609,12 @@ test('the Programme Graph has six columns, works out the NOW bands and QUEUED, s
   assert.equal(lines[1], '# PROGRAMME GRAPH');
   assert.ok(lines.includes('| Task | Child # | Status | Waiting on | Last Updated (SGT) | Queue # |'));
   assert.equal(/CORE|HARDENING/.test(body), false, 'the old classes never show');
-  // Cells: Task (the issue's title), Child # (`#n`), Status (a band in flight, QUEUED, COMPLETED or RETIRED), Waiting on, Last Updated, Queue #.
+  // Cells: Task (the issue's title), Child # (`#n`), Status (a started status, QUEUED, COMPLETED or RETIRED), Waiting on, Last Updated, Queue #.
   const rows = lines.filter(line => /^\|[^|]*\|#\d+\|/.test(line)).map(line => line.slice(1, -1).split('|'));
   const issueOf = row => /^#(\d+)$/.exec(row[1])[1];
-  assert.deepEqual(rows.map(row => Number(issueOf(row))), [8, 11, 17, 10, 21, 14, 15, 13, 18, 19, 12, 16, 9], 'WORKING · IN PROGRESS, then BLOCKED, then one QUEUED band of tasks not started, optional ones included, each by queue number with the unnumbered task last; finished oldest first');
+  assert.deepEqual(rows.map(row => Number(issueOf(row))), [10, 11, 21, 14, 15, 13, 18, 8, 17, 19, 12, 16, 9], 'every open task by queue number, whatever its status, optional ones included, with the unnumbered task last; finished oldest first');
   assert.equal(/\bNEXT\b(?! UP)/.test(body), false, 'there is no Next group');
-  assert.equal(/OPTIONAL|LATER|WORKING · QUEUED/.test(body), false, 'one QUEUED band: optional and blocked tasks show as QUEUED');
+  assert.equal(/OPTIONAL|LATER|WORKING · QUEUED/.test(body), false, 'one QUEUED status: optional and blocked tasks show as QUEUED');
   const statusOf = Object.fromEntries(rows.map(row => [`#${issueOf(row)}`, row[2]]));
   for (const [issue, expected, why] of [
     ['#11', 'BLOCKED', 'an open PR, held by a readable blocker: started, so never QUEUED'],
@@ -628,22 +628,22 @@ test('the Programme Graph has six columns, works out the NOW bands and QUEUED, s
     ['#12', 'COMPLETED', 'a finished row says so'],
     ['#9', 'RETIRED', 'a retired row says so'],
   ]) assert.equal(statusOf[issue], expected, `${issue}: ${why}`);
-  assert.deepEqual(rows[0], ['Shared host contract', '#8', 'WORKING · IN PROGRESS', 'G1', '-', '9'], 'the issue title, then the child number, the gate a task in progress waits on and its own queue number; PRs and description are on the task page');
+  assert.deepEqual(rows[7], ['Shared host contract', '#8', 'WORKING · IN PROGRESS', 'G1', '-', '9'], 'the issue title, then the child number, the gate a task in progress waits on and its own queue number; PRs and description are on the task page');
   assert.equal(body.includes('One contract for both hosts'), false);
   assert.equal(/#549|#552|#553/.test(body), false, 'the parent names no PRs; each task page lists them');
-  assert.equal(rows[5][0], 'Toolkit 3.11.0: per-repository governance states', 'the whole title as GitHub shows it');
-  assert.equal(rows[6][0], 'W2-A — Toolkit temporary-resource hygiene');
+  assert.equal(rows[3][0], 'Toolkit 3.11.0: per-repository governance states', 'the whole title as GitHub shows it');
+  assert.equal(rows[4][0], 'W2-A — Toolkit temporary-resource hygiene');
   assert.deepEqual(rows[12], ['#9', '#9', 'RETIRED', '-', '2026-10-01 08:00', '-'], 'retired is its own group below COMPLETED');
   assert.equal(children.get(9).pr.number, 553, 'rendering preserves historical state');
   assert.deepEqual(rows[11].slice(1), ['#16', 'COMPLETED', '-', '2026-10-20 08:00', '-'], 'a finished nested child goes down to COMPLETED');
-  assert.deepEqual(rows[1].slice(1), ['#11', 'BLOCKED', 'Blocked: task #8: the shared contract lands first', '-', '2'], 'a started task with a readable blocker and nobody at work is BLOCKED, after every task in flight');
-  assert.deepEqual(rows[2].slice(1), ['#17', 'BLOCKED', 'Owner: decision', '-', '12']);
-  assert.deepEqual(rows.slice(3, 10).map(row => row[5]), ['1', '3', '4', '5', '6', '7', '-'], 'each queued task shows its own number, and one nobody placed shows none');
+  assert.deepEqual(rows[1].slice(1), ['#11', 'BLOCKED', 'Blocked: task #8: the shared contract lands first', '-', '2'], 'a started task with a readable blocker and nobody at work is BLOCKED, in its own place');
+  assert.deepEqual(rows[8].slice(1), ['#17', 'BLOCKED', 'Owner: decision', '-', '12']);
+  assert.deepEqual(rows.slice(0, 10).map(row => row[5]), ['1', '2', '3', '4', '5', '6', '7', '9', '12', '-'], 'each open task shows its own number, and one nobody placed shows none');
   assert.equal(rows[10][0], 'X3 — External Operation Authority');
   assert.equal(body.includes('Roadmap') || body.includes('<details>'), false, 'one table, nothing else');
 });
 
-test('the Programme Graph sorts by status band (WORKING · IN PROGRESS, WORKING · NEXT UP, BLOCKED, QUEUED, COMPLETED, RETIRED), each by queue number, whatever the class', () => {
+test('the Programme Graph sorts every open task by queue number, whatever its status or class, then COMPLETED, then RETIRED', () => {
   const outcomes = [
     { issue: 2, class: 'COMMITTED', parent: 7, order: 1 },
     { issue: 3, class: 'COMMITTED', parent: 7, order: 7 },
@@ -667,20 +667,17 @@ test('the Programme Graph sorts by status band (WORKING · IN PROGRESS, WORKING 
   const rows = graphOf(parent, children).split('\n').filter(line => /^\|[^|]*\|#\d+\|/.test(line)).map(line => line.slice(1, -1).split('|'));
   const table = rows.map(row => `${row[1]} ${row[2]}`);
   assert.deepEqual(table, [
-    '#4 WORKING · IN PROGRESS',
-    '#3 WORKING · IN PROGRESS',
     '#2 WORKING · NEXT UP',
     '#5 BLOCKED',
     '#8 QUEUED',
+    '#4 WORKING · IN PROGRESS',
     '#6 QUEUED',
     '#10 QUEUED',
+    '#3 WORKING · IN PROGRESS',
     '#9 QUEUED',
     '#11 COMPLETED',
     '#12 RETIRED',
-  ], 'tasks in flight lead, then started tasks nobody is on (a note only: NEXT UP; a readable blocker: BLOCKED), each band by queue number; a task nobody placed comes last');
-  const bands = ['WORKING · IN PROGRESS', 'WORKING · NEXT UP', 'BLOCKED', 'QUEUED', 'COMPLETED', 'RETIRED'];
-  const ranks = rows.map(row => bands.indexOf(row[2]));
-  assert.ok(ranks.every((rank, at) => rank >= 0 && (at === 0 || rank >= ranks[at - 1])), `the Status column never steps back a band: ${table.join(', ')}`);
+  ], 'queue numbers 1 to 7, then the open task nobody placed, then the finished rows');
 });
 
 test('the Programme Graph renders deterministic Singapore update times from task state and comments', () => {
