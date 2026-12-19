@@ -255,6 +255,12 @@ function oldestBase(text, olders) {
   return Math.min(...[again, ...held.filter(line => pages[0].has(line)).map(line => pages.findLastIndex(page => page.has(line)))].filter(at => at !== -1), olders.length - 1);
 }
 
+// Whether the edit that left `text` drew a block: it holds a block line that none of `olders` had.
+function drew(text, olders, withoutBlocks) {
+  const keys = body => linesOf(unmarked(body)).map(({ key }) => key), had = new Set([withoutBlocks(text), ...olders].flatMap(keys));
+  return keys(text).some(key => !had.has(key));
+}
+
 // An edit this writer's own edit replaced. `olders` are the page's texts before it, newest first, `through` puts this writer's
 // change on a page, `first` is the page as this run found it and `mine` the pages this run wrote.
 class ReplacedEdit {
@@ -285,9 +291,9 @@ class ReplacedEdit {
       const held = pair && olders.map(page => { const keys = linesOf(page).map(({ key }) => key); return pair.map(key => keys.includes(key)); });
       return held && held.every(([was, now]) => was !== now) && held.findLastIndex(([, now]) => now) < held.findLastIndex(([was]) => was);
     })) this.again = this.ways;
-    // A page with a line no older page had that yet reads as one of them without its drawn blocks is a pass's drawing of that one. A pass
-    // changes no row, so it ticked nothing and put nothing back.
-    const had = new Set(olders.flatMap(page => linesOf(page).map(({ key }) => key))), drew = linesOf(unmarked(text)).some(({ key }) => !had.has(key));
+    // A pass that drew a block changed no row: where an older page reads the same without its blocks, it ticked nothing and put nothing
+    // back. But what another pass's drawing took off in between, nobody took off, and that goes on again.
+    const redrawn = drew(text, olders, withoutBlocks) ? olders.slice(0, olders.findIndex((page, at) => drew(page, olders.slice(at + 1), withoutBlocks)) + 1 || olders.length) : [];
     if (newest.pairs && (off || back)) for (const page of older) {
       const ways = from(page), [other] = ways;
       if (other.pairs && within(newest.changed, other.changed)) continue;
@@ -297,7 +303,7 @@ class ReplacedEdit {
       const ticked = lines => lines.filter(line => /^.\s*[-*+] \[[xX]\]/.test(line)).length;
       const less = (one, two) => (one.gone.length - one.came.length) - (two.gone.length - two.came.length)
         || (ticked(one.gone) - ticked(one.came)) - (ticked(two.gone) - ticked(two.came)) || one.changed.length - two.changed.length;
-      if (drew && other.pairs && !other.changed.length) { [this.ways, this.again] = [ways, null]; break; }
+      if (redrawn.includes(page) && other.pairs && !other.changed.length) { [this.ways, this.again] = [ways, null]; break; }
       if (other.pairs && unmarked(page) !== unmarked(text) && less(other, this.ways[0]) < 0) this.ways = ways;
     }
     if (!newest.pairs || !raw.pairs) this.doubt = 'changed too much to compare';

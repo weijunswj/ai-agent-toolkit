@@ -1347,13 +1347,19 @@ test('PR 2202 G2 M4: an untick command that said DONE under a sweep leaves the r
 // command read the drawing as somebody ticking the row, or putting it back, and did that again. A pass changes no row. Red on main, 60bf69c
 // and d1dc01d.
 test('PR 2202 G2 M4: a row command that writes over a stale drawing does not tick an unticked row or bring a removed one back', () => {
-  for (const [kind, start] of [['numbered', NUMBERED], ['first numbers', bare]]) for (const [name, hand, drawn] of [['untick', opened, true], ['removed row', without, true], ['older page put back by hand', opened, false]]) {
+  for (const [kind, start] of [['numbered', NUMBERED], ['first numbers', bare]]) for (const [name, hand, stamp, off] of [
+    ['untick', opened, 2, true],
+    ['untick of a row ticked from the first', body => body.replace(/- \[x\] ((?:\*\*\d\.\*\* )?Alpha row)/, '- [ ] $1'), 2, true],
+    ['removed row', without, 2, true],
+    ['older page put back by hand', opened, 1, false],
+    ['both taken off by another drawing', () => `${start}\n${STAMP}`.replace('stamp 1', 'stamp 3'), 2, false],
+  ]) {
     const at = `${kind}, ${name}`, github = pages({ 30: `${start}\n${STAMP}` });
     edited(github, body => change('add')([GOING])(body).replace(/- \[ \] ((?:\*\*\d\.\*\* )?Delta row)/, '- [x] $1'));
-    // A page put back by hand has an older drawing, and does what it says.
-    const stale = bodyOf(github).replace('stamp 1', drawn ? 'stamp 2' : 'stamp 1');
+    // A page put back by hand has an older drawing and does what it says, and what only another drawing took off goes on again.
+    const stale = bodyOf(github).replace('stamp 1', `stamp ${stamp}`);
     edited(github, hand);
-    const under = bodyOf(github), want = [...ticks(drawn ? under : stale), '  A new row'];
+    const under = bodyOf(github), want = [...ticks(off ? under : stale), '  A new row'].sort();
     let busy = false, landed = false;
     github.intercept(call => {
       if (busy || call.method !== 'PATCH' || bodyOf(github) !== under) return null;
@@ -1362,7 +1368,7 @@ test('PR 2202 G2 M4: a row command that writes over a stale drawing does not tic
     });
     replay(github, 'B', { B: rowCommand(github, { add: ['A new row'] }) });
     assert.ok(landed, `${at}: the command wrote over the drawing`);
-    assert.deepEqual(ticks(bodyOf(github)), want, at);
+    assert.deepEqual(ticks(bodyOf(github)).sort(), want, at);
   }
 });
 
