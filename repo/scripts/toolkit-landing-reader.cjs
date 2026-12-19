@@ -28,7 +28,7 @@
 // given on stdin or loaded from a file; gh api to a merge path, to a path or GraphQL merge the hold always
 // refuses, or a write whose path, with its holes filled in, may be one. A filled-in method is a write. The
 // first two and an API write count behind any other program name too, since it may be a renamed gh (./hub), but a
-// write whose path is hidden whole counts there only where the text names a path of GitHub's or hands gh on
+// write whose path is hidden whole counts there only where the text names GitHub's API or hands gh on
 // (namesGithub): `node server.js api -X PUT "$URL"` is that program's own.
 // gh's subcommands are read in their own lower case, so prose such as "the PR merge card" is no landing.
 //
@@ -39,7 +39,7 @@
 // pattern such as m[e]rge, PowerShell's -replace, -join, -f and string methods, zsh's alias -g, parallel's
 // {= =}), a file's contents (a script, a GraphQL query, a git or gh alias kept by an earlier command), gh
 // extensions, a renamed gh given its words by xargs, a function or a variable, one renamed by an earlier command
-// whose API path the text does not give (`./hub api -X PUT "$U"`), a repository with an API
+// with nothing in the text that names GitHub's API (`./hub api -X PUT "$U"`), a repository with an API
 // word's own name behind a filled-in owner (`repos/$O/pages/$W`), and a command whose hidden words leave no
 // landing word in the text (`gh repo $V`, `gh api -X POST "$URL"`).
 
@@ -347,6 +347,12 @@ function pathMayLand(word, method, names, heads) {
   });
 }
 
+// What points at GitHub's API. A folder named repos (`~/repos/app`, `/srv/repos/app`, `C:/Users/me/repos/app`) is no
+// path of its own: what stands before it, from the word's start, is a home, a drive or a folder.
+const NAMES_GITHUB = /(?<![\w.-]|(?:^|[\s=])(?:~|[A-Za-z]:|\/[\w.-]{1,64})(?:\/[\w.-]{1,64}){0,16}\/)(?:repos|repositories)\/|(?<![\w.-])pulls\/|=\/?(?:repos|repositories|pulls)(?![\w./-])/;
+const GITHUB_MARK = /\bmerge_method\b|\bapi\.github\.com\b|\bvnd\.github\b|\bx-github-/i;
+const HOME_FOLDER = /\$(?:HOME\b|\{HOME\}|env:(?:HOME|USERPROFILE)\b)(?=["']?[/\\])/gi;
+
 // The methods that land nothing.
 const READS = ['GET', 'DELETE'];
 // A text without one of these names no gh, as written, filled in or by a name the command defines.
@@ -383,10 +389,10 @@ class Reading {
     return words.some(word => this.once(this, word, () => new RegExp(`(?:^|[^\\w.-])${word}(?![\\w-])`).test(this.text.replace(PLAIN_GIT_MERGE, ' '))));
   }
 
-  // Whether the text names a path of GitHub's API, or a command hands gh to another program, as one that gives
-  // it another name does (`ln -s /usr/bin/gh hub`).
+  // Whether the text names GitHub's API (a path, its host, a header or a merge's own field), or a command hands gh
+  // to another program, as one that gives it another name does (`ln -s /usr/bin/gh hub`).
   namesGithub() {
-    return /(?:^|[^\w.-])(?:repos|repositories|pulls)\//.test(this.text) || this.commands.some(words => {
+    return NAMES_GITHUB.test(this.text) || GITHUB_MARK.test(this.text) || this.commands.some(words => {
       const program = words.findIndex(word => !/^[A-Za-z_]\w*=/.test(word));
       return words.some((word, at) => at !== program && fitsGh(word) === 2);
     });
@@ -525,7 +531,7 @@ function mayHoldUnreadLanding(given, { judged = [], commands = [], alwaysRefused
   for (const { pattern, keep } of judged) rest = rest.replace(new RegExp(pattern.source, `${pattern.flags.replace('g', '')}g`), (...match) => `${READ}${keep ? match[keep] : ''}`);
   let whole = null; let github = null;
   const readings = readingsOf(rest);
-  const namesGithub = () => (github ??= readings.some(reading => new Reading(reading, alwaysRefused, headNames).namesGithub()));
+  const namesGithub = () => (github ??= readingsOf(rest.replace(HOME_FOLDER, '~')).some(reading => new Reading(reading, alwaysRefused, headNames).namesGithub()));
   if (renamedGh(commands, () => (whole ??= new Reading(rest, alwaysRefused, headNames)), namesGithub)) return true;
   return readings.some(reading => {
     const fed = fedNames(reading);
