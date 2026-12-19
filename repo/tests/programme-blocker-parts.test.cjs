@@ -20,7 +20,7 @@ const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 const holder = { session: 'fixture-controller', prefix: 'TEST-' };
 const HOUR = 3600 * 1000;
 const epoch = Date.parse('2026-12-19T04:00:00Z');
-const READERS = '3.332.0';
+const { BLOCKER_PARTS_READERS_SINCE: READERS } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-readers.cjs'));
 const temps = [];
 test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
 const tmp = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'blocker-parts-')); temps.push(dir); return dir; };
@@ -196,7 +196,7 @@ test('row 49: a page that could not be read writes nothing and says so', () => {
 test('readers first (rows 49 and 118): the new forms are written only once min_toolkit reads them; the old ones always', () => {
   const f = fixture({ readers: '3.331.0' });
   for (const text of ['task #12 row 5: the audit', 'task #12 holds row 2: the audit', 'toolkit 99.0.0 holds the owner test: it ships there']) {
-    assert.throws(() => f.block(2, text), error => error.code === 'READERS_NOT_READY' && error.message.includes('3.332.0'), text);
+    assert.throws(() => f.block(2, text), error => error.code === 'READERS_NOT_READY' && error.message.includes(READERS), text);
   }
   // PR 2211 G2 L3: until the row form can be written, a whole-task blocker that names a row is taken as it always was.
   // Red on 47f6dad: refused with the row form, which the next command refused too.
