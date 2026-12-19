@@ -24,8 +24,8 @@ const NO = new Set(['no', 'later', 'none', 'keep']);
 // turn off governance, which only shows its own card. Keep is checked: on a turn-off whose pull request was closed it
 // puts Toolkit's rulesets back.
 const writes = chosen => !Object.values(chosen).some(value => value !== 'keep' && NO.has(value)) && !chosen.kept && !chosen.changeStore && chosen.governance !== 'off';
-// A turn-off whose no was given before the command ran: none of the turn-off cards' letters mean the same on each, so
-// anything said since is asked about at the card.
+// What a turn-off recorded earlier (or the owner's own `disable`) is checked as. A letter means something else on each
+// turn-off card, so none said since counts as the same answer: the card asks again.
 const SAID_OFF = Object.freeze({ chosen: Object.freeze({ value: 'off' }), parse: () => { throw new AnswerError('said since'); }, first: 'turn off governance' });
 const SHOWN = 80;
 const listed = names => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]);

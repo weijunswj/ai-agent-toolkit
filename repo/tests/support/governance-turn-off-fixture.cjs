@@ -32,7 +32,8 @@ function governed(t, name = 'example-repo') {
     schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'enabled', parents: [{ issue: 3, record_prefix: 'INT-A-' }],
     store: { kind: 'github', repository: 'example-owner/example-store', branch: 'main', path: 'state/' }, required_checks: [],
   }));
-  const registryOptions = { registryPath: path.join(root, 'state', 'repository-governance.v1.json'), testOnly: true };
+  // Where Toolkit keeps its records for this scratch home, so `removal` with the same home reads the same ones.
+  const registryOptions = { registryPath: path.join(governance.userStateDirectory({ userHome: root, testOnly: true }), 'repository-governance.v1.json'), testOnly: true };
   recordMerged(repo, { registryPath: registryOptions.registryPath, commit: commitFixture(repo) });
   const id = governance.governanceState(repo, registryOptions).repository_id;
   return { root, repo, registryOptions, id };
@@ -67,12 +68,15 @@ function world({ app = true, kept = [] } = {}) {
   return w;
 }
 
+// What tells a command which chat runs it.
+const inChat = session => ({ environment: { TOOLKIT_HOST_SESSION: session } });
+
 async function cli(ctx, w, argv, extra = {}) {
   const { ToolkitGovernanceCli } = require(path.join(scripts, 'toolkit-governance.cjs'));
   let out = '', err = '';
   const app = new ToolkitGovernanceCli({
     stdout: { write: text => { out += text; return true; } }, stderr: { write: text => { err += text; return true; } }, cwd: ctx.repo, interactive: false,
-    registryOptions: ctx.registryOptions, refresh: () => ({ refreshed: true }), hookReader: () => null, queueReader: () => null, environment: { TOOLKIT_HOST_SESSION: SESSION },
+    registryOptions: ctx.registryOptions, refresh: () => ({ refreshed: true }), hookReader: () => null, queueReader: () => null, ...inChat(SESSION),
     permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: w.appReader, appRemover: w.appRemover,
     rulesetReader: () => ({ ok: false, reason: 'plan-has-no-rulesets' }), rulesetCreator: () => ({ ok: true, id: 1 }), stateRulesetCreator: () => ({ ok: false, reason: 'not expected' }),
     protectionReader: () => ({ ok: false, reason: 'plan-has-no-protection' }), securityReader: () => ({ ok: false, reason: 'gh-unavailable' }),
@@ -84,9 +88,11 @@ async function cli(ctx, w, argv, extra = {}) {
 
 // `remove toolkit` in a session Toolkit's session-start hook marked. `reply(answer)` is the owner's own
 // reply to the plan's Turn governance off first?, sent with the one-use ticket the hook gives it.
-function removal(t, governedList, { states = {}, transport = null, rulesets = null, records = null } = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-remove-off-'));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+function removal(t, governedList, { states = {}, transport = null, rulesets = null, records = null, home = null } = {}) {
+  if (!home) {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-remove-off-'));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  }
   const remove = require(path.join(scripts, 'toolkit-remove.cjs'));
   const registryOptions = { userHome: home, testOnly: true };
   const epochs = new gate.SessionEpochs({ registryOptions });
@@ -120,4 +126,4 @@ function worlds(names) {
   };
 }
 
-module.exports = { SESSION, SLUG, cli, governed, removal, world, worlds };
+module.exports = { SESSION, SLUG, cli, governed, inChat, removal, world, worlds };
