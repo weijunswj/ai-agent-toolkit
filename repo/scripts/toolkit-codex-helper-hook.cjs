@@ -186,14 +186,17 @@ const LANDS = /merge|push|\brepo[^\S\n][^;|&\n]{0,200}\bsync\b|\bgit\/refs\/head
 const GH_OPTIONS = '(?:\\s{1,64}(?:-R\\s{0,64}=?|--(?:repo|hostname)(?:=|\\s{1,64}))[^\\s=-]\\S{0,200}){0,4}';
 const GH_WORD = '[a-z][a-z-]{0,64}(?![\\w\\x01$`{%!*?[-])';
 // An API write on such a line whose filled-in part may make it a merge: its whole path (gh api -X PUT {}), a pull
-// request's number or last word (pulls/5/{}), or part of a word right after the repository (repos/o/a/me{}).
+// request's number or last word (pulls/5/{}), or part of a word right after the repository (repos/o/a/me{}). A query may
+// follow the path, and gh reads a method in any letters.
 const API_WORDS = '[^;|&\\n]{0,200}';
 const API_METHOD = `${API_WORDS}\\s(?:-i{0,4}X|--method)[\\s="'\\\\]{0,4}`;
-const WORD_END = '["\'\\\\]{0,4}(?=[\\s;|&)}]|$)';
+const WORD_END = '["\'\\\\]{0,4}(?=[\\s;|&)}?#]|$)';
 const FED_PULL = `${API_WORDS}pulls/(?:[\\w.-]{0,64}\\x01[\\w.{}\\x01-]{0,66}|[\\w.{}\\x01-]{1,66}/m?[erg]{0,3}\\x01[\\w{}\\x01]{0,66})${WORD_END}`;
 const FED_BRANCH = `${API_WORDS}repos/[^\\s/]{1,100}/[^\\s/]{1,100}/(?:m[a-z-]{0,13}\\x01[\\w{}-]{0,66}|\\x01s)${WORD_END}`;
 const FED_PATH = `(?!${API_WORDS}\\brepos(?:itories)?/)${API_WORDS}\\s["'\\\\]{0,4}(?:https?:/{1,2}[^\\s/]{1,64})?/?(?:\\x01[\\w{}]{0,66}){1,4}${WORD_END}`;
-const FED_API = `(?=${API_WORDS}\\x01)(?:(?=${API_METHOD}PUT\\b)${FED_PATH}|(?=${API_METHOD}(?:PUT\\b|\\x01)|${API_WORDS}\\s\\x01\\w{0,64}\\s)(?:${FED_PULL}|${FED_BRANCH})|(?=${API_METHOD}POST\\b|${API_WORDS}\\s-[fF])${FED_BRANCH})`;
+const FED_API = `(?=${API_WORDS}\\x01)(?:(?=${API_METHOD}[Pp][Uu][Tt]\\b)${FED_PATH}|(?=${API_METHOD}(?:[Pp][Uu][Tt]\\b|\\x01)|${API_WORDS}\\s\\x01\\w{0,64}\\s)(?:${FED_PULL}|${FED_BRANCH})|(?=${API_METHOD}[Pp][Oo][Ss][Tt]\\b|${API_WORDS}\\s-[fF])${FED_BRANCH})`;
+// What the shell fills in by its own words ($@, $*) or a substitution, as one mark, so the patterns above read it.
+const filled = (text) => text.replace(/\x01(?:[@*#?!-]|\([^()\n]{0,200}\))/g, '\x01');
 const PLAIN_GH = new RegExp(`${GH_OPTIONS}\\s{1,64}(?:(?!(?:pr|repo|alias)\\b|api\\b${FED_API})${GH_WORD}|(?:pr|repo)${GH_OPTIONS}\\s{1,64}${GH_WORD}|alias\\s{1,64}(?!import\\b)${GH_WORD}(?![^;|&\\n]{0,200}[\\x01{%])|--(?:version|help)\\b)`, 'y');
 function fedGh(text) {
   let fedFrom = -1; let sameLine = false;
@@ -227,7 +230,7 @@ function mentionsMergeOrPush(input) {
   // A backtick with no command after it closes a pair, so in x=`gh pr list` the word list is whole.
   const lined = spelled(brokenLines(text).replace(/`(?![\w$./(~])/g, ' '));
   lined.push(...lined.map(named));
-  if (lined.some(fedGh)) return true;
+  if (lined.some((one) => fedGh(one) || fedGh(filled(one)))) return true;
   const readings = [...new Set([...spelled(text), ...lined])];
   // GitHub decodes a path's percent escapes (`git/refs/heads%2Fmain`) and reads a doubled slash as one.
   const paths = readings.flatMap((reading) => [reading, reading.replace(/%([2-7][0-9A-Fa-f])/g, (match, hex) => String.fromCharCode(parseInt(hex, 16)))]);
