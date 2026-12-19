@@ -5,6 +5,7 @@
 // (reply), and a long-governed repository with its GitHub settings (governedSince, fakeGitHub).
 
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -18,6 +19,7 @@ const { BankTickets } = require(path.join(scripts, 'toolkit-governance-bank.cjs'
 const { protectionRulesetBody } = require(path.join(scripts, 'toolkit-governance-protection.cjs'));
 const summary = require(path.join(scripts, 'toolkit-governance-summary.cjs'));
 const governanceApp = require(path.join(scripts, 'toolkit-governance-app.cjs'));
+const { ownerPrompt } = require(path.join(scripts, 'toolkit-claude-owner-prompt.cjs'));
 const SESSION = 'session-card-1';
 const SLUG = 'toolkit-test-fixture/card';
 
@@ -96,8 +98,16 @@ const epochOf = ctx => new gate.SessionEpochs({ registryOptions: ctx.registryOpt
 // The owner typing toolkit governance again: the prompt hook drops what this chat was shown, so the next
 // run shows the table in full rather than its one line for a table already shown unchanged.
 const askAgain = ctx => tickets(ctx).ask(SESSION, epochOf(ctx));
-// The owner's message `prompt` in chat `session`, through the real prompt check: what the agent is told with it.
-const says = (ctx, prompt, session = SESSION) => new gate.PromptHold({ registryOptions: ctx.registryOptions, environment: {} }).decide({ cwd: ctx.repo, prompt, sessionId: session }).context || '';
+// The owner's message `prompt` in chat `session`, through the real prompt check: what the agent is told with it. As in
+// the app, the message's own record comes after the check, in the chat's transcript; `recorded` false leaves it out.
+function says(ctx, prompt, session = SESSION, { recorded = true } = {}) {
+  const transcript = path.join(path.dirname(ctx.repo), 'transcripts', `${session}.jsonl`), promptId = crypto.randomUUID();
+  fs.mkdirSync(path.dirname(transcript), { recursive: true });
+  const { author, sender, prompt: words } = ownerPrompt({ prompt, session_id: session, transcript_path: transcript, prompt_id: promptId });
+  const said = new gate.PromptHold({ registryOptions: ctx.registryOptions, environment: {} }).decide({ cwd: ctx.repo, prompt: words, sessionId: session, author, sender }).context || '';
+  if (recorded) fs.appendFileSync(transcript, `${JSON.stringify({ type: 'user', sessionId: session, promptId, turnPosition: { promptIndex: 0, turnIndex: 1 }, turnOrigin: 'human', origin: { kind: 'human' }, message: { role: 'user', content: prompt } })}\n${JSON.stringify({ type: 'assistant', sessionId: session, message: { role: 'assistant', content: [] } })}\n`);
+  return said;
+}
 // The same, sent on by the agent as an answer where it came with a ticket: { ticket, context, code, out, err }.
 async function answers(ctx, prompt, session = SESSION) {
   const context = says(ctx, prompt, session);

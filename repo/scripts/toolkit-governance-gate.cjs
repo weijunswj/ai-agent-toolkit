@@ -1139,7 +1139,7 @@ class PromptHold {
   // checked when used), 'unsure' (the same with nothing to check) or null (the text alone decides). `sender`
   // points at the message for that check; a ticket carries it.
   #decide({ cwd, prompt, sessionId = null, card = null, author = null, sender = null }) {
-    this.#hear(prompt, sessionId, card, author);
+    this.#hear(prompt, sessionId, { card, author, sender });
     // The owner's reply to Toolkit's governance questions shown in this run comes first, in any repository state.
     const banked = this.#bankReply(prompt, sessionId, card, author, sender);
     if (banked) return banked;
@@ -1208,7 +1208,7 @@ class PromptHold {
     } catch { lost = true; }
     try { open = this.#asked.window(id, sessionId); } catch { open = false; }
     if (full) { open = true; pending = null; }
-    if (pending || open) this.#hear(prompt, sessionId, card, author, [id]);
+    if (pending || open) this.#hear(prompt, sessionId, { card, author, sender }, [id]);
     if (!pending && !open) {
       // An answer sent together with another message that got the one ticket, whose sender shows only later and may
       // be the app: said once, and the question is put again, with a ticket for the next reply. After the user's
@@ -1333,14 +1333,14 @@ class PromptHold {
   // Every message that is or may be the owner's own, before anything else is done with it: their newest words end an
   // earlier answer still to be used (toolkit-governance-words.cjs), whatever comes of this one. The app's and another
   // session's messages are not theirs, and toolkit governance typed only asks to see the table.
-  #hear(prompt, sessionId, card, author, answering = []) {
+  #hear(prompt, sessionId, { card, author, sender }, answering = []) {
     const message = card ? { text: card } : PromptHold.#sent(prompt, author);
     if (!card && (message.other || (!message.wrapped && !ownTyped(message) && unreadReason(message, author) === 'ignore') || guideTyped(message))) return;
     try {
       const epoch = this.#epochs.get(sessionId);
       let shown = null, asked = false;
       try { shown = this.#bank.standing(sessionId, epoch).entry; asked = this.#bank.askedFor(sessionId); } catch { asked = true; }
-      this.#words.heard({ text: message.text, sessionId, repositories: [...answering, ...(shown ? [shown.repository_id] : []), ...this.#kept.repositoriesFor(sessionId, epoch)], asked });
+      this.#words.heard({ text: message.text, sender, sessionId, repositories: [...answering, ...(shown ? [shown.repository_id] : []), ...this.#kept.repositoriesFor(sessionId, epoch)], asked });
     } catch { try { this.#kept.endAll(); } catch { /* cannot be taken by setup either, so never used */ } }
   }
 

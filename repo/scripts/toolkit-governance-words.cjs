@@ -7,12 +7,17 @@
 // in front of every write (toolkit-governance-later-words.cjs). KeptAnswers holds an answer that waits: for a read
 // that ran out of time, or for the owner to say whether it still goes ahead.
 //
+// The owner's words themselves are never stored: a record holds the pointer to the message in the app's own transcript
+// (toolkit-message-sender.cjs), read back when an answer is checked, and a plain answer to a question of Toolkit's (1B,
+// A, no) as it is. Words with neither, as from an app that gives no pointer, are known to have been said, not what.
+//
 // The failures this prevents: a kept 1A, and one used at once, wrote a ruleset after the owner's 1B in the same
 // chat, after their 1B in another chat, and after "cancel that" (PR 2205 G2 H1 and H2).
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { afterReminders, recordSoon } = require('./toolkit-message-sender.cjs');
 
 const WORDS_FOLDER = 'governance-owner-words';
 const KEPT_FOLDER = 'governance-kept-answers';
@@ -23,11 +28,19 @@ const NAMES_IT = /\b(?:governance|settings?|rulesets?|branch protection|programm
 const MAX_WORDS = 200;
 // A record past this starts afresh, so it never grows without end; an answer given before that is asked about once.
 const MAX_RECORD = 64 * 1024;
-// The words as they are kept, only to be read as an answer and quoted back: on one line, cut short, with anything
-// that could be a key or a token left out.
-const keptWords = text => {
+// How many messages are read back from the transcripts for one check; with more, what was said is not known.
+const MAX_READ = 12;
+// The words as they are read and quoted back: on one line, cut short, with anything that could be a key or a token
+// left out.
+const plainWords = text => {
   const line = String(text).replace(/[\s\p{C}]+/gu, ' ').trim().replace(/[\w+/=.-]{24,}/g, '[...]');
   return line.length > MAX_WORDS ? `${line.slice(0, MAX_WORDS)}...` : line;
+};
+// A plain answer to a question of Toolkit's, also as a tap on a card that put one gives it, or null for any other words.
+const CARD = /^"(?:\d\. )?(?:Question: )?(?:Still go ahead|Fix the drifted GitHub settings|Bring the programme file up to date)\?": /;
+const answerIn = text => {
+  const said = String(text).trim().replace(CARD, '');
+  return /^(?:(?:\d{1,2}(?:\.\d{1,2})?[ .:]*)?[a-e]|yes|no)(?:[ ,]+\d{1,2}(?:\.\d{1,2})?[ .:]*[a-e])*[.!]*$|^[ab]\. (?:yes|no)$/i.test(said) ? said : null;
 };
 
 const short = value => crypto.createHash('sha256').update(String(value)).digest('hex').slice(0, 16);
@@ -85,11 +98,11 @@ class OwnerWords {
 
   #entry(value) { return { at: this.#now().getTime(), ...value, id: crypto.randomBytes(4).toString('hex') }; }
 
-  // `by` is the chat it was said in, or null for a terminal.
-  #add(key, text, by) {
+  // `said` is { by, sender, answer }: the chat it was said in (null for a terminal), and what its words are read from.
+  #add(key, said) {
     const file = this.#file('said', key);
     if ((fs.statSync(file, { throwIfNoEntry: false })?.size || 0) > MAX_RECORD) writeWhole(file, this.#entry({ afresh: true }));
-    whileHeld(() => fs.appendFileSync(file, `${JSON.stringify(this.#entry({ text, by }))}\n`, { mode: 0o600 }));
+    whileHeld(() => fs.appendFileSync(file, `${JSON.stringify(this.#entry(said))}\n`, { mode: 0o600 }));
   }
 
   // The mark an answer about this repository given now carries, or null where it cannot be read.
@@ -98,8 +111,22 @@ class OwnerWords {
   }
 
   // What the owner said after `mark` that may bear on an answer about this repository, the oldest first, as
-  // [{ id, text, by }]; null where that cannot be told.
+  // [{ id, text, by }], `text` null where the words cannot be read back; null where that cannot be told at all.
   since(repositoryId, mark) {
+    const entries = this.#after(repositoryId, mark);
+    if (!entries || entries.length > MAX_READ) return null;
+    return entries.map(({ id, by, sender, answer }) => ({ id, by, text: this.#read(sender, answer) })).filter(({ text }) => text !== undefined);
+  }
+
+  // The words of one message: undefined where the app's own record of it shows the owner did not send it, null where
+  // they cannot be read back.
+  #read(sender, answer) {
+    const record = sender ? recordSoon(sender, this.#now().getTime()) : null;
+    if (!record?.own) return answer;
+    return record.name === 'other' ? undefined : plainWords(afterReminders(record.text) ?? record.text);
+  }
+
+  #after(repositoryId, mark) {
     const marks = typeof mark === 'string' ? mark.split('/') : [];
     if (marks.length !== 2) return null;
     try {
@@ -138,16 +165,16 @@ class OwnerWords {
     writeWhole(this.#file('chat', sessionId), { at: this.#now().getTime(), repositories: ids });
   }
 
-  // The owner's own message: `text` in chat `sessionId`, which was shown the question of `repositories`; `asked`
-  // where they asked for it there and were not shown it yet. Throws where it cannot be saved.
-  heard({ text, sessionId = null, repositories = [], asked = false }) {
+  // The owner's own message: `text` in chat `sessionId`, which was shown the question of `repositories`, and `sender`,
+  // the pointer to it; `asked` where they asked for it there and were not shown it yet. Throws where it cannot be saved.
+  heard({ text, sender = null, sessionId = null, repositories = [], asked = false }) {
     const ids = [...new Set([...repositories, ...(sessionId ? this.#shownTo(sessionId) : [])])];
     const keys = asked || ids.includes(ANY) || NAMES_IT.test(text) ? [ANY] : ids;
     if (!keys.length) return;
     fs.mkdirSync(this.#folder, { recursive: true });
-    const words = keptWords(text), by = sessionId ? short(sessionId) : null;
+    const said = { by: sessionId ? short(sessionId) : null, sender, answer: answerIn(text) };
     // Where one repository's file cannot be written, the words count for every repository.
-    try { keys.forEach(key => this.#add(key, words, by)); } catch { this.#add(ANY, words, by); }
+    try { keys.forEach(key => this.#add(key, said)); } catch { this.#add(ANY, said); }
     if (sessionId) this.shown(sessionId, repositories);
   }
 }

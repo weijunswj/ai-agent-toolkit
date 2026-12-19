@@ -298,6 +298,22 @@ test('red-first: ordinary work after a yes that stands costs one short question,
   }
 });
 
+test('words that cannot be read back from the transcript write nothing and are asked about; a plain 1B is known without it', async t => {
+  const { ctx, github } = repository(t);
+  await run(ctx, ['setup']);
+  let context = says(ctx, '1A');
+  says(ctx, 'never mind the settings', SESSION, { recorded: false });
+  const sent = await send(ctx, context, '1A');
+  assert.ok(sent.out.includes('You said 1A, then: a message Toolkit could not read back. Nothing was written.'), sent.out);
+  assert.match(sent.out, STILL);
+  askAgain(ctx);
+  await run(ctx, ['setup']);
+  context = says(ctx, '1A');
+  says(ctx, '1B', SESSION, { recorded: false });
+  assert.match((await send(ctx, context, '1A')).out, /Your newest word is no, so nothing was written\./);
+  assert.deepEqual(github.writes, []);
+});
+
 test('a message quoted back is short, on one line, and shows no long token', async t => {
   const { ctx } = repository(t);
   await run(ctx, ['setup']);

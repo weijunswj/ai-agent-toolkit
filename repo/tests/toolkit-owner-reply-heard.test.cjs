@@ -736,25 +736,45 @@ test('a reply to the session-start question is on the record of its repository; 
   assert.deepEqual(words.since(own.repositoryId, given).map(({ text }) => text), ['later']);
   for (const mark of [null, '', '99:abcdef01/', '5:/']) assert.equal(words.since(own.repositoryId, mark), null, String(mark));
   // The record starts afresh once it is long: what was said before that is not known, never nothing.
-  for (let times = 0; times < 3; times += 1) words.heard({ text: 'x '.repeat(90), sessionId: 'chat-2', repositories: ['R_long'] });
+  const records = path.join(own.folder, 'governance-owner-words');
+  const size = () => fs.readdirSync(records).reduce((all, name) => all + fs.statSync(path.join(records, name)).size, 0);
+  words.heard({ text: 'before', repositories: ['R_long'] });
   const early = words.mark('R_long');
-  for (let times = 0; times < 260; times += 1) words.heard({ text: 'x '.repeat(120), repositories: ['R_long'] });
+  let full = 0;
+  do { full = size(); words.heard({ text: 'more words', repositories: ['R_long'] }); } while (size() > full && full < 200 * 1024);
+  assert.ok(full < 100 * 1024, 'the record stays short');
   assert.equal(words.since('R_long', early), null);
-const records = path.join(own.folder, 'governance-owner-words');
-  assert.ok(fs.readdirSync(records).every(name => fs.statSync(path.join(records, name)).size < 70 * 1024));
 });
 
 test('words said in two chats at the same moment both count: neither is lost under the other', t => {
   const own = chat(t, { shown: false });
   const second = new OwnerWords({ folder: own.folder });
   // The second chat speaks while the first is still noting its own words.
-  let speaks = () => { speaks = () => {}; second.heard({ text: 'cancel that', sessionId: 'chat-2', repositories: ['R_1', 'R_2'] }); };
+  let speaks = () => { speaks = () => {}; second.heard({ text: '1B', sessionId: 'chat-2', repositories: ['R_1', 'R_2'] }); };
   const first = new OwnerWords({ folder: own.folder, now: () => { speaks(); return new Date(); } });
   second.heard({ text: 'hello', sessionId: 'chat-1', repositories: ['R_1'] });
   const given = { one: second.mark('R_1'), two: second.mark('R_2') };
-  first.heard({ text: 'do not do it', sessionId: 'chat-1', repositories: ['R_1'] });
-  assert.deepEqual(second.since('R_1', given.one).map(({ text }) => text).sort(), ['cancel that', 'do not do it']);
-  assert.deepEqual(second.since('R_2', given.two).map(({ text }) => text), ['cancel that']);
+  first.heard({ text: '2B', sessionId: 'chat-1', repositories: ['R_1'] });
+  assert.deepEqual(second.since('R_1', given.one).map(({ text }) => text).sort(), ['1B', '2B']);
+  assert.deepEqual(second.since('R_2', given.two).map(({ text }) => text), ['1B']);
+});
+
+test('what the owner said is read back from the chat\'s own transcript and never stored; another sender\'s message is not theirs', t => {
+  const own = chat(t);
+  const words = new OwnerWords({ folder: own.folder, now: own.now });
+  const given = words.mark(own.repositoryId);
+  own.opens('leave the merger rules as they are');
+  own.opens([NOTE, 'and the wombat file']);
+  own.joins('1B');
+  // Their record says what the hook could not: the app sent this one.
+  own.joins('look at the pelican task', NOT_THE_OWNER['a background task']);
+  // No record of it came, so it is known to have been said, not what.
+  own.opens('never mind the ocelot', null);
+  assert.deepEqual(words.since(own.repositoryId, given).map(({ text }) => text), ['leave the merger rules as they are', 'and the wombat file', '1B', null]);
+  for (const name of fs.readdirSync(own.folder, { recursive: true }).map(String)) {
+    const file = path.join(own.folder, name);
+    if (fs.statSync(file).isFile()) assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /merger|wombat|pelican|ocelot/, name);
+  }
 });
 
 // PR 2205 G2 L2: on Windows two renames of one file can both succeed, so two runs each took the one kept answer.

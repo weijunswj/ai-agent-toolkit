@@ -23,14 +23,13 @@ const NO = new Set(['no', 'later', 'none', 'keep']);
 // turn off governance, which only shows its own card. Keep is checked: on a turn-off whose pull request was closed it
 // puts Toolkit's rulesets back.
 const writes = chosen => !Object.values(chosen).some(value => value !== 'keep' && NO.has(value)) && !chosen.kept && !chosen.changeStore && chosen.governance !== 'off';
-// A tap on a card that put one of these questions: what was picked follows.
-const CARD = /^"(?:\d\. )?(?:Question: )?(?:Still go ahead|Fix the drifted GitHub settings|Bring the programme file up to date)\?": /;
 const SHOWN = 80;
 const listed = names => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]);
 
-// The owner's words in quotes, as plain text. More than three: the first two, how many more, and the last.
+// The owner's words in quotes, as plain text; null is a message whose words cannot be read back. More than three: the
+// first two, how many more, and the last.
 function quoted(said) {
-  const quote = text => `"${(text.length > SHOWN ? `${text.slice(0, SHOWN).trimEnd()}...` : text).replace(/"/g, '\'').replace(/[\\*_`<]/g, '\\$&')}"`;
+  const quote = text => text === null ? 'a message Toolkit could not read back' : `"${(text.length > SHOWN ? `${text.slice(0, SHOWN).trimEnd()}...` : text).replace(/"/g, '\'').replace(/[\\*_`<]/g, '\\$&')}"`;
   return listed(said.length > 3 ? [quote(said[0]), quote(said[1]), `${said.length - 3} more ${said.length === 4 ? 'message' : 'messages'}`, `last ${quote(said.at(-1))}`] : said.map(quote));
 }
 
@@ -50,7 +49,7 @@ class LaterWords {
   #since; #chosen; #parse; #first; #asked; #writing = false;
 
   constructor({ words, repositoryId, mark, chosen, parse, first, asked = false }) {
-    this.#since = () => words.since(repositoryId, mark)?.map(entry => String(entry.text)) ?? null;
+    this.#since = () => words.since(repositoryId, mark)?.map(({ text }) => text) ?? null;
     this.#chosen = LaterWords.#meant(chosen);
     this.#parse = parse;
     this.#first = first;
@@ -62,8 +61,8 @@ class LaterWords {
 
   // 'same' (this answer again, or a yes), 'no' (a no to all of it) or 'unclear'. A yes to another question takes
   // nothing back; a no to one might, since the numbers of the questions change.
-  #bears(words) {
-    const text = words.replace(CARD, '');
+  #bears(text) {
+    if (text === null) return 'unclear';
     const still = this.#asked ? stillAnswer(text, this.#first) : null;
     if (still) return still === 'yes' ? 'same' : 'no';
     let meant;
