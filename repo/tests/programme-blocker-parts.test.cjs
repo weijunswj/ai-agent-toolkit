@@ -14,6 +14,7 @@ const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
 const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
 const cli = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme.cjs'));
 const blockers = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-blockers.cjs'));
+const { closureRows } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-rows.cjs'));
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 
 const holder = { session: 'fixture-controller', prefix: 'TEST-' };
@@ -115,6 +116,33 @@ test('red-first (row 49): a renamed, removed, moved or left-behind row reads dea
   }
 });
 
+// PR 2211 G2 M1: a DONE WHEN page drops a row by ticking it and saying so in its text, in the two forms live pages have.
+// Red on 47f6dad: it read ticked, so the task that waited on it was UNBLOCKED.
+test('red-first (PR 2211 M1): a dropped DONE WHEN row reads dead, never met; a done row that only says the word is met', () => {
+  const struck = '~~**Audit rows:** the audit lands.~~ **Dropped (owner, 10 Dec 2026):** not built.';
+  for (const [wait, text] of [['task #12 row 5: the audit', struck], ['task #12 row Audit rows: the audit', struck], ['task #12 row 5: the audit', '~~**Audit rows:** the audit lands.~~'],
+    ['task #12 row 5: the audit', '**Dropped (owner, 17 Dec 2026): the number decides.** Was: **Audit rows:** the audit lands.']]) {
+    const f = fixture();
+    f.block(2, wait);
+    f.block(4, wait);
+    f.run();
+    f.rows(12, { ...AUDIT, 5: [true, text] });
+    const report = f.hour();
+    assert.deepEqual([f.open('UNBLOCKED'), f.open('BLOCKER_DEAD').sort(), f.open('BLOCKER_CLOSED')], [[], [2, 4], []], text);
+    for (const entry of report.findings.filter(found => found.code === 'BLOCKER_DEAD')) assert.match(entry.detail, /of #12 was dropped/);
+    assert.deepEqual([f.band(2)[0], f.can(2), f.can(4)], ['BLOCKED', false, false]);
+    // The closing check still counts a dropped row as settled.
+    assert.deepEqual(closureRows.open(f.github.issues.get(12).body).ids, [6]);
+  }
+  for (const text of ['**Dropped rows read dead (S2):** the reader says so.', '**Audit rows:** the audit lands. Dropped the old reader.']) {
+    const f = fixture();
+    f.block(2, 'task #12 row 5: the audit');
+    f.rows(12, { ...AUDIT, 5: [true, text] });
+    f.run();
+    assert.deepEqual([f.open('UNBLOCKED'), f.open('BLOCKER_DEAD')], [[2], []], text);
+  }
+});
+
 test('red-first (row 49): a queued task whose row is ticked is told to take the blocker off', () => {
   const f = fixture();
   f.block(4, 'task #12 row 5: the audit');
@@ -136,6 +164,12 @@ test('red-first (row 49): update refuses a whole-task blocker whose words name a
   refused(2, 'task #12 row 9: nothing', /#12 has no row 9/);
   refused(2, 'task #12 holds row 1: done here already', /#2 has no open row 1/);
   refused(2, 'task #12 holds rows 2, 8: one is not here', /#2 has no open row 8/);
+  // PR 2211 G2 L2: red on 47f6dad, which wrote a wait on a task its own read did not find.
+  refused(2, 'task #999: the schema change lands first', /#999 is no task here/);
+  refused(2, 'task #20: the schema change lands first', /#20 is no task here/);
+  // PR 2211 G2 L3: only a form the next command takes is offered. Red on 47f6dad: `task #12 row 4` was.
+  refused(2, 'task #12: row 4 is read first', /row 4 of #12 is settled already/);
+  refused(2, 'task #12: rows 4 and 5 land first', /Write `task #12 row 5: \.\.\.`, met/);
   assert.deepEqual(f.docs().get(2).blockers, [], 'nothing was written');
   for (const text of ['task #12: the schema change lands first', 'task #12: row 8 of another list', 'pr #20: row 5 of #12 lands with it']) {
     f.block(2, text);
@@ -145,6 +179,9 @@ test('red-first (row 49): update refuses a whole-task blocker whose words name a
   f.github.issues.get(12).body = '## DONE WHEN\n\n- [ ] **Audit rows:** the audit lands.\n- [ ] Docs.\n';
   refused(2, 'task #12 row 1: the audit', /the rows of #12 have no numbers yet/);
   f.block(2, 'task #12 row Audit rows: the audit');
+  // A label the row form cannot read is never offered.
+  f.github.issues.get(12).body = '## DONE WHEN\n\n- [ ] **PR 20: the reader** lands.\n- [ ] Docs.\n';
+  assert.throws(() => f.block(2, 'task #12: PR 20: the reader lands first'), error => error.code === 'PATCH_REFUSED' && !/Write/.test(error.message) && /say why without naming a row/.test(error.message));
   f.github.issues.get(2).body = '## DONE WHEN\n\n- [ ] One.\n';
   refused(2, 'task #12 holds row 1: the audit', /the rows of #2 have no numbers yet/);
 });
@@ -161,8 +198,12 @@ test('readers first (rows 49 and 118): the new forms are written only once min_t
   for (const text of ['task #12 row 5: the audit', 'task #12 holds row 2: the audit', 'toolkit 99.0.0 holds the owner test: it ships there']) {
     assert.throws(() => f.block(2, text), error => error.code === 'READERS_NOT_READY' && error.message.includes('3.332.0'), text);
   }
-  f.block(2, 'task #12: the schema change lands first');
-  assert.deepEqual(f.docs().get(2).blockers, ['task #12: the schema change lands first']);
+  // PR 2211 G2 L3: until the row form can be written, a whole-task blocker that names a row is taken as it always was.
+  // Red on 47f6dad: refused with the row form, which the next command refused too.
+  for (const text of ['task #12: the schema change lands first', 'task #12: row 5 lands before the final rerun']) {
+    f.block(2, text);
+    assert.deepEqual(f.docs().get(2).blockers, [text]);
+  }
 });
 
 test('red-first (row 118): a blocker that holds one row leaves the rest of the task in the pick by its own number, and its line says which part waits', () => {
@@ -242,6 +283,19 @@ test('red-first (row 118): a held owner test stays off the owner\'s list until i
   f.block(2, 'task #12 holds the owner test: it needs the audit');
   f.hour();
   assert.deepEqual([f.band(2), f.owedOwner(2), f.can(2)], [['BLOCKED', 'Blocked: task #12 holds the owner test: it needs the audit'], [], false]);
+  // PR 2211 G2 L4: the sign-off line says the test waits, never that it is the owner's now. Red on 47f6dad.
+  f.block(2, 'toolkit 99.0.0 holds the owner test: the fix ships there');
+  f.hour();
+  assert.deepEqual([f.band(2), f.owedOwner(2)], [['WORKING · AWAITING SIGN-OFF', 'the owner test waits on toolkit 99.0.0'], []]);
+  f.block(2, 'toolkit 99.0.0: the next part ships there', 'toolkit 99.0.0 holds the owner test: the fix ships there');
+  f.hour();
+  assert.deepEqual([f.band(2)[1], f.owedOwner(2)], ['Release 99.0.0; the owner test waits on toolkit 99.0.0', []]);
+  // Met: the test is ready once the controller takes the blocker off, and no line asks for the close meanwhile.
+  f.github.addComment(3, { body: 'TEST-9 OWNER-DECISION: go\n---\n- owner' });
+  f.block(2, `owner #3 after ${new Date(f.github.clock).toISOString().slice(0, 10)} holds the owner test: they said when`);
+  f.hour();
+  assert.deepEqual([f.open('UNBLOCKED'), f.owedOwner(2)], [[2], []]);
+  assert.deepEqual(f.band(2), ['WORKING · AWAITING SIGN-OFF', `the owner test is ready: owner #3 after ${new Date(f.github.clock).toISOString().slice(0, 10)} met`]);
   f.block(2);
   f.hour();
   assert.equal(f.owedOwner(2).length, 1, 'the blocker is gone');

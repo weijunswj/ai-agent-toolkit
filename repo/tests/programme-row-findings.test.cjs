@@ -105,8 +105,8 @@ test('R39: a merged, green tracked PR raises READY_TO_CLOSE only once every row 
 
 // #1808 row 145: READY_TO_CLOSE took a plain ack for a day, so a task whose close was the owner's left both the
 // controller's list and the owner's for 5 hours. Red on 3.331.2: the plain ack was taken.
-const ready = () => {
-  const fx = fixture({ page: PAGE.replace('- [ ] One', '- [x] One') });
+const ready = (options = {}) => {
+  const fx = fixture({ ...options, page: PAGE.replace('- [ ] One', '- [x] One') });
   const { doc, sha: blob } = fx.store.read('child', 30);
   fx.store.write('child', 30, { ...doc, candidate: { ...doc.candidate, branch: 'feature' } }, { sha: blob, previous: doc });
   fx.merged = () => new Date(fx.github.clock).toISOString();
@@ -222,6 +222,42 @@ test('red-first (row 148): READY_TO_CLOSE is disposed only by the owner\'s own r
 
 // PR 2207 G2 L4 (#1808 row 149): a pull request closed unmerged can never land, yet the blocker on it still hid the due
 // close once its BLOCKER_DEAD was answered. Red on 3.331.8: no READY_TO_CLOSE.
+test('red-first (PR 2211 L1): an owner record on the parent answers a ready close only when it names the task', () => {
+  const fx = ready();
+  const day = new Date(fx.github.clock).toISOString().slice(0, 10);
+  const dispose = () => fx.hold(['dispose', '--finding', fx.finding().id, '--reason', `owner #421 after ${day}: the next slice`]);
+  for (const body of ['INT-TK421-104 OWNER-DECISION: the lane cap is five', 'INT-TK421-105 OWNER-DECISION: #301 and other/app#30 stay open', 'Note: #30 is nearly done']) {
+    fx.github.addComment(421, { body: `${body}\n---\n- owner` });
+    assert.throws(dispose, error => error.code === 'FINDING_REASON_UNCHECKED' && /#421 has no owner record .* that names #30/.test(error.message), body);
+  }
+  fx.github.addComment(421, { body: 'INT-TK421-106 OWNER-DECISION: two tasks stay open\n---\n- #30 and #31, for the next slice' });
+  dispose();
+  assert.equal(fx.finding(), undefined);
+});
+
+test('red-first (PR 2211 L2): a blocker on something that does not exist is dead, and hides no due close', () => {
+  for (const text of ['pr #999: its reader lands first', 'task #999: lands first', 'task #999 row 5: lands first', 'task #60: lands first']) {
+    const fx = ready({ minToolkit: '3.332.0' });
+    const { doc, sha: blob } = fx.store.read('child', 30);
+    fx.store.write('child', 30, { ...doc, blockers: [text] }, { sha: blob, previous: doc });
+    const report = fx.pass();
+    assert.ok(fx.finding(), text);
+    const [dead] = fx.open('BLOCKER_DEAD');
+    assert.match(report.findings.find(entry => entry.code === 'BLOCKER_DEAD').detail, /^(?:there is no pull request #999|#(?:999|60) is no task) here, so this can never be met: /);
+    fx.hold(['dispose', '--finding', dead.id, '--reason', 'seen']);
+    fx.github.clock += 30 * 60 * 60 * 1000;
+    fx.pass();
+    assert.ok(fx.finding(), `${text}: once that is answered`);
+  }
+  // Until min_toolkit reads BLOCKER_DEAD, the hand recheck says why instead, never nothing.
+  const old = ready();
+  const { doc, sha: blob } = old.store.read('child', 30);
+  old.store.write('child', 30, { ...doc, blockers: ['pr #999: its reader lands first'] }, { sha: blob, previous: doc });
+  const report = old.pass();
+  assert.ok(old.finding());
+  assert.match(report.findings.find(entry => entry.code === 'BLOCKED_RECHECK').detail, /there is no pull request #999 here/);
+});
+
 test('red-first (row 149): a blocker that can never be met does not hide a due close', () => {
   const fx = ready();
   const patch = path.join(tmp(), 'patch.json');

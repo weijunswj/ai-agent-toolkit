@@ -367,6 +367,9 @@ const ROWS_BEGIN = /^<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ROWS /m;
 // The ROWS table marks of a settled row (MARKS): done and moved.
 const SETTLED_MARKS = new Set(['\u2705', '\u27a1\ufe0f']);
 const STRUCK_WHOLE = /^~~(?:(?!~~)[\s\S])+~~$/;
+// A ticked DONE WHEN row that was dropped, not done (PR 2211 G2 M1): struck whole, struck and then `Dropped`, or a bold
+// text that starts with that word as a verdict (`**Dropped (owner, ...): ...`), never a row about dropped things.
+const DROPPED_ROW = /^(?:~~(?:(?!~~)[\s\S])+~~\s*(?:(?:\*\*)?Dropped\b|$)|\*\*Dropped(?: \(|[:.]|\*\*))/i;
 function openPageRows(body) {
   const page = pageRows(body);
   if (page.unreadable) return page;
@@ -377,7 +380,8 @@ function openPageRows(body) {
 // Every row of a task page, read as openPageRows reads the open ones: { numbered, rows } or { unreadable }. `numbered`
 // is false for DONE WHEN rows whose ids are only their places. A row is { id, text, label, settled, moved, dropped }:
 // `label` the bold text it starts with or null, `settled` true when it is ticked, done, moved or dropped, `moved` the
-// task it moved to (a ticked row whose text says `moved to #n`) or null, `dropped` true for a struck-out table row.
+// task it moved to (a ticked row whose text says `moved to #n`) or null, `dropped` true for a struck-out table row and
+// for a ticked DONE WHEN row that says so (DROPPED_ROW).
 function pageRows(body) {
   const text = String(body || '').replace(/\r\n/g, '\n');
   const { readPage } = require('./github-page.cjs');
@@ -404,7 +408,7 @@ function pageRows(body) {
   const { numbered, rows: checks } = childRows.doneWhenNumbers(text);
   const shared = checks.find(check => check.id === null && check.number !== null);
   if (shared) return { unreadable: `more than one of its DONE WHEN rows has the number ${shared.number}: take it off the newer one, and the next row-write gives that row its own` };
-  return { numbered, rows: checks.map(check => rowRead(check.id, check.text, check.ticked)) };
+  return { numbered, rows: checks.map(check => rowRead(check.id, check.text.replace(/^~~/, ''), check.ticked, { text: check.text, dropped: check.ticked && DROPPED_ROW.test(check.text) })) };
 }
 
 function rowRead(id, words, settled, { text = words, dropped = false } = {}) {

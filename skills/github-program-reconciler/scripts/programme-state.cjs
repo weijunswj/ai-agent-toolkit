@@ -486,15 +486,15 @@ const FINDING_CODES = Object.freeze({
   TASK_MERGED_OPEN: { source: 'reconcile', queue: true, next_action: 'Controller: judge its done-when, then close it as completed, plan and hand out its next slice, record what it waits on as a blocker (update --patch; a slot, lane or pick-order wait goes in next_action instead), or mark it kept open on purpose with a new keep_open reason' },
   UNBLOCKED: { source: 'reconcile', queue: true, next_action: 'Controller: every blocker this task lists is met now (its row reads Ready): remove them with update --patch and resume the task in its own lane when it waited only on its own pull request, else at its own queue number' },
   HANDOVER_STALE: { source: 'reconcile', net: true, ack_max_hours: 24, next_action: 'Controller: rewrite the file with the handover command (handover --issue <n> --apply; any session may), or acknowledge with the next step and a due time while the store cannot be written' },
-  BLOCKER_DEAD: { source: 'reconcile', queue: true, next_action: 'Controller: a blocker of this task can never be met (its pull request was closed unmerged, or the row it names was renamed, removed, moved or left unticked on a closed task): rewrite it for what the task waits on now (update --patch), or remove it' },
+  BLOCKER_DEAD: { source: 'reconcile', queue: true, next_action: 'Controller: a blocker of this task can never be met (its pull request was closed unmerged, the task or pull request it names does not exist, or the row it names was renamed, removed, moved or left unticked on a closed task): rewrite it for what the task waits on now (update --patch), or remove it' },
   // Blocker graph checks (#1808, INT-TK421-1721; programme-blocker-graph.cjs): waits that can never clear.
   BLOCKER_LOOP: { source: 'reconcile', queue: true, next_action: 'Controller: these tasks wait on each other in a loop, so none of them, nor any task behind them, can start: remove or narrow one blocker in the loop (update --patch), keeping the real order' },
   BLOCKER_CLOSED: { source: 'reconcile', queue: true, next_action: 'Controller: this task still lists a blocker on a closed task or a ticked row, which holds nothing now: remove it (update --patch), or rewrite it for what the task waits on now' },
-  BLOCKER_WHOLE_TASK: { source: 'reconcile', net: true, next_action: 'Controller: this task waits on the whole of a task that keeps gaining rows, so the wait may never clear: narrow it to what it needs (a task #<n> row <id> blocker on the row it needs, or a pr #<n> blocker on the pull request that delivers it), or dispose with why the whole task must close first' },
+  BLOCKER_WHOLE_TASK: { source: 'reconcile', net: true, next_action: 'Controller: this task waits on the whole of a task that keeps gaining rows, so the wait may never clear: narrow it to what it needs (a pr #<n> blocker on the pull request that delivers it, or, once the binding\'s min_toolkit reads it, a task #<n> row <id> blocker on the row it needs), or dispose with why the whole task must close first' },
   BLOCKER_CHAIN_STUCK: { source: 'reconcile', queue: true, next_action: 'Controller: tasks wait on this one through their blockers, but no lane holds it and no build can start on it: start it (take it off hold, plan or assign it), or rewrite the blockers behind it' },
   BOARD_ROW_STALE: { source: 'reconcile', queue: true, next_action: 'Controller: this task\'s board row contradicts what the sweep read (the detail names each fact): fix the state it is drawn from (remove a met blocker, record the owed UAT or its result, or refresh the task), so the row shows who acts next' },
   WAIT_AGED: { source: 'reconcile', queue: true, next_action: 'Controller: this task has waited a day or more with nothing changing: act on what its Waiting on names (close it, chase the owner\'s step, start it in a free lane, or record a readable blocker); it comes back each day the wait stands' },
-  BLOCKED_RECHECK: { source: 'reconcile', net: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: this started task lists a blocker no check can read, so nothing proves it still holds. Check by hand that it still holds, then rewrite it as task #n:, task #n row <id>:, pr #n:, toolkit x.y.z: or owner #n after YYYY-MM-DD: with its text, or remove it; an ack lasts a day' },
+  BLOCKED_RECHECK: { source: 'reconcile', net: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: this started task lists a blocker no check can read, so nothing proves it still holds. Check by hand that it still holds, then rewrite it as task #n:, pr #n:, toolkit x.y.z: or owner #n after YYYY-MM-DD: with its text (or, once the binding\'s min_toolkit reads it, task #n row <id>:), or remove it; an ack lasts a day' },
   AGENT_UAT_UNSTARTED: { source: 'reconcile', queue: true, next_action: 'Controller: start this task\'s agent UAT now in its own lane, in parallel with the gate lane, and record its start (update --patch, private.agent_uat state STARTED); until then a new G0 or G1 assignment is refused. Or dispose with a reason' },
   PR_UNTRACKED: { source: 'reconcile', catch_all: true, next_action: 'Controller: the sweep records a single open PR from this repository itself; for several PRs, a fork or bot PR, or a finished task, pick the PR and record it with update --patch, or dispose of the finding' },
   COMPLETED_PR_MISSING: { source: 'reconcile', catch_all: true, next_action: 'Controller: check the completed task references; no matching merged PR was found' },
@@ -3746,7 +3746,7 @@ function wholeBand(outcome, child, facts) {
     return { status: NOW_BLOCKED, reason: `Blocked: ${holding.map(entry => publicText(entry.text)).join('; ')}${ownPrSteps().mergeNote(child, facts)}`, chore: holding.some(entry => !entry.wait) ? 'note' : null };
   }
   // The lane's own waits (a build slot, a lane, its own gate or a handover) never block (INT-TK421-1675, -1702).
-  const { lane: laneWaits, holding } = splitWaits(child, facts.parent);
+  const { lane: laneWaits, holding, parts } = splitWaits(child, facts.parent);
   const waits = blockerWaits(child, facts.parent).filter(entry => [...laneWaits, ...holding].some(item => item.text === entry.text));
   const met = facts.unblocked.has(outcome.issue);
   const ower = uatOwer(child);
@@ -3754,9 +3754,13 @@ function wholeBand(outcome, child, facts) {
   // No live gate (liveWork above): a gate left behind once every row is done is the close's to tidy.
   if (rowsDone(child) && !prOpen && ower !== 'agent' && child.lifecycle !== 'HOLD'
     && holding.every(entry => entry.wait && ['toolkit', 'owner'].includes(entry.wait.kind))) {
-    const left = [ower === 'owner' ? `Owner: ${owedUat(child)}` : null,
-      ...(met ? [] : holding.map(entry => (entry.wait.kind === 'toolkit' ? `Release ${entry.wait.target}` : `Owner: ${publicText(entry.text)}`)))].filter(Boolean);
-    if (left.length) return { status: NOW_SIGN_OFF, reason: left.join('; '), chore: null };
+    // A held owner's test is said to wait, or, its blocker met, to be ready once the controller takes that off; the
+    // note says it too when the test is held beside a blocker on the whole task (taskBand).
+    const held = ownerTestHeld(child, facts.parent);
+    const tests = holding.filter(entry => entry.wait.holds?.owner_test);
+    const left = [ower === 'owner' && !held ? `Owner: ${owedUat(child)}` : null, require('./programme-blockers.cjs').partsNote(tests, met),
+      ...(met ? [] : holding.filter(entry => !tests.includes(entry)).map(entry => (entry.wait.kind === 'toolkit' ? `Release ${entry.wait.target}` : `Owner: ${publicText(entry.text)}`)))].filter(Boolean);
+    if (left.length || parts.some(entry => entry.wait.holds.owner_test)) return { status: NOW_SIGN_OFF, reason: left.join('; ') || '-', chore: null };
     // Nothing owed on the state: the cell says the close is the owner's, else the reason it is kept open on
     // purpose, else an owner test its newest merged PR's `UAT:` line still owes with no record settling it,
     // else the controller's close.

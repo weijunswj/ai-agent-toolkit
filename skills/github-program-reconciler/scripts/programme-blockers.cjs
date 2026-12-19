@@ -125,10 +125,10 @@ function laneWait(text, { issue = null, parent = null } = {}) {
 }
 
 // One blocker checked against the facts read: 'met', 'unmet', 'dead' (it can never be met: the pull request was closed
-// unmerged, or the row left its page, moved to another task or was left unticked on a closed one; `why` says which),
+// unmerged, what it names does not exist here, or the row left its page, moved to another task or was left unticked on a closed one; `why` says which),
 // 'lane' (the lane's own wait, laneWait, given the task's `issue` and `parent` in `own`: nothing is read for it and it
-// holds nothing), 'unknown' (a fact could not be read) or 'unreadable' (no clause, its target does not exist, or the
-// page cannot say which row it names). `facts` answers:
+// holds nothing), 'unknown' (a fact could not be read) or 'unreadable' (no clause, no version file to read a
+// release from, or the page cannot say which row it names). `facts` answers:
 //   issue(n)          { state } | null (no such issue) | undefined (not read)
 //   row(n, id)        { state: 'ticked' | 'open' | 'gone' | 'unsure', why? } | null (no such issue) | undefined (not read)
 //   pr(n)             { merged, closed } | null (no such pull request) | undefined (not read)
@@ -142,7 +142,8 @@ function checkBlocker(text, facts, compare, own = {}) {
   const fact = wait.row ? facts.row(wait.target, wait.row) : wait.kind === 'task' ? facts.issue(wait.target) : wait.kind === 'pr' ? facts.pr(wait.target)
     : wait.kind === 'toolkit' ? facts.version() : facts.ownerSince(wait.target, wait.after);
   if (fact === undefined) return { text, ...wait, result: 'unknown' };
-  if (fact === null) return { text, ...wait, result: 'unreadable' };
+  // What does not exist is never met; with no version file to read, a release is unreadable here, not missing.
+  if (fact === null) return { text, ...wait, ...(wait.kind === 'toolkit' ? { result: 'unreadable' } : { result: 'dead', why: wait.kind === 'pr' ? `there is no pull request #${wait.target} here` : `#${wait.target} is no task here` }) };
   if (wait.row) return { text, ...wait, result: { ticked: 'met', open: 'unmet', gone: 'dead', unsure: 'unreadable' }[fact.state], ...(fact.why ? { why: fact.why } : {}) };
   if (wait.kind === 'pr' && fact.merged !== true && fact.closed === true) return { text, ...wait, result: 'dead', why: `PR #${wait.target} was closed unmerged` };
   const met = wait.kind === 'task' ? fact.state === 'closed' : wait.kind === 'pr' ? fact.merged === true
@@ -264,19 +265,22 @@ class BlockerFacts {
     });
   }
 
-  ownerSince(n, day) {
-    return this.once(`owner ${n} ${day}`, () => {
+  // Whether issue n has an owner record made that day or later; with `naming`, one that names that task (`#<n>`).
+  ownerSince(n, day, naming = null) {
+    const names = new RegExp(`(?<![\\w/#-])#${naming}(?![0-9])`);
+    return this.once(`owner ${n} ${day} ${naming}`, () => {
       const comments = this.history.writerComments(this.seenComments.get(n) || this.readComments(n));
       const { entries } = this.history.entriesFromComments(n, comments, { repo: this.repository, prefix: this.prefix });
-      return entries.some(entry => isOwnerRecord(entry) && utcDay(entry.created_at) >= day);
+      return entries.some(entry => isOwnerRecord(entry) && utcDay(entry.created_at) >= day && (naming === null || names.test(`${entry.tag || ''}\n${entry.text}`)));
     });
   }
 }
 
 // Why `reason` does not show that the owner keeps the task of this ready close open, or null when it does (#1808 row
 // 148): any words used to end the finding until the next merge, with nothing to check them by. It names an owner record
-// on the task or on the programme's parent, no older than this finding, in a blocker's own words; `ownerSince(n, day)`
-// is BlockerFacts.ownerSince, undefined when it could not be read.
+// on the task, or one on the programme's parent that names the task (the parent gets owner records most days, about
+// anything: PR 2211 G2 L1), no older than this finding, in a blocker's own words; `ownerSince(n, day, naming)` is
+// BlockerFacts.ownerSince, undefined when it could not be read.
 function keptOpenProblem(entry, reason, parentIssue, ownerSince) {
   const wait = blockerWait(reason);
   // A finding a later merge raised again is new since then, and an acknowledged one since it was first seen.
@@ -285,9 +289,10 @@ function keptOpenProblem(entry, reason, parentIssue, ownerSince) {
   if (wait?.kind !== 'owner' || wait.holds) return `post their decision as an OWNER-DECISION record on #${entry.issue}, then give ${form}`;
   if (![entry.issue, parentIssue].includes(wait.target)) return `the record is read on #${entry.issue} or #${parentIssue}, not #${wait.target}`;
   if (wait.after < day) return `a record from before this finding (${day}) does not answer it: give ${form}`;
-  const found = ownerSince(wait.target, wait.after);
+  const naming = wait.target === entry.issue ? null : entry.issue;
+  const found = ownerSince(wait.target, wait.after, naming);
   if (found === undefined) return `the records on #${wait.target} could not be read, so nothing was written: run the command again`;
-  return found ? null : `#${wait.target} has no owner record (OWNER-DECISION or SCOPE-CONFIRMED) since ${wait.after}`;
+  return found ? null : `#${wait.target} has no owner record (OWNER-DECISION or SCOPE-CONFIRMED) since ${wait.after}${naming === null ? '' : ` that names #${naming}`}`;
 }
 
 // The task's blockers, each with what a check reads in it (blockerWait; null for free text) and whether it

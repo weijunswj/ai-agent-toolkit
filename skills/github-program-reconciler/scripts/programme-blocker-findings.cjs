@@ -39,8 +39,10 @@ function blockerFindings({ parent, docs, scope, facts, readers, helpers }) {
     const detail = lanes ? `every blocker it lists is met now or is its lane's own wait: ${lanes}` : `every blocker it lists is met now: ${list(['met'])}`;
     if (checked.unblocked && due) added.push({ code: 'UNBLOCKED', issue: outcome.issue, detail, ...(doc.private?.blockers_at ? { since: doc.private.blockers_at } : {}) });
     if (checked.dead && readers) added.push({ code: 'BLOCKER_DEAD', issue: outcome.issue, detail: checked.entries.filter(entry => entry.result === 'dead').map(entry => `${entry.why}, so this can never be met: "${cutText(entry.text, 120)}"`).join('; ') });
-    const whys = [...new Set(checked.entries.filter(entry => entry.result === 'unreadable' && entry.why).map(entry => entry.why))];
-    if (checked.unreadable && due) added.push({ code: 'BLOCKED_RECHECK', issue: outcome.issue, detail: `no check can read ${list(['unreadable'])}${whys.length ? ` (${whys.join('; ')})` : ''}${checked.entries.some(entry => entry.result !== 'unreadable') ? `; the rest: ${checked.entries.filter(entry => entry.result !== 'unreadable').map(entry => `${entry.kind} ${entry.target}${entry.row ? ` row ${entry.row}` : ''} ${entry.result}`).join(', ')}` : ''}` });
+    // Until the readers know BLOCKER_DEAD, a dead one comes back for the hand recheck, never in silence.
+    const byHand = readers ? ['unreadable'] : ['unreadable', 'dead'];
+    const whys = [...new Set(checked.entries.filter(entry => byHand.includes(entry.result) && entry.why).map(entry => entry.why))];
+    if (checked.entries.some(entry => byHand.includes(entry.result)) && due) added.push({ code: 'BLOCKED_RECHECK', issue: outcome.issue, detail: `no check can read ${list(byHand)}${whys.length ? ` (${whys.join('; ')})` : ''}${checked.entries.some(entry => !byHand.includes(entry.result)) ? `; the rest: ${checked.entries.filter(entry => !byHand.includes(entry.result)).map(entry => `${entry.kind} ${entry.target}${entry.row ? ` row ${entry.row}` : ''} ${entry.result}`).join(', ')}` : ''}` });
   }
   return added;
 }

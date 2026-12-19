@@ -8,7 +8,9 @@
 //   - the row it waits on is open on that task's page now, and each row it holds is open on this task's page, under a
 //     number the page gave it: the place of a row moves when another is added;
 //   - a blocker on a whole task (`task #<n>:`) whose words name a row of that task is refused with the row form: it
-//     would wait until every other row of that task is done too.
+//     would wait until every other row of that task is done too. Until the row form may be written, it is taken as it
+//     always was, and only a form this command takes is ever offered (PR 2211 G2 L3);
+//   - the task a blocker waits for exists here.
 // Only a blocker this write adds is checked; one already stored may stay or be removed. A page that could not be read
 // refuses the write, and a plain retry works.
 
@@ -51,11 +53,12 @@ class BlockerWrite {
     const waits = next.filter(text => typeof text === 'string').map(text => ({ text, wait: blockerWait(text), added: !previous.includes(text) }));
     for (const { text, wait, added } of waits) {
       if (!added || !wait) continue;
-      if ((wait.row || wait.holds) && !readersReady(this.binding, BLOCKER_PARTS_READERS_SINCE)) {
+      const ready = readersReady(this.binding, BLOCKER_PARTS_READERS_SINCE);
+      if ((wait.row || wait.holds) && !ready) {
         throw new this.ProgrammeError('READERS_NOT_READY', `A blocker on a row, or one that holds only a part of the task, is read only by Toolkit ${BLOCKER_PARTS_READERS_SINCE} or later, so it waits until the programme file's min_toolkit is that release. Nothing was written.`);
       }
       if (wait.row) this.waitsOnRow(text, wait);
-      else if (wait.kind === 'task' && wait.target !== issue) this.waitsOnWhole(text, wait);
+      else if (wait.kind === 'task' && wait.target !== issue) this.waitsOnWhole(text, wait, ready);
       if (wait.holds?.rows) this.holdsRows(text, wait, issue);
     }
     const own = waits.find(({ wait }) => wait?.holds?.rows);
@@ -70,13 +73,21 @@ class BlockerWrite {
     if (row.state !== 'open') this.refuse(text, `${row.why}: name an open row by the number its page shows, or by its whole bold label`);
   }
 
-  waitsOnWhole(text, wait) {
+  waitsOnWhole(text, wait, ready) {
     const page = this.page(wait.target, text);
-    const read = page && pageRows(page.body);
-    const named = read?.rows ? rowsNamed(text.slice(text.indexOf(': ') + 2), read) : [];
+    if (!page) this.refuse(text, `#${wait.target} is no task here`);
+    const read = ready ? pageRows(page.body) : {};
+    const named = read.rows ? rowsNamed(text.slice(text.indexOf(': ') + 2), read) : [];
     if (!named.length) return;
+    const whole = 'when the whole task must close first, say why without naming a row';
     const form = id => `\`task #${wait.target} row ${id}: ...\``;
-    this.refuse(text, `it waits for the whole of #${wait.target}, but its words name ${named.length === 1 ? 'a row' : 'rows'} of it. Write ${named.map(form).join(' and ')}, met when that row is ticked; for a row of this task that the wait holds, write \`task #${wait.target} holds row <id>: ...\`; when the whole task must close first, say why without naming a row`);
+    // Each form offered is one this command would take: the row reads open by that name.
+    const open = named.filter(id => blockerWait(`task #${wait.target} row ${id}: x`)?.row === String(id) && this.facts.row(wait.target, id)?.state === 'open');
+    if (!open.length) {
+      const settled = named.filter(id => ['ticked', 'gone'].includes(this.facts.row(wait.target, id)?.state));
+      this.refuse(text, `it waits for the whole of #${wait.target}, but its words name ${settled.length ? `a row of it, and row ${settled[0]} of #${wait.target} is settled already, so there is nothing to wait for on it` : 'a row of it that has no number yet, so no blocker can name it: the next row-write on its page gives one'}; ${whole}`);
+    }
+    this.refuse(text, `it waits for the whole of #${wait.target}, but its words name ${named.length === 1 ? 'a row' : 'rows'} of it. Write ${open.map(form).join(' and ')}, met when that row is ticked; for a row of this task that the wait holds, write \`task #${wait.target} holds row <id>: ...\`; ${whole}`);
   }
 
   holdsRows(text, wait, issue) {
