@@ -203,8 +203,8 @@ function toolText(content) {
 // as a command it executes, with the script or the flags written out or held in a variable the same call
 // sets. A command that only mentions them (a search, a commit message, a file it writes, --help) does
 // not count. Accepted gaps, each toward silence: a script file that runs it, a variable set in a loop, by
-// `export`, as an array or as a PowerShell splat, a PowerShell variable whose path holds a space, a node
-// flag that takes a value, and `cmd //c`. A controller that launched a gate counts without this.
+// `export`, as an array or as a PowerShell splat, a PowerShell variable whose path holds a space, and a
+// node flag that takes a value. A controller that launched a gate counts without this.
 function runsAsController(name, command) {
   if (!/programme\.cjs/.test(command) || !/--controller\b/.test(command)) return false;
   const { scriptCommands, scriptContext } = require('./toolkit-shell-call.cjs');

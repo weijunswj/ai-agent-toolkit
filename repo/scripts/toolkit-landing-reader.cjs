@@ -43,7 +43,8 @@
 // extensions, a renamed gh given its words by xargs, a function or a variable, one renamed by an earlier command
 // with nothing in the text that names GitHub's API (`./hub api -X PUT "$U"`), a repository with an API
 // word's own name behind a filled-in owner (`repos/$O/pages/$W`), a path that shows only part of a landing's word
-// beside a filled-in start (`$B/re$X`), and a command whose hidden words leave no landing word in the text
+// beside a filled-in start (`$B/re$X`), api itself in a variable beside a path filled in in part
+// (`O="api -X PUT"; gh $O "${P}5/merge"`), and a command whose hidden words leave no landing word in the text
 // (`gh repo $V`, `gh api -X POST "$URL"`).
 
 const { commandWord, runAt, runsProgram, spellingReadings } = require('./toolkit-shell-call.cjs');
@@ -308,9 +309,8 @@ function places(words, at) {
   return found;
 }
 
-// Where gh api's path stands in the words after api, or -1 when that cannot be told.
-function endpointAt(rest) {
-  let at = 0;
+// Where gh api's path stands in the words after api, read on from `at`, or -1 when that cannot be told.
+function endpointAt(rest, at = 0) {
   while (at < rest.length && rest[at].startsWith('-')) {
     if (/^(?:-X|--method|--hostname|--cache)$/.test(rest[at])) at += 2;
     else if (/^(?:-X[A-Za-z]+|--(?:method|hostname|cache)=.+|-i|--(?:include|paginate|silent|slurp|verbose))$/.test(rest[at])) at += 1;
@@ -319,10 +319,24 @@ function endpointAt(rest) {
   return at < rest.length && !REDIRECT.test(rest[at]) && !JOINED_REDIRECT.test(rest[at]) ? at : -1;
 }
 
+// What gh itself fills in with the name of the branch the folder is on, which may be the default one: {branch}, its
+// brace gone where it ends a word (bareWord), or the older :branch.
+const GH_BRANCH = /\{branch(?:\}|$)|:branch\b/g;
+// Where the first word stands after the hole at `at` that is a path written out in part (`$O "${P}5/merge"`), past
+// options and other holes, or -1. One with no slash (`$O "${P}merge"`) is a path only where it ends as a landing does.
+function pathAfter(rest, at, heads) {
+  let next = at;
+  while (next >= 0 && isHole(rest[next])) next = endpointAt(rest, next + 1);
+  if (next < 0 || rest[next].includes('/')) return next;
+  const word = rest[next].replace(/[?#].*$/, '').replace(GH_BRANCH, HOLE);
+  const end = word.slice(Math.max(0, word.lastIndexOf(HOLE)));
+  return ['merge', 'merges', 'merge-upstream', ...heads().map(head => head.split('/').pop())].some(one => fits(end, one, 400) === 1) ? next : -1;
+}
+
 // An API path as GitHub reads it, as parts: no query, host or doubled slash, and percent escapes decoded. A host with
 // a hole in it (https://api.github.com$P/5/merge) may hold the path's start too, so that is a second reading.
 function apiPaths(word) {
-  const path = word.replace(/[?#].*$/, '').replace(/%([2-7][0-9A-Fa-f])/g, (match, hex) => String.fromCharCode(parseInt(hex, 16))).replace(/\/{2,}/g, '/');
+  const path = word.replace(/[?#].*$/, '').replace(GH_BRANCH, HOLE).replace(/%([2-7][0-9A-Fa-f])/g, (match, hex) => String.fromCharCode(parseInt(hex, 16))).replace(/\/{2,}/g, '/');
   const host = /^https?:\/([^/]+)/i.exec(path);
   const rest = host ? path.slice(host[0].length) : path;
   return [rest, ...(host?.[1].includes(HOLE) ? [HOLE + rest] : [])].map(one => one.replace(/^\/|\/$/g, '').split('/')).filter(parts => parts.length <= 24);
@@ -526,10 +540,18 @@ class Reading {
     let at = endpointAt(rest);
     // A hole before the path, or after it as a word of its own, may be the options that make this a write.
     if (at >= 0 && isHole(rest[at]) && /^\/?(?:repos|repositories|\u0001)\//.test(rest[at + 1] || '')) { at += 1; method = '?'; }
-    else if (method === 'GET' && at >= 0 && rest.some((word, index) => index > at && isHole(word) && !rest[index - 1].startsWith('-')) && this.mentions('PUT', 'POST', 'PATCH')) method = '?';
+    else if (at >= 0 && isHole(rest[at]) && this.wordLands(rest[pathAfter(rest, at, this.heads)], '?', hidden)) return true;
+    else if (method === 'GET' && at >= 0 && rest.some((word, index) => index > at && isHole(word) && !rest[index - 1].startsWith('-')) && this.mentionsWrite()) method = '?';
     if (READS.includes(method)) return false;
-    return (at < 0 ? rest : rest.slice(at, at + 1)).some(word => !word.startsWith('-') && !word.replace(/[?#].*$/, '').includes('=')
-      && ((hidden && method === 'PUT' && isHole(word.replace(/^https?:\/\//i, ''))) || pathMayLand(word, method, (...words) => hidden && this.mentions(...words), this.heads, hidden)));
+    return (at < 0 ? rest : rest.slice(at, at + 1)).some(word => this.wordLands(word, method, hidden));
+  }
+
+  // Whether the text names a method that writes: in capitals anywhere, or in any letters as gh's own option gives it.
+  mentionsWrite() { return this.mentions('PUT', 'POST', 'PATCH') || this.once(this, 'written method', () => /-(?:i{0,4}X|-method)[\s=]{0,4}(?:[Pp][Uu][Tt]|[Pp][Oo][Ss][Tt]|[Pp][Aa][Tt][Cc][Hh])(?![\w-])/.test(this.text)); }
+
+  wordLands(word, method, hidden) {
+    return word !== undefined && !word.startsWith('-') && !word.replace(/[?#].*$/, '').includes('=')
+      && ((hidden && method === 'PUT' && isHole(word.replace(/^https?:\/\//i, ''))) || pathMayLand(word, method, (...words) => hidden && this.mentions(...words), this.heads, hidden));
   }
 }
 
