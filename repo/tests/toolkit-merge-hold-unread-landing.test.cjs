@@ -315,8 +315,8 @@ const REF_WRITES = [
   ...['\n', '\t', '\r\n', '\n\t', '\\n', '\\t'].flatMap(gap => ['updateRef', 'updateRefs', 'enqueuePullRequest', 'update\'"Ref"\''].map(field => `gh api graphql -f query='mutation {${gap}${field}(input:{refId:"x"}){clientMutationId}}'`)),
   `gh api graphql -f query='mutation {\n  a: viewer\n\tup\\\ndateRef(input:{refId:"x"}){clientMutationId}}'`, 'M=update\ngh api graphql -f query="\nmutation {\n\t${M}Ref(input:{refId:\\"x\\"}){clientMutationId}}"',
   `R=heads/main\ngh\tapi -X PATCH repos/owner/a/git/refs/$R -f sha=${SHA}`, 'gh repo\tsync owner/a', 'cat words |\nxargs gh pr', "cat words | xargs -I{} sh -c '\ngh pr {} 5'", "cat words | xargs -I{} sh -c '\n  gh -R owner/a pr {} 5'", "cat words | xargs -IX sh -c '\ngh pr X 5'",
-  // Half a word that xargs completes, a gh alias it fills in, and the same under another name (PR 2209 G2 M2). Red before: each passed.
-  ...['gh pr me{} 5', 'gh -R owner/a pr me{} 5', 'gh pr -R owner/a m{}e 5', 'gh alias {} 5', 'gh alias set a {}', 'gh alias import {}', 'gh pr me`cat {}` 5'].flatMap(line => ["\n", 'echo a\n  '].map(start => `cat words | xargs -I{} sh -c '${start}${line}'`)),
+  // Half a word that xargs completes, a gh alias or an API write it fills in, and the same under another name (PR 2209 G2 M2). Red before: each passed.
+  ...['gh pr me{} 5', 'gh -R owner/a pr me{} 5', 'gh pr -R owner/a m{}e 5', 'gh alias {} 5', 'gh alias set a {}', 'gh alias import {}', 'gh pr me`cat {}` 5', 'gh api -X PUT {}', 'gh api --method=PUT repos/owner/a/pulls/5/{}', 'gh api -X PUT repos/owner/a/pulls/{} -f sha=x', 'gh api -X {} repos/owner/a/pulls/5/m{}'].flatMap(line => ["\n", 'echo a\n  '].map(start => `cat words | xargs -I{} sh -c '${start}${line}'`)),
   ...['-IX', '-I X', '-n 1 -I X', '-iX', '--replace=X'].map(name => `cat words | xargs ${name} sh -c '\n  gh pr meX 5'`), "cat words | xargs -I item sh -c '\n  gh pr meitem 5'", "cat words | xargs -I% sh -c '\n  gh -R owner/a alias % 5'",
   // The path filled in at two places, and with a slash doubled.
   `G=git; H=heads; gh api -X PATCH repos/owner/a/$G/refs/$H/main -f sha=${SHA}`, `G=git/refs; gh api -X PATCH repos/owner/a/$G/heads/main -f sha=${SHA}`, `gh api -X PATCH repos/owner/a/\${G:-git}/refs/h$H/main -f sha=${SHA}`,
@@ -325,10 +325,13 @@ const REF_WRITES = [
   `P=repos/owner/a/git/refs; gh api -X PATCH "$P/heads/main" -f sha=${SHA}`, `P=repos/owner/a/git/refs/heads; gh api -X PATCH "$P/main" -f sha=${SHA}`,
   `R=/refs/heads/main; gh api -X PATCH repos/owner/a/git$R -f sha=${SHA}`, `gh api -X PATCH repos/owner/a/git//refs/heads/main -f sha=${SHA}`, `gh api -X PATCH repos/owner/a/$G//refs//$H/main -f sha=${SHA}`,
 ];
+// What the hold itself does not read either, where the short check is the wider one: a half word with no landing word in
+// the text, and one after an option that takes a value (PR 2209 fix round 1).
+const ODD_FED = ['gh p{} 5', 'gh repo s{}c owner/a', 'gh pr --subject x me{} 5', 'gh --subject x pr me{} 5'].map(line => `cat words | xargs -I{} sh -c 'echo a\n  ${line}'`);
 // Each hook keeps its own copy of that screen, since a module they share may be what failed to load: a copy changed
 // alone would leave one host narrower than the other.
 test('both hooks screen a merge hold that cannot load with the same lines', () => {
-  const copied = file => ['^const LANDS = .*$', '^const GH_OPTIONS = .*$', '^const GH_WORD = .*$', '^const FED_GH = .*$', '^const FED_NAME = .*$', '^const named = .*$', '^const API_WRITE = .*$', '^const brokenLines = .*$','^const FILLED_REF = .*$', '^const FILLED_FIELD = .*$', '^const landsIn = .*$', '^function mentionsMergeOrPush\\(input\\) \\{\\n[\\s\\S]*?\\n\\}$']
+  const copied = file => ['^const LANDS = .*$', '^const GH_OPTIONS = .*$', '^const GH_WORD = .*$', ...['API_WORDS', 'API_METHOD', 'WORD_END', 'FED_PULL', 'FED_BRANCH', 'FED_PATH', 'FED_API'].map(name => `^const ${name} = .*$`), '^const FED_GH = .*$', '^const FED_NAME = .*$', '^const named = .*$', '^const API_WRITE = .*$', '^const brokenLines = .*$','^const FILLED_REF = .*$', '^const FILLED_FIELD = .*$', '^const landsIn = .*$', '^function mentionsMergeOrPush\\(input\\) \\{\\n[\\s\\S]*?\\n\\}$']
     .map(line => new RegExp(line, 'm').exec(fs.readFileSync(path.join(__dirname, '..', 'scripts', file), 'utf8').replace(/\r\n/g, '\n'))?.[0]);
   assert.ok(copied('toolkit-governance-hook.cjs').every(Boolean));
   assert.deepEqual(copied('toolkit-codex-helper-hook.cjs'), copied('toolkit-governance-hook.cjs'));
@@ -356,13 +359,15 @@ test('with the merge hold unable to load, a write to a branch\'s ref is refused 
       for (const command of commands) if (/merge check failed/.test((await answer({ cwd: away, tool_name: 'Bash', tool_input: { command } }))?.hookSpecificOutput?.permissionDecisionReason || '')) found.push(command);
       return found;
     };
-    for (const writes of [REF_WRITES, filled]) { const found = new Set(await stopped(writes)); assert.deepEqual(writes.filter(command => !found.has(command)), [], `${host} lets through`); }
+    for (const writes of [REF_WRITES, filled, ODD_FED]) { const found = new Set(await stopped(writes)); assert.deepEqual(writes.filter(command => !found.has(command)), [], `${host} lets through`); }
     assert.deepEqual(await stopped([
       'gh api repos/owner/a/pulls/5 --jq .state', 'gh api "repos/$O/$R/git/ref/heads/$B"', 'gh api "repos/$O/$R/git/refs/tags/$T"', 'gh api "repos/$O/$R/git/trees/$SHA?recursive=1"', 'gh api "repos/$O/$R/commits/$SHA"',
       'gh api repos/owner/a/git/refs -f ref="refs/heads/$B" -f sha=abc', 'cat "$ROOT/.git/$F"', 'cat .git/refs/$B', 'curl https://raw.githubusercontent.com/o/api/refs/heads/main/a.md', 'npm run api -- --ref "$B"',
       // A line's end is a command's end: the next line's words are its own.
       // #1807 row 78 (PR 2206 G2 L5). Red before: each of these but the one after a return was refused.
       ...['gh -R owner/a issue list', 'gh --version', '  gh pr view 5', 'x=$(gh pr view 5 --json title)', 'gh pr -R owner/a view 5', 'gh --repo "$R" pr view 5', '\r\ngh pr view 5', 'gh pr update-branch 5', 'gh alias list', 'x=`gh pr list`', 'gh alias set co "pr checkout"', 'gh repo view owner/a'].map(next => `git ls-files | xargs wc -l\n${next}`),
+      // What xargs fills in is no landing: a read, and a write to an issue, a file or a review request.
+      ...['gh api repos/owner/a/pulls/{} --jq .state', 'gh api -X PATCH repos/owner/a/issues/{} -f state=open', 'gh api -X POST repos/owner/a/issues/{}/comments -f body=hi', 'gh api -X PUT repos/owner/a/contents/{} --input b.json', 'gh api repos/owner/a/pulls/{}/requested_reviewers -f reviewer=x', 'gh api -X PATCH repos/owner/a/pulls/{} -f body=x'].map(line => `ls | xargs -I{} sh -c '\n${line}'`),
       "ls | xargs -I{} sh -c '\n  gh pr view {} --json title'", "ls | xargs -I item sh -c '\n  gh pr view item\n  gh issue list'",
       'ls "$X/heads/"; gh api repos/owner/a/pulls/5', 'ls "$(dirname "$0")/heads/"; gh api repos/owner/a/pulls/5', 'ls "$X/heads/main"; gh api -X GET repos/owner/a/pulls/5 --jq .state', 'find . -name "*.json" -exec gh api repos/owner/a/contents/{} \\;',
       'git ls-files | xargs wc -l\ngh pr view 5 --json title', 'git ls-files | xargs wc -l\ngh api "repos/$O/$R/issues/5"', 'cd repo\nnpm run sync', 'echo "The `git` tool and its api"', 'gh api repos/owner/a/pulls/5\n\tgh api "repos/$O/$R/git/matching-refs/heads/$B"', `gh api graphql -f query="{ repository(owner: \\"$O\\", name: \\"$R\\") { id } }"`,
@@ -520,7 +525,7 @@ test('the launch reader and the short check for a hold that cannot load read lon
   const short = command => claude.respond('PreToolUse', { cwd: os.tmpdir(), tool_name: 'Bash', tool_input: { command } }, { environment: {}, ...ctx.options, mergeHold: broken });
   const cases = [
     ...['coproc ', 'start ', 'start "a b" ', 'start /b ', 'start "'].map(piece => [text => launches.starts(text, 'posix'), '', piece]),
-    ...['=', '-R =', '-R gh ', '-a ', ' ', 'gh alias ', 'gh pr m', 'xargs gh ', '-I X ', 'a-'].map(piece => [short, 'ls | xargs -n1 ls\ngh -R ', piece]),
+    ...['=', '-R =', '-R gh ', '-a ', ' ', 'gh alias ', 'gh pr m', 'gh api -X PUT ', 'gh api repos/o/a/pulls/', 'xargs x\ngh api -X PUT a ', 'xargs gh ', '-I X ', 'a-'].map(piece => [short, 'ls | xargs -n1 ls\ngh -R ', piece]),
   ];
   for (const [read, lead, piece] of cases) {
     const result = growth(read, size => lead + piece.repeat(Math.floor(size / piece.length)), { startSize: 1 << 14, maxSize: 1 << 18 });
