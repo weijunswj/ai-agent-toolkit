@@ -2,6 +2,7 @@
 
 const { ProgrammeError } = require('./resolve-executable.cjs');
 const { closingReferences } = require('./issue-closure.cjs');
+const { storyRefusal } = require('./programme-fix-items.cjs');
 const STORY = '<!-- toolkit-closing kind=story -->';
 const FACTS = '<!-- toolkit-closing kind=facts -->';
 const COMMENT_READ_CAP = 120;
@@ -68,6 +69,8 @@ class ClosingComments {
     const text = this.guard(`${body.trim()}\n\n${STORY}`);
     const item = this.item(kind, number);
     if (item.raw.state !== 'closed') throw new ProgrammeError('ITEM_OPEN', 'Wait until the item is merged or closed before posting its story.');
+    const unchecked = kind === 'issue' && item.raw.state_reason === 'completed' ? storyRefusal(number, item.raw.body, body) : null;
+    if (unchecked) throw new ProgrammeError('FIX_UNCHECKED', unchecked);
     const result = this.comments(item);
     if (!result.complete) throw new ProgrammeError('CLOSING_INCOMPLETE', 'The comment read cap was reached; no story was posted.');
     if (result.story && !force) throw new ProgrammeError('ALREADY_COMMENTED', 'A closing story already exists; --force-another explicitly adds another.');

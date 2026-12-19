@@ -993,6 +993,16 @@ const gateChats = (context, args, deps = {}) => new GateChatClose({ repository: 
   gates: { working: state.workingGates, unseen: state.unseenReturns }, records: attentionCache, readChild: issue => context.store.read('child', issue).doc, gateChats: () => require('../../../repo/scripts/toolkit-gate-chats.cjs'),
   openPullAt: head => new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }).commitPullRequests(head, { open: true }).length > 0 });
 
+// The items of a ready task's FIX part, read from its page now, for the attention list: { fix_items } of text, null
+// when the page could not be read.
+function fixItemsOf(context, issue) {
+  const { fixItems, shownItems } = require('./programme-fix-items.cjs');
+  let page = null;
+  try { page = context.transport.request('GET', `repos/${context.repository}/issues/${issue}`); } catch { /* said as not read */ }
+  const items = page?.status === 200 ? fixItems(page.json?.body) : null;
+  return { fix_items: items && shownItems(items) };
+}
+
 // After an accepted controller write on one task: each assignment of that task this computer keeps with no
 // launch recorded that is no longer the task's live gate (interrupted, a successor assigned over it,
 // accepted or reopened) is closed here, so the owed check stops listing it as having no launch (#1467). A
@@ -1009,6 +1019,13 @@ function cacheGateEnds(context, issue, doc, deps = {}) {
 
 const TERMINAL = ['DONE', 'RETIRED'];
 
+// The owner records a dispose may name (programme-blockers.cjs ownerSince), read from GitHub only when one is.
+function ownerFacts(context) {
+  const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
+  return new (require('./programme-blockers.cjs').BlockerFacts)({ request: (...args) => context.transport.request(...args), repository: context.repository,
+    prefix: context.binding.record_prefix, history: require('./decision-history.cjs'), readComments: n => reader.comments(n) });
+}
+
 // ack and dispose: only the session holding the parent document answers a finding. A dispose reason
 // goes to the private part only.
 function answer(args, context, deps, answerState) {
@@ -1017,9 +1034,10 @@ function answer(args, context, deps, answerState) {
   if (!state.isHolder(parentDoc, writer)) {
     throw new ProgrammeError('ROLE_REFUSED', `Only the session holding the parent document of #${context.binding.parent_issue} answers an attention finding; ${state.parentRefusal(parentDoc)}`);
   }
+  const facts = ownerFacts(context);
   const result = context.store.mutate('parent', context.binding.parent_issue, { writer,
     change: doc => state.answerFinding(doc, { id: args.finding, state: answerState, reason: args.reason || null, next: args.next || null, due: args.due || null, owner: Boolean(args.owner), now: nowText(deps),
-      readChild: issue => context.store.read('child', issue).doc }) });
+      readChild: issue => context.store.read('child', issue).doc, ownerSince: (n, day) => facts.ownerSince(n, day) }) });
   if (!deps.rehearsal) cacheAttention(context, result.doc, true, deps);
   const entry = (result.doc?.attention || []).find(item => item.id === args.finding);
   const drawn = result.doc ? paint(context, deps, painter => painter.paintAttention({ parentDoc: result.doc, finding: entry })) : null;
@@ -1464,6 +1482,7 @@ const commands = {
       // A FREEZE_HELD with stored reasons names them; without, its fixed next action stands. A landing
       // finding names an open MAIN_RED first.
       next_action: entry.code === 'FREEZE_HELD' && entry.diagnostics ? require('./programme-freeze.cjs').heldText(entry.diagnostics) : state.findingNextAction(entry, parentDoc.attention) ?? state.findingText(entry),
+      ...(entry.code === 'READY_TO_CLOSE' ? fixItemsOf(context, entry.issue) : {}),
       ...(entry.due ? { due: entry.due, overdue: state.ackOverdue(entry, Date.parse(nowText(deps))) } : {}),
       ...(entry.due && parentDoc.private?.attention_notes?.[entry.id] ? { promised: parentDoc.private.attention_notes[entry.id] } : {}),
       ...(entry.diagnostics ? { diagnostics: entry.diagnostics } : {}) }));
@@ -2218,6 +2237,8 @@ function formatAttention(result) {
     lines.push(`- ${entry.id} ${entry.state} ${entry.code}${state.refText(entry)}${entry.head ? ` at ${entry.head.slice(0, 7)}` : ''}: ${entry.next_action}`);
     if (entry.code === 'CLOSE_DUE') lines.push(`  Session: ${entry.session ? `${entry.host} ${entry.session}` : `${entry.host || 'host not recorded'}, no session ID recorded: find it by the assignment ID or title`}`);
     if (entry.due) lines.push(`  ${entry.overdue ? 'OVERDUE: the step promised by' : 'Promised by'} ${entry.due}${entry.promised ? `: ${entry.promised}` : ''}`);
+    if (entry.fix_items?.length) lines.push('  FIX items to check against the rows:', ...entry.fix_items.map(text => `  - ${text}`));
+    else if (entry.fix_items === null) lines.push('  Its FIX part could not be read here: read it on the page and check each item against the rows.');
     lines.push(...formatBodyDiagnostics(entry.diagnostics));
   }
   if (result.kept?.count) lines.push('', `Kept answers: ${result.kept.count} (${result.kept.disposed} disposed, ${result.kept.acknowledged} acknowledged), off the list; a finding raised again takes its answer back.`);

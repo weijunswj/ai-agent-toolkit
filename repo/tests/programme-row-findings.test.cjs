@@ -100,7 +100,7 @@ test('R39: a merged, green tracked PR raises READY_TO_CLOSE only once every row 
   fx.pass();
   const ready = fx.reconciler().run().findings.find(entry => entry.code === 'READY_TO_CLOSE' && entry.issue === 30);
   assert.ok(ready, 'every row settled: ready to close');
-  assert.match(ready.detail, /; 1 of 1 row done$/);
+  assert.match(ready.detail, /; 1 of 1 row done; /);
 });
 
 // #1808 row 145: READY_TO_CLOSE took a plain ack for a day, so a task whose close was the owner's left both the
@@ -133,6 +133,108 @@ test('red-first (row 145): a plain ack of READY_TO_CLOSE is refused and names ev
     return true;
   });
   assert.equal(fx.finding().state, 'new', 'nothing was written');
+});
+
+// #1808 row 146: live switch-ons stood in a task's FIX part and in no DONE WHEN row, so ticking the rows made it read
+// ready to close. Red on 3.331.8: nothing quoted the FIX part, and the story was posted.
+const FIX = 'Two parts:\n\n- **Reader:** it reads the table.\n- Turn the sweep on for the live repository\n  once it ships.\n\nNobody switches it on by hand. The docs say so.';
+test('red-first (row 146): a ready close quotes each FIX item, one no row names too, in the report and the attention list', () => {
+  const fx = ready();
+  fx.github.issues.get(30).body = fx.github.issues.get(30).body.replace('### FIX\n\nF.', `### FIX\n\n${FIX}`);
+  const found = fx.pass().findings.find(entry => entry.code === 'READY_TO_CLOSE' && entry.issue === 30);
+  assert.match(found.detail, /; check each against the rows before the close, FIX items: 1\. \*\*Reader:\*\* it reads the table\.; 2\. Turn the sweep on for the live repository once it ships\.; 3\. Nobody switches it on by hand\.; 4\. The docs say so\.$/);
+  const listed = fx.run(['attention']).findings.find(entry => entry.code === 'READY_TO_CLOSE');
+  assert.deepEqual(listed.fix_items, ['**Reader:** it reads the table.', 'Turn the sweep on for the live repository once it ships.', 'Nobody switches it on by hand.', 'The docs say so.']);
+  assert.match(listed.next_action, /check each FIX item on its page against the rows .* add a row for any item left/);
+  fx.output = '';
+  cli.main(['attention'], fx.deps());
+  assert.match(fx.output, /FIX items to check against the rows:\n {2}- \*\*Reader:\*\* it reads the table\.\n {2}- Turn the sweep on/);
+  // A page that could not be read says so, and the list still shows.
+  const { request } = fx.github;
+  fx.github.request = function refusePage(...args) { return args[0] === 'GET' && /issues\/30$/.test(args[1]) ? { status: 502, json: {} } : request.apply(this, args); };
+  fx.output = '';
+  cli.main(['attention'], fx.deps());
+  fx.github.request = request;
+  assert.match(fx.output, /Its FIX part could not be read here: read it on the page/);
+});
+
+test('red-first (row 146): the closing story of a task with FIX items needs its word that they were checked', () => {
+  const fx = ready();
+  const page = fx.github.issues.get(30);
+  page.body = page.body.replace('### FIX\n\nF.', `### FIX\n\n${FIX}`);
+  const file = path.join(tmp(), 'story.txt');
+  const story = (text, extra = []) => { fs.writeFileSync(file, text); fx.output = ''; cli.main(['closing-comment', '--issue', '30', '--body-file', file, ...extra], fx.deps()); return JSON.parse(fx.output); };
+  Object.assign(page, { state: 'closed', state_reason: 'completed', closed_at: new Date(fx.github.clock).toISOString() });
+  for (const [text, extra] of [['Shipped. Refs #30', []], ['Shipped. Refs #30', ['--dry-run']], ['Shipped.\nFIX checked:\nRefs #30', []], ['Shipped; FIX checked: yes', []]]) {
+    assert.throws(() => story(text, extra), error => error.code === 'FIX_UNCHECKED' && /2\. Turn the sweep on for the live repository once it ships\./.test(error.message) && /reopen #30 and add a row for it/.test(error.message), text);
+  }
+  assert.equal(story('Shipped.\nFIX checked: the reader is row 1; the sweep went live with PR 60; the rest is in the docs.\nRefs #30').outcome, 'POSTED');
+  // Nothing to check: closed as not planned, or a page whose FIX part is not written.
+  for (const change of [{ state_reason: 'not_planned' }, { body: page.body.replace(FIX, 'Not written yet.') }]) {
+    Object.assign(page, { state_reason: 'completed' }, change);
+    assert.equal(story('Shipped. Refs #30', ['--dry-run', '--force-another']).outcome, 'DRY_RUN');
+  }
+});
+
+test('row 146: the FIX reader takes every list line, table row and sentence, and never guesses from a page that is no task', () => {
+  const { fixItems, shownItems } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-fix-items.cjs'));
+  const on = text => fixItems(PAGE.replace('### FIX\n\nF.', `### FIX\n\n${text}`));
+  assert.deepEqual(on('1. One\n   - nested\n2. [x] Two\n\n| Part | What |\n| --- | --- |\n| a | b |'), ['One', 'nested', 'Two', '| Part | What |', '| a | b |']);
+  assert.deepEqual(on('Use `a.cjs` v3.2 here; then switch it on. (After e.g. a release.)'), ['Use `a.cjs` v3.2 here', 'then switch it on.', '(After e.g. a release.)']);
+  assert.deepEqual(on('Do it. In two steps:\n\n- a\n- b'), ['Do it.', 'a', 'b']);
+  assert.deepEqual(on('One.\n\n```\n- sample\n```\n<!-- - hidden -->'), ['One.']);
+  assert.deepEqual([on('Not written yet.'), fixItems('## WHY\n\n### FIX\n\nA bug report.'), fixItems('')], [[], [], []]);
+  assert.equal(on('```\nnever closed'), null, 'a page that cannot be split is said, never read as no FIX part');
+  const many = shownItems(on(Array.from({ length: 23 }, (_, i) => `- item ${i + 1} ${'x'.repeat(i ? 0 : 400)}`).join('\n')));
+  assert.deepEqual([many.length, many[0].length, many.at(-1)], [21, 300, 'and 3 more: read the FIX part on the page']);
+});
+
+// PR 2207 G2 L3 (#1808 row 148): a plain ack was refused, yet a dispose with any words took the close off every list
+// until the next merge. Red on 3.331.8: the plain words were taken.
+test('red-first (row 148): READY_TO_CLOSE is disposed only by the owner\'s own record that the task stays open', () => {
+  const fx = ready();
+  const day = new Date(fx.github.clock).toISOString().slice(0, 10);
+  const dispose = reason => fx.hold(['dispose', '--finding', fx.finding().id, '--reason', reason]);
+  const refused = (reason, want) => assert.throws(() => dispose(reason), error => error.code === 'FINDING_REASON_UNCHECKED' && want.test(error.message), reason);
+  refused('later', /post their decision as an OWNER-DECISION record on #30, then give --reason "owner #30 after \d{4}-\d\d-\d\d: .*Else close the task as completed if every criterion is met, add the rows still owed/);
+  refused('task #31: lands first', /post their decision/);
+  refused(`owner #30 after ${day}: they want it open for the next slice`, /#30 has no owner record/);
+  refused('owner #30 after 2020-01-01: an old word', /from before this finding/);
+  refused(`owner #31 after ${day}: another task's record`, /read on #30 or #421, not #31/);
+  fx.github.addComment(30, { body: 'INT-TK421-103 OWNER-DECISION: keep it open for the next slice\n---\n- owner' });
+  const { request } = fx.github;
+  fx.github.request = function refuseComments(...args) { return /issues\/30\/comments/.test(args[1]) ? { status: 502, json: {} } : request.apply(this, args); };
+  refused(`owner #30 after ${day}: they want it open for the next slice`, /could not be read, so nothing was written: run the command again/);
+  fx.github.request = request;
+  assert.equal(fx.finding().state, 'new', 'nothing was written');
+  dispose(`owner #30 after ${day}: they want it open for the next slice`);
+  fx.pass();
+  assert.equal(fx.finding(), undefined);
+  // A later merge is a new fact, and the record from before it does not answer it.
+  fx.github.clock += 48 * 60 * 60 * 1000;
+  fx.github.prs.get(60).mergedAt = fx.merged();
+  fx.pass();
+  assert.equal(fx.finding().state, 'new');
+  refused(`owner #30 after ${day}: the same word again`, /from before this finding/);
+});
+
+// PR 2207 G2 L4 (#1808 row 149): a pull request closed unmerged can never land, yet the blocker on it still hid the due
+// close once its BLOCKER_DEAD was answered. Red on 3.331.8: no READY_TO_CLOSE.
+test('red-first (row 149): a blocker that can never be met does not hide a due close', () => {
+  const fx = ready();
+  const patch = path.join(tmp(), 'patch.json');
+  fs.writeFileSync(patch, JSON.stringify({ blockers: ['pr #70: its reader lands first'] }));
+  fx.github.addPr(70, { head: sha(70), body: 'Refs #31' });
+  fx.hold(['update', '--issue', '30', '--patch', patch]);
+  fx.pass();
+  assert.equal(fx.finding(), undefined, 'PR #70 is open');
+  fx.github.addPr(70, { head: sha(70), body: 'Refs #31', state: 'CLOSED', merged: false });
+  fx.pass();
+  assert.ok(fx.finding(), 'closed unmerged: the close shows beside BLOCKER_DEAD');
+  for (const dead of fx.open('BLOCKER_DEAD')) fx.hold(['dispose', '--finding', dead.id, '--reason', 'seen']);
+  fx.pass();
+  assert.ok(fx.finding(), 'and once that is answered');
+  assert.deepEqual(fx.reconciler().run().close_list.map(entry => entry.issue), [30]);
 });
 
 test('red-first (row 145): a close handed to the owner reads as the owner\'s OK on the page and in the owner steps, past the due time too, until a later merge', () => {

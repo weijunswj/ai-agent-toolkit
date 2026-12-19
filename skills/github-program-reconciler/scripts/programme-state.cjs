@@ -69,6 +69,12 @@ function progressNote(doc, body) {
   const { done, counted } = rowsReader().rowsCount(doc.private.rows);
   return `; ${done} of ${counted} row${counted === 1 ? '' : 's'} done`;
 }
+// What a ready close says of the page's FIX part (#1808 row 146): its items, to check against the rows first.
+function fixNote(body) {
+  const { fixItems, fixLine } = require('./programme-fix-items.cjs');
+  const line = fixLine(fixItems(body));
+  return line ? `; check each against the rows before the close, ${line}` : '';
+}
 function uncheckedNote(body) {
   const count = childRows().uncheckedRows(body);
   return count ? `; ${count} unchecked DONE WHEN row${count === 1 ? '' : 's'}` : '';
@@ -452,7 +458,7 @@ const FINDING_CODES = Object.freeze({
   DEPENDENCY_IMPLIES_PARENT: { source: 'reconcile', catch_all: true, next_action: 'Controller: set the native parent on purpose; a dependency never sets one' },
   PR_HEAD_MOVED: { source: 'reconcile', catch_all: true, next_action: 'Controller: re-check review and UAT at the new head before accepting' },
   CHECKS_RED: { source: 'reconcile', catch_all: true, next_action: 'Controller: have the builder fix the failing checks' },
-  READY_TO_CLOSE: { source: 'reconcile', net: true, owner_ack: 'close the task as completed if every criterion is met, add the rows still owed, record what it waits on as a blocker (update --patch), or, when the close is the owner\'s, hand it over with ack --owner', next_action: 'Controller: close the issue as completed if every criterion is met, or hand the close to the owner (ack --owner) when it is theirs' },
+  READY_TO_CLOSE: { source: 'reconcile', net: true, owner_ack: 'close the task as completed if every criterion is met, add the rows still owed, record what it waits on as a blocker (update --patch), or, when the close is the owner\'s, hand it over with ack --owner', next_action: 'Controller: check each FIX item on its page against the rows (attention quotes them) and add a row for any item left; then close the issue as completed if every criterion is met, with a `FIX checked:` line in the closing story, or hand the close to the owner (ack --owner) when it is theirs' },
   CHILD_STATE_CONFLICT: { source: 'reconcile', catch_all: true, next_action: 'Controller: bring the state document and the issue in line' },
   CLOSED_WITHOUT_ACCEPTANCE: { source: 'reconcile', catch_all: true, next_action: 'Controller: record G2 and UAT, or confirm the close' },
   CHILD_REOPENED: { source: 'reconcile', catch_all: true, next_action: 'Controller: confirm the restored task lifecycle' },
@@ -1346,9 +1352,27 @@ function settleQueueFinding(doc, problems, now) {
   return result.changed ? { ...doc, attention: result.attention, private: result.private } : doc;
 }
 
+// Why `reason` does not show that the owner keeps the task of this ready close open, or null when it does (#1808 row
+// 148): any words used to end the finding until the next merge, with nothing to check them by. It names an owner record
+// on the task or on the programme's parent, no older than this finding, in a blocker's own words; `ownerSince(n, day)`
+// is BlockerFacts.ownerSince, undefined when it could not be read.
+function keptOpenProblem(entry, reason, parentIssue, ownerSince) {
+  const { blockerWait, utcDay } = require('./programme-blockers.cjs');
+  const wait = blockerWait(reason);
+  // A finding a later merge raised again is new since then, and an acknowledged one since it was first seen.
+  const day = utcDay(entry.state === 'new' && !entry.due ? entry.changed_at : entry.first_seen);
+  const form = `--reason "owner #${entry.issue} after ${day}: <why it stays open>"`;
+  if (wait?.kind !== 'owner' || wait.holds) return `post their decision as an OWNER-DECISION record on #${entry.issue}, then give ${form}`;
+  if (![entry.issue, parentIssue].includes(wait.target)) return `the record is read on #${entry.issue} or #${parentIssue}, not #${wait.target}`;
+  if (wait.after < day) return `a record from before this finding (${day}) does not answer it: give ${form}`;
+  const found = ownerSince(wait.target, wait.after);
+  if (found === undefined) return `the records on #${wait.target} could not be read, so nothing was written: run the command again`;
+  return found ? null : `#${wait.target} has no owner record (OWNER-DECISION or SCOPE-CONFIRMED) since ${wait.after}`;
+}
+
 // The holder's answer to one finding: acknowledged (still listed, with its next step and due time)
 // or disposed, the next step or reason kept only in `private.attention_notes`.
-function answerFinding(doc, { id, state, reason = null, next = null, due = null, owner = false, now, readChild = () => null }) {
+function answerFinding(doc, { id, state, reason = null, next = null, due = null, owner = false, now, readChild = () => null, ownerSince = () => undefined }) {
   if (!['acknowledged', 'disposed'].includes(state)) throw new ProgrammeError('USAGE', 'A finding is acknowledged or disposed.');
   const entry = (doc.attention || []).find(item => item.id === id);
   if (!entry && Object.hasOwn(keptRecords(doc), id)) throw new ProgrammeError('FINDING_UNKNOWN', `Finding ${id} is already answered (${keptRecords(doc)[id].answer}) and kept off the list; it shows again only if it reopens.`);
@@ -1375,6 +1399,11 @@ function answerFinding(doc, { id, state, reason = null, next = null, due = null,
   }
   if (state === 'disposed' && (!isText(reason) || reason.length > ATTENTION_NOTE_LIMIT)) {
     throw new ProgrammeError('USAGE', `dispose needs --reason <text> of at most ${ATTENTION_NOTE_LIMIT} characters.`);
+  }
+  // Nothing is written yet, so a resolved finding still says so below, and the same reason again is no change.
+  if (state === 'disposed' && row.owner_ack && ['new', 'acknowledged'].includes(entry.state)) {
+    const wrong = keptOpenProblem(entry, reason, doc.parent_issue, ownerSince);
+    if (wrong) throw new ProgrammeError('FINDING_REASON_UNCHECKED', `Finding ${id} (${entry.code}) is disposed only once the owner has decided that #${entry.issue} stays open: ${wrong}. Else ${row.owner_ack}.`);
   }
   let dueAt = null;
   if (state === 'acknowledged') {
@@ -1820,6 +1849,13 @@ function noteGateSession(next, { assignment, role, now, forPr = null }) {
   return dropped;
 }
 
+// The heads a review has come back on: each recorded verdict's, and each G2 return's, recorded as a verdict yet or not
+// (#1808 row 150: after a push, a task whose return was still to consume read as never reviewed).
+function reviewedHeads(doc) {
+  return new Set([...(doc?.review?.verdicts || []).map(verdict => verdict.head),
+    ...(doc?.gate?.returns || []).filter(entry => isSha(entry.at_head) && assignmentRole(doc, entry.assignment) === 'G2').map(entry => entry.at_head)]);
+}
+
 // The PRs a task knows and which PR each head it saw belongs to: { prs: Map(number -> PR), headPr:
 // Map(head -> number) }, from the heads the sweep saw (private.pr_heads), then each known PR's own head.
 function taskPrHeads(doc) {
@@ -1913,7 +1949,7 @@ function notePrHeads(child, seen = []) {
   if (heads.length > PR_HEADS_LIMIT) {
     const open = new Set(own.filter(pr => ['OPEN', 'DRAFT'].includes(pr.state)).map(pr => pr.number));
     const newest = new Map([...heads, ...now.filter(entry => isSha(entry.head))].map(entry => [entry.pr, entry.head]));
-    const reviewed = new Set((child.review?.verdicts || []).map(verdict => verdict.head));
+    const reviewed = reviewedHeads(child);
     const rank = entry => (entry.head === child.uat?.at_head ? 0 : newest.get(entry.pr) === entry.head ? (open.has(entry.pr) ? 1 : 3)
       : open.has(entry.pr) ? (reviewed.has(entry.head) ? 2 : 4) : 5);
     const stay = new Set(heads.map((entry, at) => ({ entry, at, rank: rank(entry) })).sort((a, b) => a.rank - b.rank || b.entry.pr - a.entry.pr || b.at - a.at).slice(0, PR_HEADS_LIMIT).map(({ entry }) => entry));
@@ -4480,10 +4516,12 @@ function renderPrStatusBlockBody(pr, head, tasks) {
     const verdicts = child.review?.verdicts || [];
     const atHead = isSha(head) ? verdicts.filter(verdict => verdict.head === head) : [];
     const { headPr } = taskPrHeads(child);
+    const reviewed = [...reviewedHeads(child)];
     const state = child.review?.state && !DECIDED_REVIEW.includes(child.review.state) && (child.pr?.number ?? pr) === pr ? publicText(child.review.state) : 'none yet';
     const review = atHead.length ? `${atHead.map(verdict => publicText(verdict.verdict)).join(', ')} at ${shortSha(head)}`
-      : verdicts.some(verdict => headPr.get(verdict.head) === pr) ? 'none at this head (an earlier head was reviewed)'
-        : state === 'none yet' && verdicts.some(verdict => !headPr.has(verdict.head)) ? 'none at this head' : state;
+      : isSha(head) && reviewed.includes(head) ? `returned at ${shortSha(head)}, no verdict recorded`
+        : reviewed.some(seen => headPr.get(seen) === pr) ? 'none at this head (an earlier head was reviewed)'
+          : state === 'none yet' && reviewed.some(seen => !headPr.has(seen)) ? 'none at this head' : state;
     return `#${issue}: Gate ${publicText(gate)} · Review ${review} · UAT ${publicText(child.uat?.state || '-')} · Release ${publicText(child.release || '-')}`;
   });
   return [`<!-- programme-pr-status pr=${pr} -->`, '# STATUS', '', ...(lines.length > 1 ? lines.map(line => `- ${line}`) : lines), '',
@@ -10304,7 +10342,7 @@ class Reconciler {
         // An accepted known limit that does not hold counts as an open row (INT-TK421-1583). A task that waits on
         // a readable blocker that is not met, and not the owner's, is not ready either (closeHeld).
         if (!this.closeHeld(desired, observed) && (desired.private?.rows ? !rowsReader().rowsLeft(desired.private.rows).length : !childRows().uncheckedRows(issue.body)) && !this.openLimitsOf(issueNumber, issue.body, observed).length) findings.push({ code: 'READY_TO_CLOSE', issue: issueNumber, pr: pr.number, head: pr.head, fact_at: pr.merged_at || null, gate, gate_accepted: gateAccepted, accepted, closable, uat, review,
-          detail: `PR #${pr.number} merged, checks GREEN at ${shortSha(pr.head)}; ${gate || 'unassigned gate'} ${gateAccepted ? 'acceptance recorded' : 'not accepted'}${progressNote(desired, issue.body)}` });
+          detail: `PR #${pr.number} merged, checks GREEN at ${shortSha(pr.head)}; ${gate || 'unassigned gate'} ${gateAccepted ? 'acceptance recorded' : 'not accepted'}${progressNote(desired, issue.body)}${fixNote(issue.body)}` });
       }
       if (desired.candidate.head && pr.state !== 'MERGED' && pr.state !== 'CLOSED' && desired.candidate.head !== pr.head) {
         findings.push({ code: 'PR_HEAD_MOVED', issue: issueNumber, head: pr.head, detail: `candidate ${shortSha(desired.candidate.head)}, PR #${pr.number} head ${shortSha(pr.head)}; review and UAT evidence at the old head is STALE_HEAD` });
