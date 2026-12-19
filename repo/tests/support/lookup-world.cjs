@@ -57,8 +57,8 @@ class LookupWorld {
     return { number, node_id: `I${number}`, title, body, state, created_at: at, updated_at: at, author_association: association, ...(pull ? { pull_request: { merged_at: merged ? at : null } } : {}) };
   }
 
-  #comment({ id, issue, body, created_at: at = START, association = 'OWNER' }) {
-    return { id, node_id: `C${id}`, issue_url: `https://api.github.com/repos/${REPOSITORY}/issues/${issue}`, body, created_at: at, updated_at: at, author_association: association };
+  #comment({ id, issue, body, created_at: at = START, association = 'OWNER', type = 'User' }) {
+    return { id, node_id: `C${id}`, user: { type }, issue_url: `https://api.github.com/repos/${REPOSITORY}/issues/${issue}`, body, created_at: at, updated_at: at, author_association: association };
   }
 
   tick(ms = 60 * 60 * 1000) { this.now += ms; }
@@ -85,7 +85,7 @@ class LookupWorld {
       const item = [...this.issues, ...this.comments].find(entry => entry.node_id === id);
       if (!item) return null;
       const base = { id, body: item.body, createdAt: item.created_at, authorAssociation: item.author_association };
-      if (item.issue_url) return { __typename: 'IssueComment', ...base };
+      if (item.issue_url) return { __typename: 'IssueComment', ...base, author: { __typename: item.user.type } };
       return { __typename: item.pull_request ? 'PullRequest' : 'Issue', ...base, number: item.number, title: item.title, state: item.pull_request?.merged_at ? 'MERGED' : item.state.toUpperCase(), merged: Boolean(item.pull_request?.merged_at) };
     });
     const errors = ids.filter((id, k) => !nodes[k]).map(id => ({ type: 'NOT_FOUND', message: `Could not resolve to a node with the global id of '${id}'` }));

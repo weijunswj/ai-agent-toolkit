@@ -46,7 +46,10 @@
 //   number --set <task>=<number>[,...] --reason <why> [--shift]
 //                                                      give or change open tasks' queue numbers, 1 first: the only way
 //                                                      one is ever set; two open tasks never share one (--shift moves
-//                                                      the tasks in the way to the next number free)
+//                                                      the tasks in the way to the next number free). Give a new task
+//                                                      its first number yourself; change one an open task already has,
+//                                                      --shift included, only after the owner agreed, and name that
+//                                                      agreement in --reason
 //   takeover --session <new name> --surface <text> --next <text> [--owner-stop <the owner's words>] [--session-copy <folder>] [--apply]
 //                                                      without --apply, a dry run anyone may make: the facts, the stop
 //                                                      proof and the record it would post; with it, the record, then the
@@ -76,7 +79,9 @@
 //                          | --move <words> --to <m> | --number) [--dry-run]
 //                                                      the DONE WHEN rows of an open task page, changed only here so
 //                                                      no other edit is lost; <words>: a row's number, or words only
-//                                                      it holds; --number gives each row that has none its number
+//                                                      it holds; --number gives each row that has none its number. On a page
+//                                                      near its size limit the finished rows move to a comment on the task
+//                                                      and one line links them; --untick <number> brings one back
 //   done-when-rows [--issue <n>] --apply                turn the plain or numbered DONE WHEN rows of the
 //                                                      open task pages (or the one named) into unticked
 //                                                      checkboxes; without --apply, a dry run anyone may
@@ -1329,6 +1334,7 @@ function makeReconciler(context) {
     pass: context.pass, readCache: context.readCache || null, pageWriter: context.pageWriter || 'refresh',
     // Only the cloud sweep writes a bot-archived programme page's archive comments (archiveReadOnly).
     cloud: context.cloud === true,
+    rowMoves: rowWrite.sweepMoves({ transport: context.transport, repository: context.repository, binding: context.binding, pause: context.pause }),
   });
 }
 
@@ -2237,6 +2243,7 @@ function runPasses(args, deps, out) {
   context.pass = pass;
   context.requests = requests;
   // Tests pass a pause that does not sleep; the lease waits for real otherwise.
+  context.pause = deps.pause;
   context.leasePause = typeof deps.leasePause === 'function' ? deps.leasePause : null;
   const environment = deps.environment || process.env;
   const host = environment.GITHUB_ACTIONS === 'true' && environment.TOOLKIT_PROGRAMME_CLOUD_SWEEP === '1' ? 'cloud' : 'computer';

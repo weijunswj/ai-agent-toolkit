@@ -421,4 +421,4 @@ function markArchive(body, { before, remove } = {}, { parent = false } = {}) {
   return next;
 }
 
-module.exports = { GROUPS, LEGACY_GROUPS, OPEN_GROUP, statusGroup, groupHeading, GRAPH_KEY, digest, marker, graphComments, NOTE_MARKER_LINE, NOTE_KEY, NOTE_REASONS, noteArea, noteText, markArchive };
+module.exports = { COMMENT_LIMIT, GROUPS, LEGACY_GROUPS, OPEN_GROUP, statusGroup, groupHeading, GRAPH_KEY, digest, marker, graphComments, NOTE_MARKER_LINE, NOTE_KEY, NOTE_REASONS, noteArea, noteText, markArchive };
