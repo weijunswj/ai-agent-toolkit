@@ -661,11 +661,10 @@ function laneCapOf(context) {
 // override. Never held by this layer (the lane cap still holds them): a G0 or G2, a fix round, main merge
 // or CI fix on the task's open pull request (`--for-pr <n>`, checked live by BuildCapReader fixRoundPr), and a successor that supersedes a G1 still being built
 // (SUCCESSOR_STATES: ASSIGNED or ACTIVE, a lost builder session) on the same open task, since it replaces a
-// build already counted. A G1 that returned (SUBMITTED) or waits on the owner (WAITING_OWNER) is no build
+// build already counted. `again` is this start as a command without --for-pr, which a G0 or G2 is refused with. A G1 that returned (SUBMITTED) or waits on the owner (WAITING_OWNER) is no build
 // to replace: a new G1 over it is held like any other, or goes as a fix round with --for-pr. A read that
 // fails refuses the build (READ_FAILED); a G0 or G2 reads nothing.
 const SUCCESSOR_STATES = Object.freeze(['ASSIGNED', 'ACTIVE']);
-// `again` is this start as a command without --for-pr, for the refusal of that option on a G0 or G2.
 function refuseNewBuild(context, parentDoc, { issue, role, forPr = null, successor = false, again }, deps) {
   if (role !== 'G1') {
     if (forPr !== null) throw usage(`--for-pr goes with a G1 fix round; a ${role} starts without it: ${again}.${role === 'G2' ? ' Its review is of the pull request the task already tracks.' : ''} Nothing was written.`);
@@ -1780,8 +1779,7 @@ const commands = {
     if (current?.gate?.assignment?.id !== args.assignment) {
       refuseUnstartedAgentUat(context, parentDoc, args.role);
       const successor = Boolean(args.supersede) && current?.gate?.role === 'G1' && SUCCESSOR_STATES.includes(current.gate.state) && !state.isFinished(outcome, current);
-      lane = refuseStart(context, parentDoc, { issue: args.issue, role: args.role, forPr: args['for-pr'] ?? null, successor,
-        again: `assign --issue ${args.issue} --role ${args.role} --assignment ${args.assignment}${args.supersede ? ' --supersede --reason <why>' : ''}`,
+      lane = refuseStart(context, parentDoc, { issue: args.issue, role: args.role, forPr: args['for-pr'] ?? null, successor, again: `assign --issue ${args.issue} --role ${args.role} --assignment ${args.assignment}${args.supersede ? ' --supersede --reason <why>' : ''}`,
         next: doc => state.assignGate(doc || state.newChild({ repository: context.repository, outcome }), { assignment: args.assignment, role: args.role, supersede: Boolean(args.supersede), reason: args.reason || null, now: nowText(deps), forPr: args['for-pr'] ?? null }) }, deps);
     }
     const files = context.store.listJournals(args.issue);

@@ -19,6 +19,11 @@ const { fixture } = require('./support/merge-train-fixture.cjs');
 const checkFacts = require('./support/check-facts.cjs');
 
 const REPOSITORY = 'example/repo';
+// The builder's and the reviewer's route stamps, on the model the stack registry pins.
+const MODEL = (function find(node) {
+  if (!node || typeof node !== 'object') return null;
+  return node['owner-claude'] || Object.values(node).map(find).find(Boolean) || null;
+}(require('../contracts/controller-kernel/stack-registry-v3.json'))).routes.BUILDER.model;
 const OWN = 'repo/docs/changelog.d/fix-body.md';
 const OTHER = 'repo/docs/changelog.d/other-change.md';
 const TEXT = [
@@ -138,9 +143,9 @@ test('row 122: the finder boards a pull request whose head only reworded its own
   for (const name of Object.keys(numbers)) reader()(reviewed, heads[name]);
   const pulls = Object.entries(numbers).map(([name, number]) => ({
     number, draft: false, user: { login: 'example-builder' }, base: { ref: 'main' }, head: { sha: heads[name] },
-    body: `Change ${number}.\n\nRoute: host-verified opus-5.5/high pin=owner-claude/BUILDER\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}`,
+    body: `Change ${number}.\n\nRoute: host-verified ${MODEL}/high pin=owner-claude/BUILDER\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}`,
   }));
-  const verdict = { body: `Toolkit-G2: PASS ${reviewed} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n---\nReport: evidence/g2.md`, user: { login: 'example-builder' }, author_association: 'OWNER', created_at: '2026-12-18T00:00:00Z', html_url: 'https://example.test/c/pass' };
+  const verdict = { body: `Toolkit-G2: PASS ${reviewed} tier=NORMAL\nRoute: host-verified ${MODEL}/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n---\nReport: evidence/g2.md`, user: { login: 'example-builder' }, author_association: 'OWNER', created_at: '2026-12-18T00:00:00Z', html_url: 'https://example.test/c/pass' };
   const green = [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }];
   const live = path.join(f.root, 'facts.json');
   fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', viewer: 'example-builder', pulls,
@@ -150,6 +155,12 @@ test('row 122: the finder boards a pull request whose head only reworded its own
   const result = train.run(['find', '--out', path.join(f.root, 'found.json'), '--live', live, '--pr', '1,2'], f.repo, f.opts);
   assert.deepEqual(result.ready, ['#1'], JSON.stringify(result));
   assert.match(result.skipped.join('\n'), /^#2: .*does not carry to it.*needs a delta review$/m);
+});
+
+test('row 122: a smaller heading inside the older copies section does not end it', () => {
+  const note = code => `### Older copies must update\n\n#### Findings\n\n- **A code:** it adds \`${code}\`.\n\n### Fixed\n\n- **A fix:** it reads once.\n`;
+  assert.equal(wordingOnly(note('WAIT_AGED'), note('WAIT_OLD')), false);
+  assert.equal(wordingOnly(note('WAIT_AGED'), note('WAIT_AGED').replace('once', 'twice')), true);
 });
 
 test('row 122: wordingOnly reads a changed bullet text alone; every heading, section, bullet place and hiding mark stays', () => {
@@ -165,6 +176,8 @@ test('row 122: wordingOnly reads a changed bullet text alone; every heading, sec
     ['the older copies heading', TEXT.slice(0, 6)],
     ['a section added', [...TEXT, '', '### Added', '', '- **More:** it does more.']],
     ['a bullet added', [...TEXT.slice(0, 5), '- **More:** it does more.', ...TEXT.slice(5)]],
+    ['a paragraph added', [...TEXT.slice(0, 5), '', '  It does more besides.', ...TEXT.slice(5)]],
+    ['a numbered item added', [...TEXT.slice(0, 5), '  1. It does more.', ...TEXT.slice(5)]],
     ['a bullet dropped', TEXT.filter((_, index) => index !== 4)],
     ['a bullet emptied', swapped(4, '-')],
     ['a bullet moved to another section', [...TEXT.slice(0, 4), ...TEXT.slice(5), TEXT[4]]],
