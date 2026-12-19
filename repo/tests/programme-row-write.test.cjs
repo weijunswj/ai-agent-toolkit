@@ -1343,6 +1343,29 @@ test('PR 2202 G2 M4: an untick command that said DONE under a sweep leaves the r
   }
 });
 
+// The same from the other side: a pass draws a page from before an untick or a removed row, and a row command writes over that drawing. The
+// command read the drawing as somebody ticking the row, or putting it back, and did that again. A pass changes no row. Red on main, 60bf69c
+// and d1dc01d.
+test('PR 2202 G2 M4: a row command that writes over a stale drawing does not tick an unticked row or bring a removed one back', () => {
+  for (const [kind, start] of [['numbered', NUMBERED], ['first numbers', bare]]) for (const [name, hand, drawn] of [['untick', opened, true], ['removed row', without, true], ['older page put back by hand', opened, false]]) {
+    const at = `${kind}, ${name}`, github = pages({ 30: `${start}\n${STAMP}` });
+    edited(github, body => change('add')([GOING])(body).replace(/- \[ \] ((?:\*\*\d\.\*\* )?Delta row)/, '- [x] $1'));
+    // A page put back by hand has an older drawing, and does what it says.
+    const stale = bodyOf(github).replace('stamp 1', drawn ? 'stamp 2' : 'stamp 1');
+    edited(github, hand);
+    const under = bodyOf(github), want = [...ticks(drawn ? under : stale), '  A new row'];
+    let busy = false, landed = false;
+    github.intercept(call => {
+      if (busy || call.method !== 'PATCH' || bodyOf(github) !== under) return null;
+      busy = landed = true; edited(github, () => stale); busy = false;
+      return null;
+    });
+    replay(github, 'B', { B: rowCommand(github, { add: ['A new row'] }) });
+    assert.ok(landed, `${at}: the command wrote over the drawing`);
+    assert.deepEqual(ticks(bodyOf(github)), want, at);
+  }
+});
+
 // Words an older page had too prove nothing: B puts its own row back from a page it read before A's rows were there again, and that page
 // had no row of A's to take off. Seed 651 of the review's race probe. Guards the rule of M4.
 test('PR 2202 G2 M4: a command putting its own row back from a stale page takes no finished row off', () => {

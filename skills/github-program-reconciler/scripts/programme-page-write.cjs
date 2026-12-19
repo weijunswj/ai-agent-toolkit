@@ -285,6 +285,9 @@ class ReplacedEdit {
       const held = pair && olders.map(page => { const keys = linesOf(page).map(({ key }) => key); return pair.map(key => keys.includes(key)); });
       return held && held.every(([was, now]) => was !== now) && held.findLastIndex(([, now]) => now) < held.findLastIndex(([was]) => was);
     })) this.again = this.ways;
+    // A page with a line no older page had that yet reads as one of them without its drawn blocks is a pass's drawing of that one. A pass
+    // changes no row, so it ticked nothing and put nothing back.
+    const had = new Set(olders.flatMap(page => linesOf(page).map(({ key }) => key))), drew = linesOf(unmarked(text)).some(({ key }) => !had.has(key));
     if (newest.pairs && (off || back)) for (const page of older) {
       const ways = from(page), [other] = ways;
       if (other.pairs && within(newest.changed, other.changed)) continue;
@@ -294,6 +297,7 @@ class ReplacedEdit {
       const ticked = lines => lines.filter(line => /^.\s*[-*+] \[[xX]\]/.test(line)).length;
       const less = (one, two) => (one.gone.length - one.came.length) - (two.gone.length - two.came.length)
         || (ticked(one.gone) - ticked(one.came)) - (ticked(two.gone) - ticked(two.came)) || one.changed.length - two.changed.length;
+      if (drew && other.pairs && !other.changed.length) { [this.ways, this.again] = [ways, null]; break; }
       if (other.pairs && unmarked(page) !== unmarked(text) && less(other, this.ways[0]) < 0) this.ways = ways;
     }
     if (!newest.pairs || !raw.pairs) this.doubt = 'changed too much to compare';
