@@ -11,16 +11,11 @@ const { ProgrammeError, screenSecrets } = require('./programme-state.cjs');
 const { withoutBlocks } = require('./programme-page-layout.cjs');
 const { DEFAULT_THRESHOLD } = require('./decision-trace-audit.cjs');
 const { ROW_NUMBERS_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
+const { NUMBERED, NUMBERS, ROW_WORDS, plain, headingEnd, putNumbers, misread, alike } = require('./programme-row-numbers.cjs');
 
 const ROW_LIMIT = 4000;
 // A page at this size is drawn no more (programme-state.cjs), so first numbers never take one there.
 const PAGE_ROOM = DEFAULT_THRESHOLD - 1;
-// What any page with row numbers holds; one without it is not read for them.
-const NUMBERED = /\*\*[1-9]\d{0,3}\.\*\*|<!-- programme-rows last=/;
-// The line that holds a page's highest row number follows from its rows, as a drawn block follows from the records: it is no
-// part of what an edit changed.
-const NUMBERS = /^<!-- programme-rows last=\d+ -->[ \t]*(?:\r?\n|$)/gm;
-
 class PageWriter extends pages.PageWriter { constructor(options) { super({ ...options, withoutBlocks: text => withoutBlocks(text).replace(NUMBERS, '') }); } }
 
 // Every write a controller command makes to a page's own text goes through this writer.
@@ -31,7 +26,6 @@ function pageWriter(context, deps) {
 // ---- The row changes ----
 
 const refuse = why => new ProgrammeError('ROW_REFUSED', `${why}. Nothing was written.`);
-const plain = text => String(text).replace(/\s+/g, ' ').trim();
 const ROWS_BEGIN = /^<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ROWS /;
 
 // The DONE WHEN rows of a page this command may write (programme-child-rows.cjs doneWhenNumbers), with the page they stand on.
@@ -80,16 +74,12 @@ function newRows(text, screen = () => []) {
 // The change is made on the source text, then read back through the same reader: every other row must read as before.
 function proved(body, want) {
   const doubt = rows.unreadable(body);
-  const got = rows.doneWhenChecks(body);
-  if (doubt || got.length !== want.length || got.some((row, at) => !row.sure || row.ticked !== want[at].ticked || row.text !== want[at].text || row.number !== (want[at].number ?? null))) {
-    throw refuse(`The page would not show the rows as asked${doubt ? ` (${doubt})` : ''}; use plain words in the row`);
-  }
+  if (misread(body, want)) throw refuse(`The page would not show the rows as asked${doubt ? ` (${doubt})` : ''}; use plain words in the row`);
   return body;
 }
 
 const ROW_LINE = /^(\s*(?:[-*+]|\d{1,9}[.)])\s+\[)[ xX](\]\s+)(.*)$/;
 
-const ROW_WORDS = /^(\s*(?:[-*+]|\d{1,9}[.)])\s+\[[ xX]\]\s+)(?=\S)/;
 // Writes one row's line again, its place and number kept, so the row ids pull requests name stay right.
 function rewrite(body, { page, list }, row, { ticked = row.ticked, text = null }) {
   const line = page.lines[row.line], next = page.lines[row.line + 1];
@@ -103,9 +93,8 @@ function rewrite(body, { page, list }, row, { ticked = row.ticked, text = null }
 
 // The page with a number on each row that can take one and has none, which is given once and never to another row. A page whose rows have
 // no numbers yet gets them only with `first`: each row's place, the id it had until then, on all of its rows or on none, and never
-// past `room` characters. Two rows with one number stay as they are, except one this command just added (`own`, their texts), which takes
-// a new one: the last of them the next number and one before it a number further on, so two commands that both do it never meet again.
-function withNumbers(body, { first = false, room = Infinity, own = [] } = {}) {
+// past `room` characters. Two rows with one number stay as they are.
+function withNumbers(body, { first = false, room = Infinity } = {}) {
   if ((!first && !NUMBERED.test(body)) || rows.unreadable(body)) return body;
   const read = rows.doneWhenNumbers(body), { lines } = readPage(body);
   if (!read.rows.length || read.heading === null || (!read.numbered && !first)) return body;
@@ -114,23 +103,13 @@ function withNumbers(body, { first = false, room = Infinity, own = [] } = {}) {
   let last = read.numbered ? read.last : 0;
   const given = new Map();
   for (const row of read.rows) {
-    if (!plainBox(row)) continue;
-    const alike = row.number === null ? [] : read.rows.filter(entry => entry.number === row.number);
-    if (row.number !== null && !(alike.length > 1 && own.includes(plain(row.text)))) continue;
-    last += 1 + Math.max(0, alike.length - 1 - alike.indexOf(row));
+    if (!plainBox(row) || row.number !== null) continue;
+    last += 1;
     given.set(row.line, last);
   }
-  const held = read.marks[0];
-  if (!given.size && held?.last === last) return body;
+  if (!given.size && read.marks[0]?.last === last) return body;
   if (last > rows.ROW_NUMBER_MAX) throw refuse(`The page has given all ${rows.ROW_NUMBER_MAX} row numbers`);
-  const eol = lines.find(line => line.ending)?.ending || '\n', mark = rows.numbersLine(last);
-  const text = lines.map((line, at) => {
-    if (held && at === held.line) return mark + line.ending;
-    const box = given.has(at) ? ROW_WORDS.exec(line.text)[1] : '';
-    const said = box ? `${box}**${given.get(at)}.** ${line.text.slice(box.length).replace(rows.ROW_NUMBER, '')}` : line.text;
-    return said + (at === read.heading && !held ? `${line.ending || eol}${mark}${line.ending || eol}` : line.ending);
-  }).join('');
-  const next = body.slice(0, lines[0].start) + text;
+  const next = putNumbers(body, read, lines, given, last);
   if (!read.numbered && next.length > room) return body;
   return proved(next, read.rows.map(row => ({ ...row, number: given.get(row.line) ?? row.number })));
 }
@@ -147,24 +126,14 @@ const firstNumbers = (body, binding) => (numbersKnown(binding) ? withNumbers(bod
 // are the last edit: given first, they could be put back over the change by a writer whose older page had replaced them.
 const thenNumbers = (change, binding) => (numbersKnown(binding) ? numbering(change, { first: true, room: PAGE_ROOM }) : null);
 
-// Whether two row texts are likely one row said in two ways: one holds all the words of the other in order, or nearly all are the same.
-function alike(one, two) {
-  const words = text => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-  const [less, more] = [words(one), words(two)].sort((a, b) => a.length - b.length);
-  if (less.length < 2) return false;
-  let at = 0;
-  for (const word of more) if (word === less[at]) at += 1;
-  const left = pages.tally(more);
-  const shared = less.filter(word => { const times = left.get(word) || 0; left.set(word, times - 1); return times > 0; }).length;
-  return at === less.length || shared > more.length * 0.75;
-}
-
 // The row another edit made of one this change wrote, `{ row, unsure }`: the change is off `now`, and a row no page in `known` has
 // reads like it or, on a numbered page, has its number (one with another number is another row, however alike the two read). A row
 // that stood beside this one on any page in `seen` that this command did not write itself (`ours`) is a row of its own. One that did not may be either a new
 // wording or a row added to an older page, which read the same, so an added row is then `unsure`. A reword's own row is changed only
 // when neither its old nor its new text is there. Null when the page only lost the change, as one drawn from an older page does.
-function changedRow({ wrote: texts, was }, known, now, seen, ours = []) {
+// `named`: the row is one an error will name as this row's newer wording, so it must read like this row as well (PR 2177 G2 L3: a
+// command whose page did not have this row gives its own row the same next number, and that row is another).
+function changedRow({ wrote: texts, was }, known, now, seen, ours = [], { named = false } = {}) {
   const list = text => { try { return rowsOf(text).list; } catch { return []; } };
   const read = text => { try { return rowsOf(text).list.map(row => plain(row.text)); } catch { return null; } };
   const here = read(now);
@@ -175,10 +144,10 @@ function changedRow({ wrote: texts, was }, known, now, seen, ours = []) {
     if (was !== undefined && list(now).some(row => held.has(plain(row.text)) && names(was, row))) continue;
     const beside = seen.filter(text => !ours.includes(text)).map(read).filter(list => list?.includes(wrote));
     const own = new Set(seen.flatMap(text => list(text).filter(row => row.number !== null && plain(row.text) === wrote).map(row => row.number)));
-    const same = text => (own.size && numberOf.get(text) !== null ? own.has(numberOf.get(text)) : alike(wrote, text));
-    // A like row with a number this row had is this row said anew, even when a page this one was drawn from or a page beside it holds
+    const same = text => (own.size && numberOf.get(text) !== null ? own.has(numberOf.get(text)) && (!named || alike(wrote, text)) : alike(wrote, text));
+    // A like row that has, or had, a number this row had is this row said anew, even when a page this one was drawn from or a page beside it holds
     // it: a number is never given twice, so where both stand, one writer put the newer wording back beside the older.
-    const renamed = text => own.has(numberOf.get(text)) && alike(wrote, text);
+    const renamed = text => alike(wrote, text) && [now, ...seen].some(page => list(page).some(row => own.has(row.number) && plain(row.text) === text));
     const row = here.find(text => renamed(text) || (!held.has(text) && same(text) && !beside.some(texts => texts.includes(text))));
     if (row || was !== undefined) return { row: row ?? null, unsure: was === undefined };
   }
@@ -198,6 +167,7 @@ const rowChange = Object.freeze({
     const last = read.list.at(-1);
     let at = last ? last.line : lines.findIndex(line => line.kind === 'heading' && !line.hidden && /^(?:#{1,6}\s+)?DONE WHEN\b/i.test(line.text.trim()));
     if (at === -1) throw refuse('The page has no DONE WHEN heading to put a row under');
+    if (!last) at = headingEnd(lines, at);
     // What the last row holds (nested rows, more lines) stays with it: the new rows start after that.
     if (last) for (let next = at + 1; next < lines.length; next += 1) {
       if (lines[next].kind === 'blank') continue;
@@ -211,7 +181,7 @@ const rowChange = Object.freeze({
     const block = missing.map(text => `${lead} [ ] ${text}${eol}`).join('');
     const before = `${body.slice(0, end)}${lines[at].ending ? '' : eol}${last ? '' : eol}`;
     return proved(before + block + (last || !body.slice(end).trim() ? '' : eol) + body.slice(end), [...read.list, ...missing.map(text => ({ ticked: false, text }))]);
-  }, { changedIn: (...pages) => changedRow({ wrote: texts }, ...pages) }), { own: texts.map(plain) }),
+  }, { changedIn: (...pages) => changedRow({ wrote: texts }, ...pages) })),
   tick: (words, ticked = true) => numbering(body => {
     const read = rowsOf(body);
     return words.reduce((text, wanted) => {
