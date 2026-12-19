@@ -1,5 +1,24 @@
 # Toolkit Changelog
 
+## 3.333.0
+
+### Added
+
+- **A paused lane is remembered until it is resumed:** `toolkit-owed-check-hook.cjs pause <issue> --for <governance task> --because "<reason>"` keeps the lane a controller paused so governance work could start first. The turn-end check names it with its reason, says to resume it once that governance task is closed, and never names a second lane to pause for the same task; `resume <issue>` takes it off.
+
+### Fixed
+
+- **An owner's governance answer is kept while a read cannot finish:** when a read runs out of time on a busy computer, the answer is neither used nor refused. Toolkit says it is kept, and uses it by itself, once, when the read works and shows nothing changed. If something did change, the table is shown again and nothing is written. Two runs at once can never both use it. The message says the read ran out of time on this computer and never blames GitHub.
+- **Nothing is written after the owner said something newer:** a `1A` could still change GitHub settings after a `1B` or "cancel that" in this chat, in another one, or while GitHub was being read. Toolkit now checks what the owner said since in front of every governance write, whether the answer is used at once, was kept, or is an earlier yes that still stands, and again just before the first write. After a clear no it writes nothing and asks nothing. After anything else it asks once, quoting both ("You said 1A, then: ... Still go ahead?"), so an ordinary "thanks" costs one short question and never a retyped answer.
+- **`remove toolkit` no longer turns governance off after the owner took the answer back:** an `A` to Turn governance off first? still removed the rulesets and opened the pull request after "cancel that" or `C`, said while the repositories were being read. It now goes through the same check, for each repository and again just before its first change, and asks once where the newer words are not a clear no.
+- **A turn-off that GitHub interrupted ends once the owner says anything else:** the printed `publish --run` command still turned governance off after "Kept on. Nothing changed.". The owner's own `disable` stops the same way on words said while it reads GitHub.
+- **A yes to the settings fix is spent as soon as part of it is done:** it was kept when another part could not be read, so drift that came back later could be fixed under the old yes. What is left of a half-read fix waits, neither asked nor written, until the rest is read.
+- **A yes to the programme file update or to the copy cleanup also stands until it is done or changes:** both were asked again when the run that was doing them could not finish. The update's yes ends once its pull request is seen open.
+- **The owner can take back a yes that still stands:** a no after it was refused as "What Toolkit showed has changed" and the fix was tried again. A no, in a letter or in words, now ends it for the settings fix, the programme file update and the copy cleanup.
+- **A governance table unchanged since another chat showed it is one line there too:** typing `toolkit governance` still shows it in full, as does any chat Toolkit's hooks did not mark.
+- **A closed task is no longer named first for a lane because governance waits on it:** the turn-end check reads whether the task is closed; one it cannot read stays named.
+- **The session start names the workflow line that hides branch protection:** when only the repository's own workflow files stop Toolkit confirming protection, the note gives each file and line instead of sending the agent to check the sign-in and the network.
+
 ## 3.332.1
 
 ### Fixed
