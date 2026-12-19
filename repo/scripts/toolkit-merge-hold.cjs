@@ -273,7 +273,7 @@ const MAX_APPROVALS = 100;
 const MAX_PROMPT_CHARS = 8000;
 const MAX_COMMAND_CHARS = 1024 * 1024;
 
-const { STORE_PUSH_MESSAGE, WordsInOrder, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, plainGitLine, runAt, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
+const { STORE_PUSH_MESSAGE, WordsInOrder, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, plainGitLine, runAt, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, spellingReadings, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
 const { CLIMBS, CheckoutExit, realFolder, within } = require('./toolkit-checkout-exit.cjs');
 const { PushDestinations, gitDirs } = require('./toolkit-push-destinations.cjs');
@@ -887,23 +887,79 @@ const TOOL_FEED_WORDS = /\bPreToolUse\b|\bPostToolUse\b|\bcardAsked\b|\bcardAnsw
 // A coding-agent host program: a word whose last path part is exactly claude, claude-code or codex,
 // with an optional @<version> and .exe, .cmd or .ps1 (C:/tools/codex.cmd, @openai/codex,
 // @anthropic-ai/claude-code@latest). A word that only holds one of these names inside it, such as a
-// session name (claude-code-desktop-controller-8), is not one.
+// session name (claude-code-desktop-controller-8), is not one. The word is read as written and as the shell
+// spells it (c\laude, $'\x63laude'), but a variable's name ($claude) is no program.
 const HOST_PROGRAM = /^(?:claude(?:-code)?|codex)$/i;
 function hostProgram(word) {
-  const name = String(word || '').split(/[\\/]/).pop().replace(/@[^@]*$/, '').replace(/\.(?:exe|cmd|ps1)$/i, '');
-  return HOST_PROGRAM.test(name);
+  const given = String(word || '');
+  return [given, ...(given.includes('\\') && !given.includes('$') ? spellingReadings(given) : [])]
+    .some(one => HOST_PROGRAM.test(one.split(/[\\/]/).pop().replace(/@[^@]*$/, '').replace(/\.(?:exe|cmd|ps1)$/i, '')));
 }
 // Claude or Codex named as a word anywhere: what a text the readers cannot read in full is held for.
 const HOST_NAMED = /\b(?:claude|codex)\b/i;
 // The launch wrappers the launch rule reads past to the program a command runs, with their dash options.
-const LAUNCH_WRAPPER = /^(?:env|npx|bunx|pnpm|dlx|exec|nohup|start)$/i;
+// PowerShell's `.` runs the program after it, and bash's coproc may give it a name (`coproc C { claude; }`).
+const LAUNCH_WRAPPER = /^(?:env|npx|bunx|pnpm|dlx|exec|nohup|start|coproc|\.)$/i;
+// What a text holds between two quote marks next to each other, worked out once when asked.
+function quotedPieces(text) {
+  let pieces = null;
+  return piece => (pieces ??= new Set(['"', "'"].flatMap(mark => text.split(mark).slice(1, -1).map(one => one.replace(/\\$/, ''))))).has(piece);
+}
+// The place of the program cmd's start runs: past its options (/d's folder too) and the window title, its first
+// argument when that is written in quotes (`quoted`). Read again as cmd's own words, a title is no longer one word.
+const MOST_TITLE_WORDS = 16;
+function afterStart(words, from, quoted) {
+  let index = from;
+  const options = () => { while (/^\/[a-z]+(?::\S*)?$/i.test(words[index] || '')) index += /^\/d$/i.test(words[index]) ? 2 : 1; };
+  options();
+  for (let end = Math.min(words.length - 1, index + MOST_TITLE_WORDS); end > index; end -= 1) if (quoted(words.slice(index, end).join(' '))) { index = end; break; }
+  options();
+  return index;
+}
 // Whether a command's words start a host: the first word after NAME=value assignments and the
 // wrappers is a host program. The words inside an assignment are never the program.
-function startsHost(words) {
+function startsHost(words, quoted) {
   let index = 0;
-  while (index < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]) || LAUNCH_WRAPPER.test(words[index]) || (words[index].startsWith('-') && index > 0))) index += 1;
+  while (index < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]) || LAUNCH_WRAPPER.test(words[index]) || (words[index].startsWith('-') && index > 0))) {
+    index += 1;
+    if (/^start$/i.test(words[index - 1])) index = afterStart(words, index, quoted);
+    else if (/^coproc$/i.test(words[index - 1]) && words.indexOf('{', index) >= 0 && words.indexOf('{', index) <= index + 1) index = words.indexOf('{', index) + 1;
+  }
   return hostProgram(words[index]);
 }
+// A shell that reads its script from what is piped to it: no script option and no file named. PowerShell's
+// `-Command -` leaves the `-` alone.
+const READS_STDIN = /^(?:-.*|\/dev\/stdin|\/proc\/self\/fd\/0)$/;
+const readsStdin = words => (SHELLS.test(words[0] || '') && words.slice(1).every(word => READS_STDIN.test(word))) || (words.length === 1 && words[0] === '-');
+const PRINTS_WORDS = /^(?:echo|printf|write-output|write-host)$/i;
+// The scripts a command prints into a shell (`echo 'claude -p x' | bash`), past the programs between them: each
+// printed word, since printf's first is its format, and all of them joined, with written line breaks as such.
+function pipedScripts(commands) {
+  const scripts = []; let printed = [];
+  for (const { words, pipes } of commands) {
+    if (readsStdin(words)) { scripts.push(...printed); printed = []; }
+    if (!pipes) { printed = []; continue; }
+    const said = PRINTS_WORDS.test(words[0] || '') ? words.slice(1) : words.length === 1 ? words : [];
+    printed.push(...new Set([...said, said.join(' ')].filter(Boolean).map(script => script.replace(/\\[nr]/g, '\n'))));
+  }
+  return scripts;
+}
+// Whether a command's text starts a host, read on the shared reader's commands (`read`), which keep a quoted
+// NAME=value whole and read a heredoc body as data, so a host name in a value, a path argument, a heredoc or a
+// session name starts nothing. The commands it did read always decide; when it could not read the whole text (nested
+// too deeply, or not at all), the text also counts as a launch when it names claude or codex as a word, as written or
+// with the shell's quote and escape marks dropped (cl"aude"). A $ before a quote is bash's ('claude' and $'claude' are one
+// word), so a text with one is read without it too.
+function launchesHost(text, shell, read, depth = 0) {
+  const { shared, cut } = read || sharedRead(text, shell);
+  const quoted = quotedPieces(text);
+  if ((shared || []).some(command => startsHost(sharedSegment(command), quoted) || startsHost(command.words, quoted))) return true;
+  if ((shared === null || cut) && launchReadings(text).some(reading => HOST_NAMED.test(reading))) return true;
+  if (!read || depth > 3) return false;
+  return (/\$['"]/.test(text) && launchesHost(text.replace(/\$(?=['"])/g, ''), shell, sharedRead(text.replace(/\$(?=['"])/g, ''), shell), depth + 1))
+    || pipedScripts(shared || []).some(script => launchesHost(script, shell, sharedRead(script, shell), depth + 1));
+}
+const sharedRead = (text, shell) => { const unread = { cut: false }; const shared = sharedCommands(text, shell, null, unread); return { shared, cut: unread.cut }; };
 // gh pr merge flags that take a value, so the value is not read as the pull request.
 const VALUE_FLAGS = new Set(['--repo', '-R', '--match-head-commit', '--subject', '-t', '--body', '-b', '--body-file', '-F', '--author-email', '-A']);
 const GIT_VALUE_OPTIONS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--exec-path']);
@@ -1071,10 +1127,11 @@ function withoutUpkeep(text) { return normalise(text).replace(UPKEEP_MERGE, ' ')
 // too. Invariant: a launch the hold lets through carries no text the approval reader counts, because
 // that reader counts only lines with "merge" in them. Variables, substitutions and other shell
 // rewrites that build the letters from other text stay unread (the Not covered list).
-// A text as written (normalised) and with the marks a shell removes from inside a word dropped.
+// A text as written (normalised) and with the marks a shell removes from inside a word dropped, the $ of bash's
+// $'...' and $"..." among them in the last.
 function launchReadings(text) {
   const written = normalise(text);
-  return [written, written.replace(/[\\'"`^]/g, '')];
+  return [written, written.replace(/[\\'"`^]/g, ''), ...(/\$['"]/.test(written) ? [written.replace(/\$(?=['"])|[\\'"`^]/g, '')] : [])];
 }
 function mergeLetters(text) {
   return launchReadings(text).some(reading => /merge/i.test(reading));
@@ -1892,15 +1949,10 @@ function shellRefusal(text, cwd, registryOptions, shell, destinations) {
   // Pushes are judged on two readings, and a refusal under either stands: the split reading
   // (segments) and the shared shell reader's (sharedCommands), which reads quotes and escapes as the
   // shell does (O\'Brien, "g"it, "HEAD:ma"in) and unwraps wrappers and nested scripts.
-  const unread = { cut: false };
-  const shared = sharedCommands(text, shell, null, unread);
+  const read = sharedRead(text, shell);
+  const { shared } = read;
   if (shared === null && /\b(?:push|merge)\b/i.test(text)) return refuse('Toolkit\'s shell reader cannot read this command (shells nested too deeply), and it may push or merge, so it is refused. Split it into plain commands.');
-  // A launch is read on the shared reader's commands only, which keep a quoted NAME=value whole and
-  // read a heredoc body as data, so a host name in a value, a path argument, a heredoc or a session
-  // name starts nothing. The commands it did read always decide; when it could not read the whole
-  // text (nested too deeply, or not at all), the text also counts as a launch when it names claude or
-  // codex as a word, as written or with the shell's quote and escape marks dropped (cl"aude").
-  if (mergeLetters(text) && ((shared || []).some(command => startsHost(sharedSegment(command)) || startsHost(command.words)) || ((shared === null || unread.cut) && launchReadings(text).some(reading => HOST_NAMED.test(reading))))) return refuse(LAUNCH_REFUSAL);
+  if (mergeLetters(text) && launchesHost(text, shell, read)) return refuse(LAUNCH_REFUSAL);
   const sharedParts = (shared || []).filter(command => !command.unreadableGh).map(sharedSegment).filter(words => words.length > 0);
   if (GH_REPO_SYNC.test(text)) return refuse('`gh repo sync` writes to a default branch without a pull request, so it is refused. Ask the user to run it themselves.');
   const unjudged = unjudgedMerge(text, shell);

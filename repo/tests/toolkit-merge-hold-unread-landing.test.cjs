@@ -230,6 +230,8 @@ test('another program\'s own api words pass, and a renamed gh whose path or gh t
     './server api -X PUT "$BASE/$ID" --data merge.json', 'node server.js api -X PATCH "$URL"; git show-ref --heads; ls refs', 'node server.js api -X "$M" "$URL"; git merge main', 'node server.js api -X PUT "$URL"; gh pr view 5 --json mergeable',
     // A folder named repos is no path of GitHub's (PR 2206 G2 L1). Red before: each was refused.
     'cd ~/repos/app && node server.js api -X PUT "$URL"', 'cd /home/me/repos/app && node server.js api -X PUT "$URL"; git merge main', 'cd "C:/Users/me/repositories/app"; node server.js api -X PUT "$URL"', 'node --cwd=/srv/repos/app server.js api -X PUT "$URL"', 'cd "$HOME/repos/app" && node server.js api -X PUT "$URL"', 'cd C:\\src\\repos\\app; node server.js api -X PUT "$URL"',
+    // Another program's host and token, and a comparison (row 79).
+    'node server.js api -X PUT "$URL" --hostname localhost', 'node server.js api -X PUT "$URL" --hostname github-mock.test', 'API_TOKEN=$T node server.js api -X PUT "$URL"', '[ "$KIND" = repos ] && node server.js api -X PUT "$URL"', '$kind = "users"; node server.js api -X PUT "$URL"',
   ]), []);
   assert.deepEqual(passing(ctx, [BASH[0], BASH[2]], [
     'U=repos/owner/a/pulls/5/merge; ./hub api -X PUT "$U"', 'W=merge; U=repos/owner/a/pulls/5/$W; ./hub api -X PUT "$U"', 'U=repos/owner/a/pulls/5/mer"ge"; ./hub api -X PUT "$U"', 'U="repos"/owner/a/pulls/5/$W; ./hub api -X PUT "$U"', 'U=/repos/owner/a/merges; ./hub api "$U" -f base=main -f head=x',
@@ -237,6 +239,8 @@ test('another program\'s own api words pass, and a renamed gh whose path or gh t
     'ln -s /usr/bin/gh hub; ./hub api -X PUT "$U"', 'cp "$(command -v gh)" hub && ./hub api -X PUT "$U"', 'G=/usr/bin/gh; cp $G hub; ./hub api -X PUT "$U"', 'alias g=gh; g api -X PUT "$U"', 'Set-Alias g gh; g api -X PUT "$U"', 'H=./hub; $H api -X PUT "$U"', 'gh api -X PUT "$U"',
     // The text points at GitHub by its host, a header or a merge's own field (PR 2206 G2 L1). Red before: each passed.
     './hub api -X PUT "$U" -f merge_method=squash', 'U="https://api.github.com/$X"; ./hub api -X PUT "$U"', './hub api -X PUT "$U" -H "Accept: application/vnd.github+json"', './hub api -X PUT "$U" -H "X-GitHub-Api-Version: 2022-11-28"', 'R=repos; P=pulls; U=$R/o/a/$P/5/merge; ./hub api -X PUT "$U"',
+    // gh's own option and settings, and PowerShell's spaced assignment (#1807 row 79, PR 2206 G2 L6). Red before: each passed.
+    './hub api -X PUT "$U" --hostname github.com', './hub api --hostname=octo.ghe.com -X PUT "$U"', 'GH_HOST=github.com ./hub api -X PUT "$U"', 'GH_TOKEN=$T ./hub api -X PUT "$U"', 'export GH_ENTERPRISE_TOKEN=$T; ./hub api -X PUT "$U"', "$R = 'repos'; $P = 'pulls'; $U = \"$R/o/a/$P/5/merge\"; ./hub api -X PUT \"$U\"",
     // Beside a folder named repos, and on a server of its own.
     'cd ~/repos/app && U=repos/owner/a/pulls/5/$W; ./hub api -X PUT "$U"', 'U=https://ghe.example.com/api/v3/repos/owner/a/$K/5; ./hub api -X PUT "$U"', 'U=/repos/owner/a/$K/5; ./hub api -X PUT "$U"', 'U=$B/repos/owner/a/$K/5; ./hub api -X PUT "$U"',
   ]), []);
@@ -431,11 +435,15 @@ test('an ordinary command that only mentions merging passes', t => {
 // four times as long, turn about: a linear read spends the same on both, one that reads the text again for each of
 // its words four times as much on the longer. Processor time comes in ticks of up to 16 ms, so the rounds are added
 // up until the ticks no longer decide. A longer text read in under MIN_WORK_MS is fast enough whatever the growth.
+// The shorter text is never under LEAST_SIZE, however slow the computer: the work of a read that goes back over its text
+// stays hidden under the rest of the read in a short one (#1807 row 76, PR 2206 G2 L3: a slowed reader took 4 times as
+// long for 4,096 characters as for 1,024, and 15 times as long for four times the text from there on).
+const LEAST_SIZE = 8192;
 const MIN_WORK_MS = 20;
 const MOST_GROWTH = 10;
 const TICK_MS = 16;
 const worked = () => { const { user, system } = (process.threadCpuUsage || process.cpuUsage).call(process); return (user + system) / 1000; };
-function growth(read, build, { startSize = 1024, maxSize, clock = worked } = {}) {
+function growth(read, build, { startSize = LEAST_SIZE, maxSize, clock = worked } = {}) {
   const cost = (text, calls) => { const started = clock(); for (let call = 0; call < calls; call += 1) read(text); return clock() - started; };
   let size = startSize;
   read(build(size));
@@ -453,7 +461,7 @@ function growth(read, build, { startSize = 1024, maxSize, clock = worked } = {})
 test('the growth check counts work: waiting is none, and a read that goes back over its text still fails', () => {
   const pause = new Int32Array(new SharedArrayBuffer(4));
   const text = size => 'a'.repeat(size);
-  const waits = growth(given => Atomics.wait(pause, 0, 0, (given.length / 64) ** 2 / 64), text, { maxSize: 1 << 12 });
+  const waits = growth(given => Atomics.wait(pause, 0, 0, (given.length / 64) ** 2 / 64), text, { startSize: 1024, maxSize: 1 << 12 });
   assert.ok(waits.ok, waits.message);
   // The work a read does, counted by a clock of its own: each read of the text once, and once for each word of it.
   const counted = steps => { let ms = 0; return growth(given => { ms += steps(given.length); }, text, { maxSize: 1 << 17, clock: () => ms }); };
@@ -461,6 +469,8 @@ test('the growth check counts work: waiting is none, and a read that goes back o
   assert.ok(counted(length => 30 + length / 1000).ok);
   assert.match(counted(length => (length / 5000) ** 2).message, /16\.0 times/);
   assert.equal(counted(length => (length / 5000) ** 2).ok, false);
+  // Red before (#1807 row 76): at 1,024 and 4,096 characters the plain part of the read is most of it.
+  assert.equal(counted(length => length / 22 + (length / 300) ** 2).ok, false);
 });
 
 // Invisible, look-alike and broken-line shapes put inside a merge whose gh is a variable never make it

@@ -391,8 +391,9 @@ function pathMayLand(word, method, names, heads, hidden) {
 
 // What points at GitHub's API. A folder named repos (`~/repos/app`, `/srv/repos/app`, `C:/Users/me/repos/app`) is no
 // path of its own: what stands before it, from the word's start, is a home, a drive or a folder.
-const NAMES_GITHUB = /(?<![\w.-]|(?:^|[\s=])(?:~|[A-Za-z]:|\/[\w.-]{1,64})(?:\/[\w.-]{1,64}){0,16}\/)(?:repos|repositories)\/|(?<![\w.-])pulls\/|=\/?(?:repos|repositories|pulls)(?![\w./-])/;
-const GITHUB_MARK = /\bmerge_method\b|\bapi\.github\.com\b|\bvnd\.github\b|\bx-github-/i;
+// PowerShell's spaced assignment (`$R = 'repos'`) starts a statement, which `[ "$X" = repos ]` does not.
+const NAMES_GITHUB = /(?<![\w.-]|(?:^|[\s=])(?:~|[A-Za-z]:|\/[\w.-]{1,64})(?:\/[\w.-]{1,64}){0,16}\/)(?:repos|repositories)\/|(?<![\w.-])pulls\/|(?:=|(?:^|[\n;&|({\]])[ \t]{0,8}\u0001[ \t]{1,8}=[ \t]{0,8})\/?(?:repos|repositories|pulls)(?![\w./-])/;
+const GITHUB_MARK = /\bmerge_method\b|\bapi\.github\.com\b|\bvnd\.github\b|\bx-github-|\bGH_(?:HOST|TOKEN|ENTERPRISE_TOKEN)\b|--hostname[\s=]{1,4}(?:github\.com|[\w-]{1,64}\.ghe\.com)(?![\w.-])/i;
 const HOME_FOLDER = /\$(?:HOME\b|\{HOME\}|env:(?:HOME|USERPROFILE)\b)(?=["']?[/\\])/gi;
 
 // The methods that land nothing.
@@ -431,7 +432,7 @@ class Reading {
     return words.some(word => this.once(this, word, () => new RegExp(`(?:^|[^\\w.-])${word}(?![\\w-])`).test(this.text.replace(PLAIN_GIT_MERGE, ' '))));
   }
 
-  // Whether the text names GitHub's API (a path, its host, a header or a merge's own field), or a command hands gh
+  // Whether the text names GitHub's API (a path, its host, a header, a merge's own field or gh's own settings), or a command hands gh
   // to another program, as one that gives it another name does (`ln -s /usr/bin/gh hub`).
   namesGithub() {
     return NAMES_GITHUB.test(this.text) || GITHUB_MARK.test(this.text) || this.commands.some(words => {
