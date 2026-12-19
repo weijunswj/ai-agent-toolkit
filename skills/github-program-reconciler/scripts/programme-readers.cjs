@@ -36,6 +36,12 @@ const GATE_COMPUTER_READERS_SINCE = '3.316.0';
 // ships those readers.
 const ROW_NUMBERS_READERS_SINCE = '3.330.0';
 
+// The first release whose readers know a blocker on one row of a task and one that holds only a part of its own
+// (programme-blockers.cjs, #1808 rows 49 and 118); an older copy takes both for free text that holds the whole task.
+// update writes them only once the binding's min_toolkit is at or above it; the merge bump sets it to the release that
+// ships those readers.
+const BLOCKER_PARTS_READERS_SINCE = '3.333.0';
+
 // True when every Toolkit copy the binding lets run here reads what `since` added: the binding's
 // min_toolkit is at or above it.
 function readersReady(binding, since = NEW_READERS_SINCE) {
@@ -43,4 +49,4 @@ function readersReady(binding, since = NEW_READERS_SINCE) {
   return Boolean(since && typeof binding?.min_toolkit === 'string' && /^\d+\.\d+\.\d+$/.test(binding.min_toolkit) && compareVersions(binding.min_toolkit, since) >= 0);
 }
 
-module.exports = Object.freeze({ NEW_READERS_SINCE, FREEZE_REASONS_READERS_SINCE, CHILD_REOPEN_READERS_SINCE, RETURN_VERDICTS_READERS_SINCE, GATE_COMPUTER_READERS_SINCE, ROW_NUMBERS_READERS_SINCE, readersReady });
+module.exports = Object.freeze({ NEW_READERS_SINCE, FREEZE_REASONS_READERS_SINCE, CHILD_REOPEN_READERS_SINCE, RETURN_VERDICTS_READERS_SINCE, GATE_COMPUTER_READERS_SINCE, ROW_NUMBERS_READERS_SINCE, BLOCKER_PARTS_READERS_SINCE, readersReady });
