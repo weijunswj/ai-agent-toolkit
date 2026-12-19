@@ -573,6 +573,20 @@ test('S2, red-first, row 2: a disposed CLOSED_WITHOUT_ACCEPTANCE reported with a
   assert.equal(find(write(kept, [fold([reclosed], true)], at(T0 + 3 * HOUR)).doc, id).state, 'new');
 });
 
+// PR 2207 G2 L2: only a ready close is handed over past its due time, so only there does a newer fact end a
+// missed promise. Red on deb22f3: the other codes went quiet for up to a day.
+test('red-first (#1808 row 145): a newer fact ends a missed hand-over of a ready close and leaves every other missed promise called out', () => {
+  for (const [code, due] of [['READY_TO_CLOSE', undefined], ['CLOSED_WITHOUT_ACCEPTANCE', at(T0 + 2 * HOUR)], ['CHILD_STATE_CONFLICT', at(T0 + 2 * HOUR)]]) {
+    const seen = { code, issue: 1004, fact_at: at(T0 - HOUR) };
+    let doc = parentDoc(listFold([], [seen], false, T0));
+    doc = state.answerFinding(doc, { id: doc.attention[0].id, state: 'acknowledged', owner: true, next: 'do it', due: at(T0 + 2 * HOUR), now: at(T0) });
+    const missed = listFold(doc.attention, [seen], true, T0 + 3 * HOUR);
+    const [entry] = listFold(missed, [{ ...seen, fact_at: at(T0 + 4 * HOUR) }], true, T0 + 5 * HOUR);
+    assert.deepEqual([entry.state, entry.due], ['new', due], code);
+    assert.equal(state.netCallout([entry], at(T0 + 5 * HOUR)).entries.length, due ? 1 : 0, code);
+  }
+});
+
 test('S2, red-first: a new merge on a task with a disposed READY_TO_CLOSE lists new; the merge it answered does not', () => {
   const merged = { code: 'READY_TO_CLOSE', issue: 1474, fact_at: at(T0 - HOUR) };
   let doc = parentDoc(listFold([], [merged], false, T0));

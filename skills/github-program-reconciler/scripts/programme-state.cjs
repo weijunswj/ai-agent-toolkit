@@ -1073,9 +1073,9 @@ function foldList(current, { source, seen = [], complete, now, hold = [], finish
         changed = true;
       }
       // An answer answers the fact it saw: a report whose fact is newer (`fact_at`: a new close, a new
-      // merge) is a changed fact, so a disposal reopens and an acknowledgement's promise goes, missed or not
-      // (always new).
-      const factChanged = (['disposed', 'acknowledged', 'resolved'].includes(existing.state) || existing.due) && Date.parse(factAt) > Date.parse(existing.changed_at);
+      // merge) is a changed fact, so a disposal reopens and an acknowledgement's promise goes (always new). A
+      // missed promise stays called out, except a hand-over (owner_ack), which holds past its due time.
+      const factChanged = (['disposed', 'acknowledged', 'resolved'].includes(existing.state) || (FINDING_CODES[code]?.owner_ack && existing.due)) && Date.parse(factAt) > Date.parse(existing.changed_at);
       const reopens = (existing.state === 'resolved' && code === 'UNBLOCKED')
         || (fresh && (existing.state === 'resolved' || factChanged || (newEvent && ['acknowledged', 'disposed'].includes(existing.state))));
       if (reopens) {
@@ -1348,7 +1348,7 @@ function settleQueueFinding(doc, problems, now) {
 
 // The holder's answer to one finding: acknowledged (still listed, with its next step and due time)
 // or disposed, the next step or reason kept only in `private.attention_notes`.
-function answerFinding(doc, { id, state, reason = null, next = null, due = null, owner = false, now }) {
+function answerFinding(doc, { id, state, reason = null, next = null, due = null, owner = false, now, readChild = () => null }) {
   if (!['acknowledged', 'disposed'].includes(state)) throw new ProgrammeError('USAGE', 'A finding is acknowledged or disposed.');
   const entry = (doc.attention || []).find(item => item.id === id);
   if (!entry && Object.hasOwn(keptRecords(doc), id)) throw new ProgrammeError('FINDING_UNKNOWN', `Finding ${id} is already answered (${keptRecords(doc)[id].answer}) and kept off the list; it shows again only if it reopens.`);
@@ -1363,6 +1363,11 @@ function answerFinding(doc, { id, state, reason = null, next = null, due = null,
   }
   if (state === 'acknowledged' && row.owner_ack && !owner) {
     throw new ProgrammeError('FINDING_ACK_OWNER_ONLY', `Finding ${id} (${entry.code}) takes no plain ack, which would put off work that is due now: ${row.owner_ack}.`);
+  }
+  // The owner is asked for nothing while the task lists a blocker of the controller's (ownerStep).
+  const child = state === 'acknowledged' && row.owner_ack ? readChild(entry.issue) : null;
+  if (waitsOnBlocker(child, doc.parent_issue)) {
+    throw new ProgrammeError('FINDING_STATE', `#${entry.issue} still lists ${holdingWaits(child, doc.parent_issue).map(item => `"${cutText(item.text, 120)}"`).join('; ')}, so its close would not show as the owner's: clear what is met or no longer holds (update --patch), then hand it over.`);
   }
   const maxHours = Math.min(row.ack_max_hours ?? ACK_DUE_MAX_HOURS, ACK_DUE_MAX_HOURS);
   if (state === 'disposed' && row.no_dispose === true) {
@@ -1881,8 +1886,8 @@ function recordGateSession(doc, { assignment, host = null, session = null, close
 
 // Adds the heads a pass saw (`seen`, from PR discovery, then the tracked PR's head) to the task's
 // private.pr_heads. A head already listed keeps its place; only the task's own PRs stay listed. Past the
-// limit the first to stay is the head an owed UAT names, then each open PR's head, each finished PR's, and
-// heads since pushed over, newest first. That order never turns on which heads the list already held, so a
+// limit the first to stay is the head an owed UAT names, then each open PR's head, its heads that carry a
+// review verdict, each finished PR's head, and the other heads since pushed over, newest first. That order never turns on which heads the list already held, so a
 // pass that sees nothing new picks the same ones and writes nothing.
 function notePrHeads(child, seen = []) {
   const own = [child.pr, ...(child.prs || [])].filter(pr => isInt(pr?.number, 1));
@@ -1895,7 +1900,9 @@ function notePrHeads(child, seen = []) {
   if (heads.length > PR_HEADS_LIMIT) {
     const open = new Set(own.filter(pr => ['OPEN', 'DRAFT'].includes(pr.state)).map(pr => pr.number));
     const newest = new Map([...heads, ...now.filter(entry => isSha(entry.head))].map(entry => [entry.pr, entry.head]));
-    const rank = entry => (entry.head === child.uat?.at_head ? 0 : (newest.get(entry.pr) === entry.head ? 1 : 3) + (open.has(entry.pr) ? 0 : 1));
+    const reviewed = new Set((child.review?.verdicts || []).map(verdict => verdict.head));
+    const rank = entry => (entry.head === child.uat?.at_head ? 0 : newest.get(entry.pr) === entry.head ? (open.has(entry.pr) ? 1 : 3)
+      : open.has(entry.pr) ? (reviewed.has(entry.head) ? 2 : 4) : 5);
     const stay = new Set(heads.map((entry, at) => ({ entry, at, rank: rank(entry) })).sort((a, b) => a.rank - b.rank || b.entry.pr - a.entry.pr || b.at - a.at).slice(0, PR_HEADS_LIMIT).map(({ entry }) => entry));
     heads.splice(0, heads.length, ...heads.filter(entry => stay.has(entry)));
   }
@@ -4409,7 +4416,8 @@ function renderChildBlockBody(child, outcome, titles = null) {
 // PR works on, from that task's state, then one AGENT CONTEXT line. A review verdict counts only at
 // the PR's present head. A verdict at another head says "an earlier head was reviewed" only when that
 // head is known to be this PR's, and the task's own review state stands for the PR it tracks, never
-// for another: a verdict on one of the task's other PRs says nothing here.
+// for another: a verdict on one of the task's other PRs says nothing here. A verdict whose PR is not known
+// may be this PR's, so the line then says only that none is at this head.
 function renderPrStatusBlockBody(pr, head, tasks) {
   const lines = tasks.map(({ issue, child }) => {
     if (!child) return `#${issue}: no state yet.`;
@@ -4419,7 +4427,8 @@ function renderPrStatusBlockBody(pr, head, tasks) {
     const { headPr } = taskPrHeads(child);
     const state = child.review?.state && !DECIDED_REVIEW.includes(child.review.state) && (child.pr?.number ?? pr) === pr ? publicText(child.review.state) : 'none yet';
     const review = atHead.length ? `${atHead.map(verdict => publicText(verdict.verdict)).join(', ')} at ${shortSha(head)}`
-      : verdicts.some(verdict => headPr.get(verdict.head) === pr) ? 'none at this head (an earlier head was reviewed)' : state;
+      : verdicts.some(verdict => headPr.get(verdict.head) === pr) ? 'none at this head (an earlier head was reviewed)'
+        : state === 'none yet' && verdicts.some(verdict => !headPr.has(verdict.head)) ? 'none at this head' : state;
     return `#${issue}: Gate ${publicText(gate)} · Review ${review} · UAT ${publicText(child.uat?.state || '-')} · Release ${publicText(child.release || '-')}`;
   });
   return [`<!-- programme-pr-status pr=${pr} -->`, '# STATUS', '', ...(lines.length > 1 ? lines.map(line => `- ${line}`) : lines), '',
@@ -9695,7 +9704,7 @@ class Reconciler {
     const { recheck } = require('./programme-blockers.cjs');
     const { compareVersions } = require('../../../repo/scripts/toolkit-version.cjs');
     const open = openFindings(parent.attention || []).filter(entry => ['UNBLOCKED', 'BLOCKER_DEAD', 'BLOCKED_RECHECK'].includes(entry.code));
-    const facts = this.passBlockerFacts = this.blockerFacts(observed);
+    const facts = this.passBlockerFacts ||= this.blockerFacts(observed);
     for (const outcome of parent.outcomes) {
       if (this.scope && !this.scope.has(outcome.issue)) continue;
       const doc = docs.get(outcome.issue);
@@ -9715,6 +9724,18 @@ class Reconciler {
       if (checked.dead && newReadersReady(this.binding)) findings.push({ code: 'BLOCKER_DEAD', issue: outcome.issue, detail: `a pull request it waits on was closed unmerged, so this can never be met: ${list(['dead'])}` });
       if (checked.unreadable) findings.push({ code: 'BLOCKED_RECHECK', issue: outcome.issue, detail: `no check can read ${list(['unreadable'])}${checked.entries.some(entry => entry.result !== 'unreadable') ? `; the rest: ${checked.entries.filter(entry => entry.result !== 'unreadable').map(entry => `${entry.kind} ${entry.target} ${entry.result}`).join(', ')}` : ''}` });
     }
+  }
+
+  // Whether a readable blocker that is not the owner's still holds the task's close. Each is checked itself, never
+  // through UNBLOCKED, which a dispose ends and a note beside a met blocker never raises. A fact this pass could
+  // not read decides nothing: a READY_TO_CLOSE on the list stays.
+  closeHeld(doc, observed) {
+    const waits = holdingWaits(doc, this.binding.parent_issue).filter(entry => entry.wait && entry.wait.kind !== 'owner').map(entry => entry.text);
+    if (!waits.length) return false;
+    this.passBlockerFacts ||= this.blockerFacts(observed);
+    const results = require('./programme-blockers.cjs').recheck(waits, this.passBlockerFacts, require('../../../repo/scripts/toolkit-version.cjs').compareVersions).entries.map(entry => entry.result);
+    return results.some(result => !['met', 'unknown'].includes(result)) || (results.includes('unknown')
+      && !(this.planContext.parent.attention || []).some(entry => entry.code === 'READY_TO_CLOSE' && entry.issue === doc.issue && entry.state !== 'resolved'));
   }
 
   // The facts blockers name (programme-blockers.cjs BlockerFacts), each read at most once in a pass:
@@ -10213,9 +10234,8 @@ class Reconciler {
         // A task with rows set is ready to close only once every row is done, dropped or moved; one with no
         // rows set, once no DONE WHEN row on its page is open (it fired on pages with 10 and 2 open, 3 Dec 2026).
         // An accepted known limit that does not hold counts as an open row (INT-TK421-1583). A task that waits on
-        // a readable blocker that is not the owner's is not ready either: UNBLOCKED names it once that is met.
-        const waits = holdingWaits(desired, this.binding.parent_issue).some(entry => entry.wait && entry.wait.kind !== 'owner');
-        if (!waits && (desired.private?.rows ? !rowsReader().rowsLeft(desired.private.rows).length : !childRows().uncheckedRows(issue.body)) && !this.openLimitsOf(issueNumber, issue.body, observed).length) findings.push({ code: 'READY_TO_CLOSE', issue: issueNumber, pr: pr.number, head: pr.head, fact_at: pr.merged_at || null, gate, gate_accepted: gateAccepted, accepted, closable, uat, review,
+        // a readable blocker that is not met, and not the owner's, is not ready either (closeHeld).
+        if (!this.closeHeld(desired, observed) && (desired.private?.rows ? !rowsReader().rowsLeft(desired.private.rows).length : !childRows().uncheckedRows(issue.body)) && !this.openLimitsOf(issueNumber, issue.body, observed).length) findings.push({ code: 'READY_TO_CLOSE', issue: issueNumber, pr: pr.number, head: pr.head, fact_at: pr.merged_at || null, gate, gate_accepted: gateAccepted, accepted, closable, uat, review,
           detail: `PR #${pr.number} merged, checks GREEN at ${shortSha(pr.head)}; ${gate || 'unassigned gate'} ${gateAccepted ? 'acceptance recorded' : 'not accepted'}${progressNote(desired, issue.body)}` });
       }
       if (desired.candidate.head && pr.state !== 'MERGED' && pr.state !== 'CLOSED' && desired.candidate.head !== pr.head) {
@@ -11118,6 +11138,7 @@ class Reconciler {
     findings.push(...(observed.prGraph?.withoutTask || []).map(pr=>({code:'PR_WITHOUT_TASK',issue:pr.number})));
     const held = observed.prGraph?.scanHeld; if (held && newReadersReady(this.binding)) findings.push({ code: 'PR_SCAN_HELD', issue: parent.parent_issue, detail: `The closed-PR watermark stays at ${held.watermark}: the GitHub login was not read (${held.reason}), so whose pull requests ${held.prs.map(n => `#${n}`).join(', ')} are was not judged, and each pass reads every close since. ${FINDING_CODES.PR_SCAN_HELD.next_action}` });
     this.planContext = { parent, children };
+    this.passBlockerFacts = null;
     this.diffParentLifecycle(parent, observed, effects, findings, holds);
     const desiredDocs = new Map();
     // Pages frozen before and open again: laid out from their hand-written text (projectTrace).

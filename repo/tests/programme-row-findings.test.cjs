@@ -186,6 +186,56 @@ test('red-first (row 145): the other ways on clear the finding: a row still owed
   }
 });
 
+// PR 2207 G2 M1: the hold for a listed blocker did not ask whether it was met, so once its UNBLOCKED was
+// disposed nothing named the close. Red on deb22f3: no finding and an empty close list.
+test('red-first (row 145): a blocker holds a ready close only while it is not met, its UNBLOCKED disposed or never raised', () => {
+  const fx = ready();
+  const patch = path.join(tmp(), 'patch.json');
+  const blockers = list => {
+    fs.writeFileSync(patch, JSON.stringify({ blockers: list }));
+    fx.hold(['update', '--issue', '30', '--patch', patch]);
+    fx.pass();
+  };
+  const closes = () => fx.reconciler().run().close_list.map(entry => entry.issue);
+  fx.github.addIssue(31, { parent: null, body: 'First' });
+  blockers(['task #31: lands first']);
+  assert.equal(fx.finding(), undefined, 'task #31 is open');
+  assert.deepEqual(closes(), []);
+  Object.assign(fx.github.issues.get(31), { state: 'closed', state_reason: 'completed', closed_at: fx.merged() });
+  fx.pass();
+  assert.ok(fx.finding(), 'met: the close shows in the same pass as UNBLOCKED');
+  fx.hold(['dispose', '--finding', fx.open('UNBLOCKED')[0].id, '--reason', 'met; nothing waits on it']);
+  for (const hours of [0, 5, 25]) {
+    fx.github.clock += hours * 60 * 60 * 1000;
+    fx.pass();
+    assert.ok(fx.finding(), `${hours} h on`);
+    assert.deepEqual(closes(), [30]);
+  }
+  // A read that fails decides nothing: the finding stays as it stands.
+  const { request } = fx.github;
+  let refused = 0;
+  fx.github.request = function refuseTask31(...args) {
+    if (/issues\/31(?!\d)/.test(JSON.stringify(args))) { refused += 1; throw Object.assign(new Error('a GitHub read failed'), { code: 'GH_ERROR' }); }
+    return request.apply(this, args);
+  };
+  fx.pass();
+  fx.github.request = request;
+  assert.ok(refused > 0, 'the blocker read was tried');
+  assert.ok(fx.finding(), 'unread: the close stays');
+  // The owner is never asked for a close the task's own blocker list still hides (ownerWaits).
+  const handOver = () => fx.hold(['ack', '--finding', fx.finding().id, '--next', 'reply ok to close #30', '--owner']);
+  assert.throws(handOver, error => error.code === 'FINDING_STATE' && /task #31: lands first/.test(error.message) && /update --patch/.test(error.message));
+  // A note beside the met blocker raises no UNBLOCKED at all, and puts nothing off.
+  blockers(['task #31: lands first', 'waiting for a good moment']);
+  assert.ok(fx.finding(), 'a met blocker and a note');
+  // One of two still open holds it.
+  blockers(['task #31: lands first', 'toolkit 99.0.0: ships the last part']);
+  assert.equal(fx.finding(), undefined, 'one of two is not met');
+  blockers([]);
+  handOver();
+  assert.match(fx.cell(), /Owner: OK to close$/);
+});
+
 // READY_TO_CLOSE fired on tasks with open DONE WHEN rows (10 on one, 2 on another, 3 Dec 2026): with no
 // rows stored it read only the merge and checks. With no stored rows it now waits for the page's rows too.
 // Red on S7's head: the merged, green PR raised it with the page's one row open.
