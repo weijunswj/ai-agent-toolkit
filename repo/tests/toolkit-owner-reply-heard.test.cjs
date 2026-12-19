@@ -743,3 +743,18 @@ test('a reply to the session-start question ends an answer about the same reposi
   assert.equal(words.stands('answer', own.repositoryId, given), false);
   assert.equal(words.stands('answer', own.repositoryId, null), false, 'an answer with no mark is never used');
 });
+
+test('words said in two chats at the same moment both count: neither is lost under the other', t => {
+  const own = chat(t, { shown: false });
+  const second = new OwnerWords({ folder: own.folder });
+  // The second chat speaks while the first is still noting its own words.
+  let speaks = () => { speaks = () => {}; second.heard({ text: 'cancel that', sessionId: 'chat-2', repositories: ['R_2'] }); };
+  const first = new OwnerWords({ folder: own.folder, now: () => { speaks(); return new Date(); } });
+  second.heard({ text: 'hello', sessionId: 'chat-1', repositories: ['R_1'] });
+  const given = { one: second.marks('R_1'), two: second.marks('R_2') };
+  first.heard({ text: 'do not do it', sessionId: 'chat-1', repositories: ['R_1'] });
+  for (const kind of ['answer', 'yes']) {
+    assert.equal(second.stands(kind, 'R_1', given.one), false, kind);
+    assert.equal(second.stands(kind, 'R_2', given.two), false, kind);
+  }
+});

@@ -16,11 +16,9 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const WORDS_BASENAME = 'governance-owner-words.v1.json';
-const WORDS_SCHEMA = 'toolkit.governance-owner-words.v1';
+const WORDS_FOLDER = 'governance-owner-words';
 const KEPT_FOLDER = 'governance-kept-answers';
 const DAY_MS = 24 * 60 * 60 * 1000;
-const MAX_CHATS = 100;
 // Words about every repository's governance question, said in a chat that was shown none.
 const ANY = '*';
 const NAMES_IT = /\b(?:governance|settings?|rulesets?|branch protection|programme file|instruction copies|answers?)\b/i;
@@ -29,51 +27,65 @@ const MAY_SAY_NO = /\b(?:no|nope|not|don'?t|don\u2019t|never|stop|cancel|undo|wi
 
 const short = value => crypto.createHash('sha256').update(String(value)).digest('hex').slice(0, 16);
 
+// Runs `write` again while another program holds the file, as happens for a moment on Windows.
+function whileHeld(write) {
+  for (let tries = 1; ; tries += 1) {
+    try { return write(); } catch (error) {
+      if (tries > 10 || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40);
+    }
+  }
+}
+
 function writeWhole(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temp = `${file}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
   try {
     fs.writeFileSync(temp, `${JSON.stringify(value)}\n`, { mode: 0o600 });
-    // Another program can hold the file for a moment on Windows.
-    for (let tries = 1; ; tries += 1) {
-      try { fs.renameSync(temp, file); break; } catch (error) {
-        if (tries > 5 || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40);
-      }
-    }
+    whileHeld(() => fs.renameSync(temp, file));
   } finally { fs.rmSync(temp, { force: true }); }
 }
 
+// Removes the files in `folder` named `kind` that are over a day old at `at`.
+function prune(folder, kind, at) {
+  let names = [];
+  try { names = fs.readdirSync(folder); } catch { return; }
+  for (const name of names.filter(name => kind.test(name))) {
+    const file = path.join(folder, name);
+    try { if (fs.statSync(file).mtimeMs < at - DAY_MS) fs.rmSync(file, { force: true }); } catch { /* another run removed it */ }
+  }
+}
+
+// One small file per repository and kind, only ever added to, so two chats that speak at once never lose one
+// another's words; a mark is how long that file is and what was added last.
 class OwnerWords {
-  #file; #now;
+  #folder; #now;
 
   // `folder` is Toolkit's private user state (toolkit-user-state.cjs userStateDirectory).
   constructor({ folder, now = () => new Date() }) {
-    this.#file = path.join(folder, WORDS_BASENAME);
+    this.#folder = path.join(folder, WORDS_FOLDER);
     this.#now = now;
   }
 
-  // { answer, yes, chats }: by repository the mark of the newest words that may end a kept answer and a standing
-  // yes, and by chat the repositories whose question it was shown. Throws where it cannot be read.
-  #read() {
-    let text;
-    try { text = fs.readFileSync(this.#file, 'utf8'); } catch (error) {
-      if (error.code === 'ENOENT') return { answer: {}, yes: {}, chats: {} };
+  #file(kind, key) { return path.join(this.#folder, `${kind}-${key === ANY ? 'any' : short(key)}`); }
+
+  #mark(kind, key) {
+    try {
+      const text = fs.readFileSync(this.#file(kind, key), 'utf8');
+      return `${text.length}:${text.slice(-9)}`;
+    } catch (error) {
+      if (error.code === 'ENOENT') return '';
       throw error;
     }
-    const data = JSON.parse(text);
-    if (data?.schema !== WORDS_SCHEMA || ![data.answer, data.yes, data.chats].every(map => map && typeof map === 'object' && !Array.isArray(map))) throw Object.assign(new Error('OWNER_WORDS_MALFORMED'), { code: 'OWNER_WORDS_MALFORMED' });
-    return data;
   }
+
+  #add(kind, key) { whileHeld(() => fs.appendFileSync(this.#file(kind, key), `${crypto.randomBytes(4).toString('hex')}\n`, { mode: 0o600 })); }
 
   // The marks an answer about this repository given now carries: { answer, yes }, or null where they cannot be
   // read, which matches nothing.
   marks(repositoryId) {
-    try {
-      const data = this.#read();
-      const of = map => `${map[repositoryId] || ''}/${map[ANY] || ''}`;
-      return { answer: of(data.answer), yes: of(data.yes) };
-    } catch { return null; }
+    const of = kind => `${this.#mark(kind, repositoryId)}/${this.#mark(kind, ANY)}`;
+    try { return { answer: of('answer'), yes: of('yes') }; } catch { return null; }
   }
 
   // Whether nothing the owner said since the marks `given` (marks) may end that 'answer' or 'yes'.
@@ -82,24 +94,28 @@ class OwnerWords {
     return Boolean(now) && typeof given?.[kind] === 'string' && given[kind] === now[kind];
   }
 
+  // The repositories whose question chat `sessionId` was shown in the last day, also while its answer is being used.
+  #shownTo(sessionId) {
+    try {
+      const { at, repositories } = JSON.parse(fs.readFileSync(this.#file('chat', sessionId), 'utf8'));
+      return at > this.#now().getTime() - DAY_MS ? repositories : [];
+    } catch (error) { return error.code === 'ENOENT' ? [] : [ANY]; }
+  }
+
   // The owner's own message: `text` in chat `sessionId`, which was shown the question of `repositories` (by id);
-  // `asked` where they asked for it there and were not shown it yet. A chat stays one that was shown it for a day,
-  // also while its answer is being used. Throws where it cannot be saved.
+  // `asked` where they asked for it there and were not shown it yet. Throws where it cannot be saved.
   heard({ text, sessionId = null, repositories = [], asked = false }) {
-    let data;
-    // A damaged record is made anew: no mark given before matches it.
-    try { data = this.#read(); } catch { data = { answer: {}, yes: {}, chats: {} }; }
-    const at = this.#now().getTime();
-    const chat = sessionId ? short(sessionId) : null;
-    const known = data.chats[chat]?.at > at - DAY_MS ? data.chats[chat].repositories : [];
-    const ids = [...new Set([...repositories, ...known])];
-    const keys = [...ids, ...(asked || NAMES_IT.test(text) ? [ANY] : [])];
+    const ids = [...new Set([...repositories, ...(sessionId ? this.#shownTo(sessionId) : [])])];
+    const keys = [...new Set([...ids, ...(asked || NAMES_IT.test(text) ? [ANY] : [])])];
     if (!keys.length) return;
-    const mark = crypto.randomBytes(8).toString('hex');
-    for (const map of [data.answer, ...(MAY_SAY_NO.test(text) ? [data.yes] : [])]) for (const key of keys) map[key] = mark;
-    if (chat && ids.length) data.chats[chat] = { repositories: ids, at };
-    const chats = Object.entries(data.chats).filter(([, entry]) => entry.at > at - DAY_MS).sort((a, b) => b[1].at - a[1].at).slice(0, MAX_CHATS);
-    writeWhole(this.#file, { schema: WORDS_SCHEMA, answer: data.answer, yes: data.yes, chats: Object.fromEntries(chats) });
+    fs.mkdirSync(this.#folder, { recursive: true });
+    const kinds = ['answer', ...(MAY_SAY_NO.test(text) ? ['yes'] : [])];
+    const add = all => kinds.forEach(kind => all.forEach(key => this.#add(kind, key)));
+    // Where one repository's file cannot be written, the words count for every repository.
+    try { add(keys); } catch { add([ANY]); }
+    if (!sessionId || !ids.length) return;
+    prune(this.#folder, /^chat-/, this.#now().getTime());
+    writeWhole(this.#file('chat', sessionId), { at: this.#now().getTime(), repositories: ids });
   }
 }
 
@@ -125,7 +141,8 @@ class KeptAnswers {
 
   // `entry` is the spent ticket's (BankTickets.take): what the answer answers, and the marks it was given under.
   keep(sessionId, entry, answer) {
-    this.#prune();
+    // With what a run that stopped halfway left.
+    prune(this.#folder, /./, this.#now().getTime());
     writeWhole(this.#file(sessionId), { ...entry, answer: String(answer).slice(0, 400), at: this.#now().toISOString() });
   }
 
@@ -147,16 +164,6 @@ class KeptAnswers {
     return this.#judged(entry, epoch, repositoryId);
   }
 
-  // Removes files over a day old, with what a run that stopped halfway left.
-  #prune() {
-    let names = [];
-    try { names = fs.readdirSync(this.#folder); } catch { return; }
-    for (const name of names) {
-      const file = path.join(this.#folder, name);
-      try { if (fs.statSync(file).mtimeMs < this.#now().getTime() - DAY_MS) fs.rmSync(file, { force: true }); } catch { /* another run removed it */ }
-    }
-  }
-
   drop(sessionId) { fs.rmSync(this.#file(sessionId), { force: true }); }
 
   // The repositories of the answers kept for this chat, or for the run it carries on (a cleared chat keeps the run's mark).
@@ -172,4 +179,4 @@ class KeptAnswers {
   }
 }
 
-module.exports = Object.freeze({ KEPT_FOLDER, KeptAnswers, OwnerWords, WORDS_BASENAME });
+module.exports = Object.freeze({ KeptAnswers, OwnerWords });
