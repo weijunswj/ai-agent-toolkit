@@ -51,6 +51,19 @@ test('where GitHub refuses GraphQL, the members are read through REST: reviewed 
   waits(risky, /could not read all of it \(the review comments of #1 could not be read in full\)/);
 });
 
+// #1807 row 71 (PR 2179 G2 L4). Red before: GitHub's "not found" for #2 was taken as GraphQL refused, REST then
+// read the issue's comments as #2's verdict, and the train landed; so it did where GitHub refuses GraphQL.
+test('a member number that is an issue, not a pull request, is never read as a reviewed member', () => {
+  const s = Object.assign(scene('normal'), { rest: true, issues: [2] });
+  const asks = /example\/repo#50 is a merge train, but Toolkit could not tell whether it lands a RISKY pull request \(#2 could not be read as a pull request\)/;
+  waits(s, asks, 'GraphQL says not found');
+  s.github = 403;
+  waits(s, asks, 'GraphQL refused');
+  // Closed meanwhile, a real pull request is in no open list and its review still counts.
+  Object.assign(s, { issues: [], open: [{ number: 1, headRefOid: s.heads[1] }, { number: 50, headRefOid: s.head }] });
+  lands(s, 'a closed member');
+});
+
 test('hand-merged work that reviews cover, and a pull request\'s own RISKY work, still land with no card', () => {
   const s = scene('normal');
   const { f } = s;
