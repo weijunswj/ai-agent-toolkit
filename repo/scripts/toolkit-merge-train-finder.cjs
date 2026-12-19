@@ -35,8 +35,9 @@
 //     programme's carry reader (programme-owner-steps.cjs carryReader) answers exactly true: every commit
 //     since is a merge of the default branch git makes with no conflict, unchanged after, a merge whose
 //     only conflicts are in generated text CI checks (sync outputs, the rest of each file as git would
-//     merge it) or are fixed to exactly both sides' changes, each at its own place, or a commit that
-//     changes only version stamps and changelog notes. False or 'unknown' (a read that failed or came back
+//     merge it) or are fixed to exactly both sides' changes, each at its own place, a commit that
+//     changes only version stamps and changelog notes, or one that only rewords the pull request's own
+//     changelog note. False or 'unknown' (a read that failed or came back
 //     cut short) never carries; that pull request needs a delta review, a short one (only the lines
 //     toolkit-merge-resolution.cjs lists) when the conflict fixes alone hold lines to check. A PASS whose
 //     `Review class: merge-resolution from=<sha>` line marks a short review stands only while that still
@@ -247,9 +248,13 @@ class GitHubFacts {
     const gh = resolutionCheck.ghTransport(this.#spawn);
     const open = this.#open();
     if (!open) return gh;
-    const branch = `...${encodeURIComponent(open.defaultBranch)}?per_page=1`;
+    const name = encodeURIComponent(open.defaultBranch), compare = `repos/${this.repository}/compare/`;
+    const atHead = endpoint => {
+      if (endpoint.endsWith(`...${name}?per_page=1`)) return `${endpoint.slice(0, -`${name}?per_page=1`.length)}${open.main.head}?per_page=1`;
+      return endpoint.startsWith(`${compare}${name}...`) ? `${compare}${open.main.head}${endpoint.slice(compare.length + name.length)}` : endpoint;
+    };
     return { request: (method, endpoint) => (endpoint === `repos/${this.repository}` ? { status: 200, json: { default_branch: open.defaultBranch } }
-      : gh.request(method, endpoint.endsWith(branch) ? `${endpoint.slice(0, -branch.length)}...${open.main.head}?per_page=1` : endpoint)) };
+      : gh.request(method, atHead(endpoint))) };
   }
   #carries = null;
   // A task page's text (review-cap.cjs taskPageText: an issue body, a pull request's empty), or null when it

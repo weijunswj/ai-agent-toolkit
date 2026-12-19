@@ -138,6 +138,25 @@ test('a retry goes on from the answers about exact commits a late check finished
   assert.ok(check(f, moved).calls.every(call => !call.includes('c'.repeat(40))));
 });
 
+test('a head that only reworded its own changelog note since its PASS is ready, and a retry asks nothing more about it', t => {
+  const f = fixture(t);
+  const note = 'repo/docs/changelog.d/fix-four.md', head = sha(4);
+  const words = text => ({ encoding: 'base64', content: Buffer.from(`### Fixed\n\n- ${text}\n`).toString('base64') });
+  const live = amend(carried(f), value => {
+    value.api = {
+      [`repos/${SLUG}/compare/${OLD}...${head}`]: { status: 'ahead', total_commits: 1, commits: [{ sha: head, parents: [{ sha: OLD }] }] },
+      [`repos/${SLUG}/commits/${head}`]: { sha: head, files: [{ filename: note, status: 'modified', patch: '@@ -3 +3 @@\n-- It reads once.\n+- It reads twice.' }] },
+      [`repos/${SLUG}/compare/main...${head}`]: { status: 'ahead', files: [{ filename: note, status: 'added', patch: '@@ -0,0 +1 @@\n+x' }] },
+      [`repos/${SLUG}/contents/${note}?ref=${OLD}`]: words('It reads once.'),
+      [`repos/${SLUG}/contents/${note}?ref=${head}`]: words('It reads twice.'),
+    };
+  });
+  const first = check(f, live);
+  assert.match(first.answer, /^#4 is ready too/);
+  assert.ok(first.calls.includes(`compare/${sha(0)}...${head}`), 'main is asked by the exact head just read');
+  assert.deepEqual(check(f, live).calls, ['graphql', 'graphql']);
+});
+
 test('a kept answer that is damaged, another read\'s or over a day old is read again', t => {
   const f = fixture(t);
   const live = carried(f);

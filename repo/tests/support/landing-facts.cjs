@@ -129,7 +129,7 @@ function pagedGh(live, repository = 'example/repo') {
     if (args[1] === 'graphql') return JSON.stringify(graphqlAnswer(given, repository, String(args.find(arg => String(arg).startsWith('query='))), at));
     // GitHub answers alike for a branch and for the exact commit at its head.
     if (args[1] === '--method') {
-      const endpoint = [args[3], args[3].replace(`...${main}?`, `...${given.default_branch}?`)].find(name => Object.hasOwn(given.api || {}, name));
+      const endpoint = [args[3], args[3].replace(`...${main}?`, `...${given.default_branch}?`), args[3].replace(`/compare/${main}...`, `/compare/${given.default_branch}...`)].find(name => Object.hasOwn(given.api || {}, name));
       return endpoint ? JSON.stringify(given.api[endpoint]) : null;
     }
     const items = args.slice(1).map(read).find(Boolean);
