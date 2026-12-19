@@ -324,21 +324,22 @@ function apiPaths(word) {
 // written out, stands for itself), and a pull request's number.
 const NAMED = part => part !== '' && !API_PART.test(part) && part !== 'refs' && part !== 'heads';
 const NUMBERED = part => /^[\d\u0001]+$/.test(part);
-const REPOSITORY = [['repos', NAMED, NAMED], ['repositories', NAMED]];
+const repository = name => [['repos', name, name], ['repositories', name]];
 const suits = (part, wanted) => (typeof wanted === 'function' ? wanted(part) : fits(part, wanted, 400) > 0);
 // Whether the written parts of a path can be `landing`'s, in order, a hole holding any stretch of it, slashes included:
 // the end of one part, whole parts and the start of another (`${P}lls/5/merge`), or nothing. `at` holds each place in
-// the landing the next written part may stand, so the cost is the two lengths multiplied, both of them short.
+// the landing the next written part may stand, so the cost is the two lengths multiplied, both of them short. A path's
+// last part that starts as a name does (`feature-$X`) is that name: its hole does not hold all the rest of a landing.
 function canBe(parts, landing) {
   let at = new Set([0]);
-  for (const part of parts) {
+  for (const [index, part] of parts.entries()) {
     const next = new Set();
     const first = part.indexOf(HOLE);
     for (const place of at) {
       if (first >= 0 && isHole(part)) next.add(place);
       if (place === landing.length) continue;
       if (suits(part, landing[place])) next.add(place + 1);
-      if (first < 0 || !suits(part.slice(0, first + 1), landing[place])) continue;
+      if (first < 0 || (first > 0 && landing[place] === NAMED && index === parts.length - 1) || !suits(part.slice(0, first + 1), landing[place])) continue;
       const end = part.slice(part.lastIndexOf(HOLE));
       for (let to = place + 1; to < landing.length; to += 1) if (suits(end, landing[to])) next.add(to + 1);
     }
@@ -347,16 +348,17 @@ function canBe(parts, landing) {
   return at.has(landing.length);
 }
 // Whether a path with holes may be a landing when each may hold any stretch of it. The path shows the landing's own word
-// (`$P/5/merge`, `$P/heads/main`), or the text holds the words it hides (`names`): `"$B/$X"` alone is any path.
+// (`$P/5/merge`, `$P/heads/main`), or the text holds the words it hides (`names`): `"$B/$X"` alone is any path. A path
+// that shows no such word and no `repos` is read with the repository in a hole too, so a branch written after its folder
+// (`P=repos/o/a/git/refs/heads; "$P/feature/$X"`) is not taken for one.
 function stretchLands(parts, on, names, heads) {
   if (!parts.some(part => part.includes(HOLE))) return false;
-  const shows = word => parts.some(part => !isHole(part) && fits(part, word));
-  const told = word => shows(word) || names(word);
-  const lands = (...landing) => REPOSITORY.some(start => canBe(parts, [...start, ...landing]));
-  if (on('PUT') && (shows('merge') || (names('merge') && told('pulls'))) && lands('pulls', NUMBERED, 'merge')) return true;
-  if (on('POST') && ['merges', 'merge-upstream'].some(word => told(word) && lands(word))) return true;
-  return ((on('PATCH') && (shows('heads') || shows('refs') || (names('heads') && names('refs')))) || (on('POST') && shows('heads')))
-    && heads().some(head => lands('git', 'refs', 'heads', ...head.split('/')));
+  const shows = (...words) => parts.some(part => part.split(HOLE).some(piece => words.includes(piece)));
+  const lands = (shown, ...landing) => repository(shown || shows('repos', 'repositories') ? NAMED : isHole).some(start => canBe(parts, [...start, ...landing]));
+  if (on('PUT') && (shows('merge') || (names('merge') && (shows('pulls') || names('pulls')))) && lands(shows('merge', 'pulls'), 'pulls', NUMBERED, 'merge')) return true;
+  if (on('POST') && ['merges', 'merge-upstream'].some(word => (shows(word) || names(word)) && lands(shows(word), word))) return true;
+  const shown = shows('heads') || (on('PATCH') && shows('refs'));
+  return (shown || (on('PATCH') && names('heads') && names('refs'))) && on('PATCH', 'POST') && heads().some(head => lands(shown, 'git', 'refs', 'heads', ...head.split('/')));
 }
 // What may follow the repository in a path: a hole may be the owner, the name, both or all the rest.
 function repositoryTails(parts) {

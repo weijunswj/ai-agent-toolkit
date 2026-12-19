@@ -177,23 +177,32 @@ function spellingReadings(text) {
   return readings;
 }
 // A landing with neither word in it counts too: a repository sync, GitHub's merge queue, a write to a branch's
-// ref, and gh given its words by xargs or parallel, which stand nowhere in the text (on a later line only where
-// gh's own words are not written out, so `gh pr view 5` under an xargs line passes).
-const LANDS = /merge|push|\brepo[^\S\n][^;|&\n]{0,200}\bsync\b|\bgit\/refs\/heads\/|\b(?:updateRefs?|enqueuePullRequest)\b|\b(?:xargs|parallel)\b(?:[^;|&\n]{0,200}\bgh\b|[^;|&]{0,200}\bgh\b(?!\s+(?:(?!pr\b|repo\b)[a-z]|(?:pr|repo)\s+[a-z])))/i;
+// ref (FILLED_REF where it is filled in), and gh given its words by xargs or parallel (FED_GH).
+const LANDS = /merge|push|\brepo[^\S\n][^;|&\n]{0,200}\bsync\b|\bgit\/refs\/heads\/|\b(?:updateRefs?|enqueuePullRequest)\b/i;
+// The words xargs or parallel gives gh stand nowhere in the text, so any gh on its line counts. On a later line (a
+// script of `sh -c`) a gh counts only where its own words, past its options, are filled in or run out, so under an
+// xargs line `gh pr view 5`, `gh -R o/a issue list` and `gh --version` pass.
+const GH_OPTIONS = '(?:\\s+(?:(?:-R|--repo|--hostname)[\\s=]+[^\\s-]\\S*|--?(?!repo\\b|hostname\\b)[a-z][\\w-]*(?:=\\S+)?)){0,4}';
+const FED_GH = new RegExp(`\\b(?:xargs|parallel)\\b(?:[^;|&\\n]{0,200}\\b[gG][hH]\\b|[^;|&]{0,200}\\b[gG][hH]\\b(?!${GH_OPTIONS}\\s+(?:(?!pr\\b|repo\\b)[a-z]|(?:pr|repo)${GH_OPTIONS}\\s+[a-z]|--(?:version|help)\\b)))`);
 // The screen reads the call as JSON, where a line break, a return and a tab are a backslash and a letter: the text
 // with them as line ends and a blank, so the word after one stands by itself (`mutation {\n updateRef(...)`).
 const brokenLines = (text) => text.replace(/\\\\(?:\\r)?\\n/g, '').replace(/\\([nrt])/g, (match, letter) => (letter === 't' ? ' ' : '\n'));
 // The same ref write with any part of its path filled in (`git/refs/$R`, `$G/refs/$H/main`) or of its GraphQL
-// field's name (`${M}Ref(input: ...)`), \x01 standing where the shell fills in. Each counts only beside an API
-// call's own words, so `cat .git/refs/$B` passes.
-const FILLED_REF = /\bgit\/(?:refs\/)?[\w.-]{0,64}[\x01%]|\/git[\x01%]|(?:\x01[\w{}:.[\]]{0,66}|[%)}])\/(?:(?:refs\/)?heads\/|refs\/[\w.-]{0,64}[\x01%])/i;
+// field's name (`${M}Ref(input: ...)`), \x01 standing where the shell or find's {} fills in. Each counts only beside an
+// API call's own words, and a path only beside a write's, so `cat .git/refs/$B` passes, and `ls "$D/heads/"` with an API read.
+const FILLED_REF = /\bgit\/(?:refs\/)?[\w.-]{0,64}[\x01%]|\/git[\x01%]|\/git\/refs\/heads\b|(?:\x01[\w{}:.[\]@*]{0,66}|[%)}])\/(?:(?:refs\/)?heads[/\x01%]|refs(?:\/[\w.-]{0,64})?[\x01%])/i;
+// A method that writes, or one that is filled in (`$O` before the path may be `-X PATCH`), or a field.
+const API_WRITE = /\s-i{0,4}(?:[fF]|X(?!["'\s=]{0,4}(?:GET|HEAD|DELETE)\b))|\s--(?:method|(?:raw-)?field|input)\b|\b(?:PATCH|POST|PUT)\b|\bapi\s[^;|&\n]{0,200}\x01[\w{}:.[\]@*]{0,66}\s+\/?(?:repos(?:itories)?\/|\x01[\w{}:.[\]@*]{0,66}\/)/;
 const FILLED_FIELD = /\x01(?:\{\w{1,64}\}|\w{1,64})\w{0,80}\s{0,20}\(/;
-const landsIn = (text) => LANDS.test(text) || (/\bapi\b/i.test(text) && FILLED_REF.test(text)) || (/\bgraphql\b/i.test(text) && /\bmutation\b/.test(text) && FILLED_FIELD.test(text));
+const landsIn = (text) => LANDS.test(text) || (/\bapi\b/i.test(text) && FILLED_REF.test(text) && API_WRITE.test(text)) || (/\bgraphql\b/i.test(text) && /\bmutation\b/.test(text) && FILLED_FIELD.test(text));
 function mentionsMergeOrPush(input) {
   let text;
   try { text = JSON.stringify(input || {}); } catch { return true; }
   // The spelling readings drop the marks of what the shell fills in, so they also read the text with those kept.
-  const readings = [text, brokenLines(text)].flatMap((one) => [one, ...spellingReadings(one), ...spellingReadings(one.replace(/\$(?=[\w{(@*#?!])|`/g, '\x01'))]);
+  const spelled = (one) => [one, ...spellingReadings(one), ...spellingReadings(one.replace(/\$(?=[\w{(@*#?!])|`|\{\}/g, '\x01'))];
+  const lined = spelled(brokenLines(text));
+  if (lined.some((reading) => FED_GH.test(reading))) return true;
+  const readings = [...spelled(text), ...lined];
   // GitHub decodes a path's percent escapes (`git/refs/heads%2Fmain`) and reads a doubled slash as one.
   const paths = readings.flatMap((reading) => [reading, reading.replace(/%([2-7][0-9A-Fa-f])/g, (match, hex) => String.fromCharCode(parseInt(hex, 16)))]);
   return [...new Set(paths)].some((reading) => landsIn(reading.replace(/\/{2,}/g, '/')));
