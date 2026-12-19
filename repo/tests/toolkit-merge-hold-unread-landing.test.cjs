@@ -14,6 +14,7 @@ const test = require('node:test');
 
 const gate = require('../scripts/toolkit-governance-gate.cjs');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
+const claude = require('../scripts/toolkit-governance-hook.cjs');
 const codex = require('../scripts/toolkit-codex-helper-hook.cjs');
 const landing = require('../scripts/toolkit-landing-reader.cjs');
 const { scriptCommands } = require('../scripts/toolkit-shell-call.cjs');
@@ -220,6 +221,27 @@ test('a landing the hold cannot read whole is refused, whatever runs it: a pull 
   assert.deepEqual(passing(ctx, POWERSHELL, POWERSHELL_MERGES), []);
 });
 
+// #1807 rows 68 and 70 (PR 2179 G2 L2), each beside its near miss. Red before: every one of the first list was
+// refused as a renamed gh, with a merge word beside it or not.
+test('another program\'s own api words pass, and a renamed gh whose path or gh the text gives is refused', t => {
+  const ctx = context(t);
+  assert.deepEqual(refused(ctx, [...BASH, ...POWERSHELL], [
+    'node server.js api -X PUT "$URL"; git merge main', 'node server.js api -X PUT "$URL"', './server api -X PUT "$URL"; echo "merge done"', 'npm run api -- -X PUT "$URL"; git merge main', 'python3 client.py api --method POST "$BASE/$ID"; echo merge',
+    './server api -X PUT "$BASE/$ID" --data merge.json', 'node server.js api -X PATCH "$URL"; git show-ref --heads; ls refs', 'node server.js api -X "$M" "$URL"; git merge main', 'node server.js api -X PUT "$URL"; gh pr view 5 --json mergeable',
+    // A folder named repos is no path of GitHub's (PR 2206 G2 L1). Red before: each was refused.
+    'cd ~/repos/app && node server.js api -X PUT "$URL"', 'cd /home/me/repos/app && node server.js api -X PUT "$URL"; git merge main', 'cd "C:/Users/me/repositories/app"; node server.js api -X PUT "$URL"', 'node --cwd=/srv/repos/app server.js api -X PUT "$URL"', 'cd "$HOME/repos/app" && node server.js api -X PUT "$URL"', 'cd C:\\src\\repos\\app; node server.js api -X PUT "$URL"',
+  ]), []);
+  assert.deepEqual(passing(ctx, [BASH[0], BASH[2]], [
+    'U=repos/owner/a/pulls/5/merge; ./hub api -X PUT "$U"', 'W=merge; U=repos/owner/a/pulls/5/$W; ./hub api -X PUT "$U"', 'U=repos/owner/a/pulls/5/mer"ge"; ./hub api -X PUT "$U"', 'U="repos"/owner/a/pulls/5/$W; ./hub api -X PUT "$U"', 'U=/repos/owner/a/merges; ./hub api "$U" -f base=main -f head=x',
+    'U=repos/owner/a/git/refs/heads/main; ./hub api -X PATCH "$U" -f sha=x', 'B=repos/owner/a/pulls/5; W=merge; ./hub api -X PUT "$B/$W"', './hub api -X PUT "repos/owner/a/pulls/5/$W"', './hub api -X PUT "$B/pulls/5/$W"; echo merge', 'node wrapper.js api -X PUT repos/owner/a/pulls/5/merge',
+    'ln -s /usr/bin/gh hub; ./hub api -X PUT "$U"', 'cp "$(command -v gh)" hub && ./hub api -X PUT "$U"', 'G=/usr/bin/gh; cp $G hub; ./hub api -X PUT "$U"', 'alias g=gh; g api -X PUT "$U"', 'Set-Alias g gh; g api -X PUT "$U"', 'H=./hub; $H api -X PUT "$U"', 'gh api -X PUT "$U"',
+    // The text points at GitHub by its host, a header or a merge's own field (PR 2206 G2 L1). Red before: each passed.
+    './hub api -X PUT "$U" -f merge_method=squash', 'U="https://api.github.com/$X"; ./hub api -X PUT "$U"', './hub api -X PUT "$U" -H "Accept: application/vnd.github+json"', './hub api -X PUT "$U" -H "X-GitHub-Api-Version: 2022-11-28"', 'R=repos; P=pulls; U=$R/o/a/$P/5/merge; ./hub api -X PUT "$U"',
+    // Beside a folder named repos, and on a server of its own.
+    'cd ~/repos/app && U=repos/owner/a/pulls/5/$W; ./hub api -X PUT "$U"', 'U=https://ghe.example.com/api/v3/repos/owner/a/$K/5; ./hub api -X PUT "$U"', 'U=/repos/owner/a/$K/5; ./hub api -X PUT "$U"', 'U=$B/repos/owner/a/$K/5; ./hub api -X PUT "$U"',
+  ]), []);
+});
+
 // A variable's letters in a printed string are read one way only. Red before: each variable more took twice as
 // long, so a string of 30 that never closes held the check far past its own time.
 test('a printed string of many variables that never closes is read at once', t => {
@@ -242,6 +264,65 @@ test('the screens for a stalled or failed merge check catch every landing the ho
     return [...(codex.flagged(call) ? [] : [`flagged: ${command}`]), ...(hold.mayMerge(call) ? [] : [`mayMerge: ${command}`])];
   });
   assert.deepEqual(missed, []);
+});
+
+// #1807 rows 67 and 69 (PR 2179 G2 L1): with the merge hold unable to load, each hook decides with a screen of
+// its own. Red before: the write passed on both hosts.
+const REF_WRITES = [
+  `gh api graphql -f query='mutation{updateRef(input:{refId:"x",oid:"${SHA}"}){clientMutationId}}'`, `gh api graphql -f query='mutation{updateRefs(input:{repositoryId:"x",refUpdates:[]}){clientMutationId}}'`,
+  `gh api graphql -f query='mutation{update'"Ref"'(input:{refId:"x"}){clientMutationId}}'`, 'M=update; gh api graphql -f query="mutation { m: ${M}Ref(input:{refId:\\"x\\"}){clientMutationId}}"',
+  `gh api graphql -f query='mutation{enqueuePullRequest(input:{pullRequestId:"x"}){clientMutationId}}'`,
+  `R=heads/main; gh api -X PATCH repos/owner/a/git/refs/$R -f sha=${SHA}`, `R=refs/heads/main; gh api -X PATCH repos/owner/a/git/$R -f sha=${SHA}`, `R=main; gh api repos/owner/a/git/refs/"$R" -X PATCH -f sha=${SHA}`,
+  `G=git; gh api -X PATCH repos/owner/a/$G/refs/heads/main -f sha=${SHA}`, `gh api -X PATCH "repos/owner/a/git/refs/$(cat ref)" -f sha=${SHA}`, `gh api -X PATCH repos/owner/a/git/refs/\`cat ref\` -f sha=${SHA}`,
+  `gh api -X PATCH repos/owner/a/git/refs/heads%2Fmain -f sha=${SHA}`, `gh api -X PATCH repos/owner/a/gi%74/refs%2fheads/main -f sha=${SHA}`, `cmd /c "gh api -X PATCH repos/owner/a/git/refs/%R% -f sha=${SHA}"`,
+  // PR 2206 G2 M1. Red before: the screen reads the call as JSON, where a line break, a return and a tab are a
+  // backslash and a letter, so a word right after one was not read as that word.
+  ...['\n', '\t', '\r\n', '\n\t', '\\n', '\\t'].flatMap(gap => ['updateRef', 'updateRefs', 'enqueuePullRequest', 'update\'"Ref"\''].map(field => `gh api graphql -f query='mutation {${gap}${field}(input:{refId:"x"}){clientMutationId}}'`)),
+  `gh api graphql -f query='mutation {\n  a: viewer\n\tup\\\ndateRef(input:{refId:"x"}){clientMutationId}}'`, 'M=update\ngh api graphql -f query="\nmutation {\n\t${M}Ref(input:{refId:\\"x\\"}){clientMutationId}}"',
+  `R=heads/main\ngh\tapi -X PATCH repos/owner/a/git/refs/$R -f sha=${SHA}`, 'gh repo\tsync owner/a', 'cat words |\nxargs gh pr', "cat words | xargs -I{} sh -c '\ngh pr {} 5'",
+  // The path filled in at two places, and with a slash doubled.
+  `G=git; H=heads; gh api -X PATCH repos/owner/a/$G/refs/$H/main -f sha=${SHA}`, `G=git/refs; gh api -X PATCH repos/owner/a/$G/heads/main -f sha=${SHA}`, `gh api -X PATCH repos/owner/a/\${G:-git}/refs/h$H/main -f sha=${SHA}`,
+  `R=/refs/heads/main; gh api -X PATCH repos/owner/a/git$R -f sha=${SHA}`, `gh api -X PATCH repos/owner/a/git//refs/heads/main -f sha=${SHA}`, `gh api -X PATCH repos/owner/a/$G//refs//$H/main -f sha=${SHA}`,
+];
+// Each hook keeps its own copy of that screen, since a module they share may be what failed to load: a copy changed
+// alone would leave one host narrower than the other.
+test('both hooks screen a merge hold that cannot load with the same lines', () => {
+  const copied = file => ['^const LANDS = .*$', '^const brokenLines = .*$','^const FILLED_REF = .*$', '^const FILLED_FIELD = .*$', '^const landsIn = .*$', '^function mentionsMergeOrPush\\(input\\) \\{\\n[\\s\\S]*?\\n\\}$']
+    .map(line => new RegExp(line, 'm').exec(fs.readFileSync(path.join(__dirname, '..', 'scripts', file), 'utf8').replace(/\r\n/g, '\n'))?.[0]);
+  assert.ok(copied('toolkit-governance-hook.cjs').every(Boolean));
+  assert.deepEqual(copied('toolkit-codex-helper-hook.cjs'), copied('toolkit-governance-hook.cjs'));
+});
+
+test('with the merge hold unable to load, a write to a branch\'s ref is refused on both hosts, and ordinary reads pass', async t => {
+  const ctx = context(t);
+  assert.deepEqual(passing(ctx, [BASH[0], BASH[2]], REF_WRITES), [], 'the hold itself refuses each');
+  // Every way to fill in the parts of a ref's path: what the hold refuses, the screens refuse.
+  const paths = ['git', '$G', 'git$X', 'g$X', '${G:-git}', '$(echo git)'].flatMap(git => ['/refs', '/$R', '$R', '/re$X', '/$X$R', '//refs', ''].flatMap(refs => ['/heads', '/$H', '/h$X', '$H', '%2Fheads', ''].flatMap(heads => ['/main', '/$B', '$B'].map(branch => `${git}${refs}${heads}${branch}`))));
+  const filled = paths.map(one => `gh api -X PATCH "repos/owner/a/${one}" -f sha=x`).filter(command => decide(ctx, BASH[0], command));
+  assert.ok(filled.length > 200, `the hold refuses only ${filled.length} of the generated ref writes`);
+  // That screen reads the whole call, folder included, so it runs in one whose path names no landing.
+  const away = os.tmpdir();
+  assert.doesNotMatch(JSON.stringify(away), /merge|push/i);
+  const broken = { decide() { throw new Error('boom'); }, mayMerge() { throw new Error('boom'); } };
+  const held = require.resolve('../scripts/toolkit-merge-hold.cjs');
+  const whole = require.cache[held].exports;
+  t.after(() => { require.cache[held].exports = whole; });
+  require.cache[held].exports = broken;
+  const hosts = { claude: call => claude.respond('PreToolUse', call, { environment: {}, ...ctx.options, mergeHold: broken }), codex: call => codex.decide(call, {}) };
+  for (const [host, answer] of Object.entries(hosts)) {
+    const stopped = async commands => {
+      const found = [];
+      for (const command of commands) if (/merge check failed/.test((await answer({ cwd: away, tool_name: 'Bash', tool_input: { command } }))?.hookSpecificOutput?.permissionDecisionReason || '')) found.push(command);
+      return found;
+    };
+    for (const writes of [REF_WRITES, filled]) { const found = new Set(await stopped(writes)); assert.deepEqual(writes.filter(command => !found.has(command)), [], `${host} lets through`); }
+    assert.deepEqual(await stopped([
+      'gh api repos/owner/a/pulls/5 --jq .state', 'gh api "repos/$O/$R/git/ref/heads/$B"', 'gh api "repos/$O/$R/git/refs/tags/$T"', 'gh api "repos/$O/$R/git/trees/$SHA?recursive=1"', 'gh api "repos/$O/$R/commits/$SHA"',
+      'gh api repos/owner/a/git/refs -f ref="refs/heads/$B" -f sha=abc', 'cat "$ROOT/.git/$F"', 'cat .git/refs/$B', 'curl https://raw.githubusercontent.com/o/api/refs/heads/main/a.md', 'npm run api -- --ref "$B"',
+      // A line's end is a command's end: the next line's words are its own.
+      'git ls-files | xargs wc -l\ngh pr view 5 --json title', 'git ls-files | xargs wc -l\ngh api "repos/$O/$R/issues/5"', 'cd repo\nnpm run sync', 'echo "The `git` tool and its api"', 'gh api repos/owner/a/pulls/5\n\tgh api "repos/$O/$R/git/matching-refs/heads/$B"', `gh api graphql -f query="{ repository(owner: \\"$O\\", name: \\"$R\\") { id } }"`,
+    ]), [], `${host} refuses`);
+  }
 });
 
 // Every spelling of each word of a landing, put together: what the reader refuses, both screens refuse.
@@ -310,6 +391,44 @@ test('an ordinary command that only mentions merging passes', t => {
   ]), []);
 });
 
+// How a read's work grows with the text, as the processor time this process spent on it, so a read that waits for
+// its turn on a busy computer costs no more (#1807 row 74: timed by the clock, a linear read showed 13 times the
+// time for four times the text beside a run of the hook pack). Four reads of a text are set against one of a text
+// four times as long, turn about: a linear read spends the same on both, one that reads the text again for each of
+// its words four times as much on the longer. Processor time comes in ticks of up to 16 ms, so the rounds are added
+// up until the ticks no longer decide. A longer text read in under MIN_WORK_MS is fast enough whatever the growth.
+const MIN_WORK_MS = 20;
+const MOST_GROWTH = 10;
+const TICK_MS = 16;
+const worked = () => { const { user, system } = (process.threadCpuUsage || process.cpuUsage).call(process); return (user + system) / 1000; };
+function growth(read, build, { startSize = 1024, maxSize, clock = worked } = {}) {
+  const cost = (text, calls) => { const started = clock(); for (let call = 0; call < calls; call += 1) read(text); return clock() - started; };
+  let size = startSize;
+  read(build(size));
+  while (size * 16 <= maxSize && cost(build(size), 1) < MIN_WORK_MS) size *= 4;
+  const short = build(size); const long = build(size * 4);
+  let four = 0; let one = 0; let rounds = 0;
+  // Enough once the growth is within the limit with a tick against it, so only a read near or past it takes more.
+  const settled = () => 4 * (one + TICK_MS) <= MOST_GROWTH * (four - TICK_MS);
+  do { four += cost(short, 4); one += cost(long, 1); rounds += 1; } while (!settled() && (rounds < 3 || (rounds < 40 && one < 200 && one >= rounds * MIN_WORK_MS / 2)));
+  const grew = 4 * one / Math.max(four, 1);
+  return { ok: one / rounds < MIN_WORK_MS || grew <= MOST_GROWTH, message: `${size * 4} characters took ${(one / rounds).toFixed(1)} ms of work, ${grew.toFixed(1)} times that of ${size} (limit ${MOST_GROWTH}, ${rounds} rounds)` };
+}
+
+// Red with hostile.timing, which reads the clock: the first read failed.
+test('the growth check counts work: waiting is none, and a read that goes back over its text still fails', () => {
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  const text = size => 'a'.repeat(size);
+  const waits = growth(given => Atomics.wait(pause, 0, 0, (given.length / 64) ** 2 / 64), text, { maxSize: 1 << 12 });
+  assert.ok(waits.ok, waits.message);
+  // The work a read does, counted by a clock of its own: each read of the text once, and once for each word of it.
+  const counted = steps => { let ms = 0; return growth(given => { ms += steps(given.length); }, text, { maxSize: 1 << 17, clock: () => ms }); };
+  assert.ok(counted(length => length / 1000).ok);
+  assert.ok(counted(length => 30 + length / 1000).ok);
+  assert.match(counted(length => (length / 5000) ** 2).message, /16\.0 times/);
+  assert.equal(counted(length => (length / 5000) ** 2).ok, false);
+});
+
 // Invisible, look-alike and broken-line shapes put inside a merge whose gh is a variable never make it
 // pass: the shape may stop it being a merge at all, but the plain form around it is refused as ever.
 test('hostile shapes beside an unread landing never let it through, and the read stays linear', t => {
@@ -322,20 +441,20 @@ test('hostile shapes beside an unread landing never let it through, and the read
     // long for twice the text.
     '1', '-R gh ', '-R $a ', '> gh ', '< gh ', '--repo gh ', '> ', '>"', '<(', 'alias a=gh ', 'f() gh f ', 'alias.a=gh a ', 'xargs -I% ', 'gh api repos/$a/$b ', 'gh pr -x ',
     // What the later rules look for: a function's body, a renamed gh, a git alias and a fed name with {} in it.
-    'f() { echo ', 'f() { echo "', 'f() { echo "$a0', 'f() { echo a; ', 'x api -X PUT ', 'x repo sync ', 'api ', 'Alias.m= git m ', 'xargs -I {}x ']) {
-    const result = hostile.timing(text => decide(ctx, BASH[0], text), size => piece.repeat(Math.floor(size / piece.length)), { maxSize: 1 << 17, runs: 1 });
+    'f() { echo ', 'f() { echo "', 'f() { echo "$a0', 'f() { echo a; ', 'x api -X PUT ', 'x repo sync ', 'api ', 'Alias.m= git m ', 'xargs -I {}x ', 'x api -X PUT $U;', 'x gh;', 'x api -X PUT $U /a/repos/b;']) {
+    const result = growth(text => decide(ctx, BASH[0], text), size => piece.repeat(Math.floor(size / piece.length)), { maxSize: 1 << 17 });
     assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
   }
   // The same beside what makes the reader look for a hidden word: a write to a filled-in path, or a command
   // that is all holes. Red before: these took four times as long for twice the text, since each git or gh
   // read every option after it again (only long commands show it, so the sizes start large).
   for (const [lead, piece] of [['W=merge; gh api -X PUT repos/o/a/$W ', 'git -x;'], ['$G $P $V ', 'gh -x;']]) {
-    const result = hostile.timing(text => decide(ctx, BASH[0], text), size => lead + piece.repeat(Math.floor(size / piece.length)), { startSize: 1 << 16, maxSize: 1 << 18, runs: 1 });
+    const result = growth(text => decide(ctx, BASH[0], text), size => lead + piece.repeat(Math.floor(size / piece.length)), { startSize: 1 << 16, maxSize: 1 << 18 });
     assert.ok(result.ok, `${JSON.stringify(lead + piece)}: ${result.message}`);
   }
   // The screens read it too. Red before: a run of redirections after pr took twice as long for each one more.
   for (const screen of [landing.landingWords, command => codex.flagged({ tool_name: 'Bash', tool_input: { command } })]) for (const piece of ['<&>', '>|', 'pr ', 'pr >&1 ', '1']) {
-    const result = hostile.timing(screen, size => `merge pr ${piece.repeat(Math.floor(size / piece.length))}`, { maxSize: 1 << 17, runs: 1 });
+    const result = growth(screen, size => `merge pr ${piece.repeat(Math.floor(size / piece.length))}`, { maxSize: 1 << 17 });
     assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
   }
 });
