@@ -2,7 +2,7 @@ Title: Blockers on one row, and checked closes
 
 ### Added
 
-- **Blockers on one row:** a blocker can wait for a single DONE WHEN row of another task, `task #12 row 5: ...` (its number or its bold label). It clears when that row is ticked, and a renamed, removed or moved row says it can never be met. `update` refuses a whole-task blocker whose words name one row, and gives the row form to write.
+- **Blockers on one row:** a blocker can wait for a single DONE WHEN row of another task, `task #<n> row 5: ...` (its number or its bold label). It clears when that row is ticked, and a renamed, removed or moved row says it can never be met. `update` refuses a whole-task blocker whose words name one row, and gives the row form to write.
 - **Blockers that hold only a part:** any blocker can name what it holds, `... holds rows 5, 6: ...` or `... holds the owner test: ...`. The rest of the task keeps its place in the pick order, its line says which part waits, and a held owner test stays off the owner's list. A task that waits for the whole of another open task still reads BLOCKED as a whole.
 - **FIX items at the close:** a task that is ready to close now quotes each item of its FIX part, so work named only there is checked against the rows. The closing story of such a task needs a line that starts `FIX checked:`.
 

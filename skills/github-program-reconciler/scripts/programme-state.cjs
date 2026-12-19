@@ -3647,7 +3647,9 @@ function splitWaits(child, parent = null) {
   return require('./programme-blockers.cjs').splitWaits(child, parent, (child.blockers || []).some(text => / holds /.test(text)) ? taskLeft(child) : {});
 }
 const holdingWaits = (child, parent = null) => splitWaits(child, parent).holding;
-const waitPhrase = wait => require('./programme-blockers.cjs').waitPhrase(wait);
+function waitPhrase(wait) {
+  return require('./programme-blockers.cjs').waitPhrase(wait);
+}
 
 // What the task has left, for the blockers that hold only a part of it (programme-blockers.cjs splitWaits).
 function taskLeft(child) {

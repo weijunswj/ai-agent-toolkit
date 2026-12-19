@@ -185,6 +185,7 @@ test('row 146: the FIX reader takes every list line, table row and sentence, and
   assert.deepEqual(on('Do it. In two steps:\n\n- a\n- b'), ['Do it.', 'a', 'b']);
   assert.deepEqual(on('One.\n\n```\n- sample\n```\n<!-- - hidden -->'), ['One.']);
   assert.deepEqual([on('Not written yet.'), fixItems('## WHY\n\n### FIX\n\nA bug report.', layout), fixItems('', layout)], [[], [], []]);
+  assert.equal(on('One.\n\n<!-- never closed\n- hidden?'), null, 'a comment left open is said, never guessed at');
   assert.equal(on('```\nnever closed'), null, 'a page that cannot be split is said, never read as no FIX part');
   const many = shownItems(on(Array.from({ length: 23 }, (_, i) => `- item ${i + 1} ${'x'.repeat(i ? 0 : 400)}`).join('\n')));
   assert.deepEqual([many.length, many[0].length, many.at(-1)], [21, 300, 'and 3 more: read the FIX part on the page']);

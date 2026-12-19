@@ -23,6 +23,8 @@ function fixItems(page, layout) {
   let text;
   try { text = layout.splitPage(source).specs.get('FIX')?.text; }
   catch (error) { if (error.code !== 'PAGE_LAYOUT_HELD') throw error; return /\bFIX\b/i.test(source) ? null : []; }
+  // A comment left open hides what follows on the page or not, by where it stands: not guessed.
+  if (/<!--(?![\s\S]*?-->)/.test(text || '')) return null;
   const items = [];
   let open = null;
   // The last sentence of the paragraph just read, when it only leads into what follows (`Two parts:`).
@@ -37,7 +39,7 @@ function fixItems(page, layout) {
     items.push(...(list ? [words] : words.split(/(?<=[.!?])\s+(?=[^a-z\s])|;\s+/).filter(Boolean)));
   };
   let fenced = false;
-  for (const raw of String(text || '').replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/)) {
+  for (const raw of String(text || '').replace(/<!--[\s\S]*?(?:--!?>|$)/g, '').split(/\r?\n/)) {
     if (/^\s*(?:```|~~~)/.test(raw)) { fenced = !fenced; continue; }
     if (fenced) continue;
     if (!raw.trim() || /^\s*#{1,6}\s/.test(raw) || /^\s*\|[\s|:-]*$/.test(raw)) { end(); continue; }
