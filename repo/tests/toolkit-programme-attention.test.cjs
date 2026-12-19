@@ -1322,3 +1322,18 @@ test('1.11 owner steps: attention and a controller write carry a passed review a
   assert.deepEqual(steps(), [held], 'a controller write keeps the merge OK owed');
   assert.ok(carryReads.length > 0, 'the write read the carry again');
 });
+
+// Row 201 on #1467 (SQAG takeover review B6): --next has a length cap, and both the help and the refusal name it.
+test('ack --next names its length cap in the help and in the refusal', () => {
+  const fx = fixture();
+  fx.github.addIssue(470);
+  fx.run(['refresh']);
+  const { id } = fx.parentDoc().attention[0];
+  const cap = String(state.ATTENTION_NOTE_LIMIT);
+  assert.throws(() => cli.parseArgs(['ack', '--finding', id, '--session', controller.session, '--controller']), error => error.code === 'USAGE' && error.message.includes(`at most ${cap} characters`));
+  const long = fx.ctrl(['ack', '--finding', id, '--next', 'x'.repeat(state.ATTENTION_NOTE_LIMIT + 1)]);
+  assert.match(long.error?.message || '', new RegExp(`--next <the step you will take> of at most ${cap} characters`));
+  assert.equal(fx.parentDoc().attention[0].state, 'new', 'nothing is written');
+  const header = require('node:fs').readFileSync(require.resolve('../../skills/github-program-reconciler/scripts/programme.cjs'), 'utf8');
+  assert.match(header, new RegExp(`ack --finding <id> --next <step, at most ${cap} characters>`));
+});

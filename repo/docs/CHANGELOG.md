@@ -1,5 +1,22 @@
 # Toolkit Changelog
 
+## 3.332.1
+
+### Fixed
+
+- **A landing whose path starts in a variable waits for the owner:** `P=repos/o/a/pulls; gh api -X PUT "$P/5/merge"` and the same for a branch's ref passed the merge check, since it only read a path whose start was written out. Any stretch of a landing's path may now be filled in, on Claude Code and Codex. A read, and a call that cannot be a landing, such as `"$P/5/comments"`, still pass.
+- **A renamed GitHub command-line tool is caught by its own settings:** `GH_HOST`, `GH_TOKEN` or `--hostname github.com` beside a filled-in write counts as pointing at GitHub, however the shell sets it (`$env:GH_HOST = ...` in PowerShell, `set GH_HOST=...` in cmd), and so does PowerShell's spaced `$R = 'repos'`.
+- **More spellings of a Claude or Codex launch are read:** a launch whose prompt mentions merge is now also refused when the name is written `c\laude` or `$'claude'`, when it stands behind `coproc`, PowerShell's `.` or `start` with a title, and when `echo` or `printf` pipes it to a shell.
+- **A broken merge check refuses more landings and fewer reads:** while the merge check cannot load, the hooks' short check now also refuses a branch write whose path is filled in by `$@`, `$*` or `find -exec`, and a `gh pr` or `gh alias` command that `xargs` completes on a later line. It no longer refuses a plain `gh` read on the line after an `xargs` line, or a `heads` folder beside a GitHub API read.
+- **Bridge doc:** the list of what the merge check misses matches what it does.
+- **Row numbers stay on their rows when a write puts another edit back:** a row command or sweep settles a page's numbers by its edit list, so the row that held a number first keeps it, and a reworded row keeps its own.
+- **A row number taken off for a moment is not given again:** a new row never takes a number the page's edit list shows on another row, and a row a command puts back has its own number again unless another row holds it by then.
+- **The sweep's put-back keeps finished changes:** it takes back only what its own write changed and puts on again every edit it replaced. When one of those was made from a page that may be older than another edit, it keeps the reading that takes the fewest rows off, says it is not certain and names the rows it kept. An untick or a removed row that only newer pages can explain stays off, also when a row command writes over a drawing made from an older page.
+- **Row commands work under an underlined DONE WHEN heading:** a heading written as words over a line of dashes or equals signs takes row commands and first numbers like a `#` heading.
+- **A row command's error names the right row:** the "both are on it now" error and the newer-wording error name only a row that reads like the command's own, never another command's row that took the same number.
+- **`shape` refuses moved row numbers:** a reshaped page that moves a row's `**n.**` number onto another row is refused, naming the numbers that moved.
+- **`ack --next` says its length limit:** the help line and the refusal for a missing step say the step holds at most 200 characters.
+
 ## 3.332.0
 
 ### Added

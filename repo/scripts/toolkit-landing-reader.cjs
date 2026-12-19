@@ -29,7 +29,9 @@
 // refuses, or a write whose path, with its holes filled in, may be one. A filled-in method is a write. The
 // first two and an API write count behind any other program name too, since it may be a renamed gh (./hub), but a
 // write whose path is hidden whole counts there only where the text names GitHub's API or hands gh on
-// (namesGithub): `node server.js api -X PUT "$URL"` is that program's own.
+// (namesGithub): `node server.js api -X PUT "$URL"` is that program's own. A hole in an API path may be any
+// stretch of a landing's path, its start included (`$P/5/merge`), where the rest shows a whole landing word or the
+// text holds the hidden ones (stretchLands).
 // gh's subcommands are read in their own lower case, so prose such as "the PR merge card" is no landing.
 //
 // The cost is linear in the command's length. The text is only ever read, never run. Text that merely
@@ -40,8 +42,9 @@
 // {= =}), a file's contents (a script, a GraphQL query, a git or gh alias kept by an earlier command), gh
 // extensions, a renamed gh given its words by xargs, a function or a variable, one renamed by an earlier command
 // with nothing in the text that names GitHub's API (`./hub api -X PUT "$U"`), a repository with an API
-// word's own name behind a filled-in owner (`repos/$O/pages/$W`), and a command whose hidden words leave no
-// landing word in the text (`gh repo $V`, `gh api -X POST "$URL"`).
+// word's own name behind a filled-in owner (`repos/$O/pages/$W`), a path that shows only part of a landing's word
+// beside a filled-in start (`$B/re$X`), and a command whose hidden words leave no landing word in the text
+// (`gh repo $V`, `gh api -X POST "$URL"`).
 
 const { commandWord, runAt, runsProgram, spellingReadings } = require('./toolkit-shell-call.cjs');
 
@@ -132,10 +135,14 @@ function withHoles(text, spans) {
   return [out.join(''), ...inner].join('\n');
 }
 
+// A text with what cmd, or a program that fills in {}, puts there as holes; `cmd` says whether the command names cmd.
+const NAMES_CMD = /\bcmd\b/i;
+const cmdHoles = (text, cmd) => { const read = text.replace(/\{\}/g, HOLE).replace(CMD_VARIABLE, HOLE); return cmd ? read.replace(CMD_DELAYED, HOLE) : read; };
+
 // The readings of a command's text a shell may make, holes in place.
 function readingsOf(text) {
-  let plain = text.replace(/\^/g, '').replace(/\$(?:\{IFS\}|IFS\b)/g, ' ').replace(/\{\}/g, HOLE).replace(CMD_VARIABLE, HOLE);
-  if (/\bcmd\b/i.test(plain)) plain = plain.replace(CMD_DELAYED, HOLE);
+  let plain = text.replace(/\^/g, '').replace(/\$(?:\{IFS\}|IFS\b)/g, ' ');
+  plain = cmdHoles(plain, NAMES_CMD.test(plain));
   if (/%\S\s{1,8}in\b/i.test(plain)) plain = plain.replace(CMD_LOOP, HOLE);
   if (/\bparallel\b/.test(plain)) plain = plain.replace(/\{[\d./#%-]{1,8}\}/g, HOLE);
   // A quoted list is one word after another: ["gh", "pr"], 'pr','merge', 'gh',['pr'.
@@ -312,10 +319,53 @@ function endpointAt(rest) {
   return at < rest.length && !REDIRECT.test(rest[at]) && !JOINED_REDIRECT.test(rest[at]) ? at : -1;
 }
 
-// An API path as GitHub reads it: no query, host or doubled slash, and percent escapes decoded.
-function apiPath(word) {
-  return word.replace(/[?#].*$/, '').replace(/%([2-7][0-9A-Fa-f])/g, (match, hex) => String.fromCharCode(parseInt(hex, 16)))
-    .replace(/\/{2,}/g, '/').replace(/^https?:\/[^/]+(?=\/)/i, '').replace(/^\/|\/$/g, '');
+// An API path as GitHub reads it, as parts: no query, host or doubled slash, and percent escapes decoded. A host with
+// a hole in it (https://api.github.com$P/5/merge) may hold the path's start too, so that is a second reading.
+function apiPaths(word) {
+  const path = word.replace(/[?#].*$/, '').replace(/%([2-7][0-9A-Fa-f])/g, (match, hex) => String.fromCharCode(parseInt(hex, 16))).replace(/\/{2,}/g, '/');
+  const host = /^https?:\/([^/]+)/i.exec(path);
+  const rest = host ? path.slice(host[0].length) : path;
+  return [rest, ...(host?.[1].includes(HOLE) ? [HOLE + rest] : [])].map(one => one.replace(/^\/|\/$/g, '').split('/')).filter(parts => parts.length <= 24);
+}
+// The parts of a landing's path that have no one spelling: an owner's or a repository's name (a word of the API's own,
+// written out, stands for itself), and a pull request's number.
+const NAMED = part => part !== '' && !API_PART.test(part) && part !== 'refs' && part !== 'heads';
+const NUMBERED = part => /^[\d\u0001]+$/.test(part);
+const repository = name => [['repos', name, name], ['repositories', name]];
+const suits = (part, wanted) => (typeof wanted === 'function' ? wanted(part) : fits(part, wanted, 400) > 0);
+// Whether the written parts of a path can be `landing`'s, in order, a hole holding any stretch of it, slashes included:
+// the end of one part, whole parts and the start of another (`${P}lls/5/merge`), or nothing. `at` holds each place in
+// the landing the next written part may stand, so the cost is the two lengths multiplied, both of them short. A path's
+// last part that starts as a name does (`feature-$X`) is that name: its hole does not hold all the rest of a landing.
+function canBe(parts, landing) {
+  let at = new Set([0]);
+  for (const [index, part] of parts.entries()) {
+    const next = new Set();
+    const first = part.indexOf(HOLE);
+    for (const place of at) {
+      if (first >= 0 && isHole(part)) next.add(place);
+      if (place === landing.length) continue;
+      if (suits(part, landing[place])) next.add(place + 1);
+      if (first < 0 || (first > 0 && landing[place] === NAMED && index === parts.length - 1) || !suits(part.slice(0, first + 1), landing[place])) continue;
+      const end = part.slice(part.lastIndexOf(HOLE));
+      for (let to = place + 1; to < landing.length; to += 1) if (suits(end, landing[to])) next.add(to + 1);
+    }
+    at = next;
+  }
+  return at.has(landing.length);
+}
+// Whether a path with holes may be a landing when each may hold any stretch of it. The path shows the landing's own word
+// (`$P/5/merge`, `$P/heads/main`), or the text holds the words it hides (`names`): `"$B/$X"` alone is any path. A path
+// that shows no such word and no `repos` is read with the repository in a hole too, so a branch written after its folder
+// (`P=repos/o/a/git/refs/heads; "$P/feature/$X"`) is not taken for one.
+function stretchLands(parts, on, names, heads) {
+  if (!parts.some(part => part.includes(HOLE))) return false;
+  const shows = (...words) => parts.some(part => part.split(HOLE).some(piece => words.includes(piece)));
+  const lands = (shown, ...landing) => repository(shown || shows('repos', 'repositories') ? NAMED : isHole).some(start => canBe(parts, [...start, ...landing]));
+  if (on('PUT') && (shows('merge') || (names('merge') && (shows('pulls') || names('pulls')))) && lands(shows('merge', 'pulls'), 'pulls', NUMBERED, 'merge')) return true;
+  if (on('POST') && ['merges', 'merge-upstream'].some(word => (shows(word) || names(word)) && lands(shows(word), word))) return true;
+  const shown = shows('heads') || (on('PATCH') && shows('refs'));
+  return (shown || (on('PATCH') && names('heads') && names('refs'))) && on('PATCH', 'POST') && heads().some(head => lands(shown, 'git', 'refs', 'heads', ...head.split('/')));
 }
 // What may follow the repository in a path: a hole may be the owner, the name, both or all the rest.
 function repositoryTails(parts) {
@@ -331,12 +381,11 @@ function repositoryTails(parts) {
 }
 // Whether a write of `method` (? when that is filled in) to `word` may land: a pull request's merge path,
 // a branch merge, or the ref of one of `heads`, the default branch's names. `names` says whether the text
-// holds a word somewhere, which a path hidden to its last part needs (`W=merges; gh api repos/o/r/$W`).
-function pathMayLand(word, method, names, heads) {
-  const parts = apiPath(word).split('/');
-  if (parts.length > 24) return false;
+// holds a word somewhere, which a path hidden to its last part needs (`W=merges; gh api repos/o/r/$W`), and `hidden`
+// whether one whose start is filled in may be GitHub's.
+function pathMayLand(word, method, names, heads, hidden) {
   const on = (...methods) => method === '?' || methods.includes(method);
-  return repositoryTails(parts).some(tail => {
+  return apiPaths(word).some(parts => (hidden && stretchLands(parts, on, names, heads)) || repositoryTails(parts).some(tail => {
     const [first, second, third] = tail;
     if (tail.length === 1 && isHole(first)) return (on('PUT') && names('merge')) || (on('POST') && names('merge', 'merges', 'merge-upstream')) || (on('PATCH') && names('heads', 'refs'));
     if (on('PUT') && fits(first, 'pulls') && (tail.length === 3 ? fits(third, 'merge') : tail.length === 2 && second.endsWith(HOLE) && (method === 'PUT' || names('merge')))) return true;
@@ -344,13 +393,16 @@ function pathMayLand(word, method, names, heads) {
     // A written part that cannot begin a default branch's ref (heads/feature-$X) passes.
     return on('PATCH', 'POST') && /^git(?:\/refs(?:\/heads)?)?[/\u0001]|^\u0001\/(?:refs|heads)\//.test(`${tail.join('/')}/`)
       && (method !== 'POST' || /\/heads\//.test(tail.join('/'))) && heads().some(head => fits(tail.join('/'), `git/refs/heads/${head}`, 400));
-  });
+  }));
 }
 
 // What points at GitHub's API. A folder named repos (`~/repos/app`, `/srv/repos/app`, `C:/Users/me/repos/app`) is no
 // path of its own: what stands before it, from the word's start, is a home, a drive or a folder.
-const NAMES_GITHUB = /(?<![\w.-]|(?:^|[\s=])(?:~|[A-Za-z]:|\/[\w.-]{1,64})(?:\/[\w.-]{1,64}){0,16}\/)(?:repos|repositories)\/|(?<![\w.-])pulls\/|=\/?(?:repos|repositories|pulls)(?![\w./-])/;
-const GITHUB_MARK = /\bmerge_method\b|\bapi\.github\.com\b|\bvnd\.github\b|\bx-github-/i;
+// PowerShell's assignment (`$R = 'repos'`) starts a statement, which `[ "$X" = repos ]` does not.
+const NAMES_GITHUB = /(?<![\w.-]|(?:^|[\s=])(?:~|[A-Za-z]:|\/[\w.-]{1,64})(?:\/[\w.-]{1,64}){0,16}\/)(?:repos|repositories)\/|(?<![\w.-])pulls\/|(?:=|(?:^|[\n;&|({\]])[ \t]{0,8}\u0001[ \t]{0,8}=[ \t]{0,8})\/?(?:repos|repositories|pulls)(?![\w./-])/;
+const GITHUB_MARK = /\bmerge_method\b|\bapi\.github\.com\b|\bvnd\.github\b|\bx-github-|\bGH_(?:HOST|TOKEN|ENTERPRISE_TOKEN)\b|--hostname[\s=]{1,4}(?:github\.com|[\w-]{1,64}\.ghe\.com)(?![\w.-])/i;
+// PowerShell's way to set one of gh's settings ($env:GH_HOST = ...), where reading its value names nothing.
+const GH_SETTING = /\$(?=env:GH_(?:HOST|TOKEN|ENTERPRISE_TOKEN)[ \t]{0,8}(?:\?\?|\+)?=(?!=))/gi;
 const HOME_FOLDER = /\$(?:HOME\b|\{HOME\}|env:(?:HOME|USERPROFILE)\b)(?=["']?[/\\])/gi;
 
 // The methods that land nothing.
@@ -389,7 +441,7 @@ class Reading {
     return words.some(word => this.once(this, word, () => new RegExp(`(?:^|[^\\w.-])${word}(?![\\w-])`).test(this.text.replace(PLAIN_GIT_MERGE, ' '))));
   }
 
-  // Whether the text names GitHub's API (a path, its host, a header or a merge's own field), or a command hands gh
+  // Whether the text names GitHub's API (a path, its host, a header, a merge's own field or gh's own settings), or a command hands gh
   // to another program, as one that gives it another name does (`ln -s /usr/bin/gh hub`).
   namesGithub() {
     return NAMES_GITHUB.test(this.text) || GITHUB_MARK.test(this.text) || this.commands.some(words => {
@@ -477,7 +529,7 @@ class Reading {
     else if (method === 'GET' && at >= 0 && rest.some((word, index) => index > at && isHole(word) && !rest[index - 1].startsWith('-')) && this.mentions('PUT', 'POST', 'PATCH')) method = '?';
     if (READS.includes(method)) return false;
     return (at < 0 ? rest : rest.slice(at, at + 1)).some(word => !word.startsWith('-') && !word.replace(/[?#].*$/, '').includes('=')
-      && ((hidden && method === 'PUT' && isHole(word)) || pathMayLand(word, method, (...words) => hidden && this.mentions(...words), this.heads)));
+      && ((hidden && method === 'PUT' && isHole(word.replace(/^https?:\/\//i, ''))) || pathMayLand(word, method, (...words) => hidden && this.mentions(...words), this.heads, hidden)));
   }
 }
 
@@ -487,14 +539,14 @@ class Reading {
 // `g repo sync`, and for `g api` where its words, as `reading` answers for gh's own, are a write that may land
 // (`namesGithub` says whether the text names GitHub).
 const LOOPS = /^(?:for|foreach|select|case)$/i;
-function renamedGh(commands, reading, namesGithub) {
+function renamedGh(commands, cmd, reading, namesGithub) {
   return commands.some(({ words }) => {
     const program = words.findIndex(word => !/^[A-Za-z_]\w*=/.test(word));
     if (program < 0 || PRINTS.test(words[program])) return false;
     const gh = words.findIndex(word => fitsGh(word) === 2);
     // A command's first api word answers for its later ones.
     const api = words.indexOf('api', program + 1);
-    if (api > 0 && (gh < 0 || gh > api) && reading().apiLands(words.slice(api + 1).map(word => withHoles(word.replace(/\{\}/g, HOLE), true).split('\n')[0]), namesGithub)) return true;
+    if (api > 0 && (gh < 0 || gh > api) && reading().apiLands(words.slice(api + 1).map(word => withHoles(cmdHoles(word, cmd), true).split('\n')[0]), namesGithub)) return true;
     return words.some((word, at) => {
       if ((word !== 'merge' && word !== 'sync') || at <= program + 1 || (gh >= 0 && gh < at)) return false;
       // Past gh's own -R between pr and merge.
@@ -531,8 +583,8 @@ function mayHoldUnreadLanding(given, { judged = [], commands = [], alwaysRefused
   for (const { pattern, keep } of judged) rest = rest.replace(new RegExp(pattern.source, `${pattern.flags.replace('g', '')}g`), (...match) => `${READ}${keep ? match[keep] : ''}`);
   let whole = null; let github = null;
   const readings = readingsOf(rest);
-  const namesGithub = () => (github ??= readingsOf(rest.replace(HOME_FOLDER, '~')).some(reading => new Reading(reading, alwaysRefused, headNames).namesGithub()));
-  if (renamedGh(commands, () => (whole ??= new Reading(rest, alwaysRefused, headNames)), namesGithub)) return true;
+  const namesGithub = () => (github ??= readingsOf(rest.replace(HOME_FOLDER, '~').replace(GH_SETTING, '')).some(reading => new Reading(reading, alwaysRefused, headNames).namesGithub()));
+  if (renamedGh(commands, NAMES_CMD.test(rest), () => (whole ??= new Reading(rest, alwaysRefused, headNames)), namesGithub)) return true;
   return readings.some(reading => {
     const fed = fedNames(reading);
     return fed === false ? landingWords(text) : [reading, ...(fed ? [fed] : [])].some(one => MAY_NAME_GH.test(one) && new Reading(one, alwaysRefused, headNames).lands());
