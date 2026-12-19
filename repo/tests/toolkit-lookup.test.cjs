@@ -72,6 +72,28 @@ test('every shown record is asked for again, past the spare ones, when many are 
   assert.ok(shown.length >= 4 && shown.every(id => id > 9), shown.join(' '));
 });
 
+test('#1467 row 180: a finished row that moved off its page is found once, by its words, in the comment that holds it, whoever moved it', async t => {
+  const { copyText, takeOff } = require('../../skills/github-program-reconciler/scripts/programme-moved-rows.cjs');
+  const filler = 'plain words about something else. '.repeat(60).trim();
+  const moved = [1, 2].map(number => ({ number, text: `- [x] **${number}.** ${number === 1 ? filler : 'The parrot feeder fills itself at dawn.'}` }));
+  const page = `## DONE WHEN\n\n<!-- programme-rows last=3 -->\n\n${moved.map(row => row.text).join('\n')}\n- [ ] **3.** The cat door stays shut.\n`;
+  for (const [type, association] of [['User', 'OWNER'], ['Bot', 'NONE']]) {
+    const url = `https://github.com/example-owner/example-repo/issues/7#issuecomment-900`;
+    const world = new LookupWorld({ issues: [{ number: 7, title: 'Pets', body: takeOff(new Map(moved.map(({ number, text }) => [number, { text, url }])))(page) }],
+      comments: [{ id: 900, issue: 7, body: copyText(moved), type, association }, { id: 901, issue: 7, body: 'A parrot feeder by a stranger.', type: 'User', association: 'NONE' }], parents: [{ issue: 1, record_prefix: 'INT-TK1-' }] });
+    t.after(() => world.close());
+    // Read from GitHub, then from the copy on this computer.
+    for (let run = 0; run < 2; run += 1) {
+      const { text } = await world.command('--find', 'parrot feeder');
+      assert.match(text, /#7 row 2, closed[\s\S]*parrot feeder fills itself/, `${type} ${run}: ${text}`);
+      assert.match(text, /issues\/7#issuecomment-900/);
+      assert.doesNotMatch(text, /stranger/);
+    }
+    const records = (await world.records()).all;
+    assert.deepEqual(records.filter(record => record.kind === 'row').map(record => [record.row, record.open]), [[3, true], [1, false], [2, false]]);
+  }
+});
+
 test('a decision posted a moment ago is read whole, so its later paragraphs find rows too', async t => {
   const world = worldOf(t);
   await world.command('--find', 'parcels');

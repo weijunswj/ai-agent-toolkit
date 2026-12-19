@@ -17,8 +17,10 @@ const { INDEX_COMMENT_MARKER, DIRECTORY_COMMENT_MARKER } = require('../../skills
 // The kinds that state what was asked for or decided; where tags are in use they are listed first.
 const DECIDING = Object.freeze(['row', 'record']);
 // How much of a comment or pull request is searched and kept: what it is about stands at its start, and a
-// shorter copy is read faster. A task's page is kept whole, since its rows stand anywhere on it.
+// shorter copy is read faster. A task's page is kept whole, since its rows stand anywhere on it, and so is a comment
+// that holds the finished rows moved off one (programme-moved-rows.cjs).
 const SEARCHED_TEXT = 1200;
+const holdsRows = body => /^<!-- programme-page-archive key=rows-/.test(body);
 const CHECKBOX = /^[ \t]*[-*+] \[([ xX])\] (.+)$/gm;
 // The record a takeover writes about itself (programme-takeover.cjs recordLine).
 const TAKEOVER = /^[\s#*_[`\]:]*TAKEOVER\b/;
@@ -39,7 +41,7 @@ function searched(body) {
   return [kept, ...replaces].join('\n');
 }
 // An item as the copy keeps it.
-const keptItem = item => (item.number !== undefined && !item.pull ? item : { ...item, body: searched(item.body) });
+const keptItem = item => ((item.number !== undefined && !item.pull) || holdsRows(item.body) ? item : { ...item, body: searched(item.body) });
 
 // A comment's own name, in each form the decision-trace playbook allows: first, under a topic and its `---`, and
 // after a SUPERSEDES= written before it. { tag, topic, start }, `start` being the text the name opens, or null.
@@ -70,7 +72,8 @@ function rowsOf(body) {
   // Half of a large repository's pages hold no checkbox, and reading a page for its rows takes the time.
   if (!/\[[\sxX]\]/.test(body)) return [];
   const listed = doneWhenChecks(body);
-  if (Array.isArray(listed) && listed.length) return listed.map(({ ticked, text, id }) => ({ ticked, text, row: id }));
+  // A row that moved off the page is found by its words in the comment that holds it.
+  if (Array.isArray(listed) && listed.length) return listed.filter(row => !row.moved).map(({ ticked, text, id }) => ({ ticked, text, row: id }));
   return [...String(body || '').matchAll(CHECKBOX)].map(([, mark, text], index) => ({ ticked: mark !== ' ', text, row: index + 1 }));
 }
 
@@ -94,8 +97,19 @@ function recordsOfIssue(issue, names) {
       title: '', line: text, text: `${text} ${issue.title}`, path }))];
 }
 
-// The record of one comment, or none: only people who can write to the repository are read.
+// The rows in a comment that holds those moved off a task's page, each a finished row of that task.
+function movedRows(comment) {
+  const held = require('../../skills/github-program-reconciler/scripts/programme-moved-rows.cjs').readCopy(comment.body) || new Map();
+  return [...held].map(([row, text]) => {
+    const line = doneWhenChecks(`## DONE WHEN\n\n${text}`)[0].text;
+    return { key: `row ${comment.issue}.moved ${row}`, node: comment.node, kind: 'row', row, number: comment.issue, at: time(comment.created_at), state: 'closed', open: false, outsider: false,
+      title: '', line, text: line, path: `issues/${comment.issue}#issuecomment-${comment.id}` };
+  });
+}
+
+// The records of one comment, or none: only what people who can write to the repository, or its own apps for moved rows, posted is read.
 function recordsOfComment(comment, names) {
+  if (holdsRows(comment.body) && (isWriter(comment) || comment.bot === true)) return movedRows(comment);
   if (!isWriter(comment)) return [];
   const body = searched(comment.body);
   const own = ownName(body, names, comment.issue);
@@ -134,4 +148,4 @@ class RecordSet {
   leftOut(number) { return [...this.#leftOut.values()].find(page => page.number === number) || null; }
 }
 
-module.exports = Object.freeze({ DECIDING, RecordSet, firstLine, keptItem, ownName, rowsOf });
+module.exports = Object.freeze({ DECIDING, RecordSet, firstLine, holdsRows, keptItem, ownName, rowsOf });
