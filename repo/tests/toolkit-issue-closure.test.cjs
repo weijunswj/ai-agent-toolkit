@@ -198,6 +198,15 @@ test('saved incident line and the earlier closed form are both defensive matches
     assert.equal(new IssueClosureGuard({ transport: github, repository: github.repository }).checkTexts([text]).status, 'refused');
   }
 });
+// GitHub closed #1808 on 18 Dec 2026 from commit c6c0524, whose subject ended "the same fix" and whose body
+// began "#1808 row 132": its closing words reach across a line break, a blank line included.
+test('a closing word still closes the number after a line break (the c6c0524 commit message)', () => {
+  const incident = 'Governance items owed until read current, a yes stands for the same fix\n\n#1808 row 132: items a shown governance table hands to the controller are saved per repository.\n\n#1546 row 159: a table this chat was shown unchanged is one line.';
+  assert.deepEqual(closingReferences(incident, repo).map(ref => [ref.number, ref.wordLine, ref.line]), [[1808, 1, 3]]);
+  for (const text of ['Fixes\n#1', 'Fixes:\r\n\t#1', 'closes \n \n #1', 'RESOLVED\n\n\nother.test/app#1']) assert.deepEqual(closingReferences(text, repo).map(ref => ref.number), [1], JSON.stringify(text));
+  assert.equal(setup().guard.checkTexts(['the same fix\n\n#1 row 3: more']).status, 'refused');
+  for (const text of ['the same fix.\n\n#1 row 3', 'a fix for it\n\nRefs #1']) assert.deepEqual(closingReferences(text, repo), [], JSON.stringify(text));
+});
 test('controls, lists, source locations and repository identities', () => {
   for (const text of ['Refs #1', 'Enclosed #1', 'prefixes #1', 'Resolved the discussion. Refs #1', 'Closed before the record #1']) assert.deepEqual(closingReferences(text, repo), [], text);
   const refs = closingReferences('Notes\nCloses #1, other.test/app#9 and #2, #3', repo);
@@ -414,8 +423,8 @@ test('command data stays inert, flags keep arity, and unrelated API writes pass'
   for (const command of [`gh pr edit 7 -R ${repo} --remove-milestone --body 'Closes #1'`, `bash -c "gh issue close 1 -R ${repo}"`, `for x in a; do gh issue close 1 -R ${repo}; done`, `& { gh issue close 1 -R ${repo} }`, `bash <<'EOF'\ngh issue close 1 -R ${repo}\nEOF`]) assert.ok(adapter.issueClosureDecision(shell(command), { guard: setup().guard })?.deny, command);
 });
 
-test('same-line boundaries terminate semicolons while comma and and remain lists', () => {
-  for (const text of ['Fixes #12abc', 'Fixes\n#1', 'Closes #1; #2 stays open']) assert.deepEqual(closingReferences(text, repo).map(r => r.number), text.startsWith('Closes') ? [1] : [], text);
+test('semicolons end a closing list while comma and and remain lists', () => {
+  for (const text of ['Fixes #12abc', 'Closes #1; #2 stays open']) assert.deepEqual(closingReferences(text, repo).map(r => r.number), text.startsWith('Closes') ? [1] : [], text);
   assert.equal(closingReferences('fixed #333333 border', repo)[0].number, 333333);
   assert.deepEqual(closingReferences('Closes #1, #2 and #3', repo).map(r => r.number), [1,2,3]);
   assert.deepEqual(closingReferences('Fixes ' + ' '.repeat(500000) + 'prose', repo), []);

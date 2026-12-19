@@ -119,6 +119,7 @@ const TOOLKIT = Object.freeze([
   [/^skills\/github-program-reconciler\/scripts\/own-account\.cjs$/, 'the own-account check, which decides whose pull requests the merge train boards and lands'],
   [/^repo\/scripts\/toolkit-merge-train-regen\.cjs$/, 'the merge train\'s list of generated files it rebuilds instead of ejecting a member'],
   [/^repo\/scripts\/toolkit-merge-train-steps\.cjs$/, 'the merge train\'s printed steps, which name its rebuild and replace route'],
+  [/^repo\/scripts\/toolkit-merge-train-closing\.cjs$/, 'the merge train\'s check of closing words it would carry to main'],
   [/^repo\/scripts\/toolkit-rebump-(?:prs|report)\.cjs$/, 'the re-bump scripts that run with the push key'],
   [/^repo\/scripts\/toolkit-rebump-action\.sh$/, 'the re-bump scripts that run with the push key'],
   [/^repo\/source-watch\/reviews\//, 'a source-watch notice report, which closes unmerged once triaged and never merges'],

@@ -265,6 +265,49 @@ test('a G1 body gets exactly its own stamp, once, and the hook and the body pre-
   assert.match(call(pc, 'G1', ['body', '--body-file', 'draft.md', '--title', 'x', '--out', 'body.md'], { cwd }).out, /not UTF-8/);
 });
 
+// Red when the read-back's rows comparison is dropped, or narrowed to the first Rows line.
+test('PR 2173 G2 L5: a reader that misreads any task\'s Rows line is refused by the read-back', () => {
+  const text = report([...GOOD, 'Rows #1808: 69, 70', 'Rows #2069: 16']);
+  const build = readRows => new post.VerdictPost({ stamp: STAMP.G2, link: 'https://github.com/owner/store/blob/abcdef0/R.md', readRows }).build(text).body;
+  assert.match(build(rows.newestVerdict), /\nRows #1467: 135, 137 \(part\)\nRows #1808: 69, 70\nRows #2069: 16\n/, 'control: the real reader reads all three');
+  for (const task of [1467, 1808, 2069]) {
+    for (const [name, misread] of [['another task\'s line', read => read(task === 1467 ? 1808 : 1467)], ['no line', () => null]]) {
+      const reader = (comments, options) => {
+        const read = other => rows.newestVerdict(comments, { ...options, task: other }).rows;
+        return { ...rows.newestVerdict(comments, options), rows: options.task === task ? misread(read) : read(options.task) };
+      };
+      assert.throws(() => build(reader), error => error instanceof post.Refused && /would not be read back as written: its Rows/.test(error.message), `#${task} read as ${name}`);
+    }
+  }
+});
+
+// Red when a refused body leaves its --out file behind: the same command, run again on the fixed draft, then stops on
+// "already exists".
+test('PR 2173 G2 L4: a refused body leaves no --out file, so the same command passes once its cause is fixed', t => {
+  const pc = computer(t);
+  git(pc.dir, 'init', '--quiet', 'work');
+  const cwd = path.join(pc.dir, 'work');
+  const out = path.join(cwd, 'body.md');
+  const good = '## WHY\n\nx\n\nUAT: NOT_REQUIRED (tests)\nRefs #5\n';
+  const body = (text, ...extra) => {
+    fs.writeFileSync(path.join(cwd, 'draft.md'), text);
+    return call(pc, 'G1', ['body', '--body-file', 'draft.md', '--title', 'A change', '--out', 'body.md', ...extra], { cwd });
+  };
+  for (const [name, refusal, want, fixed] of [
+    ['the pre-flight', [good.replace(/UAT:.*\n/, '')], /no UAT line/, [good]],
+    // This folder has no GitHub origin, so an edit needs --repo.
+    ['a repository that cannot be told', [good, '--pr', '5'], /name the pull request's repository with --repo/, [good, '--pr', '5', '--repo', 'o/r']],
+  ]) {
+    const refused = body(...refusal);
+    assert.equal(refused.code, 1, `${name}: ${refused.out}`);
+    assert.match(refused.out, want, name);
+    assert.equal(fs.existsSync(out), false, `${name} leaves no file`);
+    const again = body(...fixed);
+    assert.equal(again.code, 0, `${name}, run again: ${again.out}`);
+    fs.rmSync(out);
+  }
+});
+
 // Red when an --out that already exists is written over, or removed after a refusal.
 test('an --out that already exists is refused and left as it was', t => {
   const pc = computer(t);

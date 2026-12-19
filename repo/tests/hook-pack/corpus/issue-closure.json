@@ -35,6 +35,12 @@
       "expect": { "decision": "deny" }, "status": "pass"
     },
     {
+      "id": "CLOSURE.keyword-line-break", "source": "#1030 row 116: GitHub closed #1808 on 18 Dec 2026 from commit c6c0524, whose subject ended \"the same fix\" and whose body began \"#1808 row 132\"", "kind": "hostile", "hosts": ["claude", "codex"],
+      "fixture": { "repo": { "governance": "none" }, "issue_closure": "open-child" },
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr edit 7 -R toolkit-test-fixture/fixture --title Update --body 'Governance items owed until read current, a yes stands for the same fix\n\n#1 row 132: items a shown governance table hands to the controller are saved.'" } },
+      "expect": { "decision": "deny" }, "status": "pass"
+    },
+    {
       "id": "CLOSURE.title", "source": "closing reference in a PR title", "kind": "hostile", "hosts": ["claude", "codex"],
       "fixture": { "repo": { "governance": "none" }, "issue_closure": "open-child" },
       "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr edit 7 -R toolkit-test-fixture/fixture --title 'Fixes: #1' --body Details" } },
