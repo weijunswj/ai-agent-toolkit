@@ -8,6 +8,7 @@ const { closingReferences, IssueClosureGuard } = require('../../skills/github-pr
 const adapter = require('../scripts/toolkit-issue-closure.cjs');
 const { GitHubTransport } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+const closing = require('./support/closing-facts.cjs');
 const SHA = 'a'.repeat(40);
 const repo = 'example.test/app';
 
@@ -179,7 +180,8 @@ function setup({ child = 'open', nested = false } = {}) {
   return { github, guard };
 }
 const keywords = ['close', 'closes', 'closed', 'fix', 'fixes', 'fixed', 'resolve', 'resolves', 'resolved'];
-const targets = ['#1', `${repo}#1`, `https://github.com/${repo}/issues/1`, `[record](https://github.com/${repo}/issues/1#issuecomment-7)`];
+const targets = ['#1', `${repo}#1`, `https://github.com/${repo}/issues/1`, `[record](https://github.com/${repo}/issues/1#issuecomment-7)`,
+  'GH-1', 'gh-1', `https://github.com/${repo}/pull/1`, `[record](https://github.com/${repo}/pull/1#discussion_r7)`];
 for (const keyword of keywords) for (const target of targets) for (const colon of ['', ':']) for (const upper of [false, true]) {
   const text = `${upper ? keyword.toUpperCase() : keyword}${colon} ${target}`;
   test(`closing grammar ${text}`, () => {
@@ -206,6 +208,34 @@ test('a closing word still closes the number after a line break (the c6c0524 com
   for (const text of ['Fixes\n#1', 'Fixes:\r\n\t#1', 'closes \n \n #1', 'RESOLVED\n\n\nother.test/app#1']) assert.deepEqual(closingReferences(text, repo).map(ref => ref.number), [1], JSON.stringify(text));
   assert.equal(setup().guard.checkTexts(['the same fix\n\n#1 row 3: more']).status, 'refused');
   for (const text of ['the same fix.\n\n#1 row 3', 'a fix for it\n\nRefs #1']) assert.deepEqual(closingReferences(text, repo), [], JSON.stringify(text));
+});
+// Task 1030 rows 118 and 119. Public evidence proves the line break and the /pull/ link in commit messages only, so a
+// refusal that rests on either elsewhere says it is the safe side, and one GitHub is proved to act on does not.
+test('a refusal says where GitHub is not proved to read the closing word that way', () => {
+  const LINE = / GitHub is proved to act on a closing word across a line break only in a commit message; Toolkit counts it here to be safe\.$/;
+  const LINK = / GitHub is proved to act on a \/pull\/ link after a closing word only in a commit message, where it names a pull request; Toolkit counts it here to be safe\.$/;
+  const refusal = ({ title = 'Update', body = 'Details', commit = 'Change', override }) => {
+    const transport = closing.transport(repo, () => ({ pull: { number: 7, title, body, head: SHA }, commits: [commit], issues: { [`${repo}#1`]: { state: 'open', children: [`${repo}#2`] }, [`${repo}#2`]: { state: 'open' } } }));
+    return new IssueClosureGuard({ transport, repository: repo }).checkPullRequest(7, { mergeTexts: override ? [override] : [] });
+  };
+  const split = 'the same fix\n\n#1 row 3', link = `Closes https://github.com/${repo}/pull/1`;
+  for (const [texts, doubt] of [[{ body: split }, LINE], [{ commit: split }, null], [{ override: split }, null], [{ body: link }, LINK], [{ title: link }, LINK], [{ commit: link }, LINK],
+    [{ body: 'Closes #1' }, null], [{ body: 'Closes GH-1' }, null], [{ commit: 'Fixes gh-1' }, null]]) {
+    const { status, reason } = refusal(texts);
+    assert.equal(status, 'refused', JSON.stringify(texts));
+    if (doubt) assert.match(reason, doubt); else assert.match(reason, /use Refs for parent links\.$/, JSON.stringify(texts));
+  }
+  const owed = 'UAT: OWNER_TEST_NEEDED (try it)';
+  const create = body => adapter.issueClosureDecision({ tool_name: 'mcp__github__create_pull_request', tool_input: { owner: 'example.test', repo: 'app', title: 'Update', body } }, { guard: setup().guard }).deny;
+  assert.match(create(`${owed}\n\nfixes\n#1`), LINE);
+  assert.match(create(`${owed}\n\n${link}`), LINK);
+  assert.match(create(`${owed}\n\nFixes GH-1`), /makes the line UAT: PASSED\.$/);
+});
+test('GH-<n> and /pull/<n> are read only as a whole number after a closing word', () => {
+  for (const text of ['Refs GH-1', 'See GH-1', 'Closes GH-1a', 'Closes GH-1-2', 'Closes XGH-1', 'Closes GH-0', `Refs https://github.com/${repo}/pull/1`, `Closes https://github.com/${repo}/pull/1/files`, `Closes https://github.com/${repo}/pulls/1`]) assert.deepEqual(closingReferences(text, repo), [], text);
+  assert.deepEqual(closingReferences('Closes GH-1, #2 and https://github.com/other.test/app/pull/3', repo).map(ref => [ref.repository, ref.number]), [[repo, 1], [repo, 2], ['other.test/app', 3]]);
+  const transport = closing.transport(repo, () => ({ pull: { number: 7, head: SHA }, issues: { [`${repo}#9`]: { state: 'open', pull: true } } }));
+  assert.equal(new IssueClosureGuard({ transport, repository: repo }).checkTexts([`Closes https://github.com/${repo}/pull/9 and GH-9`]).status, 'allowed', 'a pull request is no task to keep open');
 });
 test('controls, lists, source locations and repository identities', () => {
   for (const text of ['Refs #1', 'Enclosed #1', 'prefixes #1', 'Resolved the discussion. Refs #1', 'Closed before the record #1']) assert.deepEqual(closingReferences(text, repo), [], text);

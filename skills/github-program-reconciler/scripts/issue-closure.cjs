@@ -6,7 +6,7 @@ const REPOSITORY = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i;
 const { performance } = require('node:perf_hooks');
 const { WRITERS } = require('./g2-verdict.cjs');
 const KEYWORD = '\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\b';
-const TARGET = '(?:https://github\\.com/[a-z0-9_.-]+/[a-z0-9_.-]+/issues/[1-9][0-9]*(?:#[a-z0-9_-]+)?|(?:[a-z0-9_.-]+/[a-z0-9_.-]+)?#[1-9][0-9]*)(?![a-z0-9_/#-])';
+const TARGET = '(?:https://github\\.com/[a-z0-9_.-]+/[a-z0-9_.-]+/(?:issues|pull)/[1-9][0-9]*(?:#[a-z0-9_-]+)?|GH-[1-9][0-9]*|(?:[a-z0-9_.-]+/[a-z0-9_.-]+)?#[1-9][0-9]*)(?![a-z0-9_/#-])';
 const MARKDOWN = `\\[[^\\]\\r\\n]*\\]\\([ \\t]*(${TARGET})[ \\t]*\\)`;
 const REFERENCE = `(?:${MARKDOWN}|(${TARGET}))`;
 
@@ -27,14 +27,16 @@ function closingReferences(text, repository) {
   const result = [];
   const add = (target, offset, pattern, word) => {
     if (result.length >= 1000) throw new Error('Too many closing targets to inspect.');
-    const url = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/(\d+)/i.exec(target);
-    const short = /^(?:([^#]+))?#(\d+)/.exec(target);
-    const number = Number((url || short)[2]);
+    const url = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(issues|pull)\/(\d+)/i.exec(target);
+    const short = /^(?:GH-|([^#]+)?#)(\d+)/i.exec(target);
+    const number = Number(url ? url[3] : short[2]);
     if (!Number.isSafeInteger(number)) throw new Error('Invalid issue number.');
     result.push({ repository: (url?.[1] || short?.[1] || repository).toLowerCase(), number,
-      offset, line: lineAt(offset), wordLine: lineAt(word), pattern });
+      offset, line: lineAt(offset), wordLine: lineAt(word), pattern, pullLink: url?.[2].toLowerCase() === 'pull' });
   };
-  // GitHub's documented short forms, with defensive URL/Markdown matching. The closing word reaches its
+  // GitHub's documented short forms and `GH-<n>` (commits of that form alone closed issues in public
+  // repositories), with defensive URL/Markdown matching. A `/pull/<n>` link counts too: commits with one after a
+  // closing word closed those pull requests. The closing word reaches its
   // first target across any white space, line breaks and blank lines included: GitHub closed #1808 from a
   // commit message whose subject ended "the same fix" and whose body began "#1808 row 132" (c6c0524,
   // 18 Dec 2026). Lists continue only across explicit list separators, never arbitrary intervening prose.
@@ -46,6 +48,15 @@ function closingReferences(text, repository) {
   const incident = new RegExp(`\\b(?:closed|resolved)\\b[ \\t]*(?::[ \\t]*)?\\(see[ \\t]+${REFERENCE}[ \\t]*\\)`, 'gi');
   for (const match of text.matchAll(incident)) add(match[1] || match[2], match.index, 'incident-record-link', match.index);
   return result;
+}
+
+// What a refusal adds for a reading of `ref` no public evidence proves, "" for a proved one. `inCommit` says the
+// text is a commit message, by default read from the source checkPullRequest names. Reading more than GitHub is
+// proved to is the safe side: a squash merge may copy a pull request's title and body into its commit message.
+function unprovedClosing(ref, inCommit = /^(?:commit|merge override) /.test(ref.source || '')) {
+  const proved = ref.pullLink ? 'a /pull/ link after a closing word only in a commit message, where it names a pull request'
+    : ref.wordLine !== ref.line && !inCommit ? 'a closing word across a line break only in a commit message' : null;
+  return proved ? ` GitHub is proved to act on ${proved}; Toolkit counts it here to be safe.` : '';
 }
 
 // The UAT a task's generated programme STATE block records as still owed, or null, whoever owes it
@@ -464,9 +475,10 @@ class IssueClosureGuard {
             }
           }
         } catch (error) { result = unknown(`Closing target could not be read. ${error.message} Use Refs or retry when GitHub is readable.`); }
+        const doubt = unprovedClosing(target);
         const location = `${target.source}, line ${target.line}, ${target.pattern}, target ${target.repository}#${target.number}: `;
-        if (result.status === 'refused') return { ...result, reason: location + result.reason };
-        if (result.status === 'unknown') incomplete = { ...result, reason: location + result.reason };
+        if (result.status === 'refused') return { ...result, reason: location + result.reason + doubt };
+        if (result.status === 'unknown') incomplete = { ...result, reason: location + result.reason + doubt };
       }
       if (incomplete) return incomplete;
       return allowed({ references });
@@ -526,4 +538,4 @@ class IssueClosureGuard {
     } catch (error) { return unknown(error?.ownTime ? `${error.message} Retry the same command.` : `PR metadata or commits could not be read completely. ${error.message} Retry with a current explicit PR and head.`); }
   }
 }
-module.exports = { closingReferences, owedUat, ownerTestRecord, mergeTrainRows, mergeTrainMembers, mainCheckMayStart, patchChanges, trainCarried, TRAIN_MERGE_WINDOW_MS, IssueClosureGuard };
+module.exports = { closingReferences, unprovedClosing, owedUat, ownerTestRecord, mergeTrainRows, mergeTrainMembers, mainCheckMayStart, patchChanges, trainCarried, TRAIN_MERGE_WINDOW_MS, IssueClosureGuard };
