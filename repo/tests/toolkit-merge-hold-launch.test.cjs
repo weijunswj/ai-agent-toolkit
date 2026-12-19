@@ -142,6 +142,41 @@ test('a launch the reader reads stays refused beside a part nested too deep', t 
   }
 });
 
+// #1807 rows 34 and 35 (PR 2080 G2 L3, L4): other spellings of a host's name, the words that may stand before it, and a
+// launch printed into a shell. Red before: each of these launches started.
+test('a host spelled another way, behind coproc, start or a dot, or piped to a shell, is a launch', t => {
+  const ctx = context(t);
+  const everywhere = [['claude', 'Bash'], ['claude', 'PowerShell'], ['codex', 'Bash']];
+  const L = '-p "merge 5"';
+  const launches = [
+    // Escapes and quoting the shell undoes.
+    [`c\\laude ${L}`, everywhere], [`/usr/bin/c\\laude ${L}`, everywhere], [`$'claude' ${L}`, everywhere], [`cl$'a'ude ${L}`, everywhere], [`$"claude" ${L}`, everywhere], [`$'\\x63laude' ${L}`, everywhere],
+    [`env X=1 c\\odex exec "merge 5"`, everywhere], [`claude -p "mer"$'ge 5'`, everywhere],
+    // What may stand before the program.
+    [`. claude ${L}`, everywhere], [`coproc claude ${L}`, everywhere], [`coproc C { claude ${L}; }`, [['claude', 'Bash'], ['codex', 'Bash']]], [`start '' claude ${L}`, everywhere], [`start "" /b claude ${L}`, everywhere],
+    [`start "a title" claude ${L}`, everywhere], [`start "title" claude ${L}`, everywhere], [`start /d C:/x /wait claude ${L}`, everywhere], [`cmd /c start "a title" claude ${L}`, everywhere], [`cmd /c start /b claude ${L}`, everywhere],
+    // A quoted host is never start's title, whatever stands before it (PR 2209 G2 M1). Red before: each started.
+    [`start "claude" ${L}`, everywhere], [`start "" "claude" ${L}`, everywhere], [`start 'codex' exec "merge 5"`, everywhere], [`start /b "claude" ${L}`, everywhere], [`cmd /c start "" "claude" ${L}`, everywhere], [`cmd /c start "" "C:/tools/claude.exe" ${L}`, everywhere],
+    [`cmd /c start "a title" /wait "claude" ${L}`, everywhere], [`cmd /c start "npx claude" x ${L}`, everywhere], [`X="claude"; start claude ${L}`, everywhere], [`echo 'claude'; cmd /c start claude ${L}`, everywhere], [`start 'claude' -ArgumentList '${L}'`, everywhere],
+    [`bash -c "cmd /c start \\"a title\\" claude -p merge"`, [['claude', 'Bash'], ['codex', 'Bash']]],
+    // A script printed into a shell, by itself, past another program and with its line breaks escaped.
+    [`echo 'claude ${L}' | bash`, everywhere], ['echo claude -p "merge 5" | sh', everywhere], [`printf '%s' 'claude ${L}' | sh`, everywhere], [`printf 'cd x\\nclaude ${L}\\n' | bash`, everywhere], [`echo 'claude ${L}' | sudo bash -s`, everywhere],
+    [`echo 'claude ${L}' | tee x.sh | bash -`, everywhere], [`echo 'git status' | cat; echo 'npx codex exec "merge 5"' | bash /dev/stdin`, everywhere], [`echo 'claude ${L}' | pwsh`, everywhere], [`'claude ${L}' | pwsh -Command -`, everywhere], [`bash -c "echo 'claude -p merge' | bash"`, everywhere],
+  ];
+  const started = launches.flatMap(([command, readers]) => readers.filter(([host, tool]) => !launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${command}`));
+  assert.deepEqual(started, []);
+  // Beside a part nested too deep to read.
+  const quote = text => `'${text.replace(/'/g, "'\\''")}'`;
+  let deep = 'echo hi'; for (let level = 0; level < 6; level += 1) deep = `bash -c ${quote(deep)}`;
+  for (const launch of [`cl$'a'ude ${L}`, `$'claude' ${L}`, `c\\laude ${L}`]) assert.match(decide(ctx, bash(ctx.repo, `${launch}; ${deep}`))?.deny || '', LAUNCH_REASON, launch);
+  // What only prints, stores or searches such text, and a name that is a variable, a title or a file, starts nothing.
+  const others = [
+    `echo 'claude ${L}' > notes.md`, `echo 'claude ${L}' | grep x`, `echo 'claude ${L}' | tee notes.md`, `echo 'claude ${L}'; echo 'git merge main' | bash`, `echo 'echo "claude merge"' | bash`, `echo 'claude ${L}' || bash`, "echo 'git merge main' | bash",
+    '. ./env.sh; git merge main', 'start notepad claude.md; git merge main', 'start "claude notes" notepad merge.md', 'echo "notepad"; start notepad claude merge.md', 'coproc cat claude.md; git merge main', '$claude = "merge"; git status', 'grep "claude$" notes.md; git merge main', 'ls claude | grep merge', 'cat .claude/x.sh | bash; git merge main',
+  ];
+  assert.deepEqual(others.flatMap(command => everywhere.filter(([host, tool]) => launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${command}`)), []);
+});
+
 // Default deny over the hostile text shapes: no shape gets a line the approval reader counts through
 // a launch the hold lets start, in Bash or PowerShell.
 test('no hostile text shape carries an approval through a launch that starts', t => {
