@@ -2,8 +2,8 @@
 
 // The merge train's closing-word check (toolkit-merge-train.cjs verify, join, eject and land).
 //
-// GitHub closes the task a closing word names (close, fix, resolve and their forms, a colon or not, across
-// any white space, a line break included: issue-closure.cjs closingReferences) in every commit message that
+// GitHub closes the task a closing word names (close, fix, resolve and their forms, a colon or not, and in a
+// commit message across a line break too: issue-closure.cjs closingReferences) in every commit message that
 // reaches the default branch and in the title and body of a pull request it marks merged. On 18 Dec 2026 a
 // member's commit subject ended "the same fix", its body began "#1808 row 132", and #1808 closed when train
 // PR 2195 landed, though no member closed it. So a closing word on a task that no landing member's own
@@ -45,8 +45,9 @@ class ClosingWords {
 
   // One problem for each task `text` closes that no member closes. `where` names the text, `when` the moment it
   // closes, and `step(target)` the way out (target null for a text the reader refuses: too long, too many closing words).
-  // `left` words it for an eject, where the member that leaves may be the one that closes it.
-  problems(text, { where, when, step, left = false }) {
+  // `left` words it for an eject, where the member that leaves may be the one that closes it, and `commit` says
+  // the text is a commit message.
+  problems(text, { where, when, step, left = false, commit = false }) {
     let refs;
     try { refs = closure.closingReferences(text, this.repository); } catch (error) { return [`${where} could not be read for closing words (${error.message}), so the tasks it closes ${when} are not known: ${step(null)}`]; }
     const lines = text.split(/\r?\n/);
@@ -56,8 +57,9 @@ class ClosingWords {
       if (seen.has(`${target}:${ref.line}`)) return [];
       seen.add(`${target}:${ref.line}`);
       const quote = lines.slice(ref.wordLine - 1, ref.line).map(line => line.trim()).filter(Boolean).join(' / ');
+      const doubt = closure.unprovedClosing(ref, commit);
       const at = ref.wordLine === ref.line ? `line ${ref.line}` : `lines ${ref.wordLine}-${ref.line}`;
-      return [`${where}, ${at} ("${quote.length > 160 ? `${quote.slice(0, 157)}...` : quote}"), closes ${target} ${when} (GitHub reads a closing word before a task number, across a line break too), but no member ${left ? 'left ' : ''}on the train closes ${target}: ${step(target)}`];
+      return [`${where}, ${at} ("${quote.length > 160 ? `${quote.slice(0, 157)}...` : quote}"), closes ${target} ${when} (GitHub reads a closing word before a task number${commit ? ', across a line break too' : ''}), but no member ${left ? 'left ' : ''}on the train closes ${target}: ${step(target)}${doubt && `.${doubt}`}`];
     });
   }
 
@@ -79,13 +81,13 @@ class ClosingWords {
   commits(commits, { aboard, holds, without, finished = true, again = 'run this again' }) {
     const when = 'when it reaches main';
     return commits.flatMap(({ sha, message }) => {
-      if (!this.problems(message, { where: '', when, step: () => '' }).length) return [];
+      if (!this.problems(message, { where: '', when, commit: true, step: () => '' }).length) return [];
       const held = aboard.filter(entry => holds(sha, entry.head));
       const [owner] = held;
       const whose = owner ? `#${owner.pr}${owner.ejected ? ' (ejected)' : ''}` : 'the train';
       const out = without(held.filter(entry => !entry.ejected));
       const step = target => (finished && owner && !owner.ejected ? this.#unlessFinished(`#${owner.pr}`, target, again, out) : out);
-      return this.problems(message, { where: `commit ${sha.slice(0, 12)} of ${whose}`, when, step, left: !finished }).map(problem => ({ pr: owner ? owner.pr : null, problem }));
+      return this.problems(message, { where: `commit ${sha.slice(0, 12)} of ${whose}`, when, commit: true, step, left: !finished }).map(problem => ({ pr: owner ? owner.pr : null, problem }));
     });
   }
 
