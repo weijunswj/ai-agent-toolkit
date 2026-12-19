@@ -101,7 +101,7 @@ test('a page that cannot be read for certain is never shown as all ticked, as on
   assert.deepEqual([counted, moved], [childRows.rowTicks(body).done_when, 0]);
 });
 
-test('a list and --open give one block per task, --open in band order with finished tasks left out; the parent is read once', () => {
+test('a list and --open give one block per task, --open in queue number order with finished tasks left out; the parent is read once', () => {
   const f = fixture([{ issue: 2 }, { issue: 3 }, { issue: 4, lifecycle: 'DONE' }, { issue: 5, lifecycle: 'PLANNED' }]);
   f.store.mutate('child', 3, { writer: holder, parentDoc: f.store.read('parent', 1).doc, change: doc => state.assignGate(doc, { assignment: 'g1-3', role: 'G1' }) });
   f.github.addComment(1, { body: 'TEST-20 OWNER-DECISION: #2 and #5 go first\n---\n- owner', createdAt: '2026-11-27T00:00:00Z' });
@@ -112,7 +112,7 @@ test('a list and --open give one block per task, --open in band order with finis
   assert.deepEqual(listed.tasks.map(task => task.owner_record?.record), ['TEST-20', 'TEST-20']);
   assert.equal(listed.tasks[0].owner_record.on, 1, 'a record on the parent that names the task');
   const open = f.json(['status', '--open']);
-  assert.deepEqual(open.tasks.map(task => [task.issue, task.status]), [[3, 'WORKING · IN PROGRESS'], [2, 'WORKING · NEXT UP'], [5, 'QUEUED']]);
+  assert.deepEqual(open.tasks.map(task => [task.issue, task.status]), [[2, 'WORKING · NEXT UP'], [3, 'WORKING · IN PROGRESS'], [5, 'QUEUED']]);
   assert.match(f.run(['status', '--open']).out, /^Status of 3 tasks under #1 \(state revision \d+\)\. Answer the owner from these lines, not from row counts alone\.$/m);
 });
 

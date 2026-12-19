@@ -418,6 +418,74 @@ test('M1 rows 9-11: --for-pr naming a merged PR, another task\'s PR or a fork\'s
   fx.refuses(fx.assign('G0', 'g0-a1', { extra: ['--for-pr', '161'] }), 'USAGE', '--for-pr on a G0');
 });
 
+// #1030 row 113 (a takeover review, 18 Dec 2026): these refusals said what was wrong and left the command that works
+// to be guessed. Each test runs the command its refusal names.
+// The command in brackets in a refusal that starts with `start`, as arguments, with each placeholder filled in.
+function named(run, start, fill = {}) {
+  const text = new RegExp(`(?:\\(|: )(${start} --[^).,]*)`).exec(run.error?.message || '')?.[1];
+  assert.ok(text, `names ${start}: ${run.error?.message || 'not refused'}`);
+  return text.split(/ (?![^<]*>)/).map(word => (word.startsWith('<') ? fill[word] ?? assert.fail(`${word} in ${text}`) : word));
+}
+
+test('row 113: assigning a G2 over an accepted G2, with or without --supersede, names the reopen that starts it', () => {
+  for (const extra of [[], ['--supersede', '--reason', 'recheck']]) {
+    const fx = fixture();
+    fx.setGate(TASK, { role: 'G2', state: 'RETIRED', assignment: { id: 'g2-a1', role: 'G2' } });
+    const run = fx.assign('G2', 'g2-a2', { extra });
+    fx.refuses(run, 'GATE_STATE', 'an accepted G2');
+    const command = named(run, 'reopen', { '<why>': 'delta review' });
+    assert.deepEqual(command, ['reopen', '--issue', String(TASK), '--role', 'G2', '--assignment', 'g2-a2', '--reason', 'delta review']);
+    assert.equal(fx.run(command).error, null);
+    assert.deepEqual([fx.child(TASK).gate.state, fx.child(TASK).gate.assignment], ['ASSIGNED', { id: 'g2-a2', role: 'G2' }]);
+  }
+  // --supersede with nothing live and another role: the plain assign.
+  const fx = fixture();
+  fx.setGate(TASK, { role: 'G1', state: 'RETIRED', assignment: { id: 'g1-a1', role: 'G1' } });
+  const run = fx.assign('G2', 'g2-a1', { extra: ['--supersede', '--reason', 'review'] });
+  fx.refuses(run, 'GATE_STATE', 'nothing live');
+  assert.equal(fx.run(named(run, 'assign')).error, null);
+  // An accepted G1 names the fix round's pull request too.
+  const build = fixture();
+  build.setGate(TASK, { role: 'G1', state: 'RETIRED', assignment: { id: 'g1-a1', role: 'G1' } });
+  assert.match(build.assign('G1', 'g1-a2').error.message, /--role G1 --assignment g1-a2 --reason <why>, with --for-pr <n> for a fix round on its open PR\)/);
+});
+
+test('row 113: a G1 return refused as EVIDENCE_STALE names the G2 to assign, and one sent back says the same head needs a second return', () => {
+  const returned = () => {
+    const fx = fixture();
+    fx.github.addPr(150, { head: sha(150), contexts: GREEN, branch: 'task/424', body: `Refs #${TASK}` });
+    assert.equal(fx.assign('G1', 'g1-a1').error, null);
+    assert.equal(fx.run(['return', '--issue', String(TASK), '--record', 'g1-a1.r1', '--assignment', 'g1-a1', '--at-head', sha(150)]).error, null);
+    const stale = fx.run(['return', '--issue', String(TASK), '--consume', 'g1-a1.r1', '--verdict', 'ACCEPT']);
+    fx.refuses(stale, 'EVIDENCE_STALE', 'no review yet');
+    return { fx, review: named(stale, 'assign', { '<new id>': 'g2-a1', '<why>': 'READY' }) };
+  };
+  const { fx, review } = returned();
+  assert.equal(fx.run(review).error, null, 'the review starts with no second return');
+  assert.deepEqual(fx.child(TASK).gate.assignment, { id: 'g2-a1', role: 'G2' });
+  // Sent back instead, as the old refusal offered: the review waits for a second return at the same head.
+  const back = returned();
+  assert.equal(back.fx.run(['return', '--issue', String(TASK), '--consume', 'g1-a1.r1', '--verdict', 'REOPEN']).error, null);
+  const waits = back.fx.run(back.review);
+  back.fx.refuses(waits, 'READY_NOT_RECORDED', 'the return is spent');
+  assert.match(waits.error.message, /Its return g1-a1\.r1 was sent back \(REOPEN\) and no longer counts: the same head needs a second return, under a new ID\./);
+  assert.equal(back.fx.run(named(waits, 'return', { '<new id>': 'g1-a1.r2' })).error, null);
+  assert.equal(back.fx.run(back.review).error, null);
+});
+
+test('row 113: --for-pr on a G2 is refused with the same start without it, for assign and reopen', () => {
+  const fx = fixture();
+  const assign = fx.assign('G2', 'g2-a1', { extra: ['--for-pr', '150'] });
+  fx.refuses(assign, 'USAGE', '--for-pr on a G2');
+  assert.match(assign.error.message, /^--for-pr goes with a G1 fix round; a G2 starts without it: .* Its review is of the pull request the task already tracks\. Nothing was written\.$/);
+  assert.equal(fx.run(named(assign, 'assign')).error, null);
+  fx.setGate(TASK, { state: 'RETIRED' });
+  const reopen = fx.run(['reopen', '--issue', String(TASK), '--reason', 'recheck', '--assignment', 'g2-a2', '--for-pr', '150']);
+  fx.refuses(reopen, 'USAGE', '--for-pr on a G2 reopen');
+  assert.equal(fx.run(named(reopen, 'reopen', { '<why>': 'recheck' })).error, null);
+  assert.deepEqual(fx.child(TASK).gate.assignment, { id: 'g2-a2', role: 'G2' });
+});
+
 test('M1 rows 12, 13: superseding a live G1 is its successor and starts; a G1 superseding a live G2 is a new build', () => {
   const fx = fixture();
   fx.openPrs(OPEN_PR_CAP + 1);
@@ -816,4 +884,18 @@ test('S2 fix 1 L1: an ENABLED repository whose merged binding read is stale is n
   assert.equal(load.ok, false);
   assert.equal('governance' in load, false);
   assert.match(load.error, /^governance is ENABLED here but programme commands cannot run yet \(the merged binding read is stale or incomplete\), so the open-PR cap's load is unknown and assign refuses new builds: read it again online with .*status.*, then retry$/);
+});
+
+// #1030 row 47 (PR 1933 G2 L6): ERROR governance (here a merged binding that asks for a newer Toolkit) is not a
+// stale or incomplete binding read, so the unknown-load message must not say it is. Red on 12d024d: it did.
+test('PR 1933 G2 L6: ERROR governance gives the unknown load without the stale-read reason, naming the status step', t => {
+  const governance = require('../scripts/toolkit-governance-state.cjs');
+  const f = trainFixture(t);
+  f.governed(null, { min_toolkit: '999.0.0' });
+  assert.equal(governance.governanceState(f.repo, f.opts.registryOptions).state, 'ERROR', 'the binding asks for a newer Toolkit');
+  const result = f.cli('load');
+  assert.equal(result.status, 2, result.stdout);
+  const load = JSON.parse(result.stdout);
+  assert.equal(load.ok, false);
+  assert.match(load.error, /^governance is ERROR here, so programme commands cannot run and the open-PR cap's load is unknown; assign refuses new builds: run .*status.* to see why \(such as an invalid merged binding, or one that asks for a newer Toolkit\), fix that, then retry$/);
 });

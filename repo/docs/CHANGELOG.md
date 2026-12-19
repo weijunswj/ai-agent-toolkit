@@ -1,5 +1,53 @@
 # Toolkit Changelog
 
+## 3.332.0
+
+### Added
+
+- **A review carries over new words in the pull request's own changelog note:** a commit that only rewords a bullet there no longer needs a delta review. The `Title:` line, the headings, the whole `### Older copies must update` section and the number of bullets must stay, and it must be the one note the branch adds. The turn-end check, the merge train's `find` and the merge hold judge it the same way.
+
+### Fixed
+
+- **A merge retry on a busy computer gets through:** when the landing check ran out of time, each retry asked GitHub for everything again and ran out again. The check now remembers for 30 minutes which heads and task pages that merge needed, so the next try asks for all of it in one read. It keeps the questions, never the answers: whatever may have changed is read again, and an unfinished read still refuses.
+- **The one merge retry is saved in one write:** the retry and its cleared count of failed reads are saved together, so a failed write never uses the retry up.
+- **Eject names the check to run next:** when a train eject cannot keep a closing word that was meant, the printed step now ends with `verify`, the command that proves the train again, instead of "run this again".
+- **A bridge lock file Windows is still removing is waited for:** the bridge stopped with a bare `EPERM` when it created its lock while another process was removing the last one. It now tries again for about 1.6 seconds, then refuses in plain words that say to run it again.
+- **A pull request behind its base says what updating costs:** `toolkit-merge-retry.cjs` now says that bringing the base in moves the head, so a delta review follows unless the merge train's `find` says the review carries.
+- **Programme refusals name the command that works:** assigning over an accepted gate names the `reopen`, a G1 return with no review names the G2 to assign over it, a return that was sent back is named as spent, and `--for-pr` on a G0 or G2 gives the same start without it.
+
+## 3.331.8
+
+### Changed
+
+- **One list by queue number:** the programme graph lists every open task in one list by queue number, lowest first, whatever its status, then the latest 10 completed. The In progress list, the native sub-issues, the owner waits and the archive parts follow the same order. Status words keep their meaning, and a free lane takes the same task as before.
+- **Open rows archive last, from the end of the list:** a page too long for GitHub moves completed and retired rows out first, then open rows with the highest queue numbers, in one part linked as `More open tasks`.
+- **A ready close takes no plain ack:** `ack` of `READY_TO_CLOSE` is refused and names the ways on: close the task, add the rows still owed, record what it waits on as a blocker, or hand the close to the owner with `ack --owner`. A handed-over close reads `Owner: OK to close` on the page and shows with the owner's steps until the task closes or another merge lands. A readable blocker that is not the owner's holds the finding back until it is met, and the close is not handed over while the task lists one or a note.
+- **Plainer lanes line after a compaction:** it says `started tasks with rows left`, not `held tasks`, which read like On hold.
+
+### Fixed
+
+- **A status word from another release keeps its place:** drawing one row on a page another Toolkit release drew no longer moves a status it does not know below the finished rows or blanks its Queue #.
+- **A pull request's STATUS line counts only its own reviews:** it no longer says an earlier head was reviewed because another pull request of the same task was, and a reviewed one no longer reads `none yet` on a task with many pull requests.
+- **Docs match the board:** the skill, the delivery guide and the enforcement map say what reads `IN PROGRESS` and `NEXT UP` now, a quiet live gate and an agent test started in the last day included.
+
+## 3.331.7
+
+### Fixed
+
+- **A broken merge check lets fewer branch writes through:** when Toolkit's merge check cannot load, the hooks' own short check now also refuses a GitHub call that moves a branch through GraphQL, or whose branch or path is filled in from a variable, on any line of the command. The merge check itself always refused both.
+- **Other programs may have an `api` command:** a script such as `node server.js api -X PUT "$URL"` beside a merge is no longer refused as GitHub's command-line tool under another name. A folder named `repos` no longer makes it look like one either. A copy of that tool under another name is still refused when anything in the command points at GitHub.
+- **A merge train's member must be a pull request:** a train that names an issue as a member now waits for the owner. Before, a comment on that issue could count as the member's review.
+
+## 3.331.6
+
+### Fixed
+
+- **A closing word before a line break is read as GitHub reads it:** the issue closure check, the merge hold and the closing-comment check now see a closing word (close, fix, resolve and their forms) whose task number starts the next line, a blank line between included. GitHub closed a task this way from a commit whose subject ended "the same fix" and whose body began with that task's number.
+- **A merge train refuses a closing word on a task no member closes:** `verify` reads every commit message the train carries to main, and `land` each member's and the train's own live title and body, and refuses a closing word on a task that no member's own `Closes`, `Fixes` or `Resolves` line names, giving the commit or body, its pull request, the lines and the step that works: the plain `Closes #n` line, or a rebuild without that member. `join` refuses such a pull request before anything is pushed.
+- **A train that took joiners can be rebuilt:** `build` drops the old train's record of the bump it reverted for a join, which `verify` then refused on the rebuilt train.
+- **The merge retry asks the owner after two unread results in a row:** when GitHub cannot be read twice in a row for the same pull request head, the retry stops and says to tell the owner, with GitHub's own words, instead of asking to be run again with no end. A read that answers starts the count over.
+- **The unknown-load message names the right cause:** where governance is ERROR (an invalid merged binding, or one that asks for a newer Toolkit), the merge train's `load` and `find`'s load line no longer blame a stale binding read; they name the status step that says why.
+
 ## 3.331.5
 
 ### Fixed

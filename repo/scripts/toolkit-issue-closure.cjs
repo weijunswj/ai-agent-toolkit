@@ -53,14 +53,13 @@ function originRepository(cwd, options) {
 // start-up stays as it was.
 function trainBumpFiles(files) {
   const { versionOnly } = require('./toolkit-risk-tier.cjs');
-  const { CHANGELOG_REL_PATH, FRAGMENT_DIR_REL_PATH } = require('./toolkit-version-at-merge.cjs');
-  const fragment = name => name.startsWith(`${FRAGMENT_DIR_REL_PATH}/`) && /^[^/]+\.md$/.test(name.slice(FRAGMENT_DIR_REL_PATH.length + 1)) && name !== `${FRAGMENT_DIR_REL_PATH}/README.md`;
+  const { CHANGELOG_REL_PATH, isFragment } = require('./toolkit-version-at-merge.cjs');
   let moved;
   return Array.isArray(files) && files.length > 0 && files.every(file => {
     const name = file?.filename;
     if (typeof name !== 'string') return false;
     if (name === CHANGELOG_REL_PATH) return file.status === 'modified';
-    if (fragment(name)) return ['added', 'removed'].includes(file.status);
+    if (isFragment(name)) return ['added', 'removed'].includes(file.status);
     if (file.status !== 'modified' || typeof file.patch !== 'string') return false;
     const changes = patchChanges(file.patch);
     if (versionOnly(name, changes, { risky: true })) return true;

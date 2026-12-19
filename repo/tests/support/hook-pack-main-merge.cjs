@@ -1,7 +1,7 @@
 'use strict';
 
 // The hook pack's landings (toolkit-hook-pack.cjs #landingFixture) where #2 moved past its G2 PASS only by a
-// merge of main. Each case gives every file's lines at the merge base, the reviewed head, main and the merge.
+// merge of main, or by one commit on its own changelog note (NOTES, at the end). For a merge, each case gives every file's lines at the merge base, the reviewed head, main and the merge.
 // In these the PASS does not carry, and a review of the fix is owed:
 // - moved_guard_fix: main adds a guard, changes the call after it and drops the next line, and the hand fix
 //   puts the effect #2 inserts before that guard (PR 2101 G2 M2, probe E);
@@ -49,6 +49,7 @@ const blob = lines => {
 // `reviewed` to `head` are that merge, with each comparison and text the carry reader asks for; otherwise the
 // answers come back unchanged.
 function withMainMerge(landing, repository, { reviewed, head }, answers) {
+  if (NOTES[landing]) return withNoteEdit(NOTES[landing], repository, { reviewed, head }, answers);
   const files = CASES[landing];
   if (!files) return answers;
   const order = [BASE, reviewed, MAIN, head];
@@ -64,6 +65,26 @@ function withMainMerge(landing, repository, { reviewed, head }, answers) {
     ...compare(reviewed, head, reviewed, merge), ...compare(MAIN, head, MAIN, merge),
     ...compare(MAIN, reviewed, BASE), ...compare(reviewed, MAIN, BASE),
     ...Object.fromEntries(Object.entries(files).flatMap(([file, texts]) => texts.map((lines, index) => [`repos/${repository}/contents/${file}?ref=${order[index]}`, { encoding: 'base64', content: Buffer.from(`${lines.join('\n')}\n`).toString('base64') }]))),
+  };
+}
+
+// One commit on #2's own changelog note, as [the note at the reviewed head, the note at the head]:
+// - moved_note_wording: only a bullet's words change (PR 2203 at 4d0cc74), so the PASS carries;
+// - moved_note_heading: its heading changes too, which moves the release level, so a review is owed.
+const NOTE = 'repo/docs/changelog.d/fixture-change.md';
+const NOTES = {
+  moved_note_wording: [['### Fixed', '', '- **A fix:** it writes the file once.'], ['### Fixed', '', '- **A fix:** it writes the file only once every check passes.']],
+  moved_note_heading: [['### Fixed', '', '- **A fix:** it writes the file once.'], ['### Added', '', '- **A fix:** it writes the file only once every check passes.']],
+};
+function withNoteEdit([before, after], repository, { reviewed, head }, answers) {
+  const text = lines => ({ encoding: 'base64', content: Buffer.from(`${lines.join('\n')}\n`).toString('base64') });
+  return {
+    ...answers,
+    [`repos/${repository}`]: { default_branch: 'main' },
+    [`repos/${repository}/commits/${head}`]: { sha: head, files: [{ filename: NOTE, status: 'modified', sha: blob(after), patch: patch(before, after) }] },
+    [`repos/${repository}/compare/main...${head}`]: { status: 'ahead', total_commits: 2, commits: [], files: [{ filename: FILE, status: 'modified', patch: patch(['one();'], ['two();']) }, { filename: NOTE, status: 'added', sha: blob(after), patch: patch([], after) }] },
+    [`repos/${repository}/contents/${NOTE}?ref=${reviewed}`]: text(before),
+    [`repos/${repository}/contents/${NOTE}?ref=${head}`]: text(after),
   };
 }
 

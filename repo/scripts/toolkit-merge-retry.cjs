@@ -21,7 +21,8 @@
 //   5. Still no reason: it names the same merge command, once for each head (kept for a day with the merge
 //      approvals). The approval the refused merge used counts once more for that head (the merge hold's
 //      MergeApprovals.tryAgain). A second refusal goes to the owner, with GitHub's words.
-// A read that fails or runs out of time decides nothing: it says so, and the same command is run again.
+// A read that fails or runs out of time decides nothing: it says so, and the same command is run again. A
+// second such run in a row for the same head goes to the owner with GitHub's words (kept with the approvals).
 //
 // --live reads GitHub facts from a JSON file instead of `gh`, read again on each read:
 //   { "<pr>": { "state": "OPEN", "isDraft": false, "headRefOid": "<sha>", "baseRefName": "main",
@@ -51,13 +52,16 @@ const PULL_FIELDS = 'state,isDraft,headRefOid,baseRefName,mergeable,mergeStateSt
 // Toolkit's hooks, another hook or the app write, which stand over GITHUB, since a refusal may quote the command.
 const GITHUB = /\(mergePullRequest\)|\bpull request (?:\S*#\d+ )?is not mergeable\b|\bHTTP [45]\d\d\b[^\n]*\bgithub\.com\/|\/pulls\/\d+\/merge: [45]\d\d\b/i;
 const OTHERS = /\bToolkit: |\bmerge (?:hold|card|guard)\b|\bhook (?:error|denied|blocked|refused)|\b(?:Pre|Post)ToolUse\b|\bpermission\b[^\n]*\b(?:denied|declined|rejected|not granted)\b|\bauto[- ]mode\b|\buser (?:doesn't|does not|rejected|declined|denied)\b/i;
-// A reason in GitHub's words, and what comes next for it.
+// What bringing the base into a passed pull request takes (#1030 row 113): its head moves, and nobody said that this can
+// cost a review. The finder judges whether the PASS carries, as it does for the landing.
+const updateStep = (base, pr) => `bring ${base} into it and wait for its checks. That moves its head, so a delta review follows unless the merge train's find says its PASS carries (${new LandingCommands().train('find', `--pr ${pr}`)}); gh pr update-branch ${pr} makes a plain merge, and its --rebase makes new commits that no PASS carries over`;
+// A reason in GitHub's words, and what comes next for it (a function takes the pull request's number).
 const REASONS = Object.freeze([
   [/\bstatus checks?\b|\bchecks? (?:\S+ ){0,4}(?:fail|expected|pending|in progress|not (?:passed|completed))/i, 'a check', 'get that check green first'],
   [/\bconflict|\bcannot be cleanly created\b/i, 'a conflict', 'resolve it on the branch'],
   [/\bhead (?:branch|ref|sha|commit) (?:was|has been) (?:modified|changed|updated)\b|\bhead sha\b|\bexpected head\b/i, 'a moved head', 'the new head needs its own review and checks, and the owner\'s approval of it'],
   [/\bapproving review|\bapproval\b|\breviews? (?:is |are )?required\b|\brequires? review\b|\bchanges (?:were )?requested\b|\bcode owner/i, 'a missing approval', 'get that approval first'],
-  [/\bnot up[- ]to[- ]date\b|\bout[- ]of[- ]date\b|\bbehind the base\b/i, 'a branch behind its base', 'bring the base into it and wait for its checks'],
+  [/\bnot up[- ]to[- ]date\b|\bout[- ]of[- ]date\b|\bbehind the base\b/i, 'a branch behind its base', pr => updateStep('the base', pr)],
   [/\bdraft\b/i, 'a draft', 'mark it ready first'],
   [/\bconversations?\b/i, 'an unresolved conversation', 'resolve it first'],
   [/\bmerge queue\b/i, 'a merge queue', 'this repository lands through GitHub\'s merge queue'],
@@ -101,12 +105,12 @@ class LiveReader {
 const oneLine = words => words.replace(/\s+/g, ' ').trim().slice(0, 500);
 
 // What the words alone say: { github } whether GitHub wrote them, with { reason, next } where they name one.
-function readWords(words) {
+function readWords(words, pr) {
   // A repository's own name or address is no reason (owner/draft-tool#12).
   const plain = words.replace(/https?:\/\/\S+|\S*#\d+/g, ' ');
   if (OTHERS.test(plain) || !GITHUB.test(words)) return { github: false };
   const named = REASONS.find(([pattern]) => pattern.test(plain));
-  return { github: true, reason: named ? named[1] : null, next: named ? named[2] : null };
+  return { github: true, reason: named ? named[1] : null, next: named ? (typeof named[2] === 'function' ? named[2](pr) : named[2]) : null };
 }
 
 // Reads a refused merge and decides whether it is tried once more. The reader (GitHubReader or LiveReader),
@@ -116,8 +120,17 @@ class MergeRetry {
     Object.assign(this, { reader, approvals, repository, required, producers, now, sleep });
   }
 
+  // A read that gives no answer decides nothing once; a second in a row for the same head goes to the owner, so a
+  // computer whose reads keep failing never loops the retry with the owner unaware (MergeApprovals.unreadBefore).
   async run({ pr, head, words }) {
-    const said = readWords(words);
+    const result = await this.#decide({ pr, head, words });
+    const unread = result.state === 'unread';
+    if (!this.approvals.unreadBefore(this.repository, pr, head, unread) || !unread) return result;
+    return this.#owner(pr, head, `"${oneLine(words)}"`, result, { twice: true });
+  }
+
+  async #decide({ pr, head, words }) {
+    const said = readWords(words, pr);
     const quote = `"${oneLine(words)}"`;
     if (!said.github) return this.#stop('not-github', `these words do not read as GitHub refusing the merge, so it is not tried again: ${quote}. A refusal by Toolkit's merge hold, another hook or the app is never retried this way: do what it says`);
     if (said.reason) return this.#stop('named', `GitHub named the reason for refusing #${pr}, ${said.reason}, so it is not tried again as it is: ${said.next}. GitHub said: ${quote}`);
@@ -155,7 +168,7 @@ class MergeRetry {
     const review = String(pull.reviewDecision || '').toUpperCase();
     if (pull.isDraft || state === 'DRAFT') return named('named', 'is a draft: mark it ready first');
     if (mergeable === 'CONFLICTING' || state === 'DIRTY') return named('named', `conflicts with ${pull.baseRefName}: resolve it on the branch`);
-    if (state === 'BEHIND') return named('named', `is behind ${pull.baseRefName}: bring ${pull.baseRefName} into it and wait for its checks`);
+    if (state === 'BEHIND') return named('named', `is behind ${pull.baseRefName}: ${updateStep(pull.baseRefName, pr)}`);
     if (review === 'REVIEW_REQUIRED' || review === 'CHANGES_REQUESTED') return named('named', `waits for ${review === 'REVIEW_REQUIRED' ? 'an approving review' : 'a reviewer who asked for changes'} on GitHub: get that approval first`);
     if (checks.failed.length) return named('named', `has a failed check at ${head.slice(0, 12)} (${checks.failed.join(', ')}): fix it first`);
     if (checks.running.length) return named('named', `has a check still running at ${head.slice(0, 12)} (${checks.running.join(', ')}): merge once it passes`);
@@ -165,11 +178,12 @@ class MergeRetry {
     return null;
   }
 
-  #owner(pr, head, quote, unread) {
-    return this.#stop('owner', `GitHub refused #${pr} at ${head.slice(0, 12)} again after the one retry, so it is not tried a third time. Tell the owner now, with GitHub's own words: ${quote}.${unread ? ' Say too that the pull request could not be read just now, so its state is not known.' : ' Nothing on the pull request explains it.'} The owner decides what happens next`);
+  #owner(pr, head, quote, unread, { twice = false } = {}) {
+    const why = twice ? `#${pr} at ${head.slice(0, 12)} could not be read twice in a row (${oneLine(unread.why)}), so the merge is not tried again from here` : `GitHub refused #${pr} at ${head.slice(0, 12)} again after the one retry, so it is not tried a third time`;
+    return this.#stop('owner', `${why}. Tell the owner now, with GitHub's own words: ${quote}.${unread ? ' Say too that the pull request could not be read just now, so its state is not known.' : ' Nothing on the pull request explains it.'} The owner decides what happens next`);
   }
 
-  #unread(pr, why) { return this.#result('unread', 2, `#${pr} could not be read in full (${oneLine(why)}), so nothing was decided: run this command again before any merge`); }
+  #unread(pr, why) { return { ...this.#result('unread', 2, `#${pr} could not be read in full (${oneLine(why)}), so nothing was decided: run this command again before any merge (a second read like this goes to the owner)`), why }; }
 
   #stop(state, summary) { return this.#result(state, 1, summary); }
 

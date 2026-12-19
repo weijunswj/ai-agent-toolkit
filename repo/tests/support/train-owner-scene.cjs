@@ -33,7 +33,7 @@ const scenes = new Map();
 function scene(kind) {
   if (!scenes.has(kind)) scenes.set(kind, make(KINDS[kind]));
   const s = scenes.get(kind);
-  return Object.assign(s, { body: s.written, head: s.built, main: s.f.git('rev-parse', 'main'), user: LOGIN, tiers: { ...KINDS[kind].tiers }, reads: 0, open: null, comments: {}, mainAfter: null, github: 200, rest: false, cut: 0, more: false });
+  return Object.assign(s, { body: s.written, head: s.built, main: s.f.git('rev-parse', 'main'), user: LOGIN, tiers: { ...KINDS[kind].tiers }, reads: 0, open: null, comments: {}, mainAfter: null, github: 200, rest: false, issues: [], cut: 0, more: false });
 }
 
 const STAMPED = 'setup.json';
@@ -85,14 +85,16 @@ function make({ paths, tiers, carried = false }) {
   s.verdict = (pr, tier, at = heads[pr]) => ({ body: `Toolkit-G2: PASS ${at} tier=${tier}\nRoute: x`, authorAssociation: 'OWNER', createdAt: '2026-12-16T00:00:00Z', updatedAt: '2026-12-16T00:00:00Z' });
   // GitHub as the hold reads it: the train pull request (its body as `s.body` says now), the signed-in
   // account, the open pull requests and each member's comments, through GraphQL, and through REST too with
-  // `s.rest`.
+  // `s.rest`. A number in `s.issues` is an issue, not a pull request.
   const comments = number => s.comments[number] || (heads[number] ? [s.verdict(number, s.tiers[number] || 'NORMAL')] : []);
-  const open = () => s.open || [...Object.entries(heads).map(([pr, headRefOid]) => ({ number: Number(pr), headRefOid })), { number: 50, headRefOid: s.head }];
+  const open = () => s.open || [...Object.entries(heads).map(([pr, headRefOid]) => ({ number: Number(pr), headRefOid })).filter(({ number }) => !s.issues.includes(number)), { number: 50, headRefOid: s.head }];
   s.transport = signedIn(LOGIN, (method, endpoint, body) => {
     if (/\/pulls\/50$/.test(endpoint)) return { status: 200, json: { number: 50, title: 'Merge train', body: s.body, commits: 0, head: { sha: s.head.toLowerCase() }, user: { login: s.user, type: 'User' } } };
     if (/\/pulls\/50\/commits\?/.test(endpoint)) return { status: 200, json: [] };
     if (NEWEST.test(endpoint)) return s.main ? { status: 200, json: [{ sha: s.main }] } : { status: 502 };
     if (s.rest && /\/pulls\?state=open&/.test(endpoint)) return { status: 200, json: open().map(({ number, headRefOid }) => ({ number, head: { sha: headRefOid } })) };
+    const pull = s.rest && /\/pulls\/(\d+)$/.exec(endpoint);
+    if (pull) return heads[pull[1]] && !s.issues.includes(Number(pull[1])) ? { status: 200, json: { number: Number(pull[1]), state: 'closed' } } : { status: 404, json: { message: 'Not Found' } };
     const issue = s.rest && /\/issues\/(\d+)\/comments\?per_page=100&page=(\d+)$/.exec(endpoint);
     if (issue) {
       return { status: 200, json: comments(Number(issue[1])).slice((issue[2] - 1) * 100, issue[2] * 100).map(node => ({ body: node.body, author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt })) };
@@ -108,7 +110,9 @@ function make({ paths, tiers, carried = false }) {
     if (/pullRequests\(/.test(body.query)) {
       repository.pullRequests = { pageInfo: { hasNextPage: s.more === true, endCursor: 'next' }, nodes: open() };
     }
-    return { status: 200, json: { data: { repository } } };
+    const missing = s.issues.filter(number => `p${number}` in repository);
+    for (const number of missing) repository[`p${number}`] = null;
+    return { status: 200, json: { data: { repository }, ...(missing.length ? { errors: missing.map(number => ({ type: 'NOT_FOUND', path: ['repository', `p${number}`], message: `Could not resolve to a PullRequest with the number of ${number}.` })) } : {}) } };
   });
   return s;
 }

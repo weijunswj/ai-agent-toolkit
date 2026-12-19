@@ -160,7 +160,6 @@ test('a reason found on the pull request, before the wait or after it, stops the
 });
 
 test('a read that fails, runs out of time or gives no answer decides nothing and never reads as a pass', async t => {
-  const f = fixture(t);
   const late = new Error('the read ran out of time after 3 minutes');
   for (const [name, setup, text] of [
     ['the pull request, before the wait', { pulls: [late] }, /ran out of time after 3 minutes/],
@@ -169,12 +168,13 @@ test('a read that fails, runs out of time or gives no answer decides nothing and
     ['an answer with no head', { pulls: [{ state: 'OPEN' }] }, /names no state or head/],
     ['GitHub still working out a conflict after the wait', { pulls: [{ ...READY, mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' }] }, /has not worked out yet whether it conflicts/],
   ]) {
+    // Each on its own computer: an unanswered read is kept, so a second one in a row goes to the owner (below).
     await t.test(name, async t => {
-      const pc = computer(t, { f, ...setup });
+      const pc = computer(t, setup);
       const result = await pc.run(UNEXPLAINED['not mergeable']);
       assert.deepEqual([result.state, result.exit], ['unread', 2], result.summary);
       assert.match(result.summary, text);
-      assert.match(result.summary, /nothing was decided: run this command again before any merge/);
+      assert.match(result.summary, /nothing was decided: run this command again before any merge \(a second read like this goes to the owner\)$/);
       assert.doesNotMatch(result.summary, /gh pr merge \d/);
       assert.equal(new hold.MergeApprovals({ registryOptions: pc.f.opts.registryOptions }).triedAgain(SLUG, 12, HEAD), false);
     });
@@ -187,6 +187,66 @@ test('a read that fails, runs out of time or gives no answer decides nothing and
   const told = await pc.run(UNEXPLAINED['not mergeable']);
   assert.equal(told.state, 'owner', told.summary);
   assert.match(told.summary, /could not be read just now, so its state is not known/);
+});
+
+// #1030 row 114 (PR 2182 G2 L1): reads that keep failing on a busy computer looped the retry with no limit and
+// the owner never heard GitHub's refusal. Red before: the second run said to run it again, as the first did.
+test('a second read in a row that gives no answer goes to the owner with GitHub\'s words; an answered read starts over', async t => {
+  const late = new Error('the read ran out of time after 3 minutes');
+  const words = UNEXPLAINED['not mergeable'];
+  const pc = computer(t, { pulls: [late, late, late, { ...READY, isDraft: true }, late] });
+  const first = await pc.run(words);
+  assert.deepEqual([first.state, first.exit], ['unread', 2], first.summary);
+  // Another head keeps its own count.
+  const other = await pc.run(words, { head: NEXT });
+  assert.deepEqual([other.state, other.exit], ['unread', 2], other.summary);
+  const second = await pc.run(words);
+  assert.deepEqual([second.state, second.exit], ['owner', 1], second.summary);
+  assert.equal(second.summary, `#12 at ${HEAD.slice(0, 12)} could not be read twice in a row (the read ran out of time after 3 minutes), so the merge is not tried again from here. Tell the owner now, with GitHub's own words: "${words}". Say too that the pull request could not be read just now, so its state is not known. The owner decides what happens next`);
+  assert.deepEqual(pc.waits, [], 'no wait for a read that never answered');
+  // A read that answers (here a draft, a named reason) clears the count, so the next failed read decides nothing again.
+  assert.equal((await pc.run(words)).state, 'named');
+  const again = await pc.run(words);
+  assert.deepEqual([again.state, again.exit], ['unread', 2], again.summary);
+  assert.equal(new hold.MergeApprovals({ registryOptions: pc.f.opts.registryOptions }).triedAgain(SLUG, 12, HEAD), false, 'the one retry is still unused');
+});
+
+// Task 1030 row 120 (PR 2201 G2 L4). Red before: the retry was noted in one write and the count of failed reads
+// cleared in a second, so when that one failed the run named no merge, and the next told the owner GitHub had
+// refused again after the one retry, which never ran.
+test('the one retry and the cleared count are saved in one write, so a write that fails never uses the retry up', async t => {
+  const late = new Error('the read ran out of time after 3 minutes');
+  const words = UNEXPLAINED['not mergeable'];
+  // The approvals store's writes: `fail` is the one that fails, as on a computer at full load.
+  const store = { writes: 0, fail: 0 };
+  const rename = fs.renameSync;
+  t.after(() => { fs.renameSync = rename; });
+  fs.renameSync = (from, to) => {
+    if (path.basename(String(to)).startsWith('merge-approvals') && (store.writes += 1) === store.fail) throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' });
+    return rename(from, to);
+  };
+  const started = async () => {
+    const pc = computer(t, { pulls: [late, READY] });
+    assert.equal((await pc.run(words)).state, 'unread');
+    store.writes = 0;
+    return pc;
+  };
+  store.fail = 0;
+  const whole = await started();
+  assert.equal((await whole.run(words)).state, 'retry');
+  assert.equal(store.writes, 1, 'one write for both');
+  for (const fail of [1, 2]) {
+    const pc = await started();
+    store.fail = fail;
+    const first = await pc.run(words).catch(error => error);
+    store.fail = 0;
+    if (fail === 1) {
+      assert.match(first.message, /EPERM/);
+      assert.equal((await pc.run(words)).state, 'retry', 'nothing was saved, so the next run names the retry');
+    } else assert.equal(first.state, 'retry');
+    // Only now has the retry been named, so only a refusal after it goes to the owner.
+    assert.match((await pc.run(words)).summary, /again after the one retry/);
+  }
 });
 
 test('a gh that never answers is stopped and said to have run out of time', () => {
@@ -258,7 +318,12 @@ test('the command line: exit 1 for a named reason, exit 2 for what it cannot rea
   fs.writeFileSync(file, UNEXPLAINED['not mergeable']);
   fs.writeFileSync(live, JSON.stringify({ 12: { ...READY, mergeStateStatus: 'BEHIND' }, ...checkFacts.live(HEAD, checkFacts.GREEN) }));
   const named = cli(...base);
-  assert.deepEqual([named.status, named.stdout], [1, '#12 is behind main: bring main into it and wait for its checks\n'], named.stderr);
+  // Bringing main in moves a passed head, so the step says what that costs and how to tell (#1030 row 113).
+  assert.equal(named.status, 1, named.stderr);
+  assert.match(named.stdout, /^#12 is behind main: bring main into it and wait for its checks\. That moves its head, so a delta review follows unless the merge train's find says its PASS carries \(node "[^"]+toolkit-merge-train\.cjs" find --pr 12 --out <file>\); gh pr update-branch 12 makes a plain merge, and its --rebase makes new commits that no PASS carries over\n$/);
+  fs.writeFileSync(file, NAMED['a branch behind its base']);
+  assert.match(cli(...base).stdout, /it is not tried again as it is: bring the base into it and wait for its checks\. That moves its head, so a delta review follows unless .* find --pr 12 --out <file>\)/);
+  fs.writeFileSync(file, UNEXPLAINED['not mergeable']);
   fs.writeFileSync(live, '{');
   const unread = cli(...base, '--json');
   assert.equal(unread.status, 2, unread.stderr);

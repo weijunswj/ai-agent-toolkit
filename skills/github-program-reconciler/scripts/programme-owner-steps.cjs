@@ -8,7 +8,8 @@
 //   kind     'decision': a gate or task waits on the owner's answer (a question, a card, a typed merge OK;
 //            with merge: true, the OK to merge the open PR at at_head);
 //            'uat': a test the owner owes, once the agent's UAT PASSED or found it owner-only;
-//            'close_ok': only the owner's OK to close is left (an open OWNER_OK_CLOSE finding).
+//            'close_ok': only the owner's OK to close is left (an open OWNER_OK_CLOSE finding, or a close the
+//            controller handed over with ack --owner).
 //   pr       the pull request number, or null: for uat and close_ok the PR that merged at at_head (owedPr).
 //   at_head  the head the UAT is owed at (uat, close_ok) or the PR head (decision), or null.
 //   needs    uat only: the Toolkit version in repo/contracts/toolkit-local-bridge/version.json at at_head,
@@ -55,7 +56,7 @@ function mergeHeld(outcome, child, carries) {
   return reviewed === pr.head || carries(reviewed, pr.head) !== false;
 }
 
-// The owner steps of the tasks in `docs` (a Map of child documents), in the stored board order (storedOrder).
+// The owner steps of the tasks in `docs` (a Map of child documents), in the graph's order (graphOrder).
 // `versionAt(head)` gives a UAT's needs and `carries(from, to)` whether a passed review at `from` still
 // holds at the PR head `to` (carryReader; without it, only a verdict at the PR head counts). A held
 // merge is its own step (a decision with `merge: true`), first on its task, and never folded into a test
@@ -64,7 +65,7 @@ function mergeHeld(outcome, child, carries) {
 function ownerSteps({ parent, docs, versionAt, carries = () => false }) {
   const closeOk = new Set(state.openFindings(parent.attention).filter(entry => entry.code === 'OWNER_OK_CLOSE').map(entry => entry.issue));
   const waits = new Map(state.ownerWaits(parent, docs).map(wait => [wait.issue, wait]));
-  return state.storedOrder(parent, docs, new Map()).flatMap(outcome => {
+  return state.graphOrder(parent, docs, new Map()).flatMap(outcome => {
     const { issue } = outcome;
     const child = docs.get(issue);
     // ownerWaits already leaves out what a blocker holds; a held merge reads it here (state.waitsOnBlocker).
@@ -74,6 +75,7 @@ function ownerSteps({ parent, docs, versionAt, carries = () => false }) {
     if (!wait || wait.after) return held;
     // ownerWaits gives a full SHA or null for head, and an owner's UAT always has its full uat_head.
     if (wait.ask === 'decision') return held.length ? held : [{ issue, kind: 'decision', pr: wait.pr, at_head: wait.head, needs: null }];
+    if (wait.close) return [...held, { issue, kind: 'close_ok', pr: owedPr(child, null), at_head: wait.head, needs: null }];
     const pr = owedPr(child, wait.uat_head);
     if (closeOk.has(issue)) return [...held, { issue, kind: 'close_ok', pr, at_head: wait.uat_head, needs: null }];
     return [...held, { issue, kind: 'uat', pr, at_head: wait.uat_head, needs: versionAt(wait.uat_head) }];
@@ -123,8 +125,8 @@ const blocksMeet = (a, b) => a.some(x => b.some(y => x.start <= y.end && y.start
 
 // The carry reader: whether a passed review at `from` still holds at the PR head `to`. It holds when
 // every commit on the first-parent path from `to` back to `from` is either a clean merge of the default
-// branch or a commit that changes only version stamps and changelog notes (the merge train's bump
-// reader). A merge of the default branch is clean when its second parent is on that branch and both:
+// branch, a commit that changes only version stamps and changelog notes (the merge train's bump
+// reader), or one that only rewords the pull request's own changelog note (ownNoteWording). A merge of the default branch is clean when its second parent is on that branch and both:
 // - git makes it with no conflict: in each file both sides changed against their merge base (the branch,
 //   and the default branch), no block of changed lines on one side overlaps or touches a block on the
 //   other (changedBlocks), and neither side added, removed or renamed it; or each file where they meet is
@@ -310,13 +312,31 @@ function carryReader({ transport, repository }) {
     }
     return short;
   };
+  // The default branch's name, read once.
+  const mainName = () => {
+    defaultBranch ??= get(`repos/${repository}`).default_branch;
+    if (typeof defaultBranch !== 'string' || !defaultBranch) throw new Error('unreadable');
+    return encodeURIComponent(defaultBranch);
+  };
+  // Whether a commit changes nothing but the wording of the pull request's own changelog note
+  // (toolkit-version-at-merge.cjs wordingOnly, read from the note's two texts): true, false or 'unknown' (a
+  // list cut short). Its own note is the one note the branch adds against the default branch: with another one
+  // there, as on a branch stacked on another pull request, whose it is cannot be told, so it never carries.
+  const ownNoteWording = (sha, parent, files) => {
+    const { isFragment, wordingOnly } = require('../../../repo/scripts/toolkit-version-at-merge.cjs');
+    if (!Array.isArray(files) || files.length !== 1 || files[0]?.status !== 'modified' || !isFragment(files[0].filename)) return false;
+    const branch = get(`repos/${repository}/compare/${mainName()}...${sha}`).files;
+    if (!whole(branch)) return 'unknown';
+    const notes = branch.filter(file => names(file).some(isFragment));
+    if (notes.length !== 1 || notes[0].status !== 'added' || notes[0].filename !== files[0].filename) return false;
+    const [before, after] = [parent, sha].map(ref => text(ref, files[0].filename));
+    return before !== null && after !== null && wordingOnly(before, after);
+  };
   // One merge of the default branch: true (clean, generated-only or fixed in place), false, 'unknown' (a list
   // of changed files is cut short), { cannot } (files it could not judge) or { short } (only hand-fixed files
   // hold lines to check).
   const cleanMainMerge = (merge, [first, second], head) => {
-    defaultBranch ??= get(`repos/${repository}`).default_branch;
-    if (typeof defaultBranch !== 'string' || !defaultBranch) throw new Error('unreadable');
-    if (!['ahead', 'identical'].includes(get(`repos/${repository}/compare/${second}...${encodeURIComponent(defaultBranch)}?per_page=1`).status)) return false;
+    if (!['ahead', 'identical'].includes(get(`repos/${repository}/compare/${second}...${mainName()}?per_page=1`).status)) return false;
     // compare A...B is B against the merge base of A and B, so these two share one base.
     const branchCompare = get(`repos/${repository}/compare/${second}...${first}`);
     const branchFiles = branchCompare.files;
@@ -378,7 +398,10 @@ function carryReader({ transport, repository }) {
       const parents = commits.get(sha);
       if (parents.length === 1) {
         const { trainBumpFiles } = require('../../../repo/scripts/toolkit-issue-closure.cjs');
-        if (!trainBumpFiles(get(`repos/${repository}/commits/${sha}`).files)) return { verdict: 'FULL' };
+        const changed = get(`repos/${repository}/commits/${sha}`).files;
+        const carries = trainBumpFiles(changed) || ownNoteWording(sha, parents[0], changed);
+        if (!carries) return { verdict: 'FULL' };
+        if (carries === 'unknown') unknown = true;
       } else if (parents.length === 2) {
         const clean = cleanMainMerge(sha, parents, to);
         if (clean === false) return { verdict: 'FULL' };

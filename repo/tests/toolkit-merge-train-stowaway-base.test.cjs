@@ -9,6 +9,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const trainScript = require('../scripts/toolkit-merge-train.cjs');
 const { fixture, built } = require('./support/merge-train-fixture.cjs');
 const { buildTrain, run, stackedPair } = require('./support/merge-train-carried.cjs');
 
@@ -55,4 +56,38 @@ test('build and join count as stowaways only open pull requests based on the def
   const joined = run(f, 'join', '--manifest', first.out, '--add', add, '--main', 'main', '--live', openOn(f, 'join-other', 'main', [[50, first.result.head, 'main'], [2, b, 'main'], [9, a2, 'feature/x']]));
   assert.equal(joined.ok, true, JSON.stringify(joined));
   assert.deepEqual(joined.joined, [2]);
+});
+
+// #1030 row 116: on 18 Dec 2026 commit c6c0524 of PR 2186 ended its subject with "the same fix" and began its
+// body with "#1808 row 132"; GitHub closed #1808 when train PR 2195 landed, though PR 2186 only said Refs #1808.
+test('verify refuses a commit whose closing word names a task no member closes, naming the commit, member and lines', t => {
+  const f = fixture(t);
+  const incident = 'Governance items owed until read current, a yes stands for the same fix\n\n#1808 row 132: items a shown governance table hands to the controller are saved per repository.\n\n#1546 row 159: a table shown unchanged is one line.';
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' }, undefined, incident);
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' }, undefined, 'Fixes #34 and the README');
+  const three = f.branch('pr-3', { 'd.txt': 'd\n' }, undefined, 'Resolves: example/repo#5\n\nand fixed other/repo#9');
+  const members = [f.member(1, one, { links: ['Refs #1808', 'Refs #1546'] }), f.member(2, two, { links: ['Closes #34'] }), f.member(3, three, { links: ['Refs #5'] })];
+  const { result, out } = built(f, members);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  const verify = manifest => trainScript.run(['verify', '--manifest', manifest, '--head', result.head, '--main', 'main'], f.repo, f.opts);
+  const why = (target, at, quote, pr, head) => new RegExp(`^commit ${head.slice(0, 12)} of #${pr}, ${at} \\("${quote}"\\), closes ${target} when it reaches main `);
+  const named = (problems, expected) => {
+    assert.equal(problems.length, expected.length, problems.join('\n'));
+    for (const pattern of expected) assert.equal(problems.filter(problem => pattern.test(problem)).length, 1, `${pattern}\n${problems.join('\n')}`);
+  };
+  const other = why('other/repo#9', 'line 3', 'and fixed other/repo#9', 3, three);
+  const checked = verify(out);
+  assert.equal(checked.ok, false);
+  named(checked.problems, [
+    // A quote over 160 characters is cut.
+    why('#1808', 'lines 1-3', 'Governance items owed until read current, a yes stands for the same fix / #1808 row 132: items a shown governance table hands to the controller are saved per\\.\\.\\.', 1, one),
+    why('#5', 'line 1', 'Resolves: example/repo#5', 3, three),
+    other,
+  ]);
+  // Once #1 and #3 close what their commits name, only the other repository's task is left: no member's link
+  // line can close one there. #2's "Fixes #34" was never a problem, as #2 closes #34.
+  const closing = JSON.parse(fs.readFileSync(out, 'utf8'));
+  closing.members[0].links = ['Closes #1808', 'Refs #1546'];
+  closing.members[2].links = ['Closes #5'];
+  named(verify(f.manifestFile(closing, 'closing.json')).problems, [other]);
 });

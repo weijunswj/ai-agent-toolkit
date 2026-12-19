@@ -72,8 +72,8 @@ class TaskStatusReader {
   }
 
   // { parent, revision, tasks } for `issues` (a list of numbers), or every unfinished task under the
-  // parent in band order (the board's statuses, by queue number inside each) when `issues` is null. A task with no stored document or no page says so and
-  // invents nothing.
+  // parent in the board's order (by queue number) when `issues` is null. A task with no stored document or no
+  // page says so and invents nothing.
   read({ issues = null } = {}) {
     const { state, store, binding } = this;
     const parentDoc = store.read('parent', binding.parent_issue).doc;
@@ -82,7 +82,7 @@ class TaskStatusReader {
     const docOf = issue => store.snapshotDoc(snapshot, 'child', issue).doc || null;
     const docs = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, docOf(outcome.issue)]));
     const facts = this.boardFacts(parentDoc, docs);
-    const wanted = issues || state.graphOrder(parentDoc, docs, new Map(), facts).filter(outcome => !state.isFinished(outcome, docs.get(outcome.issue))).map(outcome => outcome.issue);
+    const wanted = issues || state.graphOrder(parentDoc, docs, new Map()).filter(outcome => !state.isFinished(outcome, docs.get(outcome.issue))).map(outcome => outcome.issue);
     const pages = this.pages(wanted);
     const tasks = wanted.map(issue => this.task(issue, parentDoc, docs.has(issue) ? docs.get(issue) : docOf(issue), pages.get(issue) || null, facts));
     return { parent: binding.parent_issue, revision: parentDoc.revision, tasks };
@@ -115,7 +115,7 @@ class TaskStatusReader {
     const facts = new BlockerFacts({ request: (...args) => this.reader.transport.request(...args), repository: binding.repository, prefix: binding.record_prefix,
       history: this.history, readComments: n => this.reader.comments(n), version: () => (installedVersion || undefined) });
     const board = this.boardFacts(parentDoc, docs);
-    const blocked = state.graphOrder(parentDoc, docs, new Map(), board)
+    const blocked = state.graphOrder(parentDoc, docs, new Map())
       .filter(outcome => state.blockerRecheckDue(outcome, docs.get(outcome.issue)))
       .map(outcome => ({ issue: outcome.issue, status: state.statusCell(outcome, docs.get(outcome.issue), board),
         ...recheck(docs.get(outcome.issue).blockers, facts, compareVersions, { issue: outcome.issue, parent: binding.parent_issue }) }))

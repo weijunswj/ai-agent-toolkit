@@ -89,7 +89,7 @@ function start(fx, source, { env = {}, governance = GOV, cwd = fx.repo, extra = 
 test('T1b with no lane cap the lanes line says no cap', () => {
   const fx = fixture({ cache: CONTROLLER_CACHE, liveLanes: 'uncapped' });
   const block = start(fx, 'compact');
-  assert.ok(block.includes('\n- Lanes: 3 in use, no lane cap; held tasks #1708, #1709; next picks #1705, #1706 (PR #1855).'), block);
+  assert.ok(block.includes('\n- Lanes: 3 in use, no lane cap; started tasks with rows left #1708, #1709; next picks #1705, #1706 (PR #1855).'), block);
 });
 
 test('T1 compact in a governed repository, owner-started controller chat: the block names lanes, owner steps and held landings', () => {
@@ -98,7 +98,7 @@ test('T1 compact in a governed repository, owner-started controller chat: the bl
   assert.ok(context.startsWith(`${GOV}\n\n${HEADER}`), context);
   const block = context.slice(GOV.length + 2);
   for (const line of [
-    '- Lanes: 3 in use of 5 live; held tasks #1708, #1709; next picks #1705, #1706 (PR #1855).',
+    '- Lanes: 3 in use of 5 live; started tasks with rows left #1708, #1709; next picks #1705, #1706 (PR #1855).',
     '- Waiting on the owner: #1701 decision, #1702 merge OK (PR #1851 at aaaaaaa), #1703 UAT (PR #1852, needs 3.257.0).',
     '- Landings held on purpose: PR #1853 at bbbbbbb.',
     '- Agent UATs owed, not started: #1704 (PR #1854 at ccccccc).',
@@ -351,7 +351,7 @@ test('T11 Codex: a compacted chat gets the block after its governance lines, wit
   // module holds harness words a shared module may not load), so its lanes line has no cap figure.
   const controller = codexStart(fx, 'compact');
   assert.ok(controller.startsWith(`${GOV}\n${HEADER}`), controller);
-  assert.ok(controller.includes('\n- Lanes: 3 in use; held tasks #1708, #1709; next picks #1705, #1706 (PR #1855).'), controller);
+  assert.ok(controller.includes('\n- Lanes: 3 in use; started tasks with rows left #1708, #1709; next picks #1705, #1706 (PR #1855).'), controller);
   assert.ok(controller.includes('\n- Waiting on the owner: #1701 decision,'), controller);
   // A Codex gate chat, found by Codex's own session id: its job, no controller lists.
   const gate = codexStart(fx, 'compact', { session: 'codex-gate-1', env: { TOOLKIT_GATE_ROLE: 'G1' } });
