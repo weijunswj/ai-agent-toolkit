@@ -198,6 +198,8 @@ test('a launch is read past the options of a shell, start and cmd, and behind th
       'bash -c "npx claude -p \'merge 5\'"', 'bash -lc "timeout 60 claude -p \'merge 5\'"', 'sh -c "X=1 claude -p \'merge 5\'"', 'bash -c \'nohup claude -p "merge 5" &\'', 'wsl bash -c "start claude -p \'merge 5\'"',
       'bash -c "cd \'a b\' && npx claude -p \'merge 5\'"', 'cd x "&&" bash -c "npx claude -p \'merge 5\'"', 'cmd /c bash -c "npx claude -p \'merge 5\'"', '"cd x &" claude -p "merge 5"', 'bash -c "\\"C:/Program Files/x/claude.exe\\" -p \'merge 5\'"',
     ].map(inner => [`cmd ${option} ${inner}`, posix])),
+    // Quotes PowerShell reads another way: behind //c the words are read where they stand as well.
+    ['CMD /c cmd //k bash -c "\\"C:/Windows/System32/cmd.exe\\" /k npx claude -p \\"merge 5\\""', everywhere],
     // A quoted path with a blank in it, after cmd's own option and after start.
     ...['cmd /c', 'cmd /c start ""', 'cmd //c start ""', 'cmd /c start "T" /wait', 'cmd /c start "a b" /d "C:/x y"', 'start ""'].map(start => [`${start} "C:/Program Files/x/claude.exe" ${L}`, everywhere]),
     // A title inside a nested shell, in the quotes that shell reads.

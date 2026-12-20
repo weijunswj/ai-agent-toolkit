@@ -1082,7 +1082,7 @@ function executableCommands(text, depth = 0, context = {}) {
     if (/^(?:export|unset)$/i.test(words[0]) && words.slice(1).some(word => /^GH_REPO(?:=|$)/.test(word))) movesTarget = true;
     if (MOVES_TARGET.test(words[0] + ' ') || /^\$env:GH_REPO$/i.test(words[0])) movesTarget = true;
     const program = programName(words[0]);
-    let script = null; let outerExpansion = Boolean(context.outerExpansion); let handed = '';
+    let script = null; let outerExpansion = Boolean(context.outerExpansion); let handed = ''; let doubled = false;
     if (/^(?:start-process|saps|start)$/i.test(program)) {
       const start = startProcess(words, expanding, masked, command.offsets.slice(command.words.length - words.length));
       movesTarget ||= start.movesTarget;
@@ -1102,8 +1102,9 @@ function executableCommands(text, depth = 0, context = {}) {
       // `handed` the same words with theirs, and both are read (`cmd /c bash -c "npx claude"`, `cmd /c "cd x &" claude`).
       if (kind === 'cmd' && index >= 0) {
         handed = cmdWords([attachedScript, ...words.slice(index + 1)].filter((word, at) => at || word).map(word => documentScript(word, docs).text));
-        // A guarded gh write in words of its own after Git Bash's `//c` is refused as one not run as its own command.
-        if (words[index].startsWith('//') && words.length > index + 2) nextContext.hidden = true;
+        // Behind Git Bash's `//c` the words are also read where they stand, as any program's are below, so a guarded gh write
+        // or a shell among them is found however the call is quoted.
+        doubled = words[index].startsWith('//');
       }
       // Words after a POSIX -c script are its $0, $1 ...; "$0" "$@" runs them as a command.
       if (kind === 'posix' && index >= 0) {
@@ -1155,7 +1156,7 @@ function executableCommands(text, depth = 0, context = {}) {
       // PowerShell hands cmd.exe a script with legacy quoting, so embedded quotes may not quote there.
       if (program === 'cmd' && powershellLike(context) && script.includes('"') && /\bgh\b/i.test(script)) result.push(...executableCommands(script.replace(/"/g, ' '), depth + 1, { ...nextContext, cmd: true, powershell: false, uncertainShell: false, codexBash: false, outerExpansion, movesTarget, hidden: true }));
       if (/^(?:eval|iex|invoke-expression)$/.test(program) && inner.some(command => command.movesTarget)) movesTarget = true;
-      continue;
+      if (!doubled) continue;
     }
     const allWords = [...words]; const kept = []; const keptFlags = [];
     for (let i = 0; i < words.length; i++) {
@@ -1177,7 +1178,7 @@ function executableCommands(text, depth = 0, context = {}) {
     for (let at = 0; at < kept.length; at++) {
       const bare = attachedProgram(kept[at]); if (at === 0 && bare === kept[0]) continue;
       if (guardedGh(ghCommand([bare, ...kept.slice(at + 1, at + 7)]))) { result.push({ ...record, words: [bare, ...kept.slice(at + 1)], expanding: keptFlags.slice(at), hidden: true }); break; }
-      if (SHELLS.test(bare) && (/^(?:eval|iex|invoke-expression|powershell)$/.test(programName(bare)) || kept.slice(at + 1, at + 5).some(word => /^(?:-[A-Za-z]*c[A-Za-z]*|--?command|\/{1,2}[ck]|<<<)/i.test(word)))) {
+      if (SHELLS.test(bare) && (/^(?:eval|iex|invoke-expression|powershell)$/.test(programName(bare)) || kept.slice(at + 1, at + 5).some(word => /^(?:-[A-Za-z]*c[A-Za-z]*|--?command|\/{1,2}[ck]|<<<)/i.test(word) && !(doubled && word.startsWith('//'))))) {
         result.push(...executableCommands(scriptWords([bare, ...kept.slice(at + 1)], keptFlags.slice(at)), depth + 1, { ...context, hidden: true, movesTarget })); break;
       }
     }
