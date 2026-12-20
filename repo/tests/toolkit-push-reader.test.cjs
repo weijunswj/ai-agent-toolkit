@@ -506,7 +506,8 @@ test('no repeated piece makes the reader or the push check slow', () => {
   };
   for (const [name, line] of Object.entries(lines)) {
     for (const shell of ['posix', null]) {
-      const judged = hostile.paceWithin(text => outgoingChanges(text, HOME, { shell }), line, 3000);
+      // The old folder reader takes over 2,000 ms on the short lines, today's at most 300.
+      const judged = hostile.paceWithin(text => outgoingChanges(text, HOME, { shell }), line, line.length < 100000 ? 1000 : 3000);
       assert.ok(judged.ok, `${name}: ${judged.message}`);
     }
   }
