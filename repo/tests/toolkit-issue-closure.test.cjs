@@ -1164,6 +1164,20 @@ test('an open native child is still a proven refusal when the timeline cannot be
   assert.equal(result.status, 'refused', 'a cloud hook allows unknown, so a later failed read must not hide the open child');
 });
 
+// PR 2215 G2 M2. Red before: cmd's words lost their quotes, so --body "Closes #1" was read as the body Closes.
+test('closing words in quotes behind cmd reach the guard whole, as one text and as an argument list', () => {
+  const reached = command => {
+    const texts = [];
+    const guard = { assertClosable() { return { status: 'allowed' }; }, checkTexts(given) { texts.push(JSON.stringify(given)); return { status: 'allowed' }; }, checkEdit(...given) { texts.push(JSON.stringify(given)); return { status: 'allowed' }; } };
+    const result = adapter.issueClosureDecision({ tool_name: 'Bash', tool_input: { command } }, { guard });
+    return Boolean(result?.deny) || texts.some(text => text.includes('Closes #1'));
+  };
+  const writes = [`gh pr edit 7 -R ${repo} --body "Closes #1"`, `gh pr create -R ${repo} --title "a b" --body "Closes #1"`, `gh api -X PATCH repos/${repo}/pulls/7 -f "body=Closes #1"`, `bash -c "gh pr edit 7 -R ${repo} --body 'Closes #1'"`,
+    `gh api graphql -f query='mutation { closeIssue(input: {issueId: "I_1"}) { clientMutationId } }'`];
+  assert.deepEqual(['/c', '//c', '/k', '//d //s //c'].flatMap(option => writes.map(write => `cmd ${option} ${write}`)).filter(command => !reached(command)), []);
+  for (const option of ['/c', '//c']) assert.ok(reached(['cmd', option, 'gh', 'pr', 'edit', '7', '-R', repo, '--body', 'Closes #1']), option);
+});
+
 // Shapes that hid a guarded gh write from the reader: each must refuse by name or reach the guard,
 // which refuses the close; the controls keep their earlier decision.
 test('hash values, data-owner groups, cmd scripts, runners and argument forms cannot hide a guarded write', () => {
@@ -1178,6 +1192,10 @@ test('hash values, data-owner groups, cmd scripts, runners and argument forms ca
     [`Write-Output @{a=$(${close})}`, all], [`echo @{a=$(${close})}`, all],
     [`cmd /c "type <# & ${close} & rem #>"`, all], [`cmd /c "type x & # & ${close}"`, all],
     [`cmd /c "echo 'x & ${close} & rem '"`, all], [`cmd /c '"a\\" & ${close} & rem "'`, all], [`cmd /c "echo {x & ${close} & rem }"`, all],
+    // What cmd hands on in quotes keeps them (PR 2215 G2 M2). Red before: a script in quotes ended at its first blank.
+    ...['/c', '//c', '//d //s //c'].flatMap(option => [`bash -c "${close}"`, `bash -lc "cd x && ${close}"`, `sh -c '${close}'`].map(inner => [`cmd ${option} ${inner}`, all])),
+    // Behind `cmd //c` any pull request text in words of its own is refused, closing words or none, as before it was read.
+    [`cmd //c gh pr edit 7 -R ${repo} --body x`, all], [`cmd //c bash -c "gh pr edit 7 -R ${repo} --body x"`, all],
     [`iex @'\n${close}\n'@`, powershell], [`iex @"\n${close}\n"@`, powershell], [`pwsh -Command @'\n${close}\n'@`, powershell],
     [`iex('${close}')`, powershell], [`Invoke-Expression ('${close}')`, powershell],
     [`sh -c '"$0" "$@"' ${close}`, all], [`bash -c '"$@"' x ${close}`, all],
@@ -1211,6 +1229,7 @@ test('hash values, data-owner groups, cmd scripts, runners and argument forms ca
     ['a=gh issue close 1', ['Bash']], ['@{a=Write-Host x}', powershell], ['$h=@{a=1}', powershell], [`sh -c 'echo "$1"' x 'gh pr view 7'`, all],
     [`$p=@{a=1}; Invoke-RestMethod @p`, powershell], ['GH_REPO=o/r gh pr view 7', all], ['echo {gh issue close 1}.txt', ['Bash']],
     [`bash -c '$@' x gh 'pr view 7'`, all], [`iex "Write-Host ('a' + 'b')"`, powershell], [`<# gh issue close 1 #> gh pr view 7`, powershell], ['cmd /c "echo gh issue close 1"', all],
+    [`cmd //c bash -c "gh issue view 1 -R ${repo}"`, all], ['cmd //c echo "gh issue close 1"', all], [`cmd //c "gh pr edit 7 -R ${repo} --body x"`, all], [`cmd /c gh pr edit 7 -R ${repo} --body x`, all], [`cmd //c gh pr view 7 -R ${repo} --json "title, body"`, all],
     [`query='query { a }'; gh api graphql -f query="$query"; gh api graphql -f query="$query"`, all],
     [`query='query { a }'; gh api graphql -F query="$query"; gh api graphql --raw-field query="$query"`, all],
   ];
