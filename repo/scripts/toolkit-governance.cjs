@@ -643,7 +643,7 @@ class ToolkitGovernanceCli {
         return await this.#useAnswer(state, { view, found, reference, parts }, taken, taken.answer, ['The read works now and nothing Toolkit showed has changed, so your earlier answer is used:', '']);
       }
       if (!json && view.kind === 'summary' && view.due.length && !this.#replies.cloud) {
-        if (await this.#later.agreed(state, { view, reference, parts })) return BANK_SHOWN;
+        if (await this.#later.agreed(state, { view, reference, referenceOf, parts })) return BANK_SHOWN;
         this.#mergeNumber = null;
         ({ view, found, reference, referenceOf, parts, specs } = this.#readView(state));
       }
@@ -731,7 +731,7 @@ class ToolkitGovernanceCli {
     let code = null, more = null;
     this.#replies.drop();
     try {
-      ({ result: code = null, more = null } = await this.#later.under(state, { mark: entry.words ?? null, chosen, parse: view.parse, first: saidIn({ answer }), asked: Boolean(entry.question) }, () => {
+      ({ result: code = null, more = null } = await this.#later.under(state, { mark: entry.words ?? null, chosen, parse: view.parse, first: saidIn({ answer }), to: [reference, entry.bank_reference, entry.question], asked: Boolean(entry.question) }, () => {
         if (lead) this.#print(false, {}, lead);
         return this.#applyView(view, state, chosen, found);
       }));
@@ -840,7 +840,7 @@ class ToolkitGovernanceCli {
     this.#stdout.write(`${current.show()}\n`);
     for (let tries = 1; ; tries += 1) {
       const reply = tries > TERMINAL_TRIES ? '' : String(await this.#ask(current.kind === 'summary' ? 'A change, or Enter for none: ' : 'Your answer: ')).trim();
-      if (reply) this.#given = this.#replies.typed(reply, state.repository_id);
+      if (reply) this.#given = this.#replies.typed(reply, state.repository_id, current.reference || reference);
       if (!reply) { this.#print(false, {}, ['Nothing was written.']); return current.kind === 'summary' ? 0 : 1; }
       let chosen;
       try { chosen = current.parse(reply); }
@@ -849,7 +849,7 @@ class ToolkitGovernanceCli {
         this.#print(false, {}, [`${error.message} Nothing was written. ${current.kind === 'summary' ? CHANGE_ANOTHER : REPLY_AGAIN}`]);
         continue;
       }
-      const { result: code, more } = await this.#later.under(state, { mark: this.#given, chosen, parse: current.parse, first: reply }, () => this.#applyView(current, state, chosen, found));
+      const { result: code, more } = await this.#later.under(state, { mark: this.#given, chosen, parse: current.parse, first: reply, to: [current.reference || reference] }, () => this.#applyView(current, state, chosen, found));
       if (more) {
         this.#print(false, {}, [more.no ? noLine(more) : unsureLine(more, 'To go ahead, type your answer again.')]);
         continue;
@@ -1533,10 +1533,12 @@ class ToolkitGovernanceCli {
     if (view.kind !== 'summary') return print(takeoverCheck.unfinished());
     const standing = view.standing();
     if (takeoverCheck.inOrder(standing)) return print(takeoverCheck.fine());
-    const cloud = this.#replies.cloud;
-    const noted = !cloud && this.#replies.note(state, reference, parts);
+    // A table another chat was already shown unchanged is its one line here too (#showBank).
+    const cloud = this.#replies.cloud, table = view.show({ file }), seen = cloud ? null : this.#replies.seen(state, reference, parts), another = seen?.chat === 'another';
+    const noted = !cloud && !another && this.#replies.note(state, reference, parts);
+    if (another) this.#replies.lineShown(state.repository_id);
     if (noted) this.#replies.tableShown(state, reference, parts);
-    return print(takeoverCheck.behind(standing, { text: view.show({ file }), agents: view.agents, answer: cloud ? CLOUD_BANK : noted ? null : NOT_NOTED }));
+    return print(takeoverCheck.behind(standing, { text: another ? view.unchanged(seen.at) : table, agents: view.agents, answer: cloud ? CLOUD_BANK : noted || another ? null : NOT_NOTED }));
   }
 
   #storeCheck(state, store, app) {
@@ -1793,22 +1795,20 @@ class ToolkitGovernanceCli {
     } catch (error) { return this.#offFailed(json, answer, error, failures); }
     const removed = turnoff.removeRulesets(state.repository, this.#offRulesets, () => this.#later.beforeWrite());
     // GitHub Free has no rulesets on a private repository: there are none to remove.
-    if (!removed.ok && removed.reason !== 'plan-has-no-rulesets') {
-      if (removed.removed?.length) this.#unprotected(state);
-      return stop(`Toolkit's rulesets could not be removed (${removed.reason})`, 'check that this account administers the repository, then say toolkit governance off again');
-    }
+    if (removed.removed?.length) this.#unprotected(state);
+    if (!removed.ok && removed.reason !== 'plan-has-no-rulesets') return stop(`Toolkit's rulesets could not be removed (${removed.reason})`, 'check that this account administers the repository, then say toolkit governance off again');
     this.#offPublished = null;
     const code = this.#turnOff(json, answer, failures);
     const published = this.#offPublished;
     if (code === 0 && published && state.repository_id) {
       new turnoff.TurnOffRecords({ registryOptions: this.#registryOptions }).set(state.repository_id, { stage: 'pr', pr: published.number, url: published.url });
       this.#turnOffNumber = Number.isSafeInteger(published.number) ? published.number : null;
-    } else if (code !== 0 && removed.removed?.length) this.#unprotected(state);
+    }
     return code;
   }
 
-  // Toolkit's rulesets came off but no turn-off pull request followed: the next run's card says so and
-  // offers to put them back.
+  // Toolkit's rulesets came off: with no turn-off pull request after that, the next run's card says so and offers to put
+  // them back.
   #unprotected(state) {
     if (state.repository_id) new turnoff.TurnOffRecords({ registryOptions: this.#registryOptions }).set(state.repository_id, { stage: 'unprotected' });
   }

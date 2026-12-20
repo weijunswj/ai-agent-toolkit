@@ -9,6 +9,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const gate = require(path.join(__dirname, '..', 'scripts', 'toolkit-governance-gate.cjs'));
+const turnoff = require(path.join(__dirname, '..', 'scripts', 'toolkit-governance-turnoff.cjs'));
 const { says: heard } = require('./support/governance-summary-fixture.cjs');
 const { STILL } = require('./support/governance-later-words-fixture.cjs');
 const { SESSION, SLUG, cli, governed, inChat, removal, world, worlds } = require('./support/governance-turn-off-fixture.cjs');
@@ -16,6 +17,8 @@ const { SESSION, SLUG, cli, governed, inChat, removal, world, worlds } = require
 const NAMES = ['example-owner/one', 'example-owner/two'];
 const OTHER = 'session-other';
 const APPLY = /^- After the owner's yes to the removal, run apply --app all --confirm [a-f0-9]{64} with no --turn-off\.$/m;
+// GitHub's answer to the programme file read: governance on.
+const ON = { status: 0, stdout: JSON.stringify({ type: 'file', encoding: 'base64', content: Buffer.from('{"governance":"enabled"}').toString('base64') }) };
 const askedOnce = out => out.split('**Question: Still go ahead?**').length === 2;
 // The reference and the ticket the owner's message came with.
 const given = context => [/--answers "([^:"]+): ANSWER"/.exec(context)[1], /--ticket ([0-9a-f]{32})/.exec(context)[1]];
@@ -27,7 +30,8 @@ function removing(t, { names = NAMES, w = worlds(names), home = null } = {}) {
   const reading = (read, run) => (...args) => { during[read]?.(...args); return run(...args); };
   const transport = { ...w.transport, canWrite: reading('account', w.transport.canWrite), list: reading('pulls', w.transport.list) };
   const rulesets = { ...w.rulesets, list: reading('rulesets', w.rulesets.list) };
-  const r = removal(t, reading('repositories', () => names.map(repository => ({ repository, state: 'on' }))), { transport, rulesets, home });
+  const records = () => new turnoff.TurnOffRecords({ registryOptions: r.registryOptions });
+  const r = removal(t, reading('repositories', () => turnoff.governedRepositories({ known: names, records: records(), run: () => ON })), { transport, rulesets, home });
   const ctx = { repo: path.join(r.home, 'folder'), registryOptions: r.registryOptions };
   const says = text => heard(ctx, text, SESSION);
   assert.equal(r.main(['plan']), 0, r.errors.join('\n'));
@@ -39,7 +43,9 @@ function removing(t, { names = NAMES, w = worlds(names), home = null } = {}) {
     assert.deepEqual(r.errors, []);
     return { exit, out: r.lines.join('\n') };
   };
-  return { w, during, says, send };
+  // The plan, and the removal after the owner's yes to it, as the owner reads them.
+  const command = argv => { r.lines.length = 0; assert.equal(r.main(argv), 0, r.errors.join('\n')); return r.lines.join('\n'); };
+  return { w, during, says, send, plan: () => command(['plan']), apply: () => command(['apply', '--confirm', code]) };
 }
 const touched = w => [...new Set(w.events().map(([name]) => name))];
 
@@ -140,6 +146,22 @@ function shared(t) {
   const removingIt = () => removing(t, { names: [SLUG], home: ctx.root, w: { transport: w.transport, rulesets: w.rulesetHelpers } });
   return { ctx, w, send, removingIt };
 }
+// Row 181: the card of a turn-off that did not finish asks "Put Toolkit's rulesets back?", where A is Keep on.
+test('red-first: an A or a yes typed to another question is not taken as Turn off all', async t => {
+  for (const said of ['A', 'yes']) {
+    const { ctx, w, removingIt } = shared(t);
+    new turnoff.TurnOffRecords({ registryOptions: ctx.registryOptions }).set(ctx.id, { stage: 'unprotected' });
+    const { during, says, send } = removingIt();
+    assert.match((await cli(ctx, w, ['off'], inChat(OTHER))).out, /\*\*Question: Put Toolkit's rulesets back\?\*\*\n\s*- \*\*A\. Keep on/);
+    const context = says('A');
+    during.repositories = () => heard(ctx, said, OTHER);
+    const { out } = await send(context, 'A');
+    assert.deepEqual(w.events, [], said);
+    assert.ok(out.includes(`You said A, then: "${said}".`), out);
+    assert.ok(askedOnce(out), out);
+  }
+});
+
 // A turn-off GitHub interrupted: the card answered A, nothing written, and the publish command it printed.
 async function interrupted(t) {
   const all = shared(t), { ctx, w, send } = all;
@@ -189,7 +211,8 @@ test('red-first: nor after any newer words in this chat, or Keep all on for remo
   const { w, publish, removingIt } = await interrupted(t);
   const { says, send } = removingIt();
   assert.match((await send(says('C'), 'C')).out, /^Kept on: example-owner\/example-repo\. Nothing was turned off\.$/m);
-  await publish();
+  // Quoted as the owner typed it: never a "no" they did not say (row 182).
+  assert.ok((await publish()).out.includes('You said turn off governance, then: "C". Nothing was written.'));
   assert.deepEqual(w.events, []);
 });
 
@@ -222,4 +245,53 @@ test('control: with nothing said since, the printed publish command still turns 
   const { code, out, err } = await publish();
   assert.equal(code, 0, err + out);
   assert.deepEqual(w.events.map(([what]) => what), ['removeRuleset', 'removeRuleset', 'removeRuleset', 'publishOff']);
+});
+
+// Row 180: a turn-off whose pull request is open has already taken Toolkit's rulesets off.
+const BARE = /Toolkit's rulesets on example-owner\/one are off, so its default branch has no Toolkit protection until its turn-off pull request \(https:\/\/github\.com\/example-owner\/one\/pull\/9\) is merged or they are put back\./;
+test('red-first: a half-finished turn-off is said to have the rulesets off by the stop, B, C, the plan and the removal', async t => {
+  for (const reply of ['B', 'C']) {
+    const { w, during, says, send, plan, apply } = removing(t);
+    const context = says('A');
+    during.account = name => { if (name === NAMES[1]) says('stop, leave the rest'); };
+    const stop = await send(context, 'A');
+    assert.match(stop.out, BARE, 'the stop');
+    assert.doesNotMatch(stop.out, /rulesets on example-owner\/two/);
+    const kept = await send(says(reply), reply);
+    assert.match(kept.out, BARE, reply);
+    if (reply === 'B') assert.match(kept.out, /^Not done: nothing more was written\.$/m);
+    assert.deepEqual(touched(w), [NAMES[0]]);
+    const planned = plan();
+    assert.match(planned, /^- \*\*Protection off:\*\* example-owner\/one \(turn-off pull request https:\/\/github\.com\/example-owner\/one\/pull\/9\): /m);
+    const again = await send(says('C'), 'C');
+    assert.match(again.out, BARE, 'a C to the next plan');
+    const removed = apply();
+    assert.match(removed, /^- \*\*Governance:\*\* example-owner\/one: still on, but Toolkit's rulesets are off, so its default branch has no Toolkit protection\. /m);
+    assert.match(removed, /its turn-off pull request \(https:\/\/github\.com\/example-owner\/one\/pull\/9\)/);
+    assert.match(removed, /^- \*\*Governance:\*\* example-owner\/two: stays on; /m);
+    assert.doesNotMatch(removed, /one: stays on/);
+  }
+});
+
+test('red-first: words said once the last repository\'s turn-off began are said too, and no merge is run before the owner answers', async t => {
+  const { w, during, says, send } = removing(t);
+  const context = says('A');
+  let lists = 0;
+  during.rulesets = name => { if (name === NAMES[1]) { lists += 1; if (lists === 2) says('stop, leave it'); } };
+  const { out } = await send(context, 'A');
+  assert.deepEqual(touched(w), NAMES, 'the words came after its first change');
+  assert.ok(out.includes('You said A, then: "stop, leave it". Nothing more was written.'), out);
+  assert.ok(askedOnce(out), out);
+  assert.match(out, /rulesets on example-owner\/two are off/);
+  assert.doesNotMatch(out, /then run each merge/);
+});
+
+test('control: a turn-off pull request on a plan with no rulesets is never said to have taken any off', async t => {
+  const w = worlds(NAMES);
+  w.rulesets.list = () => ({ ok: false, reason: 'plan-has-no-rulesets' });
+  const { during, says, send, plan } = removing(t, { w });
+  const context = says('A');
+  during.account = name => { if (name === NAMES[1]) says('stop, leave the rest'); };
+  assert.doesNotMatch((await send(context, 'A')).out, /rulesets on example-owner\/one are off/);
+  assert.doesNotMatch(plan(), /Protection off/);
 });

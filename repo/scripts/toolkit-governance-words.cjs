@@ -10,13 +10,16 @@
 // The owner's words themselves are never stored: a record holds the pointer to the message in the app's own transcript
 // (toolkit-message-sender.cjs), read back when an answer is checked, and a plain answer to a question of Toolkit's (1B,
 // A, no) as it is. Words with neither, as from an app that gives no pointer, are known to have been said, not what.
+// Beside them it holds which question the chat had open (`to`): an A means something else on each question.
 //
 // The failures this prevents: a kept 1A, and one used at once, wrote a ruleset after the owner's 1B in the same
-// chat, after their 1B in another chat, and after "cancel that" (PR 2205 G2 H1 and H2).
+// chat, after their 1B in another chat, and after "cancel that" (PR 2205 G2 H1 and H2); after words that could not be
+// saved at that moment (#1546 row 178); and a C to remove toolkit ended an agreed settings fix as a "no" (row 182).
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const util = require('node:util');
 const { afterReminders, recordSoon } = require('./toolkit-message-sender.cjs');
 
 const WORDS_FOLDER = 'governance-owner-words';
@@ -27,7 +30,11 @@ const ANY = '*';
 // The name remove toolkit's question goes by in place of a repository's id (toolkit-remove.cjs). It is about every
 // governed repository, so words about any of them count for it too.
 const REMOVE_QUESTION = 'toolkit-remove';
-const NAMES_IT = /\b(?:governance|settings?|rulesets?|branch protection|programme file|instruction copies|answers?)\b/i;
+// What names a governance question in a chat that was shown none (#1546 row 177). Settings and answers count by
+// themselves, but not an app's own page or file of them ("the settings page does not load"), unless it is GitHub's or
+// the repository's. A list never holds every way to say it: "stop Toolkit from changing my repository" names none of
+// these, so there it is not heard (it is in a chat shown the question, where every message counts).
+const NAMES_IT = /\b(?:governance|rulesets?|branch (?:protection|rules?)|programme file|instruction copies|(?:github|repo|repository|branch)(?:'s)? settings?|(?:settings?|answers?)(?![ ./_-]?(?:pages?|screens?|tabs?|panels?|menus?|dialogs?|buttons?|icons?|json|toml|ya?ml|[cm]?[jt]sx?|py|css|html)\b))\b/i;
 const MAX_WORDS = 200;
 // A record past this starts afresh, so it never grows without end; an answer given before that is asked about once.
 const MAX_RECORD = 64 * 1024;
@@ -80,11 +87,13 @@ function prune(folder, kind, at) {
 // One small file per repository, only ever added to, so two chats that speak at once never lose one another's
 // words; a mark is how long that file is and the id of what was added last.
 class OwnerWords {
-  #folder; #now;
+  #folder; #seal; #now;
 
   // `folder` is Toolkit's private user state (toolkit-user-state.cjs userStateDirectory).
   constructor({ folder, now = () => new Date() }) {
     this.#folder = path.join(folder, WORDS_FOLDER);
+    // Beside the folder, so it can still go where nothing in there can be written.
+    this.#seal = path.join(folder, `${WORDS_FOLDER}.seal`);
     this.#now = now;
   }
 
@@ -97,28 +106,58 @@ class OwnerWords {
     }
   }
 
+  // The id every mark carries. Words that could not be saved remove it (#save), which works on a full disk too: no mark
+  // given before then can be placed any more, so each answer under one is asked about. `make` starts a new one.
+  #sealed(make = false) {
+    const read = () => {
+      try { return JSON.parse(fs.readFileSync(this.#seal, 'utf8')); } catch (error) {
+        if (error.code && error.code !== 'ENOENT') throw error;
+        return null;
+      }
+    };
+    if (make && read() === null) writeWhole(this.#seal, crypto.randomBytes(4).toString('hex'));
+    const id = read();
+    if (typeof id !== 'string') throw new Error('no seal');
+    return id;
+  }
+
   static #mark(record) { return record ? `${record.length}:${record.slice(-11, -3)}` : ''; }
 
   #entry(value) { return { at: this.#now().getTime(), ...value, id: crypto.randomBytes(4).toString('hex') }; }
 
-  // `said` is { by, sender, answer }: the chat it was said in (null for a terminal), and what its words are read from.
   #add(key, said) {
     const file = this.#file('said', key);
     if ((fs.statSync(file, { throwIfNoEntry: false })?.size || 0) > MAX_RECORD) writeWhole(file, this.#entry({ afresh: true }));
-    whileHeld(() => fs.appendFileSync(file, `${JSON.stringify(this.#entry(said))}\n`, { mode: 0o600 }));
+    whileHeld(() => fs.appendFileSync(file, `${JSON.stringify(said)}\n`, { mode: 0o600 }));
+  }
+
+  // Adds one message to the record of each of `keys`. `said` is { by, sender, answer, to, off }: the chat it was said in
+  // (null for a terminal), what its words are read from, the reference of the question that chat had open, and whether
+  // it only kept governance on (keptOn). Throws where neither the words nor that they were said can be saved.
+  #save(keys, said) {
+    const entry = this.#entry(said);
+    try { fs.mkdirSync(this.#folder, { recursive: true }); } catch { /* the writes below say so */ }
+    // Where one repository's file cannot be written, the words count for every repository.
+    try { keys.forEach(key => this.#add(key, entry)); } catch {
+      try { this.#add(ANY, entry); } catch { whileHeld(() => fs.rmSync(this.#seal, { force: true })); }
+    }
   }
 
   // The mark an answer about this repository given now carries, or null where it cannot be read.
   mark(repositoryId) {
-    try { return [repositoryId, ANY].map(key => OwnerWords.#mark(this.#record(key))).join('/'); } catch { return null; }
+    try { return [...[repositoryId, ANY].map(key => OwnerWords.#mark(this.#record(key))), this.#sealed(true)].join('/'); } catch { return null; }
   }
 
   // What the owner said after `mark` that may bear on an answer about this repository, the oldest first, as
-  // [{ id, text, by }], `text` null where the words cannot be read back; null where that cannot be told at all.
-  since(repositoryId, mark) {
+  // [{ id, text, by, here, to, off, sender, answer }], `text` null where the words cannot be read back and `here` whether
+  // they were said in chat `sessionId`; null where that cannot be told at all.
+  since(repositoryId, mark, sessionId = null) {
     const entries = this.#after(repositoryId, mark);
     if (!entries || entries.length > MAX_READ) return null;
-    return entries.map(({ id, by, sender, answer }) => ({ id, by, text: this.#read(sender, answer) })).filter(({ text }) => text !== undefined);
+    // The message that kept governance on is also on the record as it was heard: it is the one message.
+    const kept = entries.filter(({ off, sender }) => off && sender);
+    return entries.filter(entry => entry.off || !kept.some(({ sender }) => util.isDeepStrictEqual(sender, entry.sender)))
+      .map(entry => ({ ...entry, here: Boolean(sessionId) && entry.by === short(sessionId), text: this.#read(entry.sender, entry.answer) })).filter(({ text }) => text !== undefined);
   }
 
   // The words of one message: undefined where the app's own record of it shows the owner did not send it, null where
@@ -131,8 +170,9 @@ class OwnerWords {
 
   #after(repositoryId, mark) {
     const marks = typeof mark === 'string' ? mark.split('/') : [];
-    if (marks.length !== 2) return null;
+    if (marks.length !== 3) return null;
     try {
+      if (this.#sealed() !== marks[2]) return null;
       const entries = [repositoryId, ANY].flatMap((key, index) => {
         const record = this.#record(key), given = marks[index] ? Number.parseInt(marks[index], 10) : 0;
         if (OwnerWords.#mark(record.slice(0, given)) !== marks[index]) throw new Error('not the record the mark was read from');
@@ -169,16 +209,20 @@ class OwnerWords {
   }
 
   // The owner's own message: `text` in chat `sessionId`, which was shown the question of `repositories`, and `sender`,
-  // the pointer to it; `asked` where they asked for it there and were not shown it yet. Throws where it cannot be saved.
-  heard({ text, sender = null, sessionId = null, repositories = [], asked = false }) {
+  // the pointer to it; `asked` where they asked for it there and were not shown it yet, and `to` the reference of the
+  // question open there. Throws where it cannot be saved.
+  heard({ text, sender = null, sessionId = null, repositories = [], asked = false, to = null }) {
     const ids = [...new Set([...repositories, ...(sessionId ? this.#shownTo(sessionId) : [])])];
     const keys = asked || ids.includes(ANY) || NAMES_IT.test(text) ? [ANY] : ids.length ? [...new Set([...ids, REMOVE_QUESTION])] : ids;
     if (!keys.length) return;
-    fs.mkdirSync(this.#folder, { recursive: true });
-    const said = { by: sessionId ? short(sessionId) : null, sender, answer: answerIn(text) };
-    // Where one repository's file cannot be written, the words count for every repository.
-    try { keys.forEach(key => this.#add(key, said)); } catch { this.#add(ANY, said); }
+    this.#save(keys, { by: sessionId ? short(sessionId) : null, sender, answer: answerIn(text), to });
     if (sessionId) this.shown(sessionId, repositories);
+  }
+
+  // The owner's message `said` ({ sender, answer }) kept governance on for `repositories` (remove toolkit): words of theirs
+  // about each, which end a turn-off of it and nothing else.
+  keptOn({ sender = null, answer = null }, repositories) {
+    if (repositories.length) this.#save(repositories, { by: null, sender, answer: answerIn(answer ?? ''), to: REMOVE_QUESTION, off: true });
   }
 }
 
@@ -245,4 +289,4 @@ class KeptAnswers {
   }
 }
 
-module.exports = Object.freeze({ KeptAnswers, OwnerWords, REMOVE_QUESTION });
+module.exports = Object.freeze({ KeptAnswers, OwnerWords, REMOVE_QUESTION, answerIn });

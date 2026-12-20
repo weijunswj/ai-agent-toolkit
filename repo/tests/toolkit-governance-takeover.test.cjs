@@ -15,7 +15,7 @@ const { offCheck } = require(path.join(scripts, 'toolkit-governance-takeover.cjs
 const { FILES } = require(path.join(scripts, 'toolkit-governance-workflows.cjs'));
 const turnoff = require(path.join(scripts, 'toolkit-governance-turnoff.cjs'));
 const takeoverRun = require('../../skills/github-program-reconciler/scripts/programme-takeover.cjs');
-const { SLUG, SETTINGS_ON, healthy, takeoverCheck: check, reply, tickets, epochOf, governedSince, QUIET } = support;
+const { SLUG, SETTINGS_ON, healthy, takeoverCheck: check, reply, tickets, epochOf, governedSince, QUIET, otherChat, run, says } = support;
 
 test('on, with every row in order: one line, nothing for the owner or the controller', async t => {
   const said = await check(healthy(t));
@@ -113,6 +113,26 @@ test('on, with the first read of the programme file out of time: read once more 
   assert.deepEqual([said.state, said.in_order], ['on', true], said.text);
   assert.equal(budgets.length, 2);
   assert.ok(budgets[1] > 5000, 'the second read has the longer limit');
+});
+
+// Row 162 (INT-TK421-1768): a table with nothing new in it is neither shown nor asked again, whichever chat it was shown in.
+test('red-first: a takeover in a new chat says a table the owner already saw unchanged in one line, and shows it in full once anything changed', async t => {
+  const ctx = governedSince(t);
+  const github = support.fakeGitHub(ctx);
+  const first = await run(ctx, ['setup']);
+  assert.match(first.out, /^1\. \*\*Question: Fix the drifted GitHub settings\?\*\*$/m);
+  const next = otherChat(ctx, 'session-takeover');
+  const said = await check(next, '--file-tasks');
+  assert.deepEqual([said.state, said.in_order], ['on', false]);
+  assert.match(said.text, /^Governance here is as last shown to you in another chat \(\d{4}-\d\d-\d\d\), so the table is not shown again: 1 waiting for you \(1\.5 Branch protection and rulesets\)\. Say toolkit governance to see the table\.$/);
+  assert.equal(said.outdated.length, 1, 'the controller still gets every row that is owed');
+  assert.equal(tickets(ctx).pendingFor('session-takeover', epochOf(ctx)), null, 'nothing was asked there');
+  // What the owner says under the line still counts.
+  says(ctx, 'leave the GitHub settings alone', 'session-takeover');
+  github.alerts = 'disabled';
+  const changed = await check(otherChat(ctx, 'session-later'));
+  assert.match(changed.text, /^\| 1\.5 \|/m);
+  assert.match(changed.text, /^1\. \*\*Question: /m);
 });
 
 // ---- governance off ---------------------------------------------------------------------------------

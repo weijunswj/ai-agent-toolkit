@@ -143,10 +143,16 @@ class ChatReplies {
     this.rearm(entry, { bankReference: entry.bank_reference, parts: entry.shown_parts || null });
   }
 
-  // The owner's answer typed in their own terminal, heard as any words of theirs; the mark it is given under.
-  typed(text, repositoryId) {
-    try { this.words.heard({ text, repositories: [repositoryId] }); } catch { this.#kept.endAll(); }
+  // The owner's answer typed in their own terminal to the question `to`, heard as any words of theirs; the mark it is
+  // given under.
+  typed(text, repositoryId, to) {
+    try { this.words.heard({ text, repositories: [repositoryId], to }); } catch { this.#kept.endAll(); }
     return this.words.mark(repositoryId);
+  }
+
+  // The owner's message `said` kept governance on for `repositories` (OwnerWords.keptOn).
+  keptOn(said, repositories) {
+    try { this.words.keptOn(said, repositories); } catch { this.#kept.endAll(); }
   }
 
   // Notes that this chat was shown the one line about a table, so what the owner says under it counts.

@@ -310,8 +310,8 @@ function describePlan(plan, { full = false } = {}) {
   if (governed.length || unchecked.length) {
     lines.push('**Governance**');
     if (governed.length) lines.push(bullet('On', `${listOf(governed)}. Removing Toolkit leaves ${governed.length === 1 ? 'it' : 'each'} as it is, unless you turn governance off first: one pull request each for you to merge`));
-    const bare = (plan.governance || []).filter(entry => entry.state === 'on' && entry.unprotected).map(entry => entry.repository);
-    if (bare.length) lines.push(bullet('Protection off', `${listOf(bare)}: Toolkit's rulesets came off for a turn-off that did not finish. Turning ${bare.length === 1 ? 'it' : 'them'} off finishes it; to keep ${bare.length === 1 ? 'it' : 'them'} on, say toolkit governance in a copy of ${bare.length === 1 ? 'it' : 'each'} first, which puts them back`));
+    const bare = (plan.governance || []).filter(entry => entry.state === 'on' && entry.unprotected), one = bare.length === 1, opened = bare.some(entry => entry.url);
+    if (bare.length) lines.push(bullet('Protection off', `${listOf(bare.map(entry => `${entry.repository}${entry.url ? ` (turn-off pull request ${entry.url})` : ''}`))}: Toolkit's rulesets came off for a turn-off that did not finish. Turning ${one ? 'it' : 'them'} off finishes it; to keep ${one ? 'it' : 'them'} on, ${opened ? `close ${one ? 'that pull request' : 'each pull request'} and ` : ''}say toolkit governance in a copy of ${one ? 'it' : 'each'} first, which puts them back`));
     if (unchecked.length) lines.push(bullet('Not checked', `${listOf(unchecked)} (GitHub could not be read just now)`));
     // In the owner's question shape (toolkit-owner-format.cjs); chosenRepositories reads the reply. No
     // choice is marked: whether each repository stays governed is the owner's call alone.
@@ -416,7 +416,7 @@ function describeResult(result) {
   // One line per governed repository left on as it is (those turned off are under Removed). One whose
   // turn-off took Toolkit's rulesets off and never finished is not kept as it was: it is under Failed.
   for (const entry of (result.governance || []).filter(item => item.state === 'on')) {
-    if (entry.unprotected) failed.push(bullet('Governance', `${entry.repository}: still on, but Toolkit's rulesets are off, so its default branch has no Toolkit protection. To put them back, say setup toolkit, then toolkit governance in a copy of it`));
+    if (entry.unprotected) failed.push(bullet('Governance', `${entry.repository}: still on, but Toolkit's rulesets are off, so its default branch has no Toolkit protection. To put them back, ${entry.url ? `close its turn-off pull request (${entry.url}), then ` : ''}say setup toolkit, then toolkit governance in a copy of it`));
     else kept.push(bullet('Governance', `${entry.repository}: stays on; its files and checks stay, only this computer's Toolkit went`));
   }
   // A folder that waits for a plugin is still to remove, so nothing-left is not true then.
@@ -515,6 +515,7 @@ function chosenRepositories(answer, listed) {
 // that ticket, or for a list that changed since, nothing is turned off. What the owner said after the answer is
 // checked as in front of every governance write (toolkit-governance-later-words.cjs): for each repository, and again
 // just before its first change. `governed` is read by the caller.
+const bareLine = (name, url = null) => `Toolkit's rulesets on ${name} are off, so its default branch has no Toolkit protection until ${url ? `its turn-off pull request (${url}) is merged` : 'this turn-off finishes'} or they are put back.`;
 async function turnOffChosen(removal, args, governed, { log, deps, turnoff, environment, registryOptions }) {
   const bank = require('./toolkit-governance-bank.cjs');
   const { ChatReplies, REFERENCE_PREFIX } = require('./toolkit-governance-replies.cjs');
@@ -536,17 +537,24 @@ async function turnOffChosen(removal, args, governed, { log, deps, turnoff, envi
     throw new RemovalError('The list is not the one the owner answered (it changed since, or another plan code was given), so nothing was turned off. Run plan again and show the owner the new list.');
   }
   const app = `--app ${args.app}`;
-  const keepLines = [AGENT_LINE, `- After the owner's yes to the removal, run apply ${app} --confirm ${plan.code} with no --turn-off.`];
+  // The repositories a turn-off already took Toolkit's rulesets off, and its pull requests by repository: whatever is
+  // answered, the first are said (bareLines) and no such merge is run on its own (startedLines).
+  const off = new Set(governed.filter(item => item.state === 'on' && item.unprotected).map(item => item.repository));
+  const pulls = new Map(governed.filter(item => item.state === 'on' && item.url).map(item => [item.repository, item.url]));
+  const bareLines = (names = [...off]) => names.map(name => bareLine(name, pulls.get(name)));
+  const startedLines = () => (pulls.size ? [`- The turn-off of ${listOf([...pulls.keys()])} had already started: run no merge of ${listOf([...pulls.values()])} before the owner says so. To keep governance on there instead, close the pull request and say toolkit governance in a copy of it, which offers to put Toolkit's rulesets back.`] : []);
+  const keepLines = () => [AGENT_LINE, `- After the owner's yes to the removal, run apply ${app} --confirm ${plan.code} with no --turn-off.`, ...startedLines()];
   const parse = text => {
     const names = chosenRepositories(text, listed);
     if (names === null) throw new AnswerError('The answer is not A (turn off all), B with repositories from the list, or C (keep all on)');
     return { turnOff: names.length ? [...names].sort().join(' ') : 'keep' };
   };
-  // A repository kept on is a no about it, so an earlier answer that turned it off ends as after any words about it.
-  const keep = names => { for (const name of names) replies.typed('no', turnoff.repositoryIdOf(name)); };
+  // A repository the owner's message (`said`, its ticket or its entry on the record of their words) kept on: an earlier
+  // answer that turned it off ends as after any words about it, and no other answer does.
+  const keep = (names, said) => replies.keptOn(said, names.map(turnoff.repositoryIdOf));
   let { entry, answers, instead } = check.replied(question, ticket, args.answers);
-  if (entry === false) { keep(listed); show(['', ...keepLines]); return 0; }
-  const answer = () => answers.replace(REFERENCE_PREFIX, '').trim();
+  const answer = (text = answers) => text.replace(REFERENCE_PREFIX, '').trim();
+  if (entry === false) { keep(listed, { sender: ticket.sender, answer: answer(args.answers) }); show([...bareLines(), '', ...keepLines()]); return 0; }
   // No new answer in the reply, or a yes to Still go ahead? that other words came before: the earlier answer is asked
   // about again, with those words.
   if (!entry || (instead && chosenRepositories(answer(), listed) === null)) {
@@ -560,41 +568,45 @@ async function turnOffChosen(removal, args, governed, { log, deps, turnoff, envi
     throw new RemovalError('The answer is not A (turn off all), B with repositories from the list, or C (keep all on), so nothing was turned off. Ask the owner again in one line; their next own reply comes with a new ticket.');
   }
   if (!chosen.length) {
-    keep(listed);
-    show(['**Turn governance off first**', `Kept on: ${listOf(listed)}. Nothing was turned off.`, '', ...keepLines]);
+    keep(listed, { sender: entry.sender, answer: answer() });
+    show(['**Turn governance off first**', `Kept on: ${listOf(listed)}. ${off.size ? 'Nothing more' : 'Nothing'} was turned off.`, ...bareLines(), '', ...keepLines()]);
     return 0;
   }
   const transport = deps.transport || new (require('./toolkit-governance-proposal.cjs').GitHubProposalTransport)();
   const records = deps.records || new turnoff.TurnOffRecords({ registryOptions });
   const lines = ['**Turn governance off first**'], opened = [], stopped = [];
-  const under = { mark: entry.words ?? null, chosen: parse(answer()), parse, first: answer(), asked: Boolean(entry.question) };
-  const bare = [];
+  const under = { mark: entry.words ?? null, chosen: parse(answer()), parse, first: answer(), to: [reference, entry.question], asked: Boolean(entry.question) };
+  const bare = [], done = [];
   let more = null;
   for (const name of chosen) {
     let result;
     ({ result, more = null } = await check.under(question, under, () => turnoff.turnOffByName(name, { transport, rulesets: deps.rulesets || turnoff.ghRulesets, records, beforeWrite: () => check.beforeWrite() })));
     if (more) break;
+    if (result.unprotected) off.add(name);
     if (result.ok) {
+      pulls.set(name, result.pr.url);
       opened.push({ name, url: result.pr.url });
+      done.push(name);
       lines.push(turnoff.runningLine(result.pr.url), ...turnoff.keptLines(result.kept).map(line => line.replace(/^Kept: /, `Kept in ${name}: `)));
       continue;
     }
     stopped.push(name);
-    if (result.unprotected) bare.push(name);
-    lines.push(`Stopped: ${name}: ${result.reason}. ${result.unprotected ? `Toolkit's rulesets on ${name} are off, so its default branch has no Toolkit protection until this turn-off finishes or they are put back.` : `Nothing changed on ${name}.`}`);
+    if (result.unprotected) { bare.push(name); done.push(name); }
+    lines.push(`Stopped: ${name}: ${result.reason}. ${result.unprotected ? bareLine(name) : `Nothing changed on ${name}.`}`);
   }
+  // Words since the last repository's first change stop its merge too.
+  if (!more) ({ more = null } = await check.under(question, under, () => null));
   if (more) {
     // The owner said more since: no further repository is turned off, and what was already done is said.
-    const done = [...opened.map(item => item.name), ...bare];
     const left = { ...more, part: done.length > 0 };
-    show([...(lines.length > 1 ? lines : []), ...(more.no ? [noLine(left)] : [])]);
-    if (more.no) keep(chosen.filter(name => !done.includes(name)));
-    else check.ask(left, { entry: { ...entry, bank_reference: reference }, answer: answer() }, {}, 'Say remove toolkit to be asked again.');
-    show(['', ...(more.no ? keepLines : [AGENT_LINE, ...(check.asking ? ['- Put the line and the question above in your closing message as printed and end your turn. The owner\'s own reply comes with a one-use ticket and the exact turn-off command: send it as that says. Never answer for them.'] : ['- Show the owner the line above and end your turn.'])]),
-      ...(opened.length ? [`- The turn-off of ${listOf(opened.map(item => item.name))} had already started: run no merge of ${listOf(opened.map(item => item.url))} before the owner says so. To keep governance on there instead, close the pull request and say toolkit governance in a copy of it, which offers to put Toolkit's rulesets back.`] : [])]);
+    show([...(lines.length > 1 ? lines : []), ...bareLines([...off].filter(name => !bare.includes(name))), ...(more.no ? [noLine(left)] : [])]);
+    if (more.no) keep(chosen.filter(name => !done.includes(name)), more.from);
+    else check.ask(left, { entry: { ...entry, bank_reference: reference, part: left.part }, answer: answer() }, {}, 'Say remove toolkit to be asked again.');
+    show(['', ...(more.no ? keepLines() : [AGENT_LINE, ...(check.asking ? ['- Put the line and the question above in your closing message as printed and end your turn. The owner\'s own reply comes with a one-use ticket and the exact turn-off command: send it as that says. Never answer for them.'] : ['- Show the owner the line above and end your turn.']), ...startedLines()])]);
     return 0;
   }
-  keep(listed.filter(name => !chosen.includes(name)));
+  keep(listed.filter(name => !chosen.includes(name)), { sender: entry.sender, answer: answer() });
+  lines.push(...bareLines([...off].filter(name => !chosen.includes(name))));
   lines.push('', AGENT_LINE);
   if (opened.length) {
     lines.push(`- Wait for the checks of ${listOf(opened.map(item => item.url))} in one background wait (no checks reported counts as passing), then run each merge and do what Toolkit's merge hold says: the owner approves each merge there, never you. Ask nothing else meanwhile.`,
