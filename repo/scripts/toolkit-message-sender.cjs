@@ -54,6 +54,21 @@ function turnOpening(row) {
 const blocksText = content => (typeof content === 'string' ? content : Array.isArray(content) ? content.filter(part => part?.type === 'text').map(part => String(part.text)).join('\n') : '');
 const textHash = text => crypto.createHash('sha256').update(text.replace(/\s+/g, ' ').trim()).digest('hex');
 
+const OPEN = '<system-reminder>';
+const CLOSE = '</system-reminder>';
+// The text after the whole reminder blocks a prompt starts with, or null when it starts with none, when one is
+// not closed or holds another's start (a title could plant either), or when nothing is left after them.
+function afterReminders(prompt) {
+  let rest = prompt.trimStart();
+  if (!rest.startsWith(OPEN)) return null;
+  while (rest.startsWith(OPEN)) {
+    const end = rest.indexOf(CLOSE);
+    if (end < 0 || rest.lastIndexOf(OPEN, end) > 0) return null;
+    rest = rest.slice(end + CLOSE.length).trimStart();
+  }
+  return rest.trim() === '' ? null : rest;
+}
+
 // The pointer to the message this hook input gives, or null when the input names no transcript or prompt.
 // `behind` says the words came behind the app's reminder.
 function pointerTo(input, behind, nowMs) {
@@ -167,4 +182,4 @@ function firstOwn(entries, nowMs) {
   return { entry: null, why };
 }
 
-module.exports = Object.freeze({ RECORD_WAIT_MS, firstOwn, notOwner, pointerTo, recordSoon, refusal, sayOnce, turnOpening, unrecorded });
+module.exports = Object.freeze({ RECORD_WAIT_MS, afterReminders, firstOwn, notOwner, pointerTo, recordSoon, refusal, sayOnce, turnOpening, unrecorded });

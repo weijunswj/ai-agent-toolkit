@@ -43,6 +43,7 @@ const { normaliseHost } = governance;
 const { MAX_DELIVERIES, deliveryHash, currentReceipts, deliveryReceipt } = require('./toolkit-projects-delivery.cjs');
 const { BEHIND_NOTE, BankTickets, REMOVE_QUESTION, REMOVE_TURN_OFF, UNHEARD_REPLY, bankTicketContext, bankTicketCommand, removeTicketCommand } = require('./toolkit-governance-bank.cjs');
 const { NEVER_OWNER, UNHEARD, answersLike, refusedText, unreadReason } = require('./toolkit-governance-unheard.cjs');
+const { KeptAnswers, OwnerWords } = require('./toolkit-governance-words.cjs');
 const { AskedRuns, EPOCH, NOT_NOW_BASENAME } = require('./toolkit-governance-asked-runs.cjs');
 const { notOwner, refusal, sayOnce, unrecorded } = require('./toolkit-message-sender.cjs');
 const { managedScript, programmeCommand } = require('./toolkit-user-state.cjs');
@@ -134,6 +135,11 @@ function hasFrameMarkup(text) {
 // (a coordinator's relay, a reminder or a scheduled task is never one). `other` is the host entry's own proof
 // that the app or another session sent it (PromptHold `author`), whatever its text.
 function ownTyped(message) { return message.other !== true && message.text.trim() !== '' && (message.wrapped ? message.approvalEligible === true : !message.markup && !hasFrameMarkup(message.text)); }
+// Whether that message is toolkit governance or another phrase for it. A command reader that cannot load, as in a
+// half-finished update, says no: it never holds the message.
+function guideTyped(message) {
+  try { return ownTyped(message) && require('./toolkit-commands.cjs').typedCommand(message.text)?.action === 'guide'; } catch { return false; }
+}
 function ownerMessage(prompt) {
   const text = String(prompt || '');
   const wake = WAKE.exec(text);
@@ -1078,7 +1084,7 @@ function waitingQuestionLine(input, { registryOptions = {}, now } = {}) {
 // The host-neutral UserPromptSubmit decision: { action: 'pass' } | { action: 'pass', context } |
 // { action: 'block', reason }.
 class PromptHold {
-  #gate; #asked; #epochs; #tickets; #bank; #registryOptions; #environment; #now;
+  #gate; #asked; #epochs; #tickets; #bank; #words; #kept; #registryOptions; #environment; #now;
 
   // The UserPromptSubmit core. It never holds a message for the question: the first own message of
   // a run in an undecided repository is let through with the question attached once, as text for the
@@ -1092,6 +1098,9 @@ class PromptHold {
     this.#epochs = new SessionEpochs({ registryOptions, now });
     this.#tickets = new ReplyTickets({ registryOptions, now, gate: this.#gate });
     this.#bank = new BankTickets({ registryOptions, now });
+    const folder = governance.userStateDirectory(registryOptions);
+    this.#words = new OwnerWords({ folder, now });
+    this.#kept = new KeptAnswers({ folder, now });
     this.#environment = environment || {};
     this.#now = now;
   }
@@ -1130,6 +1139,7 @@ class PromptHold {
   // checked when used), 'unsure' (the same with nothing to check) or null (the text alone decides). `sender`
   // points at the message for that check; a ticket carries it.
   #decide({ cwd, prompt, sessionId = null, card = null, author = null, sender = null }) {
+    this.#hear(prompt, sessionId, { card, author, sender });
     // The owner's reply to Toolkit's governance questions shown in this run comes first, in any repository state.
     const banked = this.#bankReply(prompt, sessionId, card, author, sender);
     if (banked) return banked;
@@ -1165,7 +1175,7 @@ class PromptHold {
       // A first message that asks for the guided setup (toolkit governance and its other phrases) gets
       // it, and it asks whether to turn governance on, so the run is noted as asked with no reply
       // window and no question: one ask, never the question and then the setup.
-      if (ownTyped(message) && require('./toolkit-commands.cjs').typedCommand(message.text)?.action === 'guide') {
+      if (guideTyped(message)) {
         try { this.#asked.set(id, sessionId, marks); } catch { /* the next message is asked instead */ }
         return { action: 'pass' };
       }
@@ -1198,6 +1208,7 @@ class PromptHold {
     } catch { lost = true; }
     try { open = this.#asked.window(id, sessionId); } catch { open = false; }
     if (full) { open = true; pending = null; }
+    if (pending || open) this.#hear(prompt, sessionId, { card, author, sender }, [id]);
     if (!pending && !open) {
       // An answer sent together with another message that got the one ticket, whose sender shows only later and may
       // be the app: said once, and the question is put again, with a ticket for the next reply. After the user's
@@ -1275,7 +1286,8 @@ class PromptHold {
     }
     const shown = standing.entry;
     // A second tap is most often on a card of the agent's own, so nothing is said about it.
-    if (!shown || (card && standing.state === 'answered')) return null;
+    if (card && (!shown || standing.state === 'answered')) return null;
+    if (!shown) { this.#askedAfresh(PromptHold.#sent(prompt, author), sessionId, epoch); return null; }
     const message = card ? { text: card, wrapped: false, markup: false } : PromptHold.#sent(prompt, author);
     answers = !card && answersLike(message.text);
     const drop = () => { try { this.#bank.drop(sessionId); } catch { /* the note lapses by itself */ } };
@@ -1289,7 +1301,7 @@ class PromptHold {
       // answers what was shown: the note is dropped and the toolkit-setup skill shows it. As a reply it
       // got a ticket and was told never to show the questions. Behind the app's note nothing shows yet that
       // the owner typed it, so the note stays.
-      if (commands.typedCommand(message.text)?.action === 'guide') { if (author !== 'claimed') drop(); return null; }
+      if (this.#askedAfresh(message, sessionId, epoch, { keep: author === 'claimed' })) return null;
       // Where no ticket can be given, a typed Toolkit command is that command, never a late answer.
       if ((standing.state !== 'waits' || moved) && commands.commandIntent(message.text)) return null;
     }
@@ -1316,6 +1328,27 @@ class PromptHold {
     let ticket = null;
     try { ticket = this.#bank.issue(sessionId, epoch, sender, { late }); } catch { ticket = null; }
     return ticket ? { action: 'pass', context: bankTicketContext(shown, ticket, card, author === 'claimed', late) } : told('lost', shown);
+  }
+
+  // Every message that is or may be the owner's own, before anything else is done with it: their newest words end an
+  // earlier answer still to be used (toolkit-governance-words.cjs), whatever comes of this one. The app's and another
+  // session's messages are not theirs, and toolkit governance typed only asks to see the table.
+  #hear(prompt, sessionId, { card, author, sender }, answering = []) {
+    const message = card ? { text: card } : PromptHold.#sent(prompt, author);
+    if (!card && (message.other || (!message.wrapped && !ownTyped(message) && unreadReason(message, author) === 'ignore') || guideTyped(message))) return;
+    try {
+      const epoch = this.#epochs.get(sessionId);
+      let shown = null, asked = false;
+      try { shown = this.#bank.standing(sessionId, epoch).entry; asked = this.#bank.askedFor(sessionId); } catch { asked = true; }
+      this.#words.heard({ text: message.text, sender, sessionId, repositories: [...answering, ...(shown ? [shown.repository_id] : []), ...this.#kept.repositoriesFor(sessionId, epoch)], asked });
+    } catch { try { this.#kept.endAll(); } catch { /* cannot be taken by setup either, so never used */ } }
+  }
+
+  // Whether the owner typed toolkit governance, noted so the next showing here is in full (BankTickets.ask).
+  #askedAfresh(message, sessionId, epoch, { keep = false } = {}) {
+    if (!guideTyped(message)) return false;
+    try { this.#bank.ask(sessionId, epoch, { keep }); } catch { /* the note lapses by itself */ }
+    return true;
   }
 
   // The message with the host entry's proof that the owner did not send it, when it has one.

@@ -36,6 +36,7 @@ const bank = require('./toolkit-question-bank.cjs');
 const { managedScript } = require('./toolkit-user-state.cjs');
 const { notOwner, refusal, sayOnce } = require('./toolkit-message-sender.cjs');
 const { UnheardReply } = require('./toolkit-governance-unheard.cjs');
+const { OwnerWords, REMOVE_QUESTION } = require('./toolkit-governance-words.cjs');
 
 const BANK_HOST = 'governance';
 // What a yes to Turn on also covers: the settings Toolkit adds on its own after the merge
@@ -267,6 +268,13 @@ const MERGE_TICKET = Object.freeze({ summary: 'A change they ask for in words co
 // background, and shows the result, so the owner never types the command again to see it.
 const agentsWait = () => `Agents: this line is for you alone. Show the owner the lines above exactly as printed, leaving out this line. Then, in this same turn, run node "${script()}" setup --wait once, in the background where your app has one, and ask the owner nothing meanwhile: it waits for this step by itself, up to ${require('./toolkit-governance-journey.cjs').SWEEP_WAIT_MINUTES} minutes, and prints the result. Show that result as printed and follow its own Agents line. Never start a second wait for the same step, and never run a command shown to the owner.`;
 
+// Under an answer kept because a read it needs did not finish (KeptAnswers, toolkit-governance-words.cjs): the agent waits in the
+// background, and the answer is used by itself, so the owner never says it again.
+const agentsHeld = () => `Agents: this line is for you alone. Show the owner the lines above exactly as printed, leaving out this line. Then, in this same turn, run node "${script()}" setup --wait once, in the background where your app has one, and ask the owner nothing meanwhile: it reads again by itself, up to ${require('./toolkit-governance-journey.cjs').SWEEP_WAIT_MINUTES} minutes, and uses the kept answer once nothing shown has changed. Show its result as printed and follow its own Agents line. Where a wait you started for it still runs, start no second one. If their next own message comes back with a Toolkit ticket, send it as that ticket says.`;
+
+// Under the question whether an earlier answer still goes ahead (toolkit-governance-later-words.cjs).
+const agentsStill = () => `Agents: this line is for you alone. Put the question above in your closing message as printed, leaving out this line, and end your turn; how it shows (text, a card or the end-of-turn box) is the app's choice. The reply, typed or tapped, comes back to you with a one-use ticket: send it as that ticket says. Never answer for them. ${unheard()}`;
+
 // A prompt check the host stopped or never started cannot say so itself, so the agent is told beforehand
 // what a reply that comes with nothing from Toolkit means.
 const unheard = () => `If their reply comes with no Toolkit line, Toolkit's check did not run for it: tell them in one line that it was not recorded, then run node "${script()}" setup and show its output again.`;
@@ -302,29 +310,30 @@ function changedParts(before, now) {
 }
 
 class BankTickets {
-  #file; #now;
+  #file; #now; #words;
 
   constructor({ registryOptions = {}, now = () => new Date() } = {}) {
     this.#file = path.join(governance.userStateDirectory(registryOptions), TICKETS_BASENAME);
+    this.#words = new OwnerWords({ folder: path.dirname(this.#file), now });
     this.#now = now;
   }
 
   // Unreadable or damaged state holds: nothing is shown as answerable and no ticket is given, until the
   // prompt check that found it damaged clears it (clearDamaged). A file an older Toolkit wrote has no
-  // `agreed` record; it reads as none.
+  // `agreed` or `asked` record; each reads as none.
   #read() {
     let text;
     try { text = fs.readFileSync(this.#file, 'utf8'); } catch (error) {
-      if (error && error.code === 'ENOENT') return { schema: TICKETS_SCHEMA, shown: {}, tickets: {}, agreed: {} };
+      if (error && error.code === 'ENOENT') return { schema: TICKETS_SCHEMA, shown: {}, tickets: {}, agreed: {}, asked: {} };
       throw Object.assign(new Error('BANK_TICKETS_UNREADABLE'), { code: 'BANK_TICKETS_UNREADABLE' });
     }
     let parsed = null;
     try { parsed = JSON.parse(text); } catch { parsed = null; }
     const map = value => value && typeof value === 'object' && !Array.isArray(value);
-    if (!parsed || parsed.schema !== TICKETS_SCHEMA || !map(parsed.shown) || !map(parsed.tickets) || (parsed.agreed !== undefined && !map(parsed.agreed))) {
+    if (!parsed || parsed.schema !== TICKETS_SCHEMA || !['shown', 'tickets'].every(name => map(parsed[name])) || !['agreed', 'asked'].every(name => parsed[name] === undefined || map(parsed[name]))) {
       throw Object.assign(new Error('BANK_TICKETS_MALFORMED'), { code: 'BANK_TICKETS_MALFORMED' });
     }
-    return { ...parsed, agreed: parsed.agreed || {} };
+    return { ...parsed, agreed: parsed.agreed || {}, asked: parsed.asked || {} };
   }
 
   #fresh(entry, age = MAX_AGE_MS) {
@@ -334,7 +343,7 @@ class BankTickets {
   #save(data) {
     const keep = (record, age) => Object.fromEntries(Object.entries(record).filter(([, entry]) => this.#fresh(entry, age))
       .sort((a, b) => String(b[1].at).localeCompare(String(a[1].at))).slice(0, MAX_SESSIONS));
-    const text = `${JSON.stringify({ schema: TICKETS_SCHEMA, shown: keep(data.shown, LATE_MS), tickets: keep(data.tickets, LATE_MS), agreed: keep(data.agreed || {}) })}\n`;
+    const text = `${JSON.stringify({ schema: TICKETS_SCHEMA, shown: keep(data.shown, LATE_MS), tickets: keep(data.tickets, LATE_MS), agreed: keep(data.agreed), asked: keep(data.asked, LATE_MS) })}\n`;
     fs.mkdirSync(path.dirname(this.#file), { recursive: true });
     const temp = `${this.#file}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
     try {
@@ -357,6 +366,7 @@ class BankTickets {
       epoch, repository_mark: repositoryMark, repository_id: repositoryId, root, bank_reference: reference, ...(validParts(parts) ? { shown_parts: parts } : {}), ...(used ? { used: true } : {}), at: this.#now().toISOString(),
     };
     delete data.tickets[sessionId];
+    delete data.asked[sessionId];
     this.#save(data);
     return true;
   }
@@ -443,14 +453,15 @@ class BankTickets {
   // the first own reply after it gets one. `sender` points at the message (toolkit-message-sender.cjs),
   // where the host records who sent it. Returns the ticket, or null. `late` takes a note shown over half an
   // hour ago (within the day a late reply is still heard): the answer command reads GitHub again and uses
-  // the answer only if what was shown is unchanged, as for any answer (#1546 row 160).
+  // the answer only if what was shown is unchanged, as for any answer (#1546 row 160). The ticket carries the
+  // mark the answer is given under (OwnerWords), so what the owner says after it is known when it is used.
   issue(sessionId, epoch, sender = null, { late = false } = {}) {
     const data = this.#read();
     const entry = Object.hasOwn(data.shown, sessionId) ? data.shown[sessionId] : null;
     if (!this.#fresh(entry, late ? LATE_MS : MAX_AGE_MS) || entry.epoch !== epoch) return null;
     const ticket = crypto.randomBytes(16).toString('hex');
     delete data.shown[sessionId];
-    data.tickets[sessionId] = { hash: hash(ticket), epoch, repository_mark: entry.repository_mark ?? null, repository_id: entry.repository_id, root: entry.root, bank_reference: entry.bank_reference, ...(validParts(entry.shown_parts) ? { shown_parts: entry.shown_parts } : {}), ...(entry.used === true ? { used: true } : {}), ...(sender ? { sender } : {}), shown_at: entry.at, at: this.#now().toISOString() };
+    data.tickets[sessionId] = { hash: hash(ticket), epoch, repository_mark: entry.repository_mark ?? null, repository_id: entry.repository_id, root: entry.root, bank_reference: entry.bank_reference, ...(validParts(entry.shown_parts) ? { shown_parts: entry.shown_parts } : {}), ...(entry.used === true ? { used: true } : {}), ...(sender ? { sender } : {}), words: this.#words.mark(entry.repository_id), shown_at: entry.at, at: this.#now().toISOString() };
     this.#save(data);
     return ticket;
   }
@@ -459,7 +470,7 @@ class BankTickets {
   // shown: the ticket's message was not the owner's own.
   #putBack(sessionId) {
     const data = this.#read();
-    const { hash: _hash, sender: _sender, shown_at: shownAt, at, told: _told, ...question } = data.tickets[sessionId];
+    const { hash: _hash, sender: _sender, words: _words, shown_at: shownAt, at, told: _told, ...question } = data.tickets[sessionId];
     data.shown[sessionId] = { ...question, at: shownAt || at };
     delete data.tickets[sessionId];
     this.#save(data);
@@ -481,6 +492,23 @@ class BankTickets {
   rearm(sessionId, entry, { bankReference: reference, used = false, parts = null }) {
     if (!entry || typeof entry !== 'object') return false;
     return this.shown(sessionId, { epoch: entry.epoch, repositoryMark: entry.repository_mark ?? null, repositoryId: entry.repository_id, root: entry.root, bankReference: reference, used: used || entry.used === true, parts });
+  }
+
+  // Notes that the owner asked for the questions or the table in this run (they typed toolkit governance), so the
+  // next showing is in full, whatever another chat showed. What the chat was shown before ends with it, unless
+  // the app's own note hides who typed it (`keep`).
+  ask(sessionId, epoch, { keep = false } = {}) {
+    if (typeof sessionId !== 'string' || sessionId === '' || !EPOCH.test(String(epoch))) return;
+    const data = this.#read();
+    if (!keep) { delete data.shown[sessionId]; delete data.tickets[sessionId]; }
+    data.asked[sessionId] = { epoch, at: this.#now().toISOString() };
+    this.#save(data);
+  }
+
+  // Whether the owner asked for it in this chat and was not shown it yet. Read only.
+  askedFor(sessionId) {
+    const { asked } = this.#read();
+    return Object.hasOwn(asked, sessionId) && this.#fresh(asked[sessionId], LATE_MS);
   }
 
   // Ends the shown note without a ticket (the reply could not count).
@@ -567,7 +595,8 @@ function bankTicketCommand(text, sessionId, tickets) {
 // lists as governed. Its plan notes that question the same way, under this name in place of a
 // repository's id, so the owner's next own reply gets the one-use ticket its turn-off needs: an agent's
 // turn-off without one removes no ruleset and opens no pull request.
-const REMOVE_QUESTION = 'toolkit-remove';
+// How the reference of the question Still go ahead? starts (toolkit-governance-replies.cjs ChatReplies.ask).
+const STILL_PREFIX = 'still-';
 const UNHEARD_REPLY = new UnheardReply({ managedScript, removeQuestion: REMOVE_QUESTION });
 const OWN_REMOVE_SCRIPT = path.join(__dirname, 'toolkit-remove.cjs');
 const removeScript = () => managedScript('toolkit-remove.cjs');
@@ -581,7 +610,8 @@ function removeReference(code, repositories) {
 function removeTicketContext(entry, ticket, what) {
   return [
     `Toolkit removal: ${what} It is their first since the remove toolkit list asked Turn governance off first?. It may answer that, answer the removal itself, or be ordinary work. Read what they mean first.`,
-    '- If it answers Turn governance off first?: put it as A (turn off all), C (keep all on), or B with the owner/name of each repository they chose, such as B example-owner/example-repo. Tell them "Sending: <answer>" and run exactly this once, with --app and --confirm as the plan\'s own agent steps gave them and the answer in place of ANSWER:',
+    ...(entry.bank_reference.startsWith(STILL_PREFIX) ? ['- Toolkit asked them last whether an earlier answer still goes ahead (Still go ahead?): if it answers that, put it as A (yes) or B (no), in place of ANSWER in the command below.'] : []),
+    `- If it answers Turn governance off first?: put it as A (turn off all), C (keep all on), or B with the owner/name of each repository they chose, such as B example-owner/example-repo. Tell them "Sending: <answer>" and run exactly this once, with --app and --confirm as the plan's own agent steps gave them and the answer in place of ANSWER:`,
     `  node "${removeScript()}" turn-off --app <app> --confirm <plan code> --answers "${entry.bank_reference}: ANSWER" --ticket ${ticket}`,
     '- Toolkit checks it and prints what it did; do what its Agents line says. If it is clearly about something else, run nothing with the ticket and carry on.',
     'The ticket works once, only in this session, and only for this list. Never act as the user: never answer for them or change their answer.',
@@ -602,6 +632,6 @@ function removeTicketCommand(text, sessionId, tickets) {
 }
 
 module.exports = Object.freeze({
-  APP_NAMES, BANK_HOST, BEHIND_NOTE, REMOVE_QUESTION, REMOVE_TURN_OFF, SENDER_REFUSED, TICKETS_BASENAME, UNHEARD_REPLY, BankTickets, governanceBankSpecs, bankReference, shownParts, changedParts,
-  agentsAfterAnswer, agentsAfterTurnOff, agentsAfterTurnOn, agentsJourney, agentsMerge, MERGE_TICKET, agentsSummary, agentsWait, bankTicketContext, bankTicketCommand, removeReference, removeTicketCommand,
+  APP_NAMES, BANK_HOST, BEHIND_NOTE, REMOVE_QUESTION, REMOVE_TURN_OFF, SENDER_REFUSED, STILL_PREFIX, TICKETS_BASENAME, UNHEARD_REPLY, BankTickets, governanceBankSpecs, bankReference, shownParts, changedParts,
+  agentsAfterAnswer, agentsAfterTurnOff, agentsAfterTurnOn, agentsHeld, agentsJourney, agentsMerge, MERGE_TICKET, agentsStill, agentsSummary, agentsWait, bankTicketContext, bankTicketCommand, removeReference, removeTicketCommand,
 });

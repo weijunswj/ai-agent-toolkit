@@ -106,7 +106,7 @@ function rowsFor(settings) {
 }
 const cell = (rows, key) => rows.rows.find(row => row.key === key).status;
 
-test('a workflow file the reader cannot follow is named in S7 and rows 1.1 and 1.6, never as a read to check the sign-in for', (t) => {
+test('red-first: a workflow file the reader cannot follow is named in S7, rows 1.1 and 1.6 and the session start, never as a read to check the sign-in for', (t) => {
   const { root, commit } = repo(t);
   const protectionResult = protection.defaultBranchProtection(root, { requiredChecks: ['validate'], reader: PROTECTED, commit });
   assert.equal(protectionResult.status, 'unverified');
@@ -137,6 +137,21 @@ test('a workflow file the reader cannot follow is named in S7 and rows 1.1 and 1
   parts.recordUnread(registryOptions, state.repository_id, rows.unread, { repository: state.repository });
   const lines = parts.sessionLines(state, registryOptions, { now: () => new Date().toISOString(), store: 'example-owner/example-store', startCheck: () => {} });
   assert.doesNotMatch(lines.join('\n'), /could not read [^]*(Auto-merge|Security|Branch protection)/);
+
+  // The session start names the file and its line instead, until a read finds the lines gone.
+  const note = () => parts.sessionLines(state, registryOptions, { now: () => new Date().toISOString(), store: 'example-owner/example-store', startCheck: () => {} }).join('\n');
+  const save = result => parts.record(registryOptions, state.repository_id, { app: { variable: 'found', secret: 'found' }, workflowCause: parts.workflowCauseOf({ protectionResult: result }) });
+  save(protectionResult);
+  assert.ok(note().includes(`Toolkit cannot confirm default-branch protection on example-owner/example-repo because of the repository's own workflow files: ${cause}. The GitHub sign-in and the network are fine, so check neither.`), note());
+  assert.match(note(), /rewrite that line in plain block YAML with the same meaning, in a pull request/);
+  assert.doesNotMatch(note().split('\n').find(line => line.includes('weekly.yml')), /gh auth status/);
+  save(protection.defaultBranchProtection(root, { requiredChecks: ['validate'], reader: () => ({ ok: false, reason: 'gh-request-failed' }), commit }));
+  assert.ok(note().includes(cause), 'a read that failed keeps the last result');
+  fs.writeFileSync(path.join(root, '.github', 'workflows', 'weekly.yml'), WEEKLY.replace('permissions: {contents: read}', 'permissions: {}'));
+  const git = args => childProcess.execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', windowsHide: true }).trim();
+  git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-am', 'fixed']);
+  save(protection.defaultBranchProtection(root, { requiredChecks: ['validate'], reader: PROTECTED, commit: git(['rev-parse', 'HEAD']) }));
+  assert.doesNotMatch(note(), /weekly\.yml/, 'an empty permissions map reads as empty, and the note ends');
 });
 
 test('a GitHub read that fails still says could not be read, with or without a workflow file to fix', (t) => {

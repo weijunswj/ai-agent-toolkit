@@ -187,7 +187,7 @@ function run({ root, write = false, governance = null, sweepReaders = sweepCopie
     lines.push(`Before merging, update Toolkit on every app that works in this repository (setup toolkit), so each copy is ${MIN_TOOLKIT} or later. A copy that then reads the programme file as unusable needs updating; never remove min_toolkit to quiet it.`);
   }
   const unread = scan.unproven.filter(item => item.reason === UNREADABLE).map(item => item.file);
-  return { ok: true, ...(unread.length ? { unread: `${unread.join(', ')} could not be read` } : {}), changes: changes.map(({ file, action }) => ({ file, action })), lines };
+  return { ok: true, ...(unread.length ? { unread: `${unread.join(', ')} could not be read` } : {}), changes: changes.map(({ file, action }) => ({ file, action })), offer: changes.map(({ file, action, text = null }) => ({ file, action, text })), lines };
 }
 
 function main(argv = process.argv.slice(2), { log = console.log, error = console.error } = {}) {
@@ -209,7 +209,7 @@ function copiesRow(copies) {
   if (!copies) return null;
   if (copies.ok) {
     const files = copies.changes.filter(change => change.action !== 'set-min-toolkit').length;
-    return { files, ...(copies.unread && !files ? { unread: copies.unread } : {}) };
+    return { files, ...(copies.unread && !files ? { unread: copies.unread } : {}), ...(copies.agreed ? { agreed: true } : {}) };
   }
   if (copies.held) return { files: copies.files, held: copies.held, step: copies.step };
   if (copies.refused) return { files: copies.files, refused: copies.refused };
