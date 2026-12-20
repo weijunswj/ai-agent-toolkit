@@ -59,7 +59,9 @@ class DoneWhenBackfill {
   }
 
   // Writes each page of the plan. Returns { outcome: DONE | PARTIAL | NOOP, results: [{ issue, outcome, rows?, copy?, code?, detail? }] }.
-  apply(plan) {
+  // `beforeWrite` is called once before the first change: what it throws stops the backfill.
+  apply(plan, beforeWrite = () => {}) {
+    if (plan.pages.length) beforeWrite();
     const results = plan.pages.map(page => {
       try { return { issue: page.issue, ...this.write(page) }; }
       catch (error) { return { issue: page.issue, outcome: 'REFUSED', code: error.code || 'FAIL', detail: String(error.message).slice(0, 300) }; }

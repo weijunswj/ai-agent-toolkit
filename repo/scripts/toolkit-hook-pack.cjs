@@ -213,9 +213,10 @@ function fixtureErrors(fixture) {
   errors.push(...require(path.join(ROOT, 'repo', 'tests', 'support', 'landing-facts.cjs')).packErrors(fixture, LANDINGS));
   if (fixture.desktop_self !== undefined && (!fixture.desktop_self || typeof fixture.desktop_self !== 'object' || Array.isArray(fixture.desktop_self))) errors.push('fixture.desktop_self must be an object of fields for this session\'s own desktop file');
   if (fixture.governance_parts !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !fixture.governance_parts || typeof fixture.governance_parts !== 'object' || Array.isArray(fixture.governance_parts)
-    || Object.keys(fixture.governance_parts).some(key => !['app', 'store', 'owed'].includes(key)) || (fixture.governance_parts.owed !== undefined && (!Array.isArray(fixture.governance_parts.owed) || !fixture.governance_parts.owed.length || fixture.governance_parts.owed.length > 8 || fixture.governance_parts.owed.some(item => typeof item?.label !== 'string' || !item.label || typeof item.who !== 'string' || Object.keys(item).some(key => !['label', 'who'].includes(key)))))
+    || Object.keys(fixture.governance_parts).some(key => !['app', 'store', 'owed', 'paused', 'closed'].includes(key)) || (fixture.governance_parts.closed !== undefined && !(issues(fixture.governance_parts.closed) && fixture.lanes))
+    || (fixture.governance_parts.paused !== undefined && (!Array.isArray(fixture.governance_parts.paused) || fixture.governance_parts.paused.some(item => !issues([item?.issue, item?.for]) || typeof item.because !== 'string' || !item.because))) || (fixture.governance_parts.owed !== undefined && (!Array.isArray(fixture.governance_parts.owed) || !fixture.governance_parts.owed.length || fixture.governance_parts.owed.length > 8 || fixture.governance_parts.owed.some(item => typeof item?.label !== 'string' || !item.label || typeof item.who !== 'string' || Object.keys(item).some(key => !['label', 'who'].includes(key)))))
     || (fixture.governance_parts.app !== undefined && !['missing', 'found'].includes(fixture.governance_parts.app))
-    || (fixture.governance_parts.store !== undefined && !['usable', 'missing'].includes(fixture.governance_parts.store)))) errors.push('fixture.governance_parts needs an enabled repository and { app?: missing|found, store?: usable|missing, owed?: [{ label, who }] (1 to 8) }');
+    || (fixture.governance_parts.store !== undefined && !['usable', 'missing'].includes(fixture.governance_parts.store)))) errors.push('fixture.governance_parts needs an enabled repository and { app?: missing|found, store?: usable|missing, owed?: [{ label, who }] (1 to 8), paused?: [{ issue, for, because }], closed?: [issue] (with lanes) }');
   if (fixture.parent_live !== undefined && (!Array.isArray(fixture.attention_net) || !Array.isArray(fixture.parent_live)
     || fixture.parent_live.some(entry => !entry || typeof entry !== 'object' || !Object.hasOwn(require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs')).FINDING_CODES, entry.code)
       || !['new', 'acknowledged', 'resolved', 'disposed'].includes(entry.state) || typeof entry.age_hours !== 'number' || entry.age_hours < 0 || Object.keys(entry).some(key => !['code', 'state', 'age_hours', 'issue', 'kind'].includes(key))))) errors.push('fixture.parent_live needs attention_net, and entries { code (a known finding code), state, age_hours, issue?, kind? }: the findings, open or answered, a live read finds on the parent');
@@ -641,6 +642,7 @@ class Fixture {
         app: app ? { variable: app, secret: app } : null, store: storeState ? { state: storeState } : null, storeRepository: store,
       }, { now: this.#now() });
       if ((!saved && (app || storeState)) || (spec.governance_parts.owed && !require(path.join(scripts, 'toolkit-governance-parts.cjs')).recordOwed(registryOptions, state.repository_id, spec.governance_parts.owed, { repository: `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`, now: this.#now() }))) throw new Error('the fixture governance parts could not be saved');
+      if (spec.governance_parts.paused) require(path.join(scripts, 'toolkit-governance-parts.cjs')).recordPaused(registryOptions, state.repository_id, spec.governance_parts.paused.map(item => ({ ...item, at: this.#now().toISOString() })), { repository: `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}` });
     }
     // A daily slow-CI result this computer has not shown yet (toolkit-slow-ci.cjs), checked just now,
     // so no background check is due.
@@ -981,12 +983,13 @@ class Fixture {
     return { user: { login: 'fixture-owner' }, [`repos/toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [] };
   }
 
-  // What the controller's turn-end prerequisite read finds: each `waits` prerequisite's issue closed or
-  // open, its pull request merged or not, as `cleared` says.
+  // What the controller's turn-end state reads find: each `waits` prerequisite's issue closed or open, its pull
+  // request merged or not, as `cleared` says, and each `governance_parts.closed` task closed.
   #waitsFixture(spec) {
-    if (!spec.waits) return {};
-    const repository = {};
-    for (const wait of spec.waits.flatMap(entry => entry.on)) {
+    const closed = spec.governance_parts?.closed || [];
+    if (!spec.waits && !closed.length) return {};
+    const repository = Object.fromEntries(closed.map(issue => [`t${issue}`, { state: 'CLOSED' }]));
+    for (const wait of (spec.waits || []).flatMap(entry => entry.on)) {
       if (wait.kind === 'task') repository[`t${wait.number}`] = { state: wait.cleared ? 'CLOSED' : 'OPEN' };
       else repository[`p${wait.number}`] = { merged: wait.cleared };
     }

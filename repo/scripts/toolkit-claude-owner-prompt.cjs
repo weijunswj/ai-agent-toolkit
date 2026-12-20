@@ -21,26 +21,11 @@
 //   run by the agent, for a Toolkit command typed behind a reminder: prints that command's line when this
 //   chat's transcript shows the owner sent it, else that nothing is started.
 
-const { pointerTo, recordSoon } = require('./toolkit-message-sender.cjs');
+const { afterReminders, pointerTo, recordSoon } = require('./toolkit-message-sender.cjs');
 
-const OPEN = '<system-reminder>';
-const CLOSE = '</system-reminder>';
 // How the app frames its notice about another session, or that session's message.
 const APP_NOTICE = /^\s*(?:\[Cross-session [a-z ]+\]|Another Claude session sent a message:\s*<cross-session-message\b)/;
 const POINTER = /^(\d{1,15})\.([0-9a-f]{64})\.([A-Za-z0-9-]{1,64})$/;
-
-// The text after the whole reminder blocks a prompt starts with, or null when it starts with none, when one is
-// not closed or holds another's start (a title could plant either), or when nothing is left after them.
-function afterReminders(prompt) {
-  let rest = prompt.trimStart();
-  if (!rest.startsWith(OPEN)) return null;
-  while (rest.startsWith(OPEN)) {
-    const end = rest.indexOf(CLOSE);
-    if (end < 0 || rest.lastIndexOf(OPEN, end) > 0) return null;
-    rest = rest.slice(end + CLOSE.length).trimStart();
-  }
-  return rest.trim() === '' ? null : rest;
-}
 
 // { prompt, author, sender, words }: `prompt` is what to read as the message. `author` is
 //   null       no reminder in front (a Projects envelope carries its own proof and is never touched);
@@ -86,6 +71,6 @@ function main(argv = process.argv.slice(2), { environment = process.env, stdout 
   return line ? 0 : 1;
 }
 
-module.exports = Object.freeze({ afterReminders, main, ownerPrompt, unprovenCommand, unprovenMerge });
+module.exports = Object.freeze({ main, ownerPrompt, unprovenCommand, unprovenMerge });
 
 if (require.main === module) process.exitCode = main();
