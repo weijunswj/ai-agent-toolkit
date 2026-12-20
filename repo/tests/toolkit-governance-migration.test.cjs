@@ -6,6 +6,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const runtime = require('../scripts/toolkit-governance-migration.cjs');
 const ruleset = require('../scripts/toolkit-governance-ruleset.cjs');
+const { AnswerCheck } = require('../scripts/toolkit-governance-later-words.cjs');
+const { OwnerWords } = require('../scripts/toolkit-governance-words.cjs');
+const { userStateDirectory } = require('../scripts/toolkit-user-state.cjs');
+// The newer-words check migrate makes in front of each repository's writes, as the command gives it.
+const entered = registryOptions => given => new AnswerCheck({ replies: { words: new OwnerWords({ folder: userStateDirectory(registryOptions) }) }, print() {} }).entered(given);
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'governance-operation-history-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
@@ -44,7 +49,7 @@ test('protection maintenance keeps its own approval/readback and never reads lap
   fs.writeFileSync(old, '{damaged');
   recordAbsent(root, { registryPath: old });
   let created = false, reads = 0;
-  const make = answer => new runtime.GovernanceMaintenance({ stdout: { write() {} }, interactive: true, registryOptions: options,
+  const make = answer => new runtime.GovernanceMaintenance({ stdout: { write() {} }, interactive: true, registryOptions: options, entered: entered(options),
     confirm: async () => answer,
     rulesetReader() { reads++; return { ok: true, rulesets: created ? [require('../scripts/toolkit-governance-ruleset.cjs').noForcePushRulesetBody()] : [] }; },
     rulesetCreator() { created = true; return { ok: true }; },
@@ -99,7 +104,7 @@ async function maintenanceRun(t, { state = true, protection = 'drifted', answer 
   const github = { rulesets: [], writes: [], protection: protection === 'drifted' ? DRIFTED_PROTECTION : CONFORMANT_PROTECTION };
   const asked = [], out = [];
   const code = await new runtime.GovernanceMaintenance({
-    stdout: { write: text => { out.push(String(text)); return true; } }, interactive: true, registryOptions,
+    stdout: { write: text => { out.push(String(text)); return true; } }, interactive: true, registryOptions, entered: entered(registryOptions),
     confirm: async question => { asked.push(question); return answer; },
     rulesetReader: () => ({ ok: true, rulesets: github.rulesets }),
     rulesetCreator: () => { github.rulesets.push(ruleset.noForcePushRulesetBody()); github.writes.push('no-force-push'); return { ok: true, id: 1 }; },
@@ -155,7 +160,7 @@ test('migrate repairs the ruleset that stops Dependabot under its one question, 
     const github = rulesetGitHub([oldShape(), oldShape({ id: 6, name: 'protect all branches' })]);
     const asked = [], out = [];
     await new runtime.GovernanceMaintenance({
-      stdout: { write: text => out.push(String(text)) }, interactive: true, registryOptions, confirm: async question => { asked.push(question); return answer; },
+      stdout: { write: text => out.push(String(text)) }, interactive: true, registryOptions, entered: entered(registryOptions), confirm: async question => { asked.push(question); return answer; },
       rulesetReader: github.reader, rulesetCreator: github.creator, dependabotExclusionWriter: github.exclusionWriter,
       protectionReader: () => CONFORMANT_PROTECTION, protectionWriter() { throw Error('not expected'); },
       securityReader: () => ({ ok: false, reason: 'offline' }), securityWriter() { throw Error('not expected'); }, securityFileWriter() { throw Error('not expected'); },
