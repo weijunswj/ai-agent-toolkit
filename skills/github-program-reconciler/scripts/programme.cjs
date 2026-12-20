@@ -1156,7 +1156,8 @@ function redact(doc) {
 // An agent UAT start the Claude desktop app refused is no start (#1430 S4). Before an agent_uat STARTED
 // record for #issue, this Claude Code chat's own transcript is read: a start refused there whose brief
 // carries `Agent UAT: #<issue>` and that no later start of the same title cleared refuses the write with
-// WAITING_LAUNCH, so the controller starts it first at the owner's next message (#1467 S1). It only
+// WAITING_LAUNCH, so the controller starts it first at the owner's next message (#1467 S1), or asks for the owner's yes
+// where the app's safety check denied it. It only
 // reads; outside a Claude Code chat, or when the transcript cannot be found or read, the write goes ahead
 // and the returned note says so. The failure it prevents: a refused UAT start recorded as STARTED, so the
 // landing's owed UAT silently never runs.
@@ -1169,6 +1170,10 @@ function refuseWaitingLaunch(issue, deps) {
   const entry = found.entries.find(item => item.agentUat?.issue === issue);
   if (entry) {
     throw new ProgrammeError('WAITING_LAUNCH', `The agent UAT start for #${issue}, "${entry.title}", was refused by the app and has not started since. Nothing was written. It waits for the owner's next message, which needs no ask: start it first in that turn, before any other tool call, then record STARTED.`);
+  }
+  const denied = (found.denied || []).find(item => item.agentUat?.issue === issue);
+  if (denied) {
+    throw new ProgrammeError('WAITING_LAUNCH', `The agent UAT start for #${issue}, "${denied.title}", was refused by the app's safety check and has not started since. Nothing was written. Only the owner's yes allows it: ask for it on the Needs you list, start it in the turn their yes opens, then record STARTED.`);
   }
   return null;
 }
