@@ -13,6 +13,7 @@ const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
 const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 const facts = require('./support/check-facts.cjs');
+const { G2_STAMP } = require('./support/landing-facts.cjs');
 
 const START = Date.parse('2026-12-20T09:00:00Z');
 const iso = ms => new Date(ms).toISOString();
@@ -32,7 +33,7 @@ function fixture({ required = ['validate'], contexts = GREEN, main = GREEN } = {
     store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: required });
   github.addIssue(421, { body: '## CURRENT\n' });
   github.addPr(8, { head: HEAD, contexts, createdAt: iso(START - 3600000) });
-  github.addComment(8, { body: `Toolkit-G2: PASS ${HEAD} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
+  github.addComment(8, { body: `Toolkit-G2: PASS ${HEAD} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0`, association: 'OWNER' });
   const store = new state.StateStore({ transport: github, store: binding.store, now: () => iso(START), toolkitVersion: '3.9.0' });
   store.write('parent', 421, state.claimDocument(state.newParent({ repository, parentIssue: 421, outcomes: [] }), { session: 'controller-1', prefix: 'INT-TK421-' }, {}), { sha: null, previous: null });
   const reader = () => new state.ProgrammeGraphReader({ transport: github, repository });
@@ -101,7 +102,7 @@ test('where the turn end cannot read every check in time, the landing step says 
   fx.github.wholeChecksRefused = true;
   const due = fx.turnEnd();
   assert.equal(due.late, true);
-  assert.match(due.ready[0].detail, /it merges alone; checks started by hand could not be read in time, so the train finder decides$/);
+  assert.match(due.ready[0].detail, /it merges alone; checks started by hand could not be read, so the train finder decides$/);
   fx.github.wholeChecksRefused = false;
   assert.deepEqual([fx.turnEnd().late, fx.turnEnd().ready], [false, []], 'a plain retry reads them');
 });

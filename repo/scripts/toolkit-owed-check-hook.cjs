@@ -179,7 +179,7 @@ const CACHE_OLD_MS = 3 * 60 * 60 * 1000;
 
 const { freeSlots, movedHeads, oneLine, reviewCapItems } = require('./toolkit-owed-landing-items.cjs');
 const { LiveGate, closedRead, landingRead, parentRecheck, unblockRead, unblockedStep } = require('./toolkit-owed-live-reads.cjs');
-const { NEXT_GATE, assignmentId, givesVerdict, handsOver, launchPrs, messagePrs, readyLine, taskOf } = require('./toolkit-owed-ready-line.cjs');
+const { NEXT_GATE, assignmentId, firstClosing, launchPrs, messagePrs, readyLine, reports, taskOf } = require('./toolkit-owed-ready-line.cjs');
 const { GO_AHEAD, PARK, ParkedGates } = require('./toolkit-owed-parked-gates.cjs');
 const { ChatMemory, RESTATED, TurnEnd, hashOf, refOf, waitable } = require('./toolkit-owed-turn-end.cjs');
 const { UnreadReads, heldWhy, unsavedWhy } = require('./toolkit-owed-unread.cjs');
@@ -545,20 +545,6 @@ const onlyAnswers = (turn, self) => turn.from === 'message' && Boolean(self) && 
 // stops on parked sessions that edited local drafts and waited on CI). A local file edit alone is no
 // result while a wait runs.
 const onlyWaits = turn => turn.waits.size > 0 && turn.delivers === 0;
-// A turn whose end is a result whatever still runs: it carries a return block or hands its work over in plain words
-// (handsOver), it is a review's verdict, or it asked the owner something.
-const reports = (turn, launch) => turn.asks || turn.text.includes('```toolkit-return') || handsOver(turn.text, launch?.gate) || /\bToolkit-G2:/.test(turn.text) || (launch?.gate === 'G2' && (/\b(?:PASS|FAIL)\b/.test(turn.text) || givesVerdict(turn.text)));
-// Whether `turn` of `turns` ends in its gate's closing word (a hand-over or a verdict) for the first time, or at
-// another commit than before. That is a result however little the turn itself did: a builder that pushed earlier often
-// only reads its green checks and closes (#1030 row 136). The same closing said again is none.
-const closesGate = (turn, launch) => handsOver(turn.text, launch?.gate) || (launch?.gate === 'G2' && givesVerdict(turn.text));
-const commitIn = text => /\b[0-9a-f]{7,40}\b/.exec(text)?.[0].slice(0, 7);
-function firstClosing(turn, turns, launch) {
-  if (!closesGate(turn, launch)) return false;
-  const before = turns.slice(0, turns.indexOf(turn)).filter(item => closesGate(item, launch));
-  const commit = commitIn(turn.text);
-  return !before.length || Boolean(commit && before.every(item => commitIn(item.text) !== commit));
-}
 // A session paused, and has nothing to act on, while a background job it started in any turn is not back or it
 // is already on a newer turn. In 7 days of December 2026, 406 of 844 listed results were such pauses: a
 // builder that pushed and then waits for CI did deliver something, so onlyWaits alone listed it.

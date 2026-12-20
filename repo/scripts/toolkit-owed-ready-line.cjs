@@ -75,6 +75,21 @@ function givesVerdict(text) {
   return VERDICT_LINE.test(String(text || '')) || REVIEW_SAYS.test(String(text || '').split('\n').find(line => line.trim())?.slice(0, 500) || '');
 }
 
+// A turn whose end is a result whatever still runs: it carries a return block or hands its work over in plain words
+// (handsOver), it is a review's verdict, or it asked the owner something.
+const reports = (turn, launch) => turn.asks || turn.text.includes('```toolkit-return') || handsOver(turn.text, launch?.gate) || /\bToolkit-G2:/.test(turn.text) || (launch?.gate === 'G2' && (/\b(?:PASS|FAIL)\b/.test(turn.text) || givesVerdict(turn.text)));
+// Whether `turn` of `turns` ends in its gate's closing word (a hand-over or a verdict) for the first time, or at
+// another commit than before. That is a result however little the turn itself did: a builder that pushed earlier often
+// only reads its green checks and closes (#1030 row 136). The same closing said again is none.
+const closesGate = (turn, launch) => handsOver(turn.text, launch?.gate) || (launch?.gate === 'G2' && givesVerdict(turn.text));
+const commitIn = text => /\b[0-9a-f]{7,40}\b/.exec(text)?.[0].slice(0, 7);
+function firstClosing(turn, turns, launch) {
+  if (!closesGate(turn, launch)) return false;
+  const before = turns.slice(0, turns.indexOf(turn)).filter(item => closesGate(item, launch));
+  const commit = commitIn(turn.text);
+  return !before.length || Boolean(commit && before.every(item => commitIn(item.text) !== commit));
+}
+
 // The ready line (#1808 row 8). On 7-8 Dec 2026 six builders returned READY_FOR_G2 while their six
 // reviews sat parked with no go-ahead, and each showed only as a session result not acted on. A G1 whose
 // newest turn that did work (or that carried a return block) requests READY_FOR_G2 or ACCEPT at a full
@@ -124,4 +139,4 @@ function readyLine({ entry, launch, turns, quiet, transcript, own, cover, gates 
     covers: launch.gate === 'G1' ? prs.map(number => `${number}:${block.at_head}`) : [] } };
 }
 
-module.exports = Object.freeze({ NEXT_GATE, assignmentId, givesVerdict, handsOver, launchPrs, messagePrs, readyLine, taskOf });
+module.exports = Object.freeze({ NEXT_GATE, assignmentId, firstClosing, launchPrs, messagePrs, readyLine, reports, taskOf });

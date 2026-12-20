@@ -8147,7 +8147,7 @@ function landingDue({ reader, binding, now, open = null, carries = null }) {
   let late = false;
   try { reader.wholeChecks(read, required, number => green.has(number) || read.pulls.get(number).files.includes(VERSION_FILE)); } catch (error) { if (!error.code) throw error; late = true; }
   const whole = judge();
-  return { ...whole, moved: due.moved, late, ready: whole.ready.map(entry => (late ? { ...entry, detail: `${entry.detail}; checks started by hand could not be read in time, so the train finder decides` } : entry)) };
+  return { ...whole, moved: due.moved, late, ready: whole.ready.map(entry => (late ? { ...entry, detail: `${entry.detail}; checks started by hand could not be read, so the train finder decides` } : entry)) };
 }
 
 // The ready pull requests held on purpose: each LAND_DUE or TRAIN_BOARD_DUE the controller disposed with
