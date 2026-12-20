@@ -117,7 +117,8 @@ function startsHost(words, { titles, hosts, folders }, scripts) {
 }
 // A shell that reads its script from what is piped to it: no script option and no file named. PowerShell's
 // `-Command -` leaves the `-` alone, and Windows PowerShell's other options stand without its name.
-const READS_STDIN = /^(?:-.*|\+[A-Za-z]+)$/;
+// cmd and PowerShell told to read their input by its name read it too.
+const READS_STDIN = /^(?:-.*|\+[A-Za-z]+|\/dev\/(?:stdin|fd\/0)|\/proc\/self\/fd\/0)$/;
 // What names it to bash, after which every word is an argument of the script: -s, or its file.
 const SAYS_STDIN = /^(?:-[A-Za-z]*s[A-Za-z]*|\/dev\/(?:stdin|fd\/0)|\/proc\/self\/fd\/0)$/;
 const POSIX_NAME = /^(?:bash|sh|zsh|dash|ksh)$/;

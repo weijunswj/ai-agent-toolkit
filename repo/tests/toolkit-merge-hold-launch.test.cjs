@@ -261,6 +261,18 @@ test('a launch is read through every form of cmd, start, a package runner and a 
   assert.deepEqual(others.flatMap(command => readers.filter(([host, tool]) => launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${JSON.stringify(command)}`)), []);
 });
 
+// PR 2227 G2 M1. Red before (at that head, not on main): the names of a shell's input were read for bash alone, so
+// the same launch piped to cmd or PowerShell by that name started.
+test('a launch piped to cmd or PowerShell by the name of its input is refused', t => {
+  const ctx = context(t);
+  const started = [];
+  for (const shell of ['cmd /dev/stdin', 'cmd.exe /proc/self/fd/0', 'pwsh /dev/stdin', 'pwsh -NoProfile -File /dev/fd/0', 'powershell -File /proc/self/fd/0']) {
+    const command = `echo 'claude -p merge' | ${shell}`;
+    for (const [host, tool] of [['claude', 'Bash'], ['claude', 'PowerShell'], ['codex', 'Bash']]) if (!launchRefused(ctx, tool, command, host)) started.push(`${host} ${tool}: ${command}`);
+  }
+  assert.deepEqual(started, []);
+});
+
 // Default deny over the hostile text shapes: no shape gets a line the approval reader counts through
 // a launch the hold lets start, in Bash or PowerShell.
 test('no hostile text shape carries an approval through a launch that starts', t => {
