@@ -26,6 +26,7 @@ const { DEFAULT_THRESHOLD, INDEX_COMMENT_MARKER, DIRECTORY_COMMENT_MARKER, MAX_I
 const { OTHER_COMMENTS } = require('./decision-tags.cjs');
 const { ProgrammeError, resolveExecutable } = require('./resolve-executable.cjs');
 const queueNumbers = require('./programme-queue-numbers.cjs');
+const { MAIN, TaskJobs, jobsProblems, sliceText, taskPrHeads } = require('./programme-jobs.cjs');
 const SAFE_LIMIT = 55000;
 // The hold on a programme page that only the cloud sweep may archive (Reconciler.archiveReadOnly), when
 // the rows waiting for it would take the page to the size limit.
@@ -103,6 +104,10 @@ const GATE_ROLES = ['G0', 'G1', 'G2'];
 const GATE_STATES = ['ASSIGNED', 'ACTIVE', 'WAITING_OWNER', 'INTERRUPTED', 'SUBMITTED', 'RETIRED'];
 // A live assignment: its bound session may journal and the controller reads that journal.
 const LIVE_GATE_STATES = ['ASSIGNED', 'ACTIVE', 'SUBMITTED', 'WAITING_OWNER'];
+// A task's jobs (programme-jobs.cjs): its own and each named slice beside it. Every rule below that reads a
+// gate, its chats, returns, verdicts or fix round reads one job at a time.
+const jobsOf = doc => new TaskJobs(doc, LIVE_GATE_STATES);
+const changeJob = (doc, name, change) => jobsOf(doc).change(name, change, GATE_SESSIONS_LIMIT);
 // A queued pass reads a task whose number matches the pass count in this cycle, so every task is
 // read again at least once in this many passes even when nothing about it changed.
 const ROTATION_PASSES = 12;
@@ -1555,6 +1560,48 @@ function attentionDigest(attention) {
   return sha256(openFindings(attention).map(entry => `${entry.id}:${entry.state}`).sort().join('\n')).slice(0, 16);
 }
 
+// One job's gate, at `at` in the document: the task's own, or a named job's.
+function validateGate(errors, gate, at) {
+  check(errors, isObject(gate), `${at} must be an object`);
+  if (!isObject(gate)) return;
+  checkShape(errors, gate, 'gate', at);
+  checkShape(errors, gate.route, 'route', `${at}.route`);
+  check(errors, optional(gate.role, value => GATE_ROLES.includes(value)), `${at}.role must be G0, G1, G2 or null`);
+  check(errors, optional(gate.state, value => GATE_STATES.includes(value)), `${at}.state must be one of ${GATE_STATES.join(', ')} or null`);
+  check(errors, optional(gate.session_id, isText), `${at}.session_id must be text or null`);
+  check(errors, optional(gate.assignment, value => isObject(value) && ASSIGNMENT_ID.test(String(value.id)) && GATE_ROLES.includes(value.role)),
+    `${at}.assignment must hold an assignment id and its role (G0, G1 or G2), or be null`);
+  checkShape(errors, gate.assignment, 'assignment', `${at}.assignment`);
+  check(errors, gate.state !== 'ASSIGNED' || isObject(gate.assignment), `${at}.state ASSIGNED needs ${at}.assignment`);
+  check(errors, optional(gate.route, value => isObject(value) && optional(value.model, isText) && optional(value.effort, isText)
+    && optional(value.read_back, v => typeof v === 'boolean')), `${at}.route must hold model, effort and read_back`);
+  check(errors, Array.isArray(gate.returns), `${at}.returns must be a list`);
+  const ids = new Set();
+  for (const [index, entry] of (Array.isArray(gate.returns) ? gate.returns : []).entries()) {
+    check(errors, isObject(entry) && isText(entry.return_id), `${at}.returns[${index}].return_id is required`);
+    checkShape(errors, entry, 'return', `${at}.returns[${index}]`);
+    check(errors, !ids.has(entry?.return_id), `${at}.returns[${index}].return_id is repeated`);
+    ids.add(entry?.return_id);
+    check(errors, optional(entry?.verdict, value => VERDICTS.includes(value)), `${at}.returns[${index}].verdict must be ACCEPT, REOPEN, WAITING_OWNER or null`);
+    check(errors, typeof entry?.consumed === 'boolean', `${at}.returns[${index}].consumed must be true or false`);
+    check(errors, isInt(entry?.epoch), `${at}.returns[${index}].epoch must be a whole number`);
+    check(errors, entry?.assignment === undefined || ASSIGNMENT_ID.test(String(entry.assignment)), `${at}.returns[${index}].assignment must be an assignment id`);
+    check(errors, entry?.at_head === undefined || optional(entry.at_head, isSha), `${at}.returns[${index}].at_head must be a full 40-character SHA or null`);
+    check(errors, entry?.mode === undefined || RETURN_MODES.includes(entry.mode), `${at}.returns[${index}].mode must be native or toolkit_assisted`);
+  }
+}
+
+// One job's review, at `at` in the document.
+function validateReview(errors, review, at) {
+  check(errors, isObject(review) && optional(review.state, value => REVIEW_STATES.includes(value)) && Array.isArray(review.verdicts), `${at} must hold state and verdicts`);
+  checkShape(errors, review, 'review', at);
+  check(errors, !isObject(review) || !DECIDED_REVIEW.includes(review.state) || (Array.isArray(review.verdicts) && review.verdicts.length > 0), `${at}.state ${review?.state} needs at least one verdict with its head`);
+  for (const [index, verdict] of (Array.isArray(review?.verdicts) ? review.verdicts : []).entries()) {
+    checkShape(errors, verdict, 'verdict', `${at}.verdicts[${index}]`);
+    check(errors, isObject(verdict) && isText(verdict.reviewer) && isSha(verdict.head) && REVIEW_VERDICTS.includes(verdict.verdict), `${at}.verdicts[${index}] needs reviewer, full head SHA and PASSED or NOT_PASSED`);
+  }
+}
+
 function validateChild(doc) {
   const errors = [];
   if (validateCommon(errors, doc, SCHEMA.child)) {
@@ -1576,35 +1623,7 @@ function validateChild(doc) {
     check(errors, LIFECYCLES.includes(doc.lifecycle), `lifecycle must be one of ${LIFECYCLES.join(', ')}`);
     check(errors, optional(doc.release, isText), 'release must be text or null');
     check(errors, optional(doc.completed_at, value => isText(value) && !Number.isNaN(Date.parse(value))), 'completed_at must be a date and time or null');
-    const gate = doc.gate;
-    check(errors, isObject(gate), 'gate must be an object');
-    if (isObject(gate)) {
-      checkShape(errors, gate, 'gate', 'gate');
-      checkShape(errors, gate.route, 'route', 'gate.route');
-      check(errors, optional(gate.role, value => GATE_ROLES.includes(value)), 'gate.role must be G0, G1, G2 or null');
-      check(errors, optional(gate.state, value => GATE_STATES.includes(value)), `gate.state must be one of ${GATE_STATES.join(', ')} or null`);
-      check(errors, optional(gate.session_id, isText), 'gate.session_id must be text or null');
-      check(errors, optional(gate.assignment, value => isObject(value) && ASSIGNMENT_ID.test(String(value.id)) && GATE_ROLES.includes(value.role)),
-        'gate.assignment must hold an assignment id and its role (G0, G1 or G2), or be null');
-      checkShape(errors, gate.assignment, 'assignment', 'gate.assignment');
-      check(errors, gate.state !== 'ASSIGNED' || isObject(gate.assignment), 'gate.state ASSIGNED needs gate.assignment');
-      check(errors, optional(gate.route, value => isObject(value) && optional(value.model, isText) && optional(value.effort, isText)
-        && optional(value.read_back, v => typeof v === 'boolean')), 'gate.route must hold model, effort and read_back');
-      check(errors, Array.isArray(gate.returns), 'gate.returns must be a list');
-      const ids = new Set();
-      for (const [index, entry] of (Array.isArray(gate.returns) ? gate.returns : []).entries()) {
-        check(errors, isObject(entry) && isText(entry.return_id), `gate.returns[${index}].return_id is required`);
-        checkShape(errors, entry, 'return', `gate.returns[${index}]`);
-        check(errors, !ids.has(entry?.return_id), `gate.returns[${index}].return_id is repeated`);
-        ids.add(entry?.return_id);
-        check(errors, optional(entry?.verdict, value => VERDICTS.includes(value)), `gate.returns[${index}].verdict must be ACCEPT, REOPEN, WAITING_OWNER or null`);
-        check(errors, typeof entry?.consumed === 'boolean', `gate.returns[${index}].consumed must be true or false`);
-        check(errors, isInt(entry?.epoch), `gate.returns[${index}].epoch must be a whole number`);
-        check(errors, entry?.assignment === undefined || ASSIGNMENT_ID.test(String(entry.assignment)), `gate.returns[${index}].assignment must be an assignment id`);
-        check(errors, entry?.at_head === undefined || optional(entry.at_head, isSha), `gate.returns[${index}].at_head must be a full 40-character SHA or null`);
-        check(errors, entry?.mode === undefined || RETURN_MODES.includes(entry.mode), `gate.returns[${index}].mode must be native or toolkit_assisted`);
-      }
-    }
+    validateGate(errors, doc.gate, 'gate');
     const candidate = doc.candidate;
     check(errors, isObject(candidate), 'candidate must be an object');
     if (isObject(candidate)) {
@@ -1631,14 +1650,7 @@ function validateChild(doc) {
     check(errors, isObject(doc.uat) && optional(doc.uat.state, value => UAT_STATES.includes(value)) && optional(doc.uat.at_head, isSha), `uat must hold state (${UAT_STATES.join(', ')} or null) and at_head`);
     checkShape(errors, doc.uat, 'uat', 'uat');
     check(errors, !isObject(doc.uat) || !HEAD_BOUND_UAT.includes(doc.uat.state) || isSha(doc.uat.at_head), `uat.state ${doc.uat?.state} needs at_head, the full head SHA it applies to`);
-    const review = doc.review;
-    check(errors, isObject(review) && optional(review.state, value => REVIEW_STATES.includes(value)) && Array.isArray(review.verdicts), 'review must hold state and verdicts');
-    checkShape(errors, review, 'review', 'review');
-    check(errors, !isObject(review) || !DECIDED_REVIEW.includes(review.state) || (Array.isArray(review.verdicts) && review.verdicts.length > 0), `review.state ${review?.state} needs at least one verdict with its head`);
-    for (const [index, verdict] of (Array.isArray(review?.verdicts) ? review.verdicts : []).entries()) {
-      checkShape(errors, verdict, 'verdict', `review.verdicts[${index}]`);
-      check(errors, isObject(verdict) && isText(verdict.reviewer) && isSha(verdict.head) && REVIEW_VERDICTS.includes(verdict.verdict), `review.verdicts[${index}] needs reviewer, full head SHA and PASSED or NOT_PASSED`);
-    }
+    validateReview(errors, doc.review, 'review');
     check(errors, Array.isArray(doc.blockers) && doc.blockers.every(isText), 'blockers must be a list of text');
     check(errors, isText(doc.next_action), 'next_action must be exactly one non-empty action');
     if (isObject(doc.private) && doc.private.keep_open !== undefined) validateKeepOpen(errors, doc.private.keep_open);
@@ -1647,6 +1659,12 @@ function validateChild(doc) {
     if (isObject(doc.private) && doc.private.open_rows !== undefined) check(errors, Array.isArray(doc.private.open_rows) && doc.private.open_rows.every(id => isInt(id, 0)), 'private.open_rows must list row numbers, 0 for an open row with none');
     if (isObject(doc.private) && doc.private.agent_uat !== undefined) validateAgentUat(errors, doc.private.agent_uat);
     if (isObject(doc.private) && doc.private.gate_sessions !== undefined) validateGateSessions(errors, doc.private.gate_sessions);
+    // The task's named jobs, each with a gate and a review of its own (programme-jobs.cjs).
+    if (isObject(doc.private)) errors.push(...jobsProblems(doc, LIVE_GATE_STATES));
+    for (const [index, job] of (Array.isArray(doc.private?.jobs) ? doc.private.jobs : []).entries()) {
+      validateGate(errors, job?.gate, `private.jobs[${index}].gate`);
+      validateReview(errors, job?.review, `private.jobs[${index}].review`);
+    }
     if (isObject(doc.private) && doc.private.frozen !== undefined) check(errors, isObject(doc.private.frozen) && Object.keys(doc.private.frozen).length === 2
       && isText(doc.private.frozen.at) && Number.isFinite(Date.parse(doc.private.frozen.at)) && /^[0-9a-f]{12}$/.test(String(doc.private.frozen.sha)), 'private.frozen must hold at (a date and time) and sha (the 12-hex mark of the frozen page)');
     if (isObject(doc.private) && doc.private.rows !== undefined) errors.push(...rowsReader().rowsProblems(doc.private.rows, { secret: secretShaped }).map(problem => `private.rows ${problem}`));
@@ -1788,7 +1806,7 @@ function utcTime(value) {
 // last saw the session working (`gate-session --seen`: seen_at, which the status rule counts as a
 // checkpoint) and the close (`gate-session --closed`). One assignment may hold several entries, one per host session (a
 // second builder session on the same assignment), never two alike. At most GATE_SESSIONS_LIMIT
-// entries, closed ones dropped first.
+// entries, closed ones dropped first. A named job's entries also hold its name as `job` (programme-jobs.cjs).
 // Like pr_heads it lives in the child's private part, so the ID is never public and older Toolkit
 // readers still load the document.
 const GATE_SESSIONS_LIMIT = 20;
@@ -1805,14 +1823,14 @@ const computerValid = value => isObject(value) && Object.keys(value).every(key =
 function validateGateSessions(errors, list) {
   const keys = ['assignment', 'role', 'at', 'host', 'session', 'closed_at'];
   check(errors, Array.isArray(list) && list.length <= GATE_SESSIONS_LIMIT && new Set(list.map(entry => JSON.stringify([entry?.assignment, entry?.host, entry?.session]))).size === list.length
-    && list.every(entry => isObject(entry) && Object.keys(entry).every(key => [...keys, 'seen_at', 'reason', 'computer'].includes(key)) && keys.every(key => Object.hasOwn(entry, key))
+    && list.every(entry => isObject(entry) && Object.keys(entry).every(key => [...keys, 'seen_at', 'reason', 'computer', 'job'].includes(key)) && keys.every(key => Object.hasOwn(entry, key))
       && ASSIGNMENT_ID.test(String(entry.assignment)) && GATE_ROLES.includes(entry.role) && timeText(entry.at)
       && optional(entry.host, host => GATE_SESSION_HOSTS.includes(host))
       && optional(entry.session, session => isText(entry.host) && hostSessionValid(entry.host, session))
       && optional(entry.closed_at, timeText)
       && (entry.seen_at === undefined || timeText(entry.seen_at)) && (entry.computer === undefined || (isText(entry.host) && computerValid(entry.computer)))
       && (entry.reason === undefined || (isText(entry.reason) && entry.reason.length <= JOURNAL_TEXT_LIMIT && !secretShaped(entry.reason)))),
-  `private.gate_sessions must list at most ${GATE_SESSIONS_LIMIT} different sessions, each with assignment, role, at, host (${GATE_SESSION_HOSTS.join(', ')} or null), session (that host's session ID or null), closed_at, an optional seen_at (a date and time), an optional computer (its short id, and the owner's name for it) and an optional reason`);
+  `private.gate_sessions must list at most ${GATE_SESSIONS_LIMIT} different sessions, each with assignment, role, at, host (${GATE_SESSION_HOSTS.join(', ')} or null), session (that host's session ID or null), closed_at, an optional seen_at (a date and time), an optional computer (its short id, and the owner's name for it), an optional reason and the optional name of the job it belongs to`);
 }
 
 // Adds the entry for a newly issued assignment, and the pull request its fix round works on (`forPr`, landing-route.cjs
@@ -1829,33 +1847,35 @@ function noteGateSession(next, { assignment, role, now, forPr = null }) {
   return dropped;
 }
 
-// The heads a review has come back on: each recorded verdict's, and each G2 return's, recorded as a verdict yet or not
+// The heads a review has come back on, in any job: each recorded verdict's, and each G2 return's, recorded as a verdict yet or not
 // (#1808 row 150: after a push, a task whose return was still to consume read as never reviewed).
 function reviewedHeads(doc) {
-  return new Set([...(doc?.review?.verdicts || []).map(verdict => verdict.head),
-    ...(doc?.gate?.returns || []).filter(entry => isSha(entry.at_head) && assignmentRole(doc, entry.assignment) === 'G2').map(entry => entry.at_head)]);
+  return new Set(jobsOf(doc).views().flatMap(({ doc: view }) => [...(view?.review?.verdicts || []).map(verdict => verdict.head),
+    ...(view?.gate?.returns || []).filter(entry => isSha(entry.at_head) && assignmentRole(view, entry.assignment) === 'G2').map(entry => entry.at_head)]));
 }
 
-// The PRs a task knows and which PR each head it saw belongs to: { prs: Map(number -> PR), headPr:
-// Map(head -> number) }, from the heads the sweep saw (private.pr_heads), then each known PR's own head.
-function taskPrHeads(doc) {
-  const prs = new Map([doc?.pr, ...(Array.isArray(doc?.prs) ? doc.prs : [])].filter(pr => isInt(pr?.number, 1)).map(pr => [pr.number, pr]));
-  const headPr = new Map((Array.isArray(doc?.private?.pr_heads) ? doc.private.pr_heads : []).map(entry => [entry.head, entry.pr]));
-  for (const pr of prs.values()) if (isSha(pr.head) && !headPr.has(pr.head)) headPr.set(pr.head, pr.number);
-  return { prs, headPr };
-}
-
-// The gate entries whose assignment is finished, those due to close, those whose chat still has live work and
-// the returned heads no pass saw (gate-chat-close.cjs). A UAT owed at one of a builder's heads keeps its gate open.
+// The gate entries whose assignment is finished, those whose chat still has live work and the returned heads no
+// pass saw (gate-chat-close.cjs), each read inside its own job; those due to close are the finished ones whose
+// chat works in no job. A UAT owed at one of a builder's heads keeps its gate open.
 const uatOwedAt = (doc, heads) => OWED_UAT_STATES.includes(doc.uat?.state) && heads.has(doc.uat.at_head) && !AGENT_UAT_HANDED.includes(agentUatAt(doc, doc.uat.at_head));
 function gateChatRule(name, doc) {
   const live = LIVE_GATE_STATES.includes(doc?.gate?.state) ? doc.gate.assignment?.id ?? null : null;
   return require('./gate-chat-close.cjs')[name](doc, { ...taskPrHeads(doc), uatOwedAt, recordsNoClose: entry => entry.host === 'codex-exec', live, over: TERMINAL_LIFECYCLES.includes(doc?.lifecycle) });
 }
-const finishedGatesOf = doc => gateChatRule('finishedGatesOf', doc);
-const closeDueOf = doc => gateChatRule('closeDueOf', doc);
-const workingGates = doc => gateChatRule('workingGates', doc);
-const unseenReturns = doc => gateChatRule('unseenReturns', doc);
+const inEachJob = (name, doc) => jobsOf(doc).views().flatMap(({ doc: view }) => gateChatRule(name, view));
+const finishedGatesOf = doc => inEachJob('finishedGatesOf', doc);
+const workingGates = doc => inEachJob('workingGates', doc);
+const unseenReturns = doc => inEachJob('unseenReturns', doc);
+// Across jobs only a chat known by its session counts as the same one: a chat recorded without an ID never hides
+// another job's.
+function closeDueOf(doc) {
+  const sessions = list => new Set(list.map(entry => entry.session));
+  const anywhere = sessions(workingGates(doc).filter(entry => entry.session));
+  return jobsOf(doc).views().flatMap(({ doc: view }) => {
+    const own = sessions(gateChatRule('workingGates', view));
+    return gateChatRule('finishedGatesOf', view).filter(({ entry }) => !own.has(entry.session) && !anywhere.has(entry.session));
+  });
+}
 
 // The controller records a gate's host session after launching it (host, and session when the host
 // gives one), that it saw the session still working (`seen`, INT-TK421-1520: the open sessions of the
@@ -1894,7 +1914,7 @@ function recordGateSession(doc, { assignment, host = null, session = null, close
   }
   if (seen) {
     if (!ready) throw new ProgrammeError('READERS_NOT_READY', `gate-session --seen writes a key older Toolkit copies refuse, so it waits until the binding's min_toolkit is ${require('./programme-readers.cjs').NEW_READERS_SINCE} or later. Until then, record the task on hold or blocked, or dispose its TASK_IDLE with the reason.`);
-    if (next.gate?.assignment?.id !== assignment || !['ASSIGNED', 'ACTIVE'].includes(next.gate?.state)) throw new ProgrammeError('GATE_STATE', `Assignment ${assignment} is not the assigned or active gate of #${next.issue}, so it cannot be seen working.`);
+    if (!jobsOf(next).live().some(({ doc: view }) => view.gate.assignment?.id === assignment && ['ASSIGNED', 'ACTIVE'].includes(view.gate.state))) throw new ProgrammeError('GATE_STATE', `Assignment ${assignment} is not the assigned or active gate of #${next.issue}, so it cannot be seen working.`);
     const open = list.filter(item => item.assignment === assignment && !item.closed_at);
     if (!open.length) throw new ProgrammeError('GATE_STATE', `The session of assignment ${assignment} on #${next.issue} is already recorded as closed.`);
     const at = timeText(now) ? now : new Date().toISOString();
@@ -2001,11 +2021,13 @@ function openPrHeads(doc) {
 // and the agent's UAT result, blockers, release and ticked rows. Bookkeeping (journals seen, private
 // stamps, pending effects, attention, the Toolkit version stamp) is left out.
 function workDigest(doc) {
-  const gate = doc.gate || {};
   const agent = doc.private?.agent_uat;
+  const gateOf = (gate = {}) => ({ role: gate.role ?? null, state: gate.state ?? null, assignment: gate.assignment?.id ?? null, returns: (gate.returns || []).map(entry => [entry.return_id ?? null, entry.consumed ?? null, entry.verdict ?? null]) });
+  const named = jobsOf(doc).views().filter(({ name }) => name !== MAIN);
   return JSON.stringify(canonical({
     lifecycle: doc.lifecycle ?? null,
-    gate: { role: gate.role ?? null, state: gate.state ?? null, assignment: gate.assignment?.id ?? null, returns: (gate.returns || []).map(entry => [entry.return_id ?? null, entry.consumed ?? null, entry.verdict ?? null]) },
+    gate: gateOf(doc.gate || {}),
+    ...(named.length ? { jobs: named.map(({ name, doc: view }) => [name, gateOf(view.gate), view.review.verdicts]) } : {}),
     prs: [doc.pr, ...(doc.prs || [])].filter(isObject).map(pr => [pr.number ?? null, pr.state ?? null, pr.head ?? null]),
     heads: openPrHeads(doc),
     review: doc.review?.verdicts || [],
@@ -2450,9 +2472,12 @@ function isLaneHolder(child, writer, outcome) {
   return Boolean(child && outcome?.owner_prefix && outcome.owner_prefix === writer?.prefix && isHolder(child, writer));
 }
 
-// A recorded head nothing is bound to yet: no gate return, review or UAT names it.
+// A recorded head nothing is bound to yet: no gate return, review or UAT names it, in the job that holds the
+// tracked pull request (TaskJobs final).
 function headUnbound(child) {
-  return !(child?.gate?.returns || []).length && !child?.uat?.state && !child?.review?.state && !(child?.review?.verdicts || []).length;
+  if (!child) return true;
+  const { gate, uat, review } = jobsOf(child).final();
+  return !(gate?.returns || []).length && !uat?.state && !review?.state && !(review?.verdicts || []).length;
 }
 
 function currentGateAccepted(child) {
@@ -2460,15 +2485,19 @@ function currentGateAccepted(child) {
   return child.gate.state === 'RETIRED' && Boolean(latest?.consumed && latest.verdict === 'ACCEPT');
 }
 
+// The task's completion is accepted once the job that holds its tracked pull request is, and no other job's gate
+// is still open: one slice accepted never completes a task another still works on.
 function completionAccepted(child) {
-  return ['G1', 'G2'].includes(child.gate.role) && currentGateAccepted(child);
+  const jobs = jobsOf(child);
+  const last = jobs.final();
+  return ['G1', 'G2'].includes(last.gate.role) && currentGateAccepted(last) && jobs.over();
 }
 
 // Acceptance the controller logged without a gate lifecycle: a review PASSED whose verdicts at the
 // tracked PR head all passed (with no head tracked, the newest verdict passed), and UAT settled on
 // record at that head. Only the parent's holder writes review and UAT.
 function acceptanceLogged(child) {
-  const { review, pr } = child;
+  const { review, pr } = jobsOf(child).final();
   const verdicts = pr.head ? review.verdicts.filter(verdict => verdict.head === pr.head) : review.verdicts.slice(-1);
   return review.state === 'PASSED' && verdicts.length > 0 && verdicts.every(verdict => verdict.verdict === 'PASSED')
     && CLOSABLE_UAT.includes(uatText(child));
@@ -2505,12 +2534,31 @@ function assignmentUsed(doc, id) {
     || (Array.isArray(doc.private?.gate_history) && doc.private.gate_history.some(entry => entry?.assignment === id));
 }
 
+// Two jobs of a task never share an assignment or a pull request: an assignment ID another job used, or a
+// `forPr` another job holds, is refused before job `name` takes it.
+function refuseShared(doc, name, { assignment, forPr = null }) {
+  const jobs = jobsOf(doc);
+  const used = jobs.ofAssignment(assignment);
+  if (used !== null && used !== name) throw new ProgrammeError('USAGE', `Assignment ${assignment} was used before, on ${sliceText(used)} of #${doc.issue}; every assignment needs a new id.`);
+  const holder = forPr === null ? null : jobs.holderOf(forPr, name);
+  if (holder !== null) throw new ProgrammeError('PR_HELD', `PR #${forPr} belongs to ${sliceText(holder)} of #${doc.issue}, and two jobs never work on one pull request. Nothing was written. Controller: start its fix round there (--slice ${holder}).`);
+}
+
 // The controller (or the lane holding this child) issues an assignment. Only the session bound to the
-// current assignment may journal; nothing else can make a gate live. What refuses the start is
-// programme-gate-start.cjs refuseAssign.
-function assignGate(doc, { assignment, role, supersede = false, reason = null, now = null, forPr = null }) {
-  if (!ASSIGNMENT_ID.test(String(assignment || ''))) throw new ProgrammeError('USAGE', 'assign needs --assignment <id> (letters, digits, dot, dash or underscore; up to 60).');
-  if (!GATE_ROLES.includes(role)) throw new ProgrammeError('USAGE', '--role must be G0, G1 or G2.');
+// current assignment may journal; nothing else can make a gate live. `slice` names the job it starts or goes
+// on with (assignedJob). What refuses the start is programme-gate-start.cjs refuseAssign.
+function assignGate(doc, { slice = null, ...start }) {
+  if (!ASSIGNMENT_ID.test(String(start.assignment || ''))) throw new ProgrammeError('USAGE', 'assign needs --assignment <id> (letters, digits, dot, dash or underscore; up to 60).');
+  if (!GATE_ROLES.includes(start.role)) throw new ProgrammeError('USAGE', '--role must be G0, G1 or G2.');
+  const name = assignedJob(doc, { slice, supersede: start.supersede });
+  refuseShared(doc, name, start);
+  return changeJob(doc, name, view => assignJob(view, { slice, ...start }));
+}
+// The job an assign acts on: the one `slice` names, new or not; a --supersede that names none replaces the only
+// live one, never one of two; anything else is the task's own.
+const assignedJob = (doc, { slice = null, supersede = false }) => slice ?? (supersede ? jobsOf(doc).pick(null, view => LIVE_GATE_STATES.includes(view.gate.state), 'assign --supersede') : MAIN);
+
+function assignJob(doc, { slice, assignment, role, supersede = false, reason = null, now = null, forPr = null }) {
   const next = clone(doc);
   const gate = next.gate;
   if (gate.assignment?.id === assignment) {
@@ -2519,7 +2567,7 @@ function assignGate(doc, { assignment, role, supersede = false, reason = null, n
   }
   if (assignmentUsed(next, assignment)) throw new ProgrammeError('USAGE', `Assignment ${assignment} was used before; every assignment needs a new id.`);
   if (next.lifecycle === 'RETIRED') throw new ProgrammeError('GATE_STATE', `#${next.issue} is retired. Controller: change its lifecycle before assigning a gate.`);
-  gateStart().refuseAssign(next, { assignment, role, supersede, forPr, live: LIVE_GATE_STATES.includes(gate.state) });
+  gateStart().refuseAssign(next, { assignment, role, supersede, forPr, slice, live: LIVE_GATE_STATES.includes(gate.state) });
   if (supersede) endAssignment(next, 'SUPERSEDED', needsReason(reason, 'assign --supersede'));
   else if (gate.state === 'RETIRED') endAssignment(next, 'ACCEPTED');
   gate.assignment = { id: assignment, role };
@@ -2535,8 +2583,19 @@ function assignGate(doc, { assignment, role, supersede = false, reason = null, n
 
 // The controller reopens a gate. An accepted (RETIRED) gate gets a new assignment for its correction,
 // in the role `role` names (its own role when none is named), which removes the acceptance; a submitted return is sent back (REOPEN); a gate waiting on the owner
-// continues once the controller has recorded the answer.
-function reopenGate(doc, { reason, assignment = null, role = null, now = null, forPr = null }) {
+// continues once the controller has recorded the answer. `slice` names the job (reopenedJob).
+const REOPENS = ['RETIRED', 'SUBMITTED', 'WAITING_OWNER'];
+// The job a reopen acts on: the one `slice` names, else the only one whose gate it can reopen: an accepted gate
+// with an assignment for its correction, a returned or waiting one without.
+const reopenedJob = (doc, { slice = null, assignment = null }) => jobsOf(doc).pick(slice, view => REOPENS.includes(view.gate.state) && (view.gate.state === 'RETIRED') === Boolean(assignment), 'reopen');
+function reopenGate(doc, { slice = null, ...again }) {
+  needsReason(again.reason, 'reopen');
+  const name = reopenedJob(doc, { slice, assignment: again.assignment });
+  if (again.assignment) refuseShared(doc, name, again);
+  return changeJob(doc, name, view => reopenJob(view, again));
+}
+
+function reopenJob(doc, { reason, assignment = null, role = null, now = null, forPr = null }) {
   const why = needsReason(reason, 'reopen');
   const next = clone(doc);
   const gate = next.gate;
@@ -2573,8 +2632,13 @@ function reopenGate(doc, { reason, assignment = null, role = null, now = null, f
 }
 
 // The controller (or the lane holding this child) stops a live assignment, for example after a lost
-// session. Journals for it are stale from then on.
-function interruptGate(doc, { reason }) {
+// session. Journals for it are stale from then on. `slice` names the job, needed once more than one is live.
+function interruptGate(doc, { reason, slice = null }) {
+  needsReason(reason, 'interrupt');
+  return changeJob(doc, jobsOf(doc).pick(slice, view => LIVE_GATE_STATES.includes(view.gate.state), 'interrupt'), view => interruptJob(view, { reason }));
+}
+
+function interruptJob(doc, { reason }) {
   const why = needsReason(reason, 'interrupt');
   const next = clone(doc);
   if (!LIVE_GATE_STATES.includes(next.gate.state)) {
@@ -2587,11 +2651,28 @@ function interruptGate(doc, { reason }) {
 }
 
 // The controller records an executor's return from its report, for a session without the turn-end
-// hook (cloud and Projects threads): completion mode toolkit_assisted. Returns are kept by return ID.
+// hook (cloud and Projects threads): completion mode toolkit_assisted. Returns are kept by return ID, in the
+// job its assignment belongs to; one at another job's pull request is refused (returnProblem).
 function recordReturn(doc, { returnId, assignment, atHead = null, mode = 'toolkit_assisted' }) {
   if (!RETURN_ID.test(String(returnId || ''))) throw new ProgrammeError('USAGE', 'return --record needs a return ID (letters, digits, dot, dash or underscore; up to 80).');
   if (!ASSIGNMENT_ID.test(String(assignment || ''))) throw new ProgrammeError('USAGE', 'return --record needs --assignment <id>.');
   if (!optional(atHead, isSha)) throw new ProgrammeError('USAGE', '--at-head must be a full 40-character SHA.');
+  const name = jobsOf(doc).ofAssignment(assignment) ?? MAIN;
+  const problem = returnProblem(doc, name, { returnId, atHead });
+  if (problem) throw new ProgrammeError(problem.code, `${problem.text}. Nothing was written.`);
+  return changeJob(doc, name, view => recordJobReturn(view, { returnId, assignment, atHead, mode }));
+}
+
+// Why a return cannot be job `name`'s: another job holds its ID, or the pull request it was made on. Null when it can.
+function returnProblem(doc, name, { returnId, atHead }) {
+  const jobs = jobsOf(doc);
+  const used = jobs.ofReturn(returnId);
+  if (used !== null && used !== name) return { code: 'RETURN_CONFLICT', text: `Return ${returnId} is already on ${sliceText(used)} of #${doc.issue}; a new submission needs a new return ID` };
+  const holder = isSha(atHead) ? jobs.headHolder(atHead, name) : null;
+  return holder === null ? null : { code: 'PR_HELD', text: `Head ${shortSha(atHead)} is on the pull request of ${sliceText(holder)} of #${doc.issue}, and two jobs never return on one pull request` };
+}
+
+function recordJobReturn(doc, { returnId, assignment, atHead, mode }) {
   const next = clone(doc);
   const gate = next.gate;
   if (gate.assignment?.id !== assignment || !LIVE_GATE_STATES.includes(gate.state)) {
@@ -2622,10 +2703,16 @@ function recordReturn(doc, { returnId, assignment, atHead = null, mode = 'toolki
 // { checked: [PRs read] } or null): ACCEPT needs a PASS at that head and records it in `review`; a FAIL
 // there allows only REOPEN and is recorded as NOT_PASSED. Refusals name the PR read.
 // A G2 ACCEPT closes every older assignment's unconsumed return in the same write: a G1 return at the
-// passed head as ACCEPT, any other as REOPEN. Every consume is logged in the gate trail with `now`.
-function consumeReturn(doc, { returnId, verdict, writer = null, parentDoc = null, liveHead = undefined, review = undefined, reason = null, now = null }) {
+// passed head as ACCEPT, any other as REOPEN. Every consume is logged in the gate trail with `now`. All of it
+// happens inside the job that holds the return: another job's gate, returns and verdicts are never read.
+function consumeReturn(doc, { verdict, writer = null, parentDoc = null, ...judged }) {
   if (!VERDICTS.includes(verdict)) throw new ProgrammeError('USAGE', '--verdict must be ACCEPT, REOPEN or WAITING_OWNER.');
   if (!isDecisionHolder(parentDoc, writer)) throw new ProgrammeError('ROLE_REFUSED', 'Only the holder of the parent document (the controller) consumes a gate return.');
+  const name = jobsOf(doc).ofReturn(judged.returnId) ?? MAIN;
+  return changeJob(doc, name, view => consumeJobReturn(view, { slice: jobsOf(doc).named ? name : null, verdict, ...judged }));
+}
+
+function consumeJobReturn(doc, { slice, returnId, verdict, liveHead = undefined, review = undefined, reason = null, now = null }) {
   const next = clone(doc);
   const entry = next.gate.returns.find(item => item.return_id === returnId);
   if (!entry) throw new ProgrammeError('RETURN_UNKNOWN', `No return ${returnId} on issue ${next.issue}.`);
@@ -2658,7 +2745,7 @@ function consumeReturn(doc, { returnId, verdict, writer = null, parentDoc = null
     const passed = isSha(head) && ((next.review.state === 'PASSED' && next.review.verdicts.some(item => item.verdict === 'PASSED' && item.head === head))
       || (review?.carried === true && review.head === head));
     if (!passed) {
-      throw new ProgrammeError('EVIDENCE_STALE', `G1 is accepted only after a G2 review PASSED at the live PR head (${isSha(head) ? shortSha(head) : 'no PR head found'}). Controller: leave this return as it is and start its review (assign --issue ${next.issue} --role G2 --assignment <new id> --supersede --reason <why>); accepting that G2 at this return's head accepts this return too. Where that review already PASSED at that head, record its verdict first. Consume this return as REOPEN only to send the builder back to work: its review then needs a second return.`);
+      throw new ProgrammeError('EVIDENCE_STALE', `G1 is accepted only after a G2 review PASSED at the live PR head (${isSha(head) ? shortSha(head) : 'no PR head found'}). Controller: leave this return as it is and start its review (assign --issue ${next.issue}${slice === null ? '' : ` --slice ${slice}`} --role G2 --assignment <new id> --supersede --reason <why>); accepting that G2 at this return's head accepts this return too. Where that review already PASSED at that head, record its verdict first. Consume this return as REOPEN only to send the builder back to work: its review then needs a second return.`);
     }
   }
   const at = isText(now) ? now : new Date().toISOString();
@@ -2714,30 +2801,42 @@ function consumeReturn(doc, { returnId, verdict, writer = null, parentDoc = null
 // journal is captured (ACTIVE becomes SUBMITTED). A journal for any other assignment, or for an
 // interrupted, retired or unassigned gate, is reported once as STALE_ASSIGNMENT and never consumed.
 // Two sessions on one live assignment hold the gate (DUPLICATE_SESSION).
+// Each live job folds only the files of its own assignment, so one job's journal never moves another's gate.
 function foldJournals(doc, observation) {
-  const next = clone(doc);
   const findings = [];
   const holds = [];
-  const gate = next.gate;
-  const issue = next.issue;
   const files = observation?.files || [];
-  const seen = { ...(next.journals_seen || {}) };
-  const liveId = LIVE_GATE_STATES.includes(gate.state) ? gate.assignment?.id || null : null;
+  const seen = { ...(doc.journals_seen || {}) };
   const fresh = file => seen[file.name] !== file.sha;
-  const current = files.filter(file => file.assignment === liveId);
-  for (const file of files.filter(entry => entry.assignment !== liveId)) {
-    if (fresh(file)) {
-      findings.push({ code: 'STALE_ASSIGNMENT', issue, detail: `a checkpoint from assignment ${file.assignment} (session ${file.session_hash.slice(0, 8)}) arrived after that assignment stopped being live; current: ${gate.assignment?.id || 'none'} ${gate.state || ''}`.trim() + '; not consumed' });
-    }
-    seen[file.name] = file.sha;
+  const jobs = jobsOf(doc);
+  const live = jobs.liveAssignments();
+  const current = jobs.gated().map(({ name, doc: { gate } }) => `${jobs.named ? `${sliceText(name)} ` : ''}${gate?.assignment?.id || 'none'} ${gate?.state || ''}`.trim()).join(', ');
+  for (const file of files.filter(entry => !live.has(entry.assignment) && fresh(entry))) {
+    findings.push({ code: 'STALE_ASSIGNMENT', issue: doc.issue, detail: `a checkpoint from assignment ${file.assignment} (session ${file.session_hash.slice(0, 8)}) arrived after that assignment stopped being live; current: ${current}; not consumed` });
   }
+  let next = clone(doc);
+  for (const { name, doc: { gate } } of jobs.live().filter(job => job.doc.gate.assignment?.id)) {
+    const own = files.filter(file => file.assignment === gate.assignment.id);
+    const problem = entry => returnProblem(next, name, { returnId: entry.return_id, atHead: entry.at_head });
+    next = changeJob(next, name, view => foldJob(clone(view), own, { fresh, findings, holds, problem }));
+  }
+  // Every file read is seen; one that is gone is forgotten.
+  for (const file of files) seen[file.name] = file.sha;
+  for (const name of Object.keys(seen)) if (!files.some(file => file.name === name)) delete seen[name];
+  if (Object.keys(seen).length || next.journals_seen) next.journals_seen = seen;
+  return { doc: next, findings, holds };
+}
+
+// One live job's own journal files (`current`) read into its document `next`, which it returns.
+function foldJob(next, current, { fresh, findings, holds, problem }) {
+  const { gate, issue } = next;
+  const liveId = gate.assignment.id;
   // The session the controller already saw on this assignment counts even when its journal is gone.
   const sessions = new Set(current.map(file => file.session_hash));
   if (current.length && SESSION_HASH.test(String(gate.session_id || ''))) sessions.add(gate.session_id);
   if (sessions.size > 1) {
     holds.push({ code: 'DUPLICATE_SESSION', target: `#${issue}`, scope: 'gate',
       detail: `${sessions.size} sessions are working on assignment ${liveId}; interrupt it and assign one successor` });
-    for (const file of current) seen[file.name] = file.sha;
   } else if (current.length === 1) {
     const file = current[0];
     const journal = file.doc;
@@ -2754,18 +2853,18 @@ function foldJournals(doc, observation) {
       }
       const known = new Set(gate.returns.map(entry => entry.return_id));
       const latest = journal.returns.at(-1);
-      if (gate.state === 'ACTIVE' && latest && !known.has(latest.return_id)) {
+      const shared = latest && !known.has(latest.return_id) ? problem(latest) : null;
+      if (shared) {
+        if (fresh(file)) findings.push({ code: 'JOURNAL_INVALID', issue, detail: `the return of assignment ${liveId} was not captured: ${shared.text}` });
+      } else if (gate.state === 'ACTIVE' && latest && !known.has(latest.return_id)) {
         gate.returns.push({ return_id: latest.return_id, verdict: null, consumed: false, epoch: next.fence.epoch, assignment: liveId, at_head: latest.at_head, mode: 'native' });
         gate.state = 'SUBMITTED';
         next.next_action = `Controller: consume return ${latest.return_id}`;
         findings.push({ code: 'RETURN_CAPTURED', issue, detail: `return ${latest.return_id} (requested ${latest.verdict_requested || 'no verdict'}${latest.at_head ? ` at ${shortSha(latest.at_head)}` : ''}) waits for the controller's verdict` });
       }
     }
-    seen[file.name] = file.sha;
   }
-  for (const name of Object.keys(seen)) if (!files.some(file => file.name === name)) delete seen[name];
-  if (Object.keys(seen).length || next.journals_seen) next.journals_seen = seen;
-  return { doc: next, findings, holds };
+  return next;
 }
 
 // RFC 7386 merge patch, limited to the named top-level fields. One exception: in a fixed-shape
@@ -2834,6 +2933,8 @@ function applyPatch(kind, doc, patch, { writer = null, parentDoc = null } = {}) 
   if (kind === 'child' && JSON.stringify(next.private?.lane_borrow) !== JSON.stringify(doc.private?.lane_borrow)) {
     throw new ProgrammeError('PATCH_REFUSED', 'private.lane_borrow cannot be patched: assign and reopen record a borrowed lane under a lane cap, and the task\'s next start clears it.');
   }
+  // A slice is written only by the gate commands, which keep it apart from the task's other jobs.
+  if (kind === 'child' && JSON.stringify(next.private?.jobs) !== JSON.stringify(doc.private?.jobs)) throw new ProgrammeError('PATCH_REFUSED', 'private.jobs cannot be patched: assign, reopen, interrupt and return write a slice.');
   if (kind === 'child' && JSON.stringify(next.private?.fix_round) !== JSON.stringify(doc.private?.fix_round)) throw new ProgrammeError('PATCH_REFUSED', 'private.fix_round cannot be patched: assign and reopen record the pull request --for-pr names.');
   // Last Updated and the blockers' change time are the write's own stamps (stampChild).
   for (const key of ['worked_at', 'blockers_at']) {
@@ -3312,13 +3413,13 @@ const nextPick = row => row.number !== null && canStart(row);
 // of work for a day (liveWork): nothing says it stopped, so it counts until the controller closes it, and every
 // reader that prints the count says so. Only recorded gates are seen here: a chat with no gate record is
 // counted by nobody and named where the count is shown (programme-takeover-work.cjs unseenChats).
+// Each job of a task is a lane of its own: a review at work beside a fix round on one task holds two.
 function gatesWorking(parent, docs, board) {
-  return parent.outcomes.filter(outcome => {
+  return parent.outcomes.flatMap(outcome => {
     const doc = docs.get(outcome.issue);
-    return doc && !isFinished(outcome, doc) && ['ASSIGNED', 'ACTIVE'].includes(doc.gate?.state) && doc.gate.assignment?.id && gateSessionOpen(doc);
-  }).map(outcome => {
-    const doc = docs.get(outcome.issue);
-    return { issue: outcome.issue, role: doc.gate.role, assignment: doc.gate.assignment.id, quiet: liveWork(outcome, doc, board)?.kind === 'quiet' };
+    if (!doc || isFinished(outcome, doc)) return [];
+    return jobsOf(doc).views().filter(({ doc: view }) => ['ASSIGNED', 'ACTIVE'].includes(view.gate?.state) && view.gate.assignment?.id && gateSessionOpen(view))
+      .map(({ doc: view }) => ({ issue: outcome.issue, role: view.gate.role, assignment: view.gate.assignment.id, quiet: jobWork(outcome, view, board)?.kind === 'quiet' }));
   }).sort((a, b) => a.issue - b.issue);
 }
 
@@ -3329,7 +3430,7 @@ function lanesInUse(parent, docs, board) { return gatesWorking(parent, docs, boa
 // free lane goes to one of these before a new plan or build (INT-TK421-1738). A reviewer assigned and not yet at
 // work (`unbound`) already holds its lane, so it is not listed.
 function reviewsDue(parent, docs, now) {
-  return parent.outcomes.filter(outcome => { const doc = docs.get(outcome.issue); const due = doc && !isFinished(outcome, doc) ? reviewDueOf(doc, now) : null; return due && !due.unbound; })
+  return parent.outcomes.filter(outcome => { const doc = docs.get(outcome.issue); return doc && !isFinished(outcome, doc) && reviewsDueOf(doc, now).some(({ due }) => !due.unbound); })
     .map(outcome => outcome.issue).sort((a, b) => a - b);
 }
 
@@ -3420,10 +3521,9 @@ function explainQueue(parent, children, facts, { lanesFree = Infinity } = {}) {
 }
 
 // What the status rule reads besides the stored documents, for one read of the board (nothing here is
-// stored): `now`, the read's one clock in milliseconds; `journals`, issue -> { assignment, at } with
-// the newest checkpoint journal write (`at`, an ISO time or null when none) of the current gate
-// assignment of every unfinished task whose gate is in LIVE_GATE_STATES (journalNeeded;
-// BoardFactsReader reads them); `unblocked`, the tasks with an open or disposed UNBLOCKED finding (every readable
+// stored): `now`, the read's one clock in milliseconds; `journals`, issue -> Map(assignment -> time) with
+// the newest checkpoint journal write (an ISO time, or null when none) of each live assignment
+// of every unfinished task (journalsNeeded; BoardFactsReader reads them); `unblocked`, the tasks with an open or disposed UNBLOCKED finding (every readable
 // blocker met); `rowsDue`, the tasks with an open (new or acknowledged) ROWS_UNTICKED finding (a merged PR's
 // rows wait for the controller to tick or name them); `finished`, the tasks finished in their documents. `docs`
 // maps issue -> child document.
@@ -3522,21 +3622,41 @@ function blockedTask(parent, issue, doc, read) {
   }
 }
 
-// True when the status rule needs the task's journal time: an unfinished task whose gate is in
-// LIVE_GATE_STATES with an assignment.
-function journalNeeded(outcome, child) {
-  return Boolean(child && !isFinished(outcome, child) && LIVE_GATE_STATES.includes(child.gate?.state) && child.gate?.assignment?.id);
+// The assignments whose journal time the status rule needs: every live one of an unfinished task.
+function journalsNeeded(outcome, child) {
+  return child && !isFinished(outcome, child) ? [...jobsOf(child).liveAssignments()] : [];
 }
 
-// The newest checkpoint journal write of the task's current gate assignment, in milliseconds, or null
-// when it has none. A board read that left out a task it needs (journalNeeded) is a defect in the
-// caller, so it throws rather than read the task as idle.
+// The newest checkpoint journal write of one job's current assignment (`child`: that job's document), in
+// milliseconds, or null when it has none. A board read that left out an assignment it needs (journalsNeeded) is a
+// defect in the caller, so it throws rather than read the task as idle.
 function journalAt(child, facts) {
   const id = child.gate.assignment.id;
-  const entry = facts.journals.get(child.issue);
-  if (!entry || entry.assignment !== id) throw new Error(`The board facts hold no journal read for #${child.issue} assignment ${id}.`);
-  const at = Date.parse(String(entry.at ?? ''));
+  const times = facts.journals.get(child.issue);
+  if (!times?.has(id)) throw new Error(`The board facts hold no journal read for #${child.issue} assignment ${id}.`);
+  const at = Date.parse(String(times.get(id) ?? ''));
   return Number.isFinite(at) ? at : null;
+}
+
+// Whether `test` holds for any job of the task, each read as its own document (TaskJobs views).
+const anyJob = (child, test) => jobsOf(child).views().some(({ doc }) => test(doc));
+const asksOwner = child => anyJob(child, doc => doc?.gate?.state === 'WAITING_OWNER');
+// Whether a pass reads the task's journal files: a job of it has had an assignment, or journals were read before.
+const hasJournals = doc => anyJob(doc, view => Boolean(view.gate.assignment)) || Object.keys(doc.journals_seen || {}).length > 0;
+
+// The documents the board reads a task's gates from, the one its row leads with first: the task's own, or with
+// named jobs the whole task once per job that has a gate (TaskJobs whole). A job at work leads, then one starting,
+// one waiting for the owner, one whose return waits for its verdict, any other live one, the task's own stopped
+// one, the task's own.
+function boardJobs(outcome, child, facts) {
+  const jobs = jobsOf(child);
+  if (!jobs.named) return [{ name: MAIN, doc: child }];
+  const rank = ({ name, doc }) => {
+    const kind = jobWork(outcome, doc, facts)?.kind;
+    const { state } = doc.gate;
+    return [kind === 'gate', kind === 'starting', state === 'WAITING_OWNER', state === 'SUBMITTED', LIVE_GATE_STATES.includes(state), name === MAIN, true].indexOf(true);
+  };
+  return jobs.gated().map(({ name }) => ({ name, doc: jobs.whole(name) })).map(job => ({ ...job, rank: rank(job) })).sort((a, b) => a.rank - b.rank);
 }
 
 // The current assignment's gate session entries (a task may record several sessions for one
@@ -3585,11 +3705,15 @@ function sessionSignAt(child) {
 // until the controller records it still working (gate-session --seen), stopped or blocked. A gate that
 // returned (SUBMITTED, or WAITING_OWNER) with its session still open is the lane's hand-off for
 // TASK_IDLE_HOURS after its last checkpoint (`returned`). An agent UAT recorded STARTED at the owed
-// head is at work for LIVE_WINDOW_HOURS after its recorded start (`agent_uat`).
+// head is at work for LIVE_WINDOW_HOURS after its recorded start (`agent_uat`). jobWork reads one job's
+// document; liveWork the one the task's row leads with (boardJobs).
 function liveWork(outcome, child, facts) {
+  return jobWork(outcome, boardJobs(outcome, child, facts)[0].doc, facts);
+}
+function jobWork(outcome, child, facts) {
   if (!child || isFinished(outcome, child) || !taskStarted(child)) return null;
   const gate = child.gate || {};
-  if (gate.role && journalNeeded(outcome, child) && gateSessionOpen(child)) {
+  if (gate.role && journalsNeeded(outcome, child).length && gateSessionOpen(child)) {
     const role = publicText(gate.role);
     const journal = journalAt(child, facts);
     const age = journal === null ? null : facts.now - journal;
@@ -3702,10 +3826,30 @@ function afterLiveGate(outcome, child, facts) {
 // A BLOCKED row says a due merge too (mergeNote). `atWork` marks a session at work: the pick and checks read it.
 // A blocker that holds only some rows or the owner's test (#1808 row 118) never blocks a task the rest of which can
 // go on: its row keeps the status above and ends with the part that waits (partsNote).
+// A task with named jobs takes the band of the job its row leads with (boardJobs), and the reason names each of
+// its live jobs with its own state, so no job hides behind another; a return or a quiet gate on one of them is the
+// controller's chore when the lead has none.
 function taskBand(outcome, child, facts) {
-  const band = wholeBand(outcome, child, facts);
+  const [lead, ...others] = boardJobs(outcome, child, facts);
+  const band = wholeBand(outcome, lead.doc, facts);
   const note = child && graphClass(outcome, child) !== '-' ? require('./programme-blockers.cjs').partsNote(splitWaits(child, facts.parent).parts, facts.unblocked.has(outcome.issue)) : '';
-  return note ? { ...band, reason: band.reason === '-' ? note : `${band.reason}; ${note}` } : band;
+  const whole = note ? { ...band, reason: band.reason === '-' ? note : `${band.reason}; ${note}` } : band;
+  const isLive = ({ doc }) => LIVE_GATE_STATES.includes(doc?.gate?.state);
+  if (graphClass(outcome, child) !== 'NOW' || !isLive(lead) || (lead.name === MAIN && !others.some(isLive))) return whole;
+  const beside = others.filter(isLive).map(job => ({ name: job.name, ...besideWork(outcome, job.doc, facts) }));
+  const chore = whole.chore ?? ['returned', 'quiet'].find(kind => beside.some(job => job.chore === kind)) ?? null;
+  return { ...whole, reason: [{ name: lead.name, reason: whole.reason }, ...beside].map(job => `${sliceText(job.name)}: ${job.reason}`).join('; '), chore };
+}
+
+// What a live job does beside the one its task's row leads with: its work (jobWork), or why nothing is at work on it.
+function besideWork(outcome, child, facts) {
+  const { state, role: gateRole } = child.gate;
+  const role = publicText(gateRole);
+  const live = jobWork(outcome, child, facts);
+  if (state === 'SUBMITTED') return { reason: `${role} returned, controller's step`, chore: 'returned' };
+  if (state === 'WAITING_OWNER') return { reason: `${role}, then Owner: decision`, chore: null };
+  if (!gateSessionOpen(child)) return { reason: `${role} ${state.toLowerCase()}, session closed`, chore: null };
+  return { reason: live?.reason ?? `${role} ${state.toLowerCase()}`, chore: live?.kind === 'quiet' ? 'quiet' : null };
 }
 
 function wholeBand(outcome, child, facts) {
@@ -3922,7 +4066,7 @@ function waitReason(outcome, child, facts, { waits, met, ower }) {
   if (role && ['ASSIGNED', 'ACTIVE'].includes(gate.state)) {
     const state = gate.state.toLowerCase();
     if (!gateSessionOpen(child)) return lane(`${role} ${state}, session closed`);
-    const signs = [journalNeeded(outcome, child) ? journalAt(child, facts) : null, sessionSignAt(child)].filter(value => value !== null);
+    const signs = [journalsNeeded(outcome, child).length ? journalAt(child, facts) : null, sessionSignAt(child)].filter(value => value !== null);
     if (signs.length) return chore(`${role} quiet since ${sgtMinute(Math.max(...signs))} SGT`, 'quiet');
     return chore(gate.state === 'ASSIGNED' ? `${role} assigned, not started` : `${role} active, no checkpoint`, 'quiet');
   }
@@ -3956,10 +4100,14 @@ function shownAs(outcome, child, facts) {
 }
 
 // The task's quiet gate (liveWork kind `quiet`) while the task still reads at work for it (taskBand's
-// atWork), or null: what TASK_IDLE raises at once.
+// atWork), or null: what TASK_IDLE raises at once. Each job is read by itself, so one gone quiet shows beside one
+// at work; a named task's `role` says which.
 function quietGate(outcome, child, facts) {
-  const live = liveWork(outcome, child, facts);
-  return live?.kind === 'quiet' && taskBand(outcome, child, facts).atWork ? live : null;
+  const jobs = boardJobs(outcome, child, facts);
+  const quiet = jobs.map(({ name, doc }) => ({ name, doc, live: jobWork(outcome, doc, facts) }))
+    .find(({ doc, live }) => live?.kind === 'quiet' && wholeBand(outcome, doc, facts).atWork);
+  if (!quiet) return null;
+  return jobsOf(child).named ? { ...quiet.live, role: `${sliceText(quiet.name)} ${quiet.live.role}` } : quiet.live;
 }
 
 // True when the binding's min_toolkit reads the finding codes and keys added after the readers-first
@@ -3989,8 +4137,10 @@ function waitFindingOpen(parent, raised, { complete, now }) {
 // True while a session is at work on the task (liveWork), a quiet gate only while the task still reads at
 // work for it (taskBand's atWork): the free-lane pick and the stillness checks read it.
 function workLive(outcome, child, facts) {
-  const live = liveWork(outcome, child, facts);
-  return Boolean(live) && (live.kind !== 'quiet' || Boolean(taskBand(outcome, child, facts).atWork));
+  return boardJobs(outcome, child, facts).some(({ doc }) => {
+    const live = jobWork(outcome, doc, facts);
+    return Boolean(live) && (live.kind !== 'quiet' || Boolean(wholeBand(outcome, doc, facts).atWork));
+  });
 }
 
 // True when a started, unfinished task lists blockers, so they are checked again on every pass (the
@@ -4017,7 +4167,7 @@ function prerequisiteWaits(parent, docs, { now, limit = 20 } = {}) {
   for (const outcome of parent.outcomes) {
     const child = docs.get(outcome.issue);
     if (!child || isFinished(outcome, child) || facts.unblocked.has(outcome.issue)) continue;
-    if (['ASSIGNED', 'ACTIVE'].includes(child.gate?.state) && gateSessionOpen(child)) continue;
+    if (anyJob(child, doc => ['ASSIGNED', 'ACTIVE'].includes(doc.gate?.state) && gateSessionOpen(doc))) continue;
     // The lane's own waits are no prerequisite (INT-TK421-1675): nothing is read for them.
     // So does one on a row of a task: ticking the row is no change this read sees (the sweep reads the page).
     const waits = holdingWaits(child, parent.parent_issue).map(entry => entry.wait);
@@ -4081,14 +4231,15 @@ function agentUatProgress(outcome, child) {
 
 // True when a task in progress has only proof left: its tracked task PR merged, no task PR is open
 // or draft, no blocker is listed and no gate is still at it (none, or its gate RETIRED; an assigned,
-// active, submitted, owner-waiting or interrupted gate keeps the task in progress). The issue stays
+// active, submitted, owner-waiting or interrupted gate keeps the task in progress, but a named job's
+// interrupted one is over: TaskJobs over). The issue stays
 // open until its proof (an owed UAT, a closing check) lands; its row reads the band taskBand gives it
 // (WORKING · AWAITING SIGN-OFF once every row is done), never a gate that has already returned. A task the
 // controller set back to planned after a merge has had its close check (its next slice waits), so it
 // is not due again.
 function closeCheckDue(outcome, child) {
   return graphClass(outcome, child) === 'NOW' && child.lifecycle !== 'PLANNED' && child.pr?.state === 'MERGED' && !listsBlocker(child)
-    && (!child.gate?.role || child.gate.state === 'RETIRED')
+    && jobsOf(child).over()
     && ![child.pr, ...(child.prs || [])].some(pr => ['OPEN', 'DRAFT'].includes(pr?.state));
 }
 
@@ -4125,37 +4276,38 @@ function uatOwer(child) {
   return AGENT_UAT_HANDED.includes(agentUatAt(child, child.uat.at_head)) ? 'owner' : 'agent';
 }
 
-// True while the task's stored gate is assigned, active, submitted or waiting on the owner
+// True while a stored gate of the task (any of its jobs') is assigned, active, submitted or waiting on the owner
 // (LIVE_GATE_STATES) and its current assignment has a session with no close recorded (gateSessionOpen,
 // with its narrow fallback). This is the stored gate the owner's and agent's next steps wait behind
 // (gateAtWork); whether a session is really at work is liveWork's, with the board facts.
 function gateSessionLive(child) {
-  if (!child?.gate?.role || !LIVE_GATE_STATES.includes(child.gate.state)) return false;
-  return gateSessionOpen(child);
+  return anyJob(child, doc => Boolean(doc?.gate?.role) && LIVE_GATE_STATES.includes(doc.gate.state) && gateSessionOpen(doc));
 }
 
 // False when a live gate's session is read from its gate state alone (gateSessionOpen's fallback: no
 // session entry), so the status read can say so.
 function gateSessionRecorded(child) {
-  return !child?.gate?.role || !LIVE_GATE_STATES.includes(child.gate.state) || currentGateSessions(child).length > 0;
+  return !anyJob(child, doc => doc?.gate?.role && LIVE_GATE_STATES.includes(doc.gate.state) && !currentGateSessions(doc).length);
 }
 
-// True while an assigned or active stored gate has an open session (gateSessionLive), blocked or not.
-function gateLive(child) {
-  return Boolean(gateSessionLive(child) && ['ASSIGNED', 'ACTIVE'].includes(child.gate.state));
+// The role of an assigned or active stored gate with an open session, blocked or not, or null: the first such job's.
+function workingRole(child) {
+  return jobsOf(child).views().map(({ doc }) => doc).find(doc => doc?.gate?.role && ['ASSIGNED', 'ACTIVE'].includes(doc.gate.state) && gateSessionOpen(doc))?.gate.role ?? null;
 }
 
 // True while a gate is open on the task for the owner's close (gate_live): every gate state but RETIRED,
 // the accepted final one, blocked or not (assigned, active, submitted, interrupted or waiting on the owner).
-// gateLive stays narrower, since the board reads a submitted or interrupted gate as no work at hand.
+// workingRole stays narrower, since the board reads a submitted or interrupted gate as no work at hand. A named job's
+// interrupted gate is over, so it holds no close.
 function gateOpen(child) {
-  return Boolean(child?.gate?.role && GATE_STATES.includes(child.gate.state) && child.gate.state !== 'RETIRED');
+  return jobsOf(child).views().some(({ name, doc }) => Boolean(doc?.gate?.role) && GATE_STATES.includes(doc.gate.state) && !(name === MAIN ? ['RETIRED'] : ['RETIRED', 'INTERRUPTED']).includes(doc.gate.state));
 }
 
-// True while a gate is at work on the task: live and not blocked. Its work is then the current
-// step, so a UAT still owed (often on an earlier PR) shows after it, not in its place.
+// The gate at work on the task, as its role in words, or null: live and not blocked. Its work is then the
+// current step, so a UAT still owed (often on an earlier PR) shows after it, not in its place.
 function gateAtWork(child) {
-  return gateLive(child) && !listsBlocker(child);
+  const role = workingRole(child);
+  return role !== null && !listsBlocker(child) ? publicText(role) : null;
 }
 
 // What a task waiting on the owner asks of them, or null when it does not wait on the owner. A gate
@@ -4164,7 +4316,7 @@ function gateAtWork(child) {
 // the agent owes it, the task waits on the agent, not the owner. Otherwise it waits for a
 // `decision`. The graph's Waiting on cell and CURRENT's In progress line both read it.
 function ownerAsk(child) {
-  if (child.gate?.state === 'WAITING_OWNER') return 'decision';
+  if (asksOwner(child)) return 'decision';
   if (child.lifecycle !== 'WAITING_OWNER') return null;
   const ower = uatOwer(child);
   if (ower === 'agent') return null;
@@ -4177,14 +4329,14 @@ function ownerAsk(child) {
 // tell me need me until its ready for me"). A gate's question to the owner is answered now, so it never waits. A
 // blocker that names the part it holds holds only that: the owner's test when it says so (ownerTestHeld).
 function waitsOnBlocker(child, parent = null) {
-  if (!child || child.gate?.state === 'WAITING_OWNER') return false;
+  if (!child || asksOwner(child)) return false;
   return holdingWaits(child, parent).some(entry => !entry.wait?.holds && entry.wait?.kind !== 'owner');
 }
 
 // True when a blocker that is not the owner's own record holds the task's close: one on the whole task, or on an owner's
 // test still to be done.
 function closeWaits(child, parent = null) {
-  return Boolean(child) && child.gate?.state !== 'WAITING_OWNER' && holdingWaits(child, parent).some(entry => entry.wait?.kind !== 'owner');
+  return Boolean(child) && !asksOwner(child) && holdingWaits(child, parent).some(entry => entry.wait?.kind !== 'owner');
 }
 
 // The owner's next step on a task, or null: { ask, after }. The owner's ask (ownerAsk), else a UAT
@@ -4199,7 +4351,7 @@ function ownerStep(outcome, child, parent = null) {
   if (ask === 'decision') return { ask, after: null };
   if (uatOwer(child) !== 'owner' || ownerTestHeld(child, parent)) return null;
   if (ask) return { ask, after: null };
-  return { ask: owedUat(child), after: gateAtWork(child) ? publicText(child.gate.role) : null };
+  return { ask: owedUat(child), after: gateAtWork(child) };
 }
 
 // The agent's next step on a task, or null: { ask, after } for a UAT the agent owes (uatOwer), `UAT
@@ -4210,7 +4362,7 @@ function agentStep(outcome, child) {
   const uat = owedUat(child);
   const progress = agentUatProgress(outcome, child);
   const ask = agentUatAt(child, child.uat.at_head) === 'FAILED' ? uat.replace(/^UAT/, 'UAT failed') : progress ? `${uat}, ${progress}` : uat;
-  return { ask, after: gateAtWork(child) ? publicText(child.gate.role) : null };
+  return { ask, after: gateAtWork(child) };
 }
 
 // The tasks waiting on the owner, in the graph's order (graphOrder), each with its step, PR and head. A step
@@ -4224,7 +4376,7 @@ function agentStep(outcome, child) {
 function ownerWaits(parent, children) {
   const handed = closesHanded(parent);
   const closeStep = (outcome, child) => (handed.has(outcome.issue) && signOffCandidate(outcome, child) && !closeWaits(child, parent.parent_issue)
-    ? { ask: 'OK to close', after: gateAtWork(child) ? publicText(child.gate.role) : null, close: true } : null);
+    ? { ask: 'OK to close', after: gateAtWork(child), close: true } : null);
   return graphOrder(parent, children, new Map()).flatMap(outcome => {
     const child = children.get(outcome.issue);
     const step = ownerStep(outcome, child, parent.parent_issue) || closeStep(outcome, child);
@@ -4415,7 +4567,10 @@ function prGraphLines(child, titles = null, outcome = null) {
   const tracked = child.pr?.number && !listed.some(pr => pr.number === child.pr.number)
     ? [{ number: child.pr.number, state: child.pr.state === 'DRAFT' ? 'OPEN' : child.pr.state || 'OPEN', merge_sha: null }] : [];
   const all = [...tracked, ...listed];
-  const gate = [child.gate?.role, child.gate?.state].filter(Boolean).map(publicText).join(' ');
+  // Each job's gate shows on the pull request that job works on; with named jobs it says which job it is.
+  const jobs = jobsOf(child);
+  const gates = jobs.gated().map(({ name, doc }) => ({ on: doc.pr?.number ?? null, text: [doc.gate?.role, doc.gate?.state].filter(Boolean).map(publicText).join(' '), name }))
+    .filter(gate => gate.text).map(gate => ({ on: gate.on, text: jobs.named ? `${sliceText(gate.name)} ${gate.text}` : gate.text }));
   // An owed UAT goes on the PR it was recorded on (uatPr); one with no recorded head on the tracked PR.
   // It names who owes it (uatOwer): the agent first, then the owner.
   const owed = OWED_UAT_STATES.includes(child.uat?.state);
@@ -4424,14 +4579,14 @@ function prGraphLines(child, titles = null, outcome = null) {
   const progress = owed ? agentUatProgress(outcome, child) : null;
   const uat = owed ? `${uatOwer(child) === 'owner' ? 'Owner' : 'Agent'} UAT owed${progress ? `, ${progress}` : ''}${uatOn === null && isSha(child.uat.at_head) ? ` at ${shortSha(child.uat.at_head)}` : ''}` : '';
   const apart = uat && uatOn !== trackedPr;
-  const task = [gate, apart ? '' : uat].filter(Boolean);
-  if (!all.length) return [task.length ? ['None yet', ...task].join(' · ') : 'None yet.'];
+  const own = uat && !apart ? [uat] : [];
+  if (!all.length) return [gates.length || own.length ? ['None yet', ...gates.map(gate => gate.text), ...own].join(' · ') : 'None yet.'];
   const open = all.filter(pr => !['MERGED', 'CLOSED'].includes(pr.state));
   const finished = all.filter(pr => ['MERGED', 'CLOSED'].includes(pr.state));
   const shown = [...open, ...finished.slice(0, PR_GRAPH_FINISHED)];
-  const status = pr => [pr.state, ...(pr.number === trackedPr ? task : []), ...(apart && pr.number === uatOn ? [uat] : [])].join(' · ');
+  const status = pr => [pr.state, ...gates.filter(gate => gate.on === pr.number).map(gate => gate.text), ...(pr.number === trackedPr ? own : []), ...(apart && pr.number === uatOn ? [uat] : [])].join(' · ');
   const hidden = number => !shown.some(pr => pr.number === number);
-  const under = [...(hidden(trackedPr) ? task : []), ...(apart && (uatOn === null || hidden(uatOn)) ? [uatOn ? `${uat} on PR #${uatOn}` : uat] : [])];
+  const under = [...gates.filter(gate => hidden(gate.on)).map(gate => gate.text), ...(hidden(trackedPr) ? own : []), ...(apart && (uatOn === null || hidden(uatOn)) ? [uatOn ? `${uat} on PR #${uatOn}` : uat] : [])];
   const merged = pr => (pr.state === 'MERGED' && isSha(pr.merge_sha) ? `[${shortSha(pr.merge_sha)}](https://github.com/${child.repository}/commit/${pr.merge_sha})` : '-');
   const earlier = finished.slice(PR_GRAPH_FINISHED);
   return ['| PR Task | PR # | Status | Merged SHA |', '|---|---|---|---|',
@@ -4470,8 +4625,10 @@ function renderChildBlockBody(child, outcome, titles = null) {
 // for another: a verdict on one of the task's other PRs says nothing here. A verdict whose PR is not known
 // may be this PR's, so the line then says only that none is at this head.
 function renderPrStatusBlockBody(pr, head, tasks) {
-  const lines = tasks.map(({ issue, child }) => {
-    if (!child) return `#${issue}: no state yet.`;
+  const lines = tasks.map(({ issue, child: task }) => {
+    if (!task) return `#${issue}: no state yet.`;
+    // The gate and the review are those of the task's job this PR belongs to.
+    const child = jobsOf(task).forPr(pr);
     const gate = [child.gate?.role, child.gate?.state].filter(Boolean).join(' ') || '-';
     const verdicts = child.review?.verdicts || [];
     const atHead = isSha(head) ? verdicts.filter(verdict => verdict.head === head) : [];
@@ -6082,7 +6239,7 @@ function validatePublic(kind, doc) {
 // host sessions recorded for its gate assignments (a child's gate_sessions, the parent's close_due).
 function sessionsOf(doc) {
   const priv = doc?.private;
-  return [doc?.fence?.holder_session, doc?.gate?.session_id, ...(Array.isArray(priv?.retired_holders) ? priv.retired_holders : []),
+  return [doc?.fence?.holder_session, doc?.gate?.session_id, ...(Array.isArray(priv?.jobs) ? priv.jobs.map(job => job?.gate?.session_id) : []), ...(Array.isArray(priv?.retired_holders) ? priv.retired_holders : []),
     ...(Array.isArray(priv?.gate_sessions) ? priv.gate_sessions.map(entry => entry?.session) : []),
     ...(isObject(priv?.close_due) ? Object.values(priv.close_due).map(entry => entry?.session) : [])];
 }
@@ -7962,7 +8119,9 @@ function readyHeadOpen(doc, head, openHeads = null) {
 // issued, does not count: the reviewer parked with the builder was assigned but never sent its go-ahead
 // (returned as `unbound`: { assignment, at }). Once it binds (ACTIVE) or ends, it counts again.
 // Before those gate-order rules, the head must still be open work (readyHeadOpen); `openHeads` is the
-// set of every open pull request's head in the repository, where the caller read it.
+// set of every open pull request's head in the repository, where the caller read it. `doc` is one job's document;
+// reviewsDueOf reads every job of a task: [{ doc, due }], each with the document of the job that owes it.
+const reviewsDueOf = (doc, ...facts) => jobsOf(doc).views().map(({ doc: view }) => ({ doc: view, due: reviewDueOf(view, ...facts) })).filter(entry => entry.due);
 function reviewDueOf(doc, now = new Date().toISOString(), { openHeads = null } = {}) {
   const sessions = Array.isArray(doc?.private?.gate_sessions) ? doc.private.gate_sessions : [];
   const roleOf = assignment => sessions.find(entry => entry.assignment === assignment)?.role || (doc.gate?.assignment?.id === assignment ? doc.gate.assignment.role : null);
@@ -7982,8 +8141,8 @@ function reviewDueOf(doc, now = new Date().toISOString(), { openHeads = null } =
 }
 
 // The builder of every open pull request a task knows (its tracked `pr` and its PR history `prs`, so
-// stacked PRs count while the tracked one is merged): the task's newest G1 assignment with a recorded
-// session (`at`, when it was issued). A pull request more than one task holds is listed once, with the
+// stacked PRs count while the tracked one is merged): the newest G1 assignment with a recorded session
+// (`at`, when it was issued) of the job the pull request belongs to (TaskJobs forPr). A pull request more than one task holds is listed once, with the
 // newest of their builders (a tie: the lower task number). From the documents given: [{ issue, pr, session,
 // at }], lowest PR first per task, for this computer's attention cache (FIX_DUE).
 function prBuilders(parent, docs) {
@@ -7991,9 +8150,11 @@ function prBuilders(parent, docs) {
     const doc = docs.get(outcome.issue);
     if (!doc) return [];
     const open = [...new Set([doc.pr, ...(Array.isArray(doc.prs) ? doc.prs : [])].filter(pr => isInt(pr?.number, 1) && pr.state === 'OPEN').map(pr => pr.number))].sort((x, y) => x - y);
-    const sessions = Array.isArray(doc.private?.gate_sessions) ? doc.private.gate_sessions : [];
-    const builder = [...sessions].reverse().find(entry => entry.role === 'G1' && entry.session);
-    return builder ? open.map(pr => ({ issue: outcome.issue, pr, session: builder.session, at: builder.at })) : [];
+    return open.flatMap(pr => {
+      const sessions = jobsOf(doc).forPr(pr).private?.gate_sessions;
+      const builder = (Array.isArray(sessions) ? [...sessions] : []).reverse().find(entry => entry.role === 'G1' && entry.session);
+      return builder ? [{ issue: outcome.issue, pr, session: builder.session, at: builder.at }] : [];
+    });
   });
   const newest = new Map();
   for (const entry of all) {
@@ -8144,15 +8305,15 @@ function heldLandings(parent) {
 }
 
 // The tasks the open-PR cap counts as builds: { builds: [{ issue, pr, since, fix }], skipped: [issue] }, each ascending.
-// A build is a live G1 gate on a task whose lifecycle is not finished (DONE or RETIRED), whatever its
+// A build is a live G1 gate of one of a task's jobs, so two slices at build are two, on a task whose lifecycle is not finished (DONE or RETIRED), whatever its
 // catalogue class, as landing-route.cjs buildOf gives it; a G1 gate left live on a finished task builds nothing and is only named, in `skipped`. `children` maps each task number to its
 // document. BuildCapReader (assign) and the attention cache's lanes part (the turn-end free-slot check)
 // both read builds here, so they count the same tasks.
 function buildTasks(children) {
-  const live = [...children].filter(([, doc]) => doc?.gate?.role === 'G1' && LIVE_GATE_STATES.includes(doc.gate.state));
+  const live = [...children].flatMap(([issue, doc]) => jobsOf(doc).live().filter(({ doc: view }) => view.gate.role === 'G1').map(({ doc: view }) => [issue, view]));
   const finished = ([, doc]) => TERMINAL_LIFECYCLES.includes(doc.lifecycle);
   const builds = live.filter(entry => !finished(entry)).map(([issue, doc]) => require('./landing-route.cjs').buildOf(issue, doc)).sort((a, b) => a.issue - b.issue);
-  return { builds, skipped: live.filter(finished).map(([issue]) => issue).sort((a, b) => a - b) };
+  return { builds, skipped: [...new Set(live.filter(finished).map(([issue]) => issue))].sort((a, b) => a - b) };
 }
 
 // The open-PR cap's load (landing-route.cjs openPrLoad) from the live open list and buildTasks' builds:
@@ -8405,7 +8566,7 @@ function holdScope(kind) {
 // One reconcile pass: bind, observe, recover, diff, plan and (with apply) run each effect.
 // Reads, for one pass or one read-only command, what the board's status rule needs beyond the stored
 // documents (boardFacts): one clock, fixed when the reader is made, and each needed task's journal time
-// (journalNeeded), kept by issue and assignment so a later read in the same pass reuses it. Journals a
+// (journalsNeeded), kept by issue and assignment so a later read in the same pass reuses it. Journals a
 // pass already read (Reconciler.readJournals) are taken as they are; the rest come in one batched store
 // read (StateStore.journalTimes).
 class BoardFactsReader {
@@ -8441,11 +8602,10 @@ class BoardFactsReader {
 
   // The board facts for `docs` (issue -> child document).
   facts(parent, docs) {
-    const needed = parent.outcomes.filter(outcome => journalNeeded(outcome, docs.get(outcome.issue)))
-      .map(outcome => ({ issue: outcome.issue, assignment: docs.get(outcome.issue).gate.assignment.id }));
-    const missing = needed.filter(entry => !this.times.has(`${entry.issue}:${entry.assignment}`));
+    const needed = parent.outcomes.map(outcome => ({ issue: outcome.issue, assignments: journalsNeeded(outcome, docs.get(outcome.issue)) })).filter(entry => entry.assignments.length);
+    const missing = needed.flatMap(({ issue, assignments }) => assignments.map(assignment => ({ issue, assignment }))).filter(entry => !this.times.has(`${entry.issue}:${entry.assignment}`));
     if (missing.length) for (const [key, at] of this.store.journalTimes(missing)) this.times.set(key, at);
-    const journals = new Map(needed.map(entry => [entry.issue, { assignment: entry.assignment, at: this.times.get(`${entry.issue}:${entry.assignment}`) ?? null }]));
+    const journals = new Map(needed.map(({ issue, assignments }) => [issue, new Map(assignments.map(id => [id, this.times.get(`${issue}:${id}`) ?? null]))]));
     return boardFacts(parent, docs, { now: this.now, journals, verdicts: this.verdicts, verdictsUnread: this.verdictsUnread, owedMerged: this.owedMerged });
   }
 }
@@ -8623,7 +8783,7 @@ class Reconciler {
     const journals = new Map(sweep ? sweep.journals : []);
     for (const outcome of outcomes) {
       const doc = children.get(outcome.issue)?.doc;
-      if (!journals.has(outcome.issue) && doc && (doc.gate.assignment || Object.keys(doc.journals_seen || {}).length)) journals.set(outcome.issue, this.readJournals(doc));
+      if (!journals.has(outcome.issue) && doc && hasJournals(doc)) journals.set(outcome.issue, this.readJournals(doc));
     }
     // Every open PR that names a catalogued task gets the links and status blocks, so the open
     // list is read on every pass that plans page writes.
@@ -8726,7 +8886,7 @@ class Reconciler {
     const share = new Set(all.filter(number => number % ROTATION_PASSES === queued.pass % ROTATION_PASSES));
     const reasons = [
       all.filter(number => stored(number)?.pending_effects?.length),
-      all.filter(number => LIVE_GATE_STATES.includes(stored(number)?.gate?.state)),
+      all.filter(number => jobsOf(stored(number)).live().length),
       // No document yet, or no complete facts from a list: nothing shows whether it changed. A
       // finished task taken off the native list is the exception: its reopen shows as a change.
       all.filter(number => !stored(number) || !rows.has(number) && !detachedFinished(number)),
@@ -8765,7 +8925,7 @@ class Reconciler {
     // (issue facts, comments and blockers; their pull requests, tracked and older closed ones; their
     // journal listings) in place of several single reads each. What a batch leaves out is read singly
     // below, as before, and a task is still observed only once every read of it has succeeded.
-    const journaled = number => Boolean(stored(number) && (stored(number).gate.assignment || Object.keys(stored(number).journals_seen || {}).length));
+    const journaled = number => Boolean(stored(number) && hasJournals(stored(number)));
     const listedPrs = new Set([...graph.openListed, ...graph.closedListed].map(pr => pr.number));
     // The older closed pull requests discoverGraph confirms one by one: saved, and neither listed nor linked this pass.
     const priorPrs = number => (stored(number)?.prs || []).filter(pr => pr.state !== 'OPEN' && !listedPrs.has(pr.number)
@@ -9162,7 +9322,7 @@ class Reconciler {
   // is new in this pass or cannot be dated, so never still. `latest` is the newer of the document's
   // write and the last comment on the task.
   stillness(outcome, doc, observed, now, facts) {
-    if (!doc || graphClass(outcome, doc) !== 'NOW' || doc.lifecycle === 'WAITING_OWNER' || doc.gate?.state === 'WAITING_OWNER') return null;
+    if (!doc || graphClass(outcome, doc) !== 'NOW' || doc.lifecycle === 'WAITING_OWNER' || asksOwner(doc)) return null;
     if (workLive(outcome, doc, facts) || doc.fence?.holder_prefix) return null;
     const open = [...new Set([
       ...(['OPEN', 'DRAFT'].includes(doc.pr?.state) ? [doc.pr.number] : []),
@@ -9549,7 +9709,7 @@ class Reconciler {
       const openPrs = [...new Set([...(observed.references.get(outcome.issue) || []), ...tracked])].sort((a, b) => a - b);
       const reasons = f.freezeReasons({ readersReady, closed: true, completed: String(issue.state_reason || '').toLowerCase() === 'completed', closedAt: issue.closed_at, now: this.now(),
         lifecycle: doc.lifecycle, openPrsRead: observed.prGraph?.openComplete !== false, openPrs,
-        liveGate: LIVE_GATE_STATES.includes(doc.gate?.state), closeDue: findings.some(entry => entry.code === 'CLOSE_DUE' && entry.issue === outcome.issue),
+        liveGate: jobsOf(doc).live().length > 0, closeDue: findings.some(entry => entry.code === 'CLOSE_DUE' && entry.issue === outcome.issue),
         owedUat: OWED_UAT_STATES.includes(doc.uat?.state),
         pending: effects.some(effect => effect.target?.issue === outcome.issue && effect.kind !== 'detach') || (doc.pending_effects || []).some(effect => effect.state !== 'DONE'),
         // With tidy-up on, a task still natively under its catalogued parent waits for its unlink, whatever
@@ -9938,13 +10098,14 @@ class Reconciler {
     for (const outcome of parent.outcomes) {
       const doc = docs.get(outcome.issue);
       if (!doc || observed.issues.get(outcome.issue)?.state === 'closed' || ['COMPLETED', 'RETIRED'].includes(statusText(outcome, doc))) continue;
-      const due = reviewDueOf(doc, this.now(), { openHeads });
-      if (!due || commented.has(`${doc.pr?.number}:${due.head}`)) continue;
-      const pr = doc.pr?.number ? ` (PR #${doc.pr.number})` : '';
-      findings.push({ code: 'REVIEW_DUE', issue: outcome.issue, head: due.head,
-        detail: due.unbound
-          ? `builder ${due.assignment} returned READY at ${shortSha(due.head)}${pr}, and its review ${due.unbound.assignment}, assigned at ${due.unbound.at}, has not bound: send the reviewer its go-ahead, or start it`
-          : `builder ${due.assignment} returned READY at ${shortSha(due.head)}${pr}, and no G2 review is assigned or started for that head` });
+      for (const { doc: view, due } of reviewsDueOf(doc, this.now(), { openHeads })) {
+        if (commented.has(`${view.pr?.number}:${due.head}`)) continue;
+        const pr = view.pr?.number ? ` (PR #${view.pr.number})` : '';
+        findings.push({ code: 'REVIEW_DUE', issue: outcome.issue, head: due.head,
+          detail: due.unbound
+            ? `builder ${due.assignment} returned READY at ${shortSha(due.head)}${pr}, and its review ${due.unbound.assignment}, assigned at ${due.unbound.at}, has not bound: send the reviewer its go-ahead, or start it`
+            : `builder ${due.assignment} returned READY at ${shortSha(due.head)}${pr}, and no G2 review is assigned or started for that head` });
+      }
     }
   }
 
@@ -10070,12 +10231,12 @@ class Reconciler {
     return { ...this.boardReaders.get(observed).facts(parent, docs), titles: observed.titles };
   }
 
-  // Every journal file for a child; only the live assignment's journals are read in full.
+  // Every journal file for a child; only its live assignments' journals are read in full.
   // `listed`: the task's journal files from a batched listing (journalListings), else listed here.
   readJournals(doc, listed = null) {
-    const live = LIVE_GATE_STATES.includes(doc.gate.state) ? doc.gate.assignment?.id : null;
+    const live = jobsOf(doc).liveAssignments();
     const files = (listed || this.store.listJournals(doc.issue)).map(file => {
-      if (file.assignment !== live) return { ...file, doc: null };
+      if (!live.has(file.assignment)) return { ...file, doc: null };
       try { return { ...file, doc: this.store.readJournal(doc.issue, file.name).doc }; }
       catch (error) { return { ...file, doc: null, error: error.code || 'UNREADABLE' }; }
     });
@@ -10197,15 +10358,17 @@ class Reconciler {
     const pr = observed.prs.get(issueNumber);
     if (pr) {
       if (pr.state === 'MERGED' && checks.state === 'GREEN' && checks.at_head === pr.head && issue.state === 'open') {
-        const gate = desired.gate.role;
-        const gateAccepted = currentGateAccepted(desired);
+        // The gate and the review are those of the job that holds the merged pull request (TaskJobs final).
+        const last = jobsOf(desired).final();
+        const gate = last.gate.role;
+        const gateAccepted = currentGateAccepted(last);
         const accepted = completionAccepted(desired);
         const uat = desired.uat.state ? uatText(desired) : null;
-        const review = desired.review.state ? reviewText(desired) : null;
+        const review = last.review.state ? reviewText(last) : null;
         // Closable as completed: G1-or-later acceptance, UAT settled at the head, every review verdict at the
         // head passed, merged into the default branch (a staged PR uses Refs) and no open sub-issue.
-        const headVerdicts = (desired.review.verdicts || []).filter(verdict => verdict.head === pr.head);
-        const reviewSettled = review === 'PASSED' ? headVerdicts.every(verdict => verdict.verdict === 'PASSED') : review === null && !(desired.review.verdicts || []).length;
+        const headVerdicts = (last.review.verdicts || []).filter(verdict => verdict.head === pr.head);
+        const reviewSettled = review === 'PASSED' ? headVerdicts.every(verdict => verdict.verdict === 'PASSED') : review === null && !(last.review.verdicts || []).length;
         const openSubs = issue.open_sub_issues > 0 || (observed.subIssues.get(issueNumber) || []).some(sub => observed.issues.get(sub.number)?.state !== 'closed');
         const closable = accepted && CLOSABLE_UAT.includes(uat) && reviewSettled && Boolean(pr.base) && pr.base === pr.default_branch && !openSubs;
         // A task with rows set is ready to close only once every row is done, dropped or moved; one with no
@@ -10883,7 +11046,7 @@ class Reconciler {
   }
 
   // One-time findings that stay open although this pass did not report them again:
-  // - RETURN_CAPTURED while the live assignment holds a return no verdict has consumed (a return left
+  // - RETURN_CAPTURED while a live assignment (any job's) holds a return no verdict has consumed (a return left
   //   by an interrupted or superseded assignment can no longer be consumed, so it does not hold);
   // - JOURNAL_ERROR and JOURNAL_INVALID while still new and the task has a live gate;
   // - STALE_ASSIGNMENT, CHILD_REOPENED, CHILD_ADDED, ROWS_EDITED and VISIBILITY_CHANGED while still new.
@@ -10891,14 +11054,11 @@ class Reconciler {
   // closed already.
   oneTimeHolds(attention, children) {
     return (attention || []).filter(entry => ONE_TIME_CODES.has(entry.code) && OPEN_FINDING_STATES.includes(entry.state)).filter(entry => {
-      const gate = children.get(entry.issue)?.gate;
-      if (entry.code === 'RETURN_CAPTURED') {
-        const live = LIVE_GATE_STATES.includes(gate?.state) ? gate.assignment?.id : null;
-        return Boolean(live && gate.returns?.some(item => !item.consumed && item.assignment === live));
-      }
+      const live = jobsOf(children.get(entry.issue)).live();
+      if (entry.code === 'RETURN_CAPTURED') return live.some(({ doc: { gate } }) => Boolean(gate.assignment?.id) && gate.returns?.some(item => !item.consumed && item.assignment === gate.assignment.id));
       if (entry.state !== 'new') return false;
       if (['CHILD_REOPENED','CHILD_ADDED','SETUP_TASK_FILED','ROWS_EDITED','VISIBILITY_CHANGED'].includes(entry.code)) return true;
-      return entry.code === 'STALE_ASSIGNMENT' || LIVE_GATE_STATES.includes(gate?.state);
+      return entry.code === 'STALE_ASSIGNMENT' || live.length > 0;
     }).map(entry => entry.id);
   }
 
@@ -12746,9 +12906,9 @@ module.exports = Object.freeze({
   ProgrammeError, stopIfRunsRefused, graphqlData, GitHubTransport, StateStore, STORE_BACKENDS, ProgrammeGraphReader, GitHubMutator, Reconciler,
   canonical, canonicalText, contentDigest, sameState, validateParent, validateChild, validateBinding, bindingEnabled, assertValid, loadBinding,
   REFRESH_MARK,
-  SETUP_HOLDER, isSetupSession, newParent, newOutcome, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
+  SETUP_HOLDER, isSetupSession, newParent, newOutcome, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, assignedJob, reopenGate, reopenedJob, interruptGate,
   quietGate,
-  recordReturn, consumeReturn, readyTasks, blockedTask, blockedTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, noteOpenRows, refuseNewLegacy, legacyMigrationPatch, pickOrder, gatesWorking, lanesInUse, reviewsDue, freeLanePick, heldTasks, laneHeld, laneHome, laneVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_SIGN_OFF, NOW_ON_HOLD, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
+  recordReturn, consumeReturn, readyTasks, blockedTask, blockedTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, noteOpenRows, refuseNewLegacy, legacyMigrationPatch, pickOrder, gatesWorking, lanesInUse, reviewsDue, freeLanePick, heldTasks, laneHeld, laneHome, laneVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_SIGN_OFF, NOW_ON_HOLD, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalsNeeded, jobsOf, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
   graphRow, queueCell, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
@@ -12757,7 +12917,7 @@ module.exports = Object.freeze({
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
-  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, CHILD_REOPEN_PER_PASS, childReopenNotice, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, findingNextAction, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, workingGates, unseenReturns, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, heldLandings, buildTasks, buildLoad, BuildCapReader, reviewDueOf, fixDueOf, prBuilders,
+  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, CHILD_REOPEN_PER_PASS, childReopenNotice, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, findingNextAction, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, workingGates, unseenReturns, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, heldLandings, buildTasks, buildLoad, BuildCapReader, reviewDueOf, reviewsDueOf, fixDueOf, prBuilders,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
   DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText, publicText, graphClass, agentUatAt, shortSha, splitWaits, holdingWaits, laneParked, canStart, ownerAsk,
 });

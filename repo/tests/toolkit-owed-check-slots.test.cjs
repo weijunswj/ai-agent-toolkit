@@ -130,8 +130,10 @@ test('S-6 the cache keeps a pick per build slot and the builds, and refuses a ma
   const write = lanes => { cache.writeCache(fx.repository, { complete: true, net: [], lanes }, deps); const read = cache.readCache(fx.repository, deps); return [read.lanes, read.lanes_unknown]; };
   const base = { in_use: 1, picks: [], chores: { items: [], count: 0 } };
   assert.deepEqual(write({ ...base, builds: [{ issue: 30, pr: null }, { issue: 40, pr: 25, since: iso(NOW), fix: 26 }] })[0].builds, [{ issue: 30, pr: null, since: null, fix: null }, { issue: 40, pr: 25, since: iso(NOW), fix: 26 }]);
+  // Two slices of one task at build are two builds (programme-jobs.cjs).
+  assert.equal(write({ ...base, builds: [{ issue: 30, pr: null }, { issue: 30, pr: 5 }] })[0].builds.length, 2);
   assert.equal(write(base)[0].builds, null, 'no builds key reads as unknown, never none');
-  for (const builds of [[{ issue: 30, pr: 0 }], [{ issue: 30 }], [{ issue: 30, pr: null }, { issue: 30, pr: 5 }], 'x', [{ issue: -1, pr: null }], [{ issue: 30, pr: null, since: 'soon' }], [{ issue: 30, pr: null, fix: 0 }]]) {
+  for (const builds of [[{ issue: 30, pr: 0 }], [{ issue: 30 }], [{ issue: 30, pr: null }, { issue: 30, pr: 0 }], 'x', [{ issue: -1, pr: null }], [{ issue: 30, pr: null, since: 'soon' }], [{ issue: 30, pr: null, fix: 0 }]]) {
     assert.deepEqual(write({ ...base, builds }), [null, 'MALFORMED'], JSON.stringify(builds));
   }
 });

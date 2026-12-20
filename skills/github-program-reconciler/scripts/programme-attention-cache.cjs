@@ -249,7 +249,7 @@ function lanesOf(value) {
     if (!Array.isArray(value.builds) || value.builds.length > BUILDER_LIMIT) return null;
     builds = [];
     for (const entry of value.builds) {
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !(entry.pr === null || positive(entry.pr)) || builds.some(other => other.issue === entry.issue)) return null;
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !(entry.pr === null || positive(entry.pr))) return null;
       const { since = null, fix = null } = entry;
       if (!(since === null || ISO(since)) || !(fix === null || positive(fix))) return null;
       builds.push({ issue: entry.issue, pr: entry.pr, since, fix });
@@ -445,19 +445,19 @@ function patchBuilders(repository, issue, entries, deps = {}) {
   } catch { return false; }
 }
 
-// After an accepted controller write on one task, that task's part of the lanes: its build (`build`: its
-// buildTasks entry, or null when it is not a build), its chats with live work (`working`: session hashes), the tasks
+// After an accepted controller write on one task, that task's part of the lanes: its builds (`builds`: its
+// buildTasks entries, one per slice at build, none when nothing builds), its chats with live work (`working`: session hashes), the tasks
 // that block it (`blocked`: its blockedTasks entry, null when none does, left out to keep what is held; once the task itself is `finished` it blocks no other), and,
 // once it has a live gate (`started`), it leaves the picks, so the turn-end free build slot check neither names
 // a task started this turn nor counts its slot as free. A builds, blocked or working list the cache does not hold stays
 // unknown, and nothing is written when it holds no readable lanes part: the next `attention` or refresh writes
 // a whole one. Never throws.
-function patchLanes(repository, issue, { build = null, blocked = undefined, finished = false, started = false, working = [] } = {}, deps = {}) {
+function patchLanes(repository, issue, { builds: own = [], blocked = undefined, finished = false, started = false, working = [] } = {}, deps = {}) {
   const file = cacheFile(repository, deps);
   const before = readCache(repository, deps);
-  if (!file || !before?.lanes || !positive(issue) || (build !== null && build?.issue !== issue) || (blocked && blocked.issue !== issue)) return false;
-  const patched = (list, own) => (list ? [...list.filter(entry => entry.issue !== issue), ...own].sort((a, b) => a.issue - b.issue) : null);
-  const builds = patched(before.lanes.builds, build ? [build] : []);
+  if (!file || !before?.lanes || !positive(issue) || own.some(build => build?.issue !== issue) || (blocked && blocked.issue !== issue)) return false;
+  const patched = (list, mine) => (list ? [...list.filter(entry => entry.issue !== issue), ...mine].sort((a, b) => a.issue - b.issue) : null);
+  const builds = patched(before.lanes.builds, own);
   const waits = blocked === undefined ? before.lanes.blocked : patched(before.lanes.blocked, blocked ? [blocked] : [])
     ?.map(entry => (finished ? { ...entry, on: entry.on.filter(number => number !== issue) } : entry)).filter(entry => entry.on.length) ?? null;
   // The task keeps the queue number the last whole write gave it; the next whole write reads it afresh.

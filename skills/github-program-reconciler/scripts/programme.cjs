@@ -55,15 +55,17 @@
 //                                                      proof and the record it would post; with it, the record, then the
 //                                                      claim, both read back. Only this moves a parent's epoch
 //   claim --issue <n> --lane [--takeover]
-//   assign --issue <n> --role G0|G1|G2 --assignment <id> [--supersede --reason <text>] [--for-pr <n>]
-//   reopen --issue <n> --reason <text> [--assignment <new id> [--role G0|G1|G2] [--for-pr <n>]]
+//   assign --issue <n> --role G0|G1|G2 --assignment <id> [--slice <name>] [--supersede --reason <text>] [--for-pr <n>]
+//                                         --slice names a separate piece of the task that runs beside its own job
+//                                         (programme-jobs.cjs); on reopen and interrupt it names which job is meant
+//   reopen --issue <n> --reason <text> [--slice <name>] [--assignment <new id> [--role G0|G1|G2] [--for-pr <n>]]
 //                                                      every start needs a free lane under this computer's lane
 //                                                      cap first; a new G1 build then waits while a ready PR
 //                                                      of its own task waits to land or open task work is
 //                                                      at the cap of 9
 //                                                      (landing-route.cjs);
 //                                                      --for-pr names the open PR a G1 fix round works on
-//   interrupt --issue <n> --reason <text>
+//   interrupt --issue <n> --reason <text> [--slice <name>]
 //   update --issue <n> --patch <file>
 //   return --issue <n> (--record <return-id> --assignment <id> [--at-head <sha>] | --consume <return-id> --verdict ACCEPT|REOPEN|WAITING_OWNER)
 //   ack --finding <id> --next <step, at most 200 characters> [--due <time>]  acknowledge an attention finding: the step you will take and when
@@ -113,6 +115,7 @@ const state = require('./programme-state.cjs');
 const rowWrite = require('./programme-row-write.cjs');
 const laneHome = require('./programme-lane-home.cjs');
 const gateStart = require('./programme-gate-start.cjs');
+const { MAIN } = require('./programme-jobs.cjs');
 const { GateChatClose } = require('./gate-chat-close.cjs');
 const { RowPainter } = require('./programme-row-paint.cjs');
 const { formatAttention, formatBodyDiagnostics } = require('./programme-attention-text.cjs');
@@ -139,7 +142,7 @@ const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent'
   'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows', 'shape', 'row-write'];
 const FLAGS = new Set(['--owner', '--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--seen', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild', '--full', '--shift', '--check', '--add', '--number']);
 const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
-  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr', '--set', '--tick', '--untick', '--reword', '--move', '--to']);
+  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr', '--slice', '--set', '--tick', '--untick', '--reword', '--move', '--to']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
 const LANE_COMMANDS = ['assign', 'interrupt'];
 const DRY_RUN_COMMANDS = ['run-order', 'closing-comment', 'migrate-state', 'file', 'shape', 'rows', 'row-write'];
@@ -236,6 +239,7 @@ function parseArgs(argv) {
     needs(args.issue !== undefined && args.assignment && [Boolean(args.host), Boolean(args.closed), Boolean(args.seen)].filter(Boolean).length === 1, 'gate-session needs --issue <n>, --assignment <id> and one of --host <host> [--host-session <id>] (after the launch), --seen (after seeing it still working) or --closed (after the close).');
   } else needs(!args.closed && !args.seen && !args.replace && args.host === undefined && args['host-session'] === undefined, '--host, --host-session, --seen, --closed and --replace go with gate-session.');
   if (command === 'reopen' || command === 'interrupt') needs(args.issue !== undefined && args.reason, `${command} needs --issue <n> and --reason <text>.`);
+  needs(args.slice === undefined || ['assign', 'reopen', 'interrupt'].includes(command), '--slice goes with assign, reopen and interrupt: it names one of a task\'s parallel jobs. The other gate commands find it by their assignment or return ID.');
   if (args['for-pr'] !== undefined) {
     needs(command === 'assign' || (command === 'reopen' && args.assignment), '--for-pr goes with assign, or reopen with --assignment: it names the open PR a G1 fix round works on.');
     needs(/^[1-9][0-9]{0,9}$/.test(args['for-pr']), '--for-pr takes the number of the open PR the fix round works on.');
@@ -692,6 +696,13 @@ function buildLoadOf(root, deps = {}) {
   return { repository: context.repository, ...report };
 }
 
+// A task's named slice starts only once no Toolkit copy here could refuse its document (programme-readers.cjs).
+function refuseSliceTooEarly(context, slice) {
+  const { readersReady, PARALLEL_JOBS_READERS_SINCE } = require('./programme-readers.cjs');
+  if (slice === null || slice === MAIN || readersReady(context.binding, PARALLEL_JOBS_READERS_SINCE)) return;
+  throw new ProgrammeError('READERS_NOT_READY', `A slice beside the task's own job is written only once every Toolkit copy here can read it: the binding's min_toolkit must be ${PARALLEL_JOBS_READERS_SINCE} or later (now ${context.binding.min_toolkit || 'not set'}). Nothing was written. Until then the task takes one live assignment.`);
+}
+
 // The gate session entries an assign or reopen pushed out past the list's limit.
 function gateSessionDrops(before, after) {
   if (!after) return [];
@@ -944,7 +955,7 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
 
 // Its build, pick and chats at work, so a gate given this turn takes its build slot and no list asks to close a chat bound again.
 const workingChats = doc => [...new Set(state.workingGates(doc).map(entry => attentionCache.gateSessionHash(entry.session)))];
-const cacheLanes = (context, issue, doc, deps, part = {}) => attentionCache.patchLanes(context.repository, issue, { build: state.buildTasks(new Map([[issue, doc]])).builds[0] || null, started: state.LIVE_GATE_STATES.includes(doc.gate?.state), working: workingChats(doc), ...part }, deps);
+const cacheLanes = (context, issue, doc, deps, part = {}) => attentionCache.patchLanes(context.repository, issue, { builds: state.buildTasks(new Map([[issue, doc]])).builds, started: state.jobsOf(doc).live().length > 0, working: workingChats(doc), ...part }, deps);
 
 // The gate session entry an accepted gate-session, assign or reopen left, kept for the turn-end owed check as above, with its
 // host: null until the launch is recorded, so the check sees an assignment never launched (#1467).
@@ -973,15 +984,14 @@ const gateChats = (context, args, deps = {}) => new GateChatClose({ repository: 
   openPullAt: head => new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }).commitPullRequests(head, { open: true }).length > 0 });
 
 // After an accepted controller write on one task: each assignment of that task this computer keeps with no
-// launch recorded that is no longer the task's live gate (interrupted, a successor assigned over it,
+// launch recorded that is no longer a live gate of the task's, on any slice (interrupted, a successor assigned over it,
 // accepted or reopened) is closed here, so the owed check stops listing it as having no launch (#1467). A
 // launched record is left as it is: its close is gate-session --closed. Never throws.
 function cacheGateEnds(context, issue, doc, deps = {}) {
   const records = attentionCache.readGateSessions(context.repository, deps);
-  const gate = doc?.gate || {};
-  const live = state.LIVE_GATE_STATES.includes(gate.state) ? gate.assignment?.id : null;
+  const live = state.jobsOf(doc).liveAssignments();
   for (const record of records || []) {
-    if (record.issue !== Number(issue) || record.host !== null || record.sessions.length || record.closed || record.assignment === live) continue;
+    if (record.issue !== Number(issue) || record.host !== null || record.sessions.length || record.closed || live.has(record.assignment)) continue;
     attentionCache.writeGateSession(context.repository, { issue: record.issue, assignment: record.assignment, host: null, closed: true }, deps);
   }
 }
@@ -1180,9 +1190,13 @@ function writeResult(kind, number, result, writer) {
 
 // Marks every journal already in the store as read, so a handover never reports the previous
 // assignment's earlier checkpoints as late; only a checkpoint written after this point is.
+// On a task with several jobs, those of its live assignments stay unread: what another job's checkpoint says
+// still reaches the next pass.
 function markJournalsSeen(doc, files) {
-  if (!files.length) return doc;
-  doc.journals_seen = { ...(doc.journals_seen || {}), ...Object.fromEntries(files.map(file => [file.name, file.sha])) };
+  const jobs = state.jobsOf(doc);
+  const read = jobs.named ? files.filter(file => ![...jobs.liveAssignments()].some(id => file.name.startsWith(`${id}--`))) : files;
+  if (!read.length) return doc;
+  doc.journals_seen = { ...(doc.journals_seen || {}), ...Object.fromEntries(read.map(file => [file.name, file.sha])) };
   return doc;
 }
 
@@ -1249,8 +1263,9 @@ function liveHead(context, child, returnId) {
 // write here, read with the merge train finder's own parser and trust rule. When the return names a head
 // and no task PR holds a verdict for it or sits at it, the verdict may be on a merge train that carried
 // one of the task's PRs (trainReview). { verdict, head, link, pr } when found, else { checked: [PR
-// numbers looked at] } so the refusal names them.
-function g2Review(context, child, returnId) {
+// numbers looked at] } so the refusal names them. `child` is the document as the return's job sees it, and
+// `task` the whole one: a train carries any PR of the task, whichever job holds it.
+function g2Review(context, child, returnId, task) {
   const finder = verdictFinder('a G2 return');
   const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
   const named = child.gate.returns.find(entry => entry.return_id === returnId)?.at_head;
@@ -1261,7 +1276,7 @@ function g2Review(context, child, returnId) {
   if (found) return { verdict: found.verdict, head, link: found.link, pr: pr.number };
   // A task PR at the named head is the reviewed PR, verdict or not: no train is read for it.
   if (!full || (pr.number && (pr.live || reader.pullRequest(pr.number))?.head === full)) return { checked: pr.checked };
-  return trainReview(context, reader, child, full, pr.checked, finder);
+  return trainReview(context, reader, task, full, pr.checked, finder);
 }
 
 // The verdict of a merge train PR that carried one of this task's PRs, for a G2 return made at the
@@ -1760,20 +1775,24 @@ const commands = {
     const attention = showAttention(parentDoc, args, deps);
     const current = context.store.read('child', args.issue).doc;
     const writer = requireGateWriter(context, parentDoc, current, outcome);
+    const start = { slice: args.slice ?? null, assignment: args.assignment, role: args.role, supersede: Boolean(args.supersede), reason: args.reason || null, now: nowText(deps), forPr: args['for-pr'] ?? null };
+    refuseSliceTooEarly(context, start.slice);
+    // The gate this start goes on from: none when its slice is new.
+    const gate = current ? state.jobsOf(current).views().find(({ name }) => name === state.assignedJob(current, start))?.doc.gate : null;
     // An assignment already issued (a repeated order) is not a new gate start.
     let lane = null;
-    if (current?.gate?.assignment?.id !== args.assignment) {
+    if (gate?.assignment?.id !== args.assignment) {
       refuseUnstartedAgentUat(context, parentDoc, args.role);
-      const successor = Boolean(args.supersede) && current?.gate?.role === 'G1' && gateStart.SUCCESSOR_STATES.includes(current.gate.state) && !state.isFinished(outcome, current);
-      lane = refuseStart(context, parentDoc, { issue: args.issue, role: args.role, forPr: args['for-pr'] ?? null, successor, again: gateStart.assignCommand({ issue: args.issue, role: args.role, assignment: args.assignment, supersede: Boolean(args.supersede) }),
-        next: doc => state.assignGate(doc || state.newChild({ repository: context.repository, outcome }), { assignment: args.assignment, role: args.role, supersede: Boolean(args.supersede), reason: args.reason || null, now: nowText(deps), forPr: args['for-pr'] ?? null }) }, deps);
+      const successor = start.supersede && gate?.role === 'G1' && gateStart.SUCCESSOR_STATES.includes(gate.state) && !state.isFinished(outcome, current);
+      lane = refuseStart(context, parentDoc, { issue: args.issue, role: args.role, forPr: start.forPr, successor, again: gateStart.assignCommand({ issue: args.issue, role: args.role, assignment: args.assignment, supersede: start.supersede, slice: start.slice }),
+        next: doc => state.assignGate(doc || state.newChild({ repository: context.repository, outcome }), start) }, deps);
     }
     const files = context.store.listJournals(args.issue);
     let sessionsDropped = [];
     const result = context.store.mutate('child', args.issue, {
       writer, parentDoc, create: () => state.newChild({ repository: context.repository, outcome }),
       change: doc => {
-        const next = state.assignGate(doc, { assignment: args.assignment, role: args.role, supersede: Boolean(args.supersede), reason: args.reason || null, now: nowText(deps), forPr: args['for-pr'] ?? null });
+        const next = state.assignGate(doc, start);
         sessionsDropped = gateSessionDrops(doc, next);
         return next && markJournalsSeen(laneHome.applyStart(next, lane, nowText(deps)), files);
       },
@@ -1788,18 +1807,20 @@ const commands = {
     const writer = requireParentHolder(context, parentDoc);
     // Reopening an accepted gate opens a new assignment of its role, or of the role --role names; sending a
     // return back does not. The agent UAT hold and the open-PR cap read the role the new assignment will have.
-    const gate = context.store.read('child', args.issue).doc?.gate;
+    const again = { slice: args.slice ?? null, reason: args.reason, assignment: args.assignment || null, role: args.role || null, now: nowText(deps), forPr: args['for-pr'] ?? null };
+    const child = context.store.read('child', args.issue).doc;
+    const gate = child ? state.jobsOf(child).view(state.reopenedJob(child, again)).gate : null;
     let lane = null;
     if (gate?.state === 'RETIRED') {
       refuseUnstartedAgentUat(context, parentDoc, args.role || gate.role);
-      lane = refuseStart(context, parentDoc, { issue: args.issue, role: args.role || gate.role, forPr: args['for-pr'] ?? null,
-        again: gateStart.reopenCommand({ issue: args.issue, role: args.role || gate.role, assignment: args.assignment }),
-        next: doc => doc && state.reopenGate(doc, { reason: args.reason, assignment: args.assignment || null, role: args.role || null, now: nowText(deps), forPr: args['for-pr'] ?? null }) }, deps);
+      lane = refuseStart(context, parentDoc, { issue: args.issue, role: args.role || gate.role, forPr: again.forPr,
+        again: gateStart.reopenCommand({ issue: args.issue, role: args.role || gate.role, assignment: args.assignment, slice: again.slice }),
+        next: doc => doc && state.reopenGate(doc, again) }, deps);
     }
     const files = context.store.listJournals(args.issue);
     let sessionsDropped = [];
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => {
-      const next = state.reopenGate(doc, { reason: args.reason, assignment: args.assignment || null, role: args.role || null, now: nowText(deps), forPr: args['for-pr'] ?? null });
+      const next = state.reopenGate(doc, again);
       sessionsDropped = gateSessionDrops(doc, next);
       return markJournalsSeen(laneHome.applyStart(next, lane, nowText(deps)), files);
     } });
@@ -1930,7 +1951,7 @@ const commands = {
     const writer = requireGateWriter(context, parentDoc, context.store.read('child', args.issue).doc, outcome);
     const files = context.store.listJournals(args.issue);
     const result = context.store.mutate('child', args.issue, { writer, parentDoc,
-      change: doc => markJournalsSeen(state.interruptGate(doc, { reason: args.reason }), files) });
+      change: doc => markJournalsSeen(state.interruptGate(doc, { reason: args.reason, slice: args.slice ?? null }), files) });
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);
     return { ...writeResult('child', args.issue, result, writer), ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
   },
@@ -1962,14 +1983,17 @@ const commands = {
     if (args.record) {
       change = doc => state.recordReturn(doc, { returnId: args.record, assignment: args.assignment, atHead: args['at-head'] || null });
     } else {
-      const child = context.store.read('child', args.issue).doc;
+      const task = context.store.read('child', args.issue).doc;
+      // The return is judged inside the job that holds it, by that job's own gate, review and pull requests.
+      const holder = state.jobsOf(task).ofReturn(args.consume);
+      const child = holder === null ? task : state.jobsOf(task).view(holder);
       // An unknown return reads nothing (consumeReturn refuses it). A REOPEN whose PR is ambiguous still
       // sends the gate back; it only records no verdict.
-      const known = child?.gate.returns.some(entry => entry.return_id === args.consume);
+      const known = holder !== null;
       const built = known && args.verdict === 'ACCEPT' && child.gate.role === 'G1' ? liveHead(context, child, args.consume) : null;
       const head = built ? built.head : undefined;
       const g2 = () => {
-        try { return g2Review(context, child, args.consume); } catch (error) { if (error.code === 'PR_AMBIGUOUS' && args.verdict === 'REOPEN') return null; throw error; }
+        try { return g2Review(context, child, args.consume, task); } catch (error) { if (error.code === 'PR_AMBIGUOUS' && args.verdict === 'REOPEN') return null; throw error; }
       };
       const review = known && child.gate.role === 'G2' && ['ACCEPT', 'REOPEN'].includes(args.verdict) ? g2()
         : head && !child.review.verdicts.some(item => item.verdict === 'PASSED' && item.head === head) ? g1Carry(context, built.number, head) : undefined;
@@ -1977,7 +2001,7 @@ const commands = {
       change = doc => {
         // The PR reads above ran only for a return the first read held. One recorded since then would be
         // judged without them (a G1 ACCEPT by the stored head, not the live one), so it is consumed again.
-        if (!known && doc.gate?.returns.some(entry => entry.return_id === args.consume)) {
+        if (!known && state.jobsOf(doc).ofReturn(args.consume) !== null) {
           throw new ProgrammeError('STATE_CONFLICT', `Return ${args.consume} was recorded on #${args.issue} while this consume ran. Nothing was written. Consume it again.`);
         }
         return state.consumeReturn(doc, { returnId: args.consume, verdict: args.verdict, writer, parentDoc, liveHead: head, review, reason: args.reason ?? null, now });
@@ -1994,7 +2018,8 @@ const commands = {
     const hash = checkpoint.sessionHash(args.session);
     const child = context.store.read('child', args.issue).doc;
     if (!child) throw new ProgrammeError('STATE_MISSING', `#${args.issue} has no state document yet; the controller assigns the gate first.`);
-    const gate = child.gate;
+    const jobs = state.jobsOf(child);
+    const { gate } = jobs.view(jobs.ofAssignment(args.assignment) ?? MAIN);
     if (gate.assignment?.id !== args.assignment || !['ASSIGNED', 'ACTIVE'].includes(gate.state)) {
       throw new ProgrammeError('STALE_ASSIGNMENT', `Assignment ${args.assignment} is not open on #${args.issue} (current: ${gate.assignment?.id || 'none'}, ${gate.state || 'no gate'}). Report to the controller.`);
     }
