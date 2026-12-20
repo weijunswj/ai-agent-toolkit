@@ -903,6 +903,24 @@ test('6A: the Codex quick screen flags a command whose brace expansions may spen
   // Control: a few groups after a body cost little. (The screen keeps its reading of the body as text, so
   // a quote mark there may still pair with a later one and flag what follows, as it did before.)
   assert.equal(hook.flagged(shell(`cat <<EOF\nit's\nEOF\nls src/{a,b}`)), false);
+  // PR 2198 G2 L1 (#1005): the shell reader never reads the rest of a line after the heredoc it opens, so a
+  // quote mark there opens nothing for the lines below, but the screen read it as an open quote and so took
+  // neither the next heredoc's body out nor the braces after it. Red before: none of these was flagged.
+  for (const command of [`cat <<A "\nA\ncat <<EOF\n"'\nEOF\n" ${groups}`, `cat <<NOPE "\ncat <<EOF\n"'\nEOF\n" ${groups}`, `cat <<A <<B "\nA\ncat <<EOF\n"'\nEOF\n" ${groups}`,
+    `cat <<NOPE '\n@"\n'"\n"@\n' ${groups}`, `echo \`"<<EOF\n"'\nEOF\n${groups}`]) {
+    assert.equal(hook.flagged(shell(command)), true, JSON.stringify(command));
+  }
+  // PR 2198 G2 L2 (#1005): a `#` right after `}` opens a comment, a backtick that closes no span escapes the
+  // quote mark after it, and a `$(` inside quotes in a span opens none. Red before: none was flagged.
+  for (const command of [`x}# it's\n${groups}`, `\`' ${groups}`, `"$("$(" ${groups})`,
+    // Same reader, found by the comparison below: a word with one unquoted group has its quoted groups expanded
+    // too, and a word is expanded until it has given 64 words, so a long one can still spend the budget.
+    `echo {,}'${groups}'`, `echo ${'\\{,\\}'.repeat(400)}`]) {
+    assert.equal(hook.flagged(shell(command)), true, JSON.stringify(command));
+  }
+  for (const command of ["cat <<A \"\nA\nls src/{a,b}", "x}# it's\nls src/{a,b}", "`' ls src/{a,b}", `echo {,} '${groups}'`, `echo {a,b}'${groups}'`]) {
+    assert.equal(hook.flagged(shell(command)), false, JSON.stringify(command));
+  }
   // The bound: no group, no cost; each group multiplies it.
   assert.equal(hook.braceCost('echo hello world'), 0);
   assert.equal(hook.braceCost('a{b,c}'), 2 * 2 * 2 * 7);
@@ -916,7 +934,7 @@ test('6A: the Codex quick screen flags a command whose brace expansions may spen
 test('6A: the quick screens stay linear on long commands', () => {
   const hook = require('../scripts/toolkit-codex-helper-hook.cjs');
   const claude = require('../scripts/toolkit-claude-attribution-hook.cjs');
-  for (const unit of ['git ', 'gh ', 'claude ', '{,', '{', 'cd', '.ai-agent', 'issue close ', 'merge ', 'pwsh -x ', '$1', 'g ', 'a/', '{a,b}', "'", '"\\', 'iex ', '"$(', '$(', '`', '"`', '$({,}', '# ', '#\n', '$(#\n', '`#', '<<A\n', 'cat <<A\nA\n', '<<-A\n\tA\n', "@'\n", "@' ", "@'\n'@\n"]) {
+  for (const unit of ['git ', 'gh ', 'claude ', '{,', '{', 'cd', '.ai-agent', 'issue close ', 'merge ', 'pwsh -x ', '$1', 'g ', 'a/', '{a,b}', "'", '"\\', 'iex ', '"$(', '$(', '`', '"`', '$({,}', '# ', '#\n', '$(#\n', '`#', '<<A\n', 'cat <<A\nA\n', '<<-A\n\tA\n', "@'\n", "@' ", "@'\n'@\n", '`\\', '$(a)', '`a`', '$($(', 'a}#', '<<A "\n', '{,}" "']) {
     const command = unit.repeat(Math.ceil(200000 / unit.length));
     for (const [name, screen] of [['codex', hook.flagged], ['claude', claude.flagged]]) {
       const started = process.hrtime.bigint();
@@ -986,6 +1004,13 @@ test('6A: every call the merge hold or the issue closure check refuses on Codex 
     const doc = `${opener}\n${body}\n${marker}\necho ${groups}`;
     const lines = count % 5 === 1 ? doc.replace(/\n/g, '\r\n') : doc;
     commands.push(count % 3 ? lines : `echo "$(${lines})"`);
+  }
+  // The same braces after lines made of any of these pieces, so quotes, comments, spans and documents open and
+  // close in every order, with quoted blanks inside the braced word too (PR 2198 G2 L1 and L2).
+  const mixed = [...commentPieces, '$(', '"', "'", '`', '}#', '\n', '\n', 'cat <<A', '\nA\n', 'cat <<EOF "', '\nEOF\n', "@'\n", "\n'@\n", '<<-EOF', '{a,b}', '<', '>', '&'];
+  for (let count = 0; count < 120; count += 1) {
+    const noise = (most) => Array.from({ length: pick(most) }, () => mixed[pick(mixed.length)]).join('');
+    commands.push(`${noise(9)}${count % 2 ? '\n' : ' '}${count % 5 ? groups : '{,}" "'.repeat(40)}${noise(4)}`);
   }
   const { closureWriteCandidate } = require('../scripts/toolkit-shell-call.cjs');
   const { issueClosureDecision } = require('../scripts/toolkit-issue-closure.cjs');

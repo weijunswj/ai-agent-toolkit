@@ -142,6 +142,11 @@ test('the hooks copy the spelling readings exactly', () => {
     .concat(['braceSequence\\(inner\\)', 'braceReading\\(text, joiner\\)', 'spellingReadings\\(text\\)'].map(signature => source(file).match(new RegExp(`^function ${signature} \\{\\n[\\s\\S]*?\\n\\}$`, 'm'))?.[0]));
   assert.ok(copied('toolkit-shell-call.cjs').every(Boolean));
   for (const hook of ['toolkit-governance-hook.cjs', 'toolkit-codex-helper-hook.cjs', 'toolkit-claude-attribution-hook.cjs']) assert.deepEqual(copied(hook), copied('toolkit-shell-call.cjs'), hook);
+  // The Codex hook also copies the brace expansion whose budget its quick screen measures.
+  const expansion = file => ['firstBraceGroup\\(word\\)', 'braceWords\\(word, braces\\)'].map(signature => source(file).match(new RegExp(`^function ${signature} \\{\\n[\\s\\S]*?\\n\\}$`, 'm'))?.[0])
+    .concat(source(file).match(/^const MAX_BRACE_WORDS = \d+/m)?.[0]);
+  assert.ok(expansion('toolkit-shell-call.cjs').every(Boolean));
+  assert.deepEqual(expansion('toolkit-codex-helper-hook.cjs'), expansion('toolkit-shell-call.cjs'));
 });
 
 test('git and gh words are read as the shell runs them: escapes, continuations, paths and braces', () => {
