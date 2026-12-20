@@ -174,6 +174,8 @@ function doneWhenNumbers(body) {
   return { numbered, last: numbered ? Math.max(0, ...marks.map(mark => mark.last), ...rows.map(row => row.number || 0)) : rows.length, marks, heading, rows };
 }
 const doneWhenChecks = body => doneWhenNumbers(body).rows;
+// A row that says its work went to another task: the task's number.
+const MOVED = /\bmoved to #([1-9][0-9]{0,8})\b/i;
 
 // Why a page's rows cannot be read for certain, in plain words, or null.
 const unreadable = body => pageOf(body).doubtFrom();
@@ -349,4 +351,4 @@ function limitsText(open) {
   return `${open.length} accepted known limit${open.length === 1 ? '' : 's'} not holding: ${open.map(entry => `line ${entry.line}: ${entry.problem}`).join('; ')}`;
 }
 
-module.exports = Object.freeze({ POLISH_CAP, DONE_WHEN, LIMITS_TITLE, sectionOf, polishRows, uncheckedRows, rowTicks, ROW_NUMBER, ROW_NUMBER_MAX, numbersLine, doneWhenNumbers, doneWhenChecks, unreadable, doneWhenRows, knownLimits, openLimits, limitsNote, limitsText });
+module.exports = Object.freeze({ POLISH_CAP, DONE_WHEN, MOVED, LIMITS_TITLE, sectionOf, polishRows, uncheckedRows, rowTicks, ROW_NUMBER, ROW_NUMBER_MAX, numbersLine, doneWhenNumbers, doneWhenChecks, unreadable, doneWhenRows, knownLimits, openLimits, limitsNote, limitsText });

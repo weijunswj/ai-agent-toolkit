@@ -94,8 +94,10 @@ test('N-1: row properties: the net, the default 24-hour ack cap, and no dispose 
   assert.throws(() => state.answerFinding(doc, { id: doc.attention[0].id, state: 'acknowledged', next: 'ship it', due: over, now }), /at most 24 hours ahead for POLISH_CAP; a longer wait is a tracked task\./);
   const atCap = state.answerFinding(doc, { id: doc.attention[0].id, state: 'acknowledged', next: 'ship it', due: new Date(Date.parse(now) + 24 * HOUR).toISOString(), now });
   assert.equal(atCap.attention[0].state, 'acknowledged', 'an ack at the cap is taken');
-  // Codes without no_dispose keep the reasoned dispose, unchanged.
-  for (const id of [doc.attention[2].id, doc.attention[3].id]) assert.equal(state.answerFinding(doc, { id, state: 'disposed', reason: 'a new area', now }).attention.find(item => item.id === id).state, 'disposed');
+  // A code without no_dispose keeps the reasoned dispose; a ready close takes only the owner's own record (#1808 row 148).
+  const [shape, ready] = [doc.attention[2].id, doc.attention[3].id];
+  assert.equal(state.answerFinding(doc, { id: shape, state: 'disposed', reason: 'a new area', now }).attention.find(item => item.id === shape).state, 'disposed');
+  assert.throws(() => state.answerFinding(doc, { id: ready, state: 'disposed', reason: 'a new area', now }), { code: 'FINDING_REASON_UNCHECKED' });
 });
 
 // #1467 row "An acknowledgement cannot hide a finding for days": #1390's READY_TO_CLOSE sat from 30 Nov to
