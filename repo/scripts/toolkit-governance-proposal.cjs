@@ -9,6 +9,7 @@ const { spawnSync } = require('node:child_process');
 const { resolvePathExecutable } = require('./claude-process-launch.cjs');
 const { userStateDirectory } = require('./toolkit-user-state.cjs');
 const cache = require('./toolkit-governance-binding.cjs');
+const { OwnerWords } = require('./toolkit-governance-words.cjs');
 const SCHEMA = 'toolkit.governance-proposals.v1';
 const MARKER = '<!-- toolkit-governance-decision -->';
 const LIMIT = 256 * 1024;
@@ -182,16 +183,20 @@ class GovernanceProposals {
     const request = value?.requests.find(item => item.run === run);
     return request && ['yes', 'no'].includes(request.answer) ? request.answer : null;
   }
+  // The mark that receipt's answer was given under, or null.
+  wordsFor(cwd, run) { return this.#read(this.#identity(cwd).repository_id)?.requests.find(item => item.run === run)?.words ?? null; }
   // Called only after the host gate or interactive terminal has accepted the owner's answer.
-  // There is deliberately no confirmed:true bypass. The receipt is bound to that run, never global.
-  request(cwd, answer, { sessionId, epoch }) {
+  // There is deliberately no confirmed:true bypass. The receipt is bound to that run, never global, and keeps the mark
+  // the answer was given under (`words`, toolkit-governance-words.cjs; now where left out), so what the owner says
+  // after it is known when it is published.
+  request(cwd, answer, { sessionId, epoch, words = null }) {
     if (!['yes', 'no'].includes(answer) || typeof sessionId !== 'string' || !sessionId || !EPOCH.test(epoch)) fail('PROPOSAL_RUN_INVALID');
     const identity = this.#identity(cwd);
     const run = key(`${sessionId}:${epoch}`);
     this.#update(identity.repository_id, value => {
       const prior = value.requests.find(item => item.run === run);
       if (prior && prior.answer !== answer) fail('PROPOSAL_ANSWER_CONFLICT');
-      if (!prior) value.requests = [...value.requests.slice(-63), { run, answer, at: this.#now().toISOString() }];
+      if (!prior) value.requests = [...value.requests.slice(-63), { run, answer, words: words ?? new OwnerWords({ folder: this.#directory }).mark(identity.repository_id), at: this.#now().toISOString() }];
     });
     return { run, answer };
   }
@@ -301,8 +306,9 @@ class GovernanceProposals {
     if (checked.proposals.some(item => item.answer !== 'no') || checked.proposals.length > 1) fail('PROPOSAL_CONFLICT');
   }
   // `bank` is true only for the governance question bank's own answer, and `rendered` is the folder
-  // outside the checkout its turn-on rendered the missing CI files into (null: none).
-  publish(cwd, run, binding = null, bank = false, rendered = null) {
+  // outside the checkout its turn-on rendered the missing CI files into (null: none). `beforeWrite` is called just
+  // before the pull request is made, and what it throws stops it (toolkit-governance-later-words.cjs).
+  publish(cwd, run, binding = null, bank = false, rendered = null, beforeWrite = () => {}) {
     this.prepare(cwd, run, binding);
     if (!this.#transport) fail('PROPOSAL_TRANSPORT_UNAVAILABLE');
     const checked = this.refresh(cwd);
@@ -327,6 +333,7 @@ class GovernanceProposals {
         files[cache.BINDING_PATH] = prepared.text;
       }
     }
+    if (refresh || !matches[0]) beforeWrite();
     // A no is the one turn-off pull request, which deletes the programme file (publishOff).
     const proposal = refresh ? this.#transport.update(prepared.repository, matches[0].number, prepared.binding, files)
       : matches[0] || (yes ? this.#transport.publish(prepared.repository, prepared.binding, files) : this.#transport.publishOff(prepared.repository));

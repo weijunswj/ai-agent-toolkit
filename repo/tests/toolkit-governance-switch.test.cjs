@@ -121,7 +121,7 @@ test('toolkit governance shows the summary where governance is on, and keeps the
   const before = fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8');
   for (const command of ['setup', 'refresh']) {
     // The owner asks each time, so the table is shown in full each time.
-    new BankTickets({ registryOptions: ctx.registryOptions }).drop(SESSION);
+    new BankTickets({ registryOptions: ctx.registryOptions }).ask(SESSION, new gate.SessionEpochs({ registryOptions: ctx.registryOptions }).get(SESSION));
     const result = await run(ctx, [command], { missing: 6 });
     assert.equal(result.code, 0, result.err);
     // Permissions, and this older programme file (no min_toolkit): refresh governance offers its update.
@@ -152,7 +152,7 @@ test('once the merged switch is read back, refresh and status remove the old per
   ctx.merge(bindingText({ task_prs: { auto_merge: 'after-gates' } }), 25 * 60 * 60 * 1000);
   const stale = await run(ctx, ['refresh']);
   assert.equal(stale.code, 1);
-  assert.match(stale.out, /^Toolkit governance could not be shown because GitHub could not be read just now.*Nothing changed\.\n\n\*\*Next: type toolkit governance again in a moment\.\*\*$/m);
+  assert.match(stale.out, /^Toolkit governance could not be shown: a read ran out of time on this computer .*Nothing changed\.\n\n\*\*Next: type toolkit governance again in a moment\.\*\*$/m);
   assert.equal(present().length, 2, 'a stale read is not a read-back');
   ctx.merge(bindingText(AUTO_MERGE_ON));
   const result = await run(ctx, ['refresh']);

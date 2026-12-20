@@ -12,7 +12,8 @@ const test = require('node:test');
 
 const scripts = path.join(__dirname, '..', 'scripts');
 const protection = require(path.join(scripts, 'toolkit-governance-protection.cjs'));
-const { rowOf, SESSION, run, reply, tickets, epochOf, fakeGitHub, governedSince } = require('./support/governance-summary-fixture.cjs');
+const { SessionEpochs } = require(path.join(scripts, 'toolkit-governance-gate.cjs'));
+const { inChat, rowOf, SESSION, run, reply, tickets, epochOf, fakeGitHub, governedSince } = require('./support/governance-summary-fixture.cjs');
 
 const timedOut = () => ({ status: null, signal: 'SIGTERM', stdout: '', stderr: '', error: Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' }) });
 
@@ -59,4 +60,45 @@ test('red-first: a row not read is read once more before the table is shown', as
   assert.equal(shown.code, 0, shown.err);
   assert.ok(calls >= 2, 'read again');
   assert.doesNotMatch(rowOf(shown.out, 'Branch protection and rulesets'), /NOT READ/, 'the row shown is the second read');
+});
+
+// PR 2186 G2 L4: each new chat showed the same table and asked its question again.
+test('red-first: a table unchanged since another chat showed it is one line there; typing toolkit governance still shows it', async t => {
+  const ctx = governedSince(t);
+  const github = fakeGitHub(ctx);
+  assert.equal((await run(ctx, ['setup'])).code, 0);
+  const CHAT = 'session-other';
+  const epochs = new SessionEpochs({ registryOptions: ctx.registryOptions });
+  epochs.start(CHAT, 'startup', null);
+  const other = { ...ctx, cli: { ...ctx.cli, environment: { TOOLKIT_HOST_SESSION: CHAT } } };
+  const line = await run(other, ['setup']);
+  assert.equal(line.code, 0, line.err);
+  assert.doesNotMatch(line.out, /^\| |\*\*Question:/m);
+  assert.match(line.out, /^Governance here is as last shown to you in another chat \(\d{4}-\d\d-\d\d\), so the table is not shown again: 1 waiting for you \(1\.5 Branch protection and rulesets\)\. Say toolkit governance to see the table\.$/m);
+  assert.equal(tickets(ctx).pendingFor(CHAT, epochs.get(CHAT)), null, 'nothing was shown here, so no answer is taken here');
+  // The owner types toolkit governance in that chat: the prompt hook notes it, and the table is shown and answerable.
+  tickets(ctx).ask(CHAT, epochs.get(CHAT));
+  const asked = await run(other, ['setup']);
+  assert.match(asked.out, /^\| 1\.5 \| Branch protection and rulesets \|/m);
+  assert.ok(tickets(ctx).pendingFor(CHAT, epochs.get(CHAT)));
+  // Anything changed is shown in full in any chat.
+  github.alerts = 'disabled';
+  const NEXT = 'session-third';
+  epochs.start(NEXT, 'startup', null);
+  const changed = await run({ ...ctx, cli: { ...ctx.cli, environment: { TOOLKIT_HOST_SESSION: NEXT } } }, ['setup']);
+  assert.match(changed.out, /^\| 1\.5 \|/m);
+});
+
+// PR 2205 G2 M2: a chat the hooks did not mark (a Codex chat whose hooks wait to be trusted again) got the one line
+// each time, and the line's own advice, to say toolkit governance, printed it again.
+test('red-first: a chat Toolkit\'s hooks did not mark gets the whole table each time, and is told a reply there cannot be recorded', async t => {
+  const ctx = governedSince(t);
+  fakeGitHub(ctx);
+  assert.equal((await run(ctx, ['setup'])).code, 0);
+  const unmarked = inChat(ctx, 'session-without-hooks');
+  for (const time of ['first', 'again']) {
+    const shown = await run(unmarked, ['setup']);
+    assert.match(shown.out, /^\| 1\.5 \| Branch protection and rulesets \|/m, time);
+    assert.match(shown.out, /^Toolkit could not note this for this session \(its session-start hook did not mark it/m, time);
+  }
 });

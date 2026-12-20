@@ -157,14 +157,16 @@ function protectionNotes(result) {
 // It never reads, copies, repairs or writes a historical local governance answer. Keep the command
 // name for existing operators until the explicit migration route separates inventory and maintenance.
 class GovernanceMaintenance {
-  #stdout; #confirm; #interactive; #registryOptions; #rulesetReader; #rulesetCreator; #dependabotExclusionWriter; #stateRulesetCreator; #protectionReader; #protectionWriter; #securityReader; #securityWriter; #securityFileWriter; #ownRulesetWriter; #workflowReader; #workflowWriter; #firstSweep; #weaknessTasks; #now;
+  #stdout; #confirm; #interactive; #registryOptions; #rulesetReader; #rulesetCreator; #dependabotExclusionWriter; #stateRulesetCreator; #protectionReader; #protectionWriter; #securityReader; #securityWriter; #securityFileWriter; #ownRulesetWriter; #workflowReader; #workflowWriter; #firstSweep; #weaknessTasks; #beforeWrite; #now;
   // Every step line this run said, kept in its private run record. The owner never sees this log:
   // the finish's outcome is what they read (SQAG, 28 November 2026: about 20 raw lines after a yes,
   // the same CI line three times).
   #log = [];
 
   // `firstSweep` runs the first-install sweep (toolkit-governance-first-sweep.cjs), or null where it cannot run here.
-  constructor({ stdout, confirm, interactive, registryOptions = {}, rulesetReader = null, rulesetCreator = null, dependabotExclusionWriter = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, ownRulesetWriter = null, workflowReader = null, workflowWriter = null, firstSweep = null, weaknessTasks = null, now = () => new Date() }) {
+  // `beforeWrite` is called once everything a write needs is read, before each group of writes: it throws where the
+  // owner said more meanwhile (toolkit-governance-later-words.cjs).
+  constructor({ stdout, confirm, interactive, registryOptions = {}, rulesetReader = null, rulesetCreator = null, dependabotExclusionWriter = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, ownRulesetWriter = null, workflowReader = null, workflowWriter = null, firstSweep = null, weaknessTasks = null, beforeWrite = () => {}, now = () => new Date() }) {
     this.#stdout = stdout;
     this.#confirm = confirm;
     this.#interactive = interactive === true;
@@ -183,6 +185,7 @@ class GovernanceMaintenance {
     this.#workflowWriter = workflowWriter || ((slug, file) => workflows.ghWorkflowWriter(slug, file, { ghJson: ruleset.ghJson }));
     this.#firstSweep = firstSweep;
     this.#weaknessTasks = weaknessTasks;
+    this.#beforeWrite = beforeWrite;
     this.#now = now;
   }
 
@@ -286,6 +289,7 @@ class GovernanceMaintenance {
   // Toolkit's workflows switched on at GitHub, then read back once.
   #workflowsOn(slug, entries, { changed, unconfirmed, on, held, retry, admin, forbidden, because }) {
     const name = entry => `the ${entry.name} workflow`;
+    if (entries.length) this.#beforeWrite();
     const written = entries.map(entry => { let done; try { done = this.#workflowWriter(slug, entry.file); } catch { done = null; } return { ...entry, ok: done?.ok === true, reason: done?.reason || 'no answer' }; });
     const now = workflows.workflowState(slug, { reader: this.#workflowReader });
     for (const entry of written) {
@@ -501,6 +505,7 @@ class GovernanceMaintenance {
   // after each write.
   #applyRulesets(planned) {
     const results = [];
+    if (planned.length) this.#beforeWrite();
     for (const row of planned) {
       for (const entry of row.old) {
         let written;
@@ -550,6 +555,7 @@ class GovernanceMaintenance {
   #applyStateRulesets(missing) {
     const reader = this.#rulesetReader ? { reader: this.#rulesetReader } : {};
     const results = [];
+    if (missing.length) this.#beforeWrite();
     for (const row of missing) {
       const created = this.#stateRulesetCreator(row.slug);
       const verified = created && created.ok ? ruleset.keepStateRuleset(row.root, reader) : null;
@@ -609,6 +615,7 @@ class GovernanceMaintenance {
   // Adds or updates the Toolkit ruleset on each planned repository, read back after each write.
   #applyProtection(candidates) {
     const results = [];
+    if (candidates.length) this.#beforeWrite();
     for (const { row, requiredChecks, result } of candidates) {
       const existing = result.toolkit_ruleset ? result.toolkit_ruleset.id : null;
       let written;
@@ -655,6 +662,7 @@ class GovernanceMaintenance {
   // that changed since it was shown and reads each change back. Nothing else is written to it.
   #applyOwnRulesets(row, entries) {
     const results = [];
+    if (entries.length) this.#beforeWrite();
     for (const entry of entries) {
       let written;
       try { written = this.#ownRulesetWriter(row.slug, entry); } catch { written = { ok: false, reason: 'writer-failed' }; }
@@ -673,6 +681,7 @@ class GovernanceMaintenance {
     for (const row of rows.filter(entry => entry.state.state === 'ENABLED' && entry.slug && entry.state.materials && entry.state.materials.binding)) {
       const result = this.#securityFor(row);
       if (result.status === 'not-applicable') continue;
+      if (result.fixes && (Object.values(result.fixes).some(Boolean) || result.files?.dependabot || result.files?.workflow)) this.#beforeWrite();
       const outcome = security.applySecurity(row.root, result, {
         writer: this.#securityWriter, fileWriter: this.#securityFileWriter, reread: () => this.#securityFor(row),
       });

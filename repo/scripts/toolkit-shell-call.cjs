@@ -162,7 +162,7 @@ const SHELLS = /(?:^|[\\/])(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|invo
 // in Windows paths stay.
 // A cmd script (`cmd: true`) has no backslash or backtick escapes, single quotes or # comments.
 // A command cut by an opening parenthesis is marked `opensGroup`: in PowerShell its next argument
-// is the group's value, which this reader does not see.
+// is the group's value, which this reader does not see. One whose output a `|` hands on is marked `pipes`.
 // By default a backtick escapes the next character, as PowerShell reads it, so one reading stands for
 // both shells. `backtickSpans` (a bash-only reading, never with `powershell`) reads a backtick span as
 // bash does: one command substitution kept whole in its word, spaces included, its value unknown
@@ -180,7 +180,7 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
     for (const piece of braced ? braceWords(word, braces) : [word]) { words.push(piece); offsets.push(offset); expanding.push(expands); }
     word = ''; started = false; expands = false; braced = false;
   };
-  const finishCommand = (opensGroup = false) => { finishWord(); if (words.length) commands.push(opensGroup ? { words, offsets, expanding, opensGroup } : { words, offsets, expanding }); words = []; offsets = []; expanding = []; };
+  const finishCommand = (opensGroup = false, pipes = false) => { finishWord(); if (words.length) commands.push({ words, offsets, expanding, ...(opensGroup ? { opensGroup } : {}), ...(pipes ? { pipes } : {}) }); words = []; offsets = []; expanding = []; };
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index];
     const next = text[index + 1];
@@ -231,7 +231,7 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
       continue;
     }
     if (char === ';' || char === '|' || char === '\n' || char === '(' || char === ')' || (char === '&' && next === '&')) {
-      finishCommand(char === '(');
+      finishCommand(char === '(', char === '|' && next !== '|');
       if ((char === '|' || char === '&') && next === char) index += 1;
     } else if (/\s/.test(char)) finishWord();
     else {
@@ -1145,7 +1145,7 @@ function executableCommands(text, depth = 0, context = {}) {
       if (redirect && masked.slice(offset, offset + redirect[0].length) === redirect[0]) { if (words[i] === redirect[0]) i++; continue; }
       kept.push(words[i]); keptFlags.push(expanding[i] || context.powershell && words[i] === '{' && masked[offset] === '{');
     }
-    const record = { words: kept, expanding: keptFlags, allWords, sourceWords: command.words, powershell: context.powershell, psLike: powershellLike(context), docs, movesTarget, hidden, unreadableInput: allWords.some(word => docs.has(word)), offsets: command.offsets };
+    const record = { words: kept, expanding: keptFlags, allWords, sourceWords: command.words, powershell: context.powershell, psLike: powershellLike(context), docs, movesTarget, hidden, unreadableInput: allWords.some(word => docs.has(word)), offsets: command.offsets, ...(command.pipes ? { pipes: true } : {}) };
     // gh (...) or gh api (...): PowerShell passes the group's value as the next argument.
     const grouped = command.opensGroup && powershellLike(context) && ghCommand(kept);
     if (grouped && (!grouped.noun || ['pr','issue'].includes(grouped.noun) && !grouped.verb || guardedGh(grouped))) {

@@ -201,8 +201,6 @@ function unblockRead({ root, cache, env, deps, cover, gate = new LiveGate() }) {
   let binding;
   try { binding = validBinding(root, state); }
   catch { return { ...nothing, notes: [{ kind: 'programme-file', text: 'the programme file could not be read, so the prerequisites tasks wait on were not checked' }] }; }
-  const live = new LiveRead(PARENT_DEADLINE_MS);
-  const failed = error => unread(gate.failed(live.failure(error)));
   // At most PREREQUISITE_LIMIT prerequisites in the one request, in the cache's task order; a prerequisite
   // left unread reads as not met, with a note.
   const wanted = [...new Map(cache.waits.flatMap(entry => entry.on).map(wait => [`${wait.kind}${wait.number}`, wait])).values()];
@@ -210,17 +208,8 @@ function unblockRead({ root, cache, env, deps, cover, gate = new LiveGate() }) {
   const info = wanted.length > read.length ? [`only ${PREREQUISITE_LIMIT} of the ${wanted.length} prerequisites tasks wait on were read live, so a task waiting on the rest waits for the next sweep`] : [];
   const tasks = read.filter(wait => wait.kind === 'task').map(wait => wait.number).sort((a, b) => a - b);
   const prs = read.filter(wait => wait.kind === 'pr').map(wait => wait.number).sort((a, b) => a - b);
-  const [owner, name] = binding.repository.split('/');
-  const fields = [...tasks.map(number => `t${number}: issue(number:${number}) { state }`), ...prs.map(number => `p${number}: pullRequest(number:${number}) { merged }`)].join('\n');
-  let found;
-  try {
-    const transport = readOnlyTransport(live.watch(recheckTransport(state, deps)));
-    const response = transport.request('POST', 'graphql', { query: `query prerequisiteStates($owner:String!,$name:String!){repository(owner:$owner,name:$name){${fields}}}`, variables: { owner, name } });
-    found = response?.status === 200 ? response.json?.data?.repository : null;
-  } catch (error) {
-    return failed(error);
-  }
-  if (!found) return failed();
+  const { found, failure } = askStates({ state, deps, gate, binding, operation: 'prerequisiteStates', tasks, prs });
+  if (!found) return unread(failure);
   // Met: the issue is closed (completed or not planned), the pull request merged. Anything unread is unmet.
   const met = wait => (wait.kind === 'task' ? found[`t${wait.number}`]?.state === 'CLOSED' : found[`p${wait.number}`]?.merged === true);
   // A task whose every wait was its own pull request never left its lane (#1467 row 49): it continues in
@@ -232,6 +221,37 @@ function unblockRead({ root, cache, env, deps, cover, gate = new LiveGate() }) {
       text: `#${entry.issue}: ${what}${own ? ' (its own pull request: it continues in its own lane)' : ''}` };
   });
   return { ...nothing, items, info };
+}
+
+// The states of issues (`t<n>`) and pull requests (`p<n>`) by number, in one GraphQL request within the deadline
+// the parent re-check shares (recheckTransport): { found } or { failure }.
+function askStates({ state, deps, gate, binding, operation, tasks, prs = [] }) {
+  const live = new LiveRead(PARENT_DEADLINE_MS);
+  const [owner, name] = binding.repository.split('/');
+  const fields = [...tasks.map(number => `t${number}: issue(number:${number}) { state }`), ...prs.map(number => `p${number}: pullRequest(number:${number}) { merged }`)].join('\n');
+  try {
+    const transport = readOnlyTransport(live.watch(recheckTransport(state, deps)));
+    const response = transport.request('POST', 'graphql', { query: `query ${operation}($owner:String!,$name:String!){repository(owner:$owner,name:$name){${fields}}}`, variables: { owner, name } });
+    const found = response?.status === 200 ? response.json?.data?.repository : null;
+    return found ? { found } : { failure: gate.failed(live.failure()) };
+  } catch (error) {
+    return { failure: gate.failed(live.failure(error)) };
+  }
+}
+
+// Which of `issues` (the tasks governance waits on) are closed on GitHub now, in one request
+// (askStates): { closed: [number], failed? }. The record naming them is the last governance table's, so a task closed since stayed named first (PR 2186 G2 L6). One that could not be
+// read is not closed, so it stays named, and the note says so. Where governance reads are off (a test run) it
+// reads nothing unless a transport is given, nor while `gate` is shut.
+function closedRead({ root, env, deps, issues, gate = new LiveGate() }) {
+  if (!issues.length || (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1')) return { closed: [] };
+  const unread = failure => ({ closed: [], failed: { what: 'whether the tasks governance waits on are closed', ...failure } });
+  if (gate.shut) return gate.shut.after ? { closed: [] } : unread(gate.shut);
+  const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
+  let binding;
+  try { binding = validBinding(root, state); } catch { return unread({ cause: 'other', why: 'the programme file could not be read' }); }
+  const { found, failure } = askStates({ state, deps, gate, binding, operation: 'governedTaskStates', tasks: issues.slice(0, PREREQUISITE_LIMIT) });
+  return found ? { closed: issues.filter(number => found[`t${number}`]?.state === 'CLOSED') } : unread(failure);
 }
 
 // The one live re-check before a stop (#1467 S5): the attention cache can hold a finding or close already
@@ -304,4 +324,4 @@ function readOnlyTransport(transport) {
   });
 }
 
-module.exports = Object.freeze({ LATEST_START_MS, LIVE_READ_DEADLINES_MS, LiveGate, landingRead, parentRecheck, recheckTransport, unblockRead });
+module.exports = Object.freeze({ LATEST_START_MS, LIVE_READ_DEADLINES_MS, LiveGate, closedRead, landingRead, parentRecheck, recheckTransport, unblockRead });

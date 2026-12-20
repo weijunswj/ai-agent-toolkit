@@ -1,5 +1,41 @@
 # Toolkit Changelog
 
+## 3.333.0
+
+### Added
+
+- **A paused lane is remembered until it is resumed:** `toolkit-owed-check-hook.cjs pause <issue> --for <governance task> --because "<reason>"` keeps the lane a controller paused so governance work could start first. The turn-end check names it with its reason, says to resume it once that governance task is closed, and never names a second lane to pause for the same task; `resume <issue>` takes it off.
+
+### Fixed
+
+- **An owner's governance answer is kept while a read cannot finish:** when a read runs out of time on a busy computer, the answer is neither used nor refused. Toolkit says it is kept, and uses it by itself, once, when the read works and shows nothing changed. If something did change, the table is shown again and nothing is written. Two runs at once can never both use it. The message says the read ran out of time on this computer and never blames GitHub.
+- **Nothing is written after the owner said something newer:** a `1A` could still change GitHub settings after a `1B` or "cancel that" in this chat, in another one, or while GitHub was being read. Toolkit now checks what the owner said since in front of every governance write, whether the answer is used at once, was kept, or is an earlier yes that still stands, and again just before the first write. After a clear no it writes nothing and asks nothing. After anything else it asks once, quoting both ("You said 1A, then: ... Still go ahead?"), so an ordinary "thanks" costs one short question and never a retyped answer.
+- **`remove toolkit` no longer turns governance off after the owner took the answer back:** an `A` to Turn governance off first? still removed the rulesets and opened the pull request after "cancel that" or `C`, said while the repositories were being read. It now goes through the same check, for each repository and again just before its first change, and asks once where the newer words are not a clear no.
+- **A turn-off that GitHub interrupted ends once the owner says anything else:** the printed `publish --run` command still turned governance off after "Kept on. Nothing changed.". The owner's own `disable` stops the same way on words said while it reads GitHub.
+- **A yes to the settings fix is spent as soon as part of it is done:** it was kept when another part could not be read, so drift that came back later could be fixed under the old yes. What is left of a half-read fix waits, neither asked nor written, until the rest is read.
+- **A yes to the programme file update or to the copy cleanup also stands until it is done or changes:** both were asked again when the run that was doing them could not finish. The update's yes ends once its pull request is seen open.
+- **The owner can take back a yes that still stands:** a no after it was refused as "What Toolkit showed has changed" and the fix was tried again. A no, in a letter or in words, now ends it for the settings fix, the programme file update and the copy cleanup.
+- **A governance table unchanged since another chat showed it is one line there too:** typing `toolkit governance` still shows it in full, as does any chat Toolkit's hooks did not mark.
+- **A closed task is no longer named first for a lane because governance waits on it:** the turn-end check reads whether the task is closed; one it cannot read stays named.
+- **The session start names the workflow line that hides branch protection:** when only the repository's own workflow files stop Toolkit confirming protection, the note gives each file and line instead of sending the agent to check the sign-in and the network.
+
+## 3.332.1
+
+### Fixed
+
+- **A landing whose path starts in a variable waits for the owner:** `P=repos/o/a/pulls; gh api -X PUT "$P/5/merge"` and the same for a branch's ref passed the merge check, since it only read a path whose start was written out. Any stretch of a landing's path may now be filled in, on Claude Code and Codex. A read, and a call that cannot be a landing, such as `"$P/5/comments"`, still pass.
+- **A renamed GitHub command-line tool is caught by its own settings:** `GH_HOST`, `GH_TOKEN` or `--hostname github.com` beside a filled-in write counts as pointing at GitHub, however the shell sets it (`$env:GH_HOST = ...` in PowerShell, `set GH_HOST=...` in cmd), and so does PowerShell's spaced `$R = 'repos'`.
+- **More spellings of a Claude or Codex launch are read:** a launch whose prompt mentions merge is now also refused when the name is written `c\laude` or `$'claude'`, when it stands behind `coproc`, PowerShell's `.` or `start` with a title, and when `echo` or `printf` pipes it to a shell.
+- **A broken merge check refuses more landings and fewer reads:** while the merge check cannot load, the hooks' short check now also refuses a branch write whose path is filled in by `$@`, `$*` or `find -exec`, and a `gh pr` or `gh alias` command that `xargs` completes on a later line. It no longer refuses a plain `gh` read on the line after an `xargs` line, or a `heads` folder beside a GitHub API read.
+- **Bridge doc:** the list of what the merge check misses matches what it does.
+- **Row numbers stay on their rows when a write puts another edit back:** a row command or sweep settles a page's numbers by its edit list, so the row that held a number first keeps it, and a reworded row keeps its own.
+- **A row number taken off for a moment is not given again:** a new row never takes a number the page's edit list shows on another row, and a row a command puts back has its own number again unless another row holds it by then.
+- **The sweep's put-back keeps finished changes:** it takes back only what its own write changed and puts on again every edit it replaced. When one of those was made from a page that may be older than another edit, it keeps the reading that takes the fewest rows off, says it is not certain and names the rows it kept. An untick or a removed row that only newer pages can explain stays off, also when a row command writes over a drawing made from an older page.
+- **Row commands work under an underlined DONE WHEN heading:** a heading written as words over a line of dashes or equals signs takes row commands and first numbers like a `#` heading.
+- **A row command's error names the right row:** the "both are on it now" error and the newer-wording error name only a row that reads like the command's own, never another command's row that took the same number.
+- **`shape` refuses moved row numbers:** a reshaped page that moves a row's `**n.**` number onto another row is refused, naming the numbers that moved.
+- **`ack --next` says its length limit:** the help line and the refusal for a missing step say the step holds at most 200 characters.
+
 ## 3.332.0
 
 ### Added

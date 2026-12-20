@@ -99,4 +99,63 @@ const UPDATE_LANDS = pull => `With task auto-merge on, an update that only raise
 // The owner's own words for the same, in the governance setup's summary: what happens, not the commands.
 const RAISE_LANDS_OWNER = 'It only raises min_toolkit, so with task auto-merge on it lands once its checks pass, with one notice to the owner after and no merge card; with it off, the owner merges it with the merge card.';
 
-module.exports = Object.freeze({ mergedUpdate, openBehind, UPDATE_LANDS, RAISE_LANDS, RAISE_LANDS_OWNER });
+// Writes the programme file update: prepared as one pull request, raised in place, or brought level with its base
+// branch. `transport` is the GitHub switch transport (null where GitHub cannot be reached), `refuse(message)`
+// makes the error the caller reports, `status` is the status command as the owner types it, and `beforeWrite` is
+// called just before the update is published (toolkit-governance-later-words.cjs).
+class ProgrammeUpdateWriter {
+  #registryOptions; #transport; #refuse; #status; #beforeWrite;
+
+  constructor({ registryOptions, transport, refuse, status, beforeWrite = () => {} }) {
+    this.#registryOptions = registryOptions;
+    this.#transport = transport;
+    this.#refuse = refuse;
+    this.#status = status;
+    this.#beforeWrite = beforeWrite;
+  }
+
+  // An open update behind its base branch: GitHub's own update brings it level, and the line says it is
+  // not ready until its checks pass again at the new head; one GitHub refuses is named as needing it.
+  bringUpToDate(repository, open) {
+    try {
+      this.#transport.updateProgrammeUpdate(repository, open);
+      return `It was ${open.behind} commit${open.behind === 1 ? '' : 's'} behind ${open.base}, so it was brought up to date with it now; it is not ready until its checks pass again at its new head (read it again with gh pr view ${open.number} --json headRefOid).`;
+    } catch {
+      return `It is ${open.behind} commit${open.behind === 1 ? '' : 's'} behind ${open.base}, so it cannot merge yet, and bringing it up to date failed: run gh pr update-branch ${open.number} in this repository's folder, then wait for its checks at the new head.`;
+    }
+  }
+
+  // The owner's yes to the programme file update: one pull request from the exact merged text, or the
+  // open update an older Toolkit made (`raise`) brought up to it in place.
+  prepare(root, update, raise = null) {
+    if (!this.#transport) throw this.#refuse('GitHub cannot be reached from here, so no pull request was prepared. Nothing was written.');
+    const identity = governance.readIdentity(root);
+    const entry = bindingCache.readBindingCache(identity, governance.userStateDirectory(this.#registryOptions));
+    let parsed;
+    try { parsed = JSON.parse(String(entry?.text).replace(/^\uFEFF/, '')); } catch { parsed = null; }
+    if (!parsed || parsed.schema !== 'toolkit.programme-binding.v2' || parsed.governance !== 'enabled') throw this.#refuse('The merged binding is not an enabled version 2 binding, so it cannot be updated yet. Nothing was written.');
+    const text = summary.programmeUpdateText(entry.text, parsed, update);
+    let proposal;
+    try { proposal = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { proposal = null; }
+    if (!proposal || governance.bindingProblems(proposal, identity).length) throw this.#refuse('The updated binding would not be valid, so no pull request was prepared. Nothing was written.');
+    // Whether task auto-merge may land it: the merge hold's own rule on the same two texts.
+    const raiseOnly = require('./toolkit-auto-merge-eligible.cjs').minToolkitRaise(entry.text, text) !== null;
+    this.#beforeWrite();
+    try {
+      const prepared = raise
+        ? this.#transport.raiseProgrammeUpdate(proposal.repository, raise, entry.text, text, update)
+        : this.#transport.publishProgrammeUpdate(proposal.repository, entry.text, text, update);
+      return { ...prepared, raise_only: raiseOnly };
+    } catch (error) {
+      throw this.#refuse(error.code === 'SWITCH_BASE_CHANGED'
+        ? `The binding on the default branch changed since this computer read it. Run ${this.#status}, then ask again; nothing was written.`
+        : error.code === 'PROPOSAL_BRANCH_CHANGED'
+          ? `The open programme file update ${raise?.url || ''} changed since this computer read it, so it was not raised. Ask again; nothing was written.`
+          : error.code === 'UPDATE_PR_OPEN'
+          ? `A programme file update is already open, so no second one was prepared: ${error.url}. Merge it, or close it and answer again; nothing was written.`
+          : `The programme file update could not be prepared (${error.code || 'unavailable'}). Check GitHub access and open pull requests before retrying.`);
+    }
+  }
+}
+
+module.exports = Object.freeze({ mergedUpdate, ProgrammeUpdateWriter, openBehind, UPDATE_LANDS, RAISE_LANDS, RAISE_LANDS_OWNER });
