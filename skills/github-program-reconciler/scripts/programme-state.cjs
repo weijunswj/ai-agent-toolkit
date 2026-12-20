@@ -8362,7 +8362,7 @@ const EFFECT_TEXT = {
   record_visibility: effect => `Record the repository's visibility (${effect.value}) on #${effect.target.issue}`,
   advance_pr_watermark: effect => `Record the complete PR scan on #${effect.target.issue}`,
   advance_closing_scan: effect => `Record closing scan progress on #${effect.target.issue}`,
-  post_closing_backstop: effect => `Append closing facts to ${effect.target.kind} #${effect.target.issue}`,
+  post_closing_backstop: effect => `Append the closing comment to ${effect.target.kind} #${effect.target.issue}`,
   attach: effect => `Attach #${effect.target.issue} under #${effect.target.parent}`,
   detach: effect => `Detach finished #${effect.target.issue} from under #${effect.target.parent} (the task stays in the catalogue)`,
   reparent: effect => `Move #${effect.target.issue} from under ${typeof effect.from === 'number' ? `#${effect.from}` : effect.from} to under #${effect.target.parent}`,
@@ -10805,11 +10805,7 @@ class Reconciler {
         let recoveredId = null, untrusted = null, rejectedArchive = null;
         const target = effect.target;
         if (effect.kind === 'post_closing_backstop') {
-          try {
-            const item=this.closing.item(target.kind,target.issue);
-            const result=this.closing.comments(item);
-            done=result.complete ? Boolean(result.facts || result.story) : null;
-          } catch(error) { if (STOPS_PASS.has(error.code)) throw error; done=null; }
+          try { done=this.closing.posted(target); } catch(error) { if (STOPS_PASS.has(error.code)) throw error; done=null; }
         } else if (effect.kind === 'set_parent_state') {
           try { const issue = this.reader.issue(target.issue); done = issue ? issue.state === target.state : null; } catch { done = null; }
         } else if (effect.kind === 'post_parent_repair') {
@@ -11100,18 +11096,18 @@ class Reconciler {
     if (observed.closing) {
       const closing=observed.closing;
       findings.push(...closing.seen);
-      if (JSON.stringify(canonical(closing.incomplete)) !== JSON.stringify(canonical(parent.private?.closing_scan || []))
-        || closing.issueWatermark !== parent.private?.graph_issue_watermark) effects.push({kind:'advance_closing_scan',target:{issue:parent.parent_issue},pending:closing.incomplete,watermark:closing.issueWatermark || null});
+      if (JSON.stringify(canonical(closing.cursors)) !== JSON.stringify(canonical(parent.private?.closing_scan || []))
+        || closing.issueWatermark !== parent.private?.graph_issue_watermark) effects.push({kind:'advance_closing_scan',target:{issue:parent.parent_issue},pending:closing.cursors,watermark:closing.issueWatermark || null});
       let prepared=0;
       for (const item of closing.due) {
         if (prepared>=require('./closing-comments.cjs').POST_CAP) break;
         try {
-          const body=this.closing.facts(item,children);
+          const body=this.closing.dueBody(item,children);
           effects.push({kind:'post_closing_backstop',target:{issue:item.number,kind:item.kind,closed_at:item.closed_at,body}});
           prepared++;
         } catch(error) {
           if (STOPS_PASS.has(error.code)) throw error;
-          closing.errors.push(`Facts for ${item.kind} #${item.number} could not be prepared; retry next pass.`);
+          closing.errors.push(`The closing comment for ${item.kind} #${item.number} could not be prepared; retry next pass.`);
         }
       }
     }
@@ -12416,22 +12412,8 @@ class Reconciler {
     for (const effect of plan.effects.filter(entry=>entry.kind==='post_closing_backstop')) {
       if (this.pass.stop(QUEUE_RESERVE_MS)) break;
       requireRefresh();
-      withIntent(effect,()=>{
-        const item=this.closing.item(effect.target.kind,effect.target.issue);
-        if (item.raw.state!=='closed' || item.closed_at!==effect.target.closed_at) return {outcome:'NOT_DONE',detail:'The closing item changed; refresh again.'};
-        if (item.kind==='pr' && excludedGraphPr({author:item.raw.user?.login,branch:item.raw.head?.ref})) return {outcome:'DONE'};
-        const before=this.closing.comments(item);
-        if (!before.complete) return {outcome:'UNKNOWN',detail:'The closing comment request cap was reached; retry next pass.'};
-        if (before.story || before.facts) return {outcome:'DONE'};
-        const body=this.closing.guard(effect.target.body);
-        const fresh=this.closing.item(effect.target.kind,effect.target.issue);
-        if (fresh.raw.state!=='closed' || fresh.closed_at!==item.closed_at) return {outcome:'NOT_DONE',detail:'The item reopened or closed again; refresh before posting.'};
-        if (this.pass.stop(QUEUE_RESERVE_MS)) return {outcome:'NOT_DONE',detail:'The closing post waits for the next pass.'};
-        guard();
-        this.mutator.postComment(effect.target.issue,body);
-        const after=this.closing.comments(item);
-        return {outcome:after.complete && (after.facts || after.story) ? 'DONE':'UNKNOWN'};
-      });
+      withIntent(effect,()=>this.closing.post(effect.target,{excluded:excludedGraphPr,stop:()=>this.pass.stop(QUEUE_RESERVE_MS),fence:guard,
+        write:body=>this.mutator.postComment(effect.target.issue,body)}));
     }
     flush();
     if (plan.complete && !holds.length && !this.pass.stop() && verifiedBodies.size) {
