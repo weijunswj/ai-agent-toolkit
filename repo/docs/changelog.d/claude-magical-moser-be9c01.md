@@ -8,4 +8,4 @@ Title: a description edit reuses the passed run, and speed checks count work
 
 ### Changed
 
-- **Toolkit's own speed tests count processor work, not time on the clock:** a busy computer can no longer fail them. Each sample holds enough of the clock's steps to be exact, so a walk that really is too slow still fails every time.
+- **Toolkit's own speed tests count processor work, not time on the clock:** a busy computer can no longer fail them. Each side is weighed until the clock's steps cannot decide, or for 8 seconds of work, so a reader that really is too slow still fails.
