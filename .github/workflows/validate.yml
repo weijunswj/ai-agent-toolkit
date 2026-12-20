@@ -121,10 +121,14 @@ jobs:
       fail-fast: false
       matrix:
         pack:
-          - { name: attribution and 2 more, families: attribution+env-edit+fault-stall }
-          - { name: closure-matrix and 6 more, families: closure-matrix+closure-powershell+closure-shell+fault+governance+governance-session+owner-replies }
-          - { name: fault-stall-screen, families: fault-stall-screen }
-          - { name: gate-chat and 6 more, families: gate-chat+issue-closure+merge+merge-auto+merge-launch+merge-sequence+push }
+          - name: attribution and 2 more
+            families: attribution+env-edit+fault-stall
+          - name: closure-matrix and 6 more
+            families: closure-matrix+closure-powershell+closure-shell+fault+governance+governance-session+owner-replies
+          - name: fault-stall-screen
+            families: fault-stall-screen
+          - name: gate-chat and 6 more
+            families: gate-chat+issue-closure+merge+merge-auto+merge-launch+merge-sequence+push
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -153,17 +157,28 @@ jobs:
       fail-fast: false
       matrix:
         pack:
-          - { name: attribution and 2 more, families: attribution+env-edit+issue-closure }
-          - { name: closure-matrix, families: closure-matrix }
-          - { name: closure-powershell and 1 more, families: closure-powershell+governance-session }
-          - { name: closure-shell and 1 more, families: closure-shell+owner-replies }
-          - { name: fault and 3 more, families: fault+gate-chat+merge-auto+merge-launch }
-          - { name: fault-stall, families: fault-stall }
-          - { name: fault-stall-screen, families: fault-stall-screen }
-          - { name: governance, families: governance }
-          - { name: merge, families: merge }
-          - { name: merge-sequence, families: merge-sequence }
-          - { name: push, families: push }
+          - name: attribution and 2 more
+            families: attribution+env-edit+issue-closure
+          - name: closure-matrix
+            families: closure-matrix
+          - name: closure-powershell and 1 more
+            families: closure-powershell+governance-session
+          - name: closure-shell and 1 more
+            families: closure-shell+owner-replies
+          - name: fault and 3 more
+            families: fault+gate-chat+merge-auto+merge-launch
+          - name: fault-stall
+            families: fault-stall
+          - name: fault-stall-screen
+            families: fault-stall-screen
+          - name: governance
+            families: governance
+          - name: merge
+            families: merge
+          - name: merge-sequence
+            families: merge-sequence
+          - name: push
+            families: push
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

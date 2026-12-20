@@ -204,7 +204,7 @@ const CLOCK_AHEAD_JOB = [
 // every job waits for one of the account's 20 concurrent runner slots. Windows starts its hooks far
 // more slowly, so it has more groups. A slow runner takes up to 1.4 times the usual time, so a
 // group's usual time stays well under its budget: 360 seconds on Linux, 420 on Windows. A group
-// joins its families with + (a comma would split the YAML flow list, and PowerShell would split an
+// joins its families with + (PowerShell would split an
 // unquoted comma list into an array); the value is quoted so the shell passes one word.
 // Both jobs are required, and fail-fast stays off for every group. The job's name holds the group's short
 // name, since a name with every family in it is cut (MAX_CHECK_NAME).
@@ -219,7 +219,7 @@ function hookPackJob(name, runsOn, groups, budgetSeconds) {
     '      fail-fast: false',
     '      matrix:',
     '        pack:',
-    ...groups.map((group) => `          - { name: ${hookPackGroupName(group)}, families: ${group} }`),
+    ...groups.flatMap((group) => [`          - name: ${hookPackGroupName(group)}`, `            families: ${group}`]),
     '    steps:',
     ...CHECKOUT_STEP,
     '',

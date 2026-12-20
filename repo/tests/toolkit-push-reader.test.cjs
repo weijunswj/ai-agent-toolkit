@@ -488,14 +488,8 @@ test('a line over a limit, or any error while reading, is refused', () => {
 });
 
 test('reading time grows with the length of the line', () => {
-  const best = (line, expected) => {
-    let least = Infinity;
-    for (let run = 0; run < 5; run += 1) { const from = performance.now(); assert.equal(read(line, 'posix').readings.flat().length, expected); least = Math.min(least, performance.now() - from); }
-    return least;
-  };
   const steps = `${Array.from({ length: 2000 }, (_, at) => `git -C d${at} add x`).join('\n')}\ngit push origin feature`;
-  const time = best(steps, 2001);
-  assert.ok(time < 200, `2,000 steps took ${Math.round(time)} ms`);
+  hostile.quick(assert, line => assert.equal(read(line, 'posix').readings.flat().length, 2001), steps, 200);
 });
 
 // Named failure: 10,000 times `cd a; ` before a push took 9 seconds, because the folder grew with each.
@@ -512,10 +506,8 @@ test('no repeated piece makes the reader or the push check slow', () => {
   };
   for (const [name, line] of Object.entries(lines)) {
     for (const shell of ['posix', null]) {
-      const from = performance.now();
-      outgoingChanges(line, HOME, { shell });
-      const time = performance.now() - from;
-      assert.ok(time < 3000, `${name} took ${Math.round(time)} ms`);
+      const judged = hostile.paceWithin(text => outgoingChanges(text, HOME, { shell }), line, 3000);
+      assert.ok(judged.ok, `${name}: ${judged.message}`);
     }
   }
   refused(`${many('cd a; ')}${PUSH}`, 'posix', 'a folder path that is too long (over 4,096 characters)');

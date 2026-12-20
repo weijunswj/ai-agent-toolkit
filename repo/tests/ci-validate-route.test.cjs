@@ -489,7 +489,7 @@ test('the check run and artifact names the route expects are the ones the two wo
   for (const [job, groups] of [['hook-pack', shards.HOOK_PACK_LINUX_GROUPS], ['hook-pack-windows', shards.HOOK_PACK_WINDOWS_GROUPS]]) {
     const text = validate.replace(/\r\n/g, '\n').split(`\n  ${job}:\n`)[1].split(/\n {2}[a-z-]+:\n/)[0];
     assert.ok(text.includes(`    name: ${job} (\${{ matrix.pack.name }})\n`), job);
-    assert.deepEqual([...text.matchAll(/^ {10}- \{ name: ([^,]+), families: ([a-z+-]+) \}$/gm)].map(([, name, families]) => [`${job} (${name})`, families]), checks[job].map((name, at) => [name, groups[at]]));
+    assert.deepEqual([...text.matchAll(/^ {10}- name: (.+)\n {12}families: ([a-z+-]+)$/gm)].map(([, name, families]) => [`${job} (${name})`, families]), checks[job].map((name, at) => [name, groups[at]]));
     assert.equal(new Set(checks[job]).size, groups.length, 'no two groups share a name');
   }
   assert.ok(validate.includes('name: clock-ahead-summary-attempt-${{ github.run_attempt }}-${{ github.sha }}'));

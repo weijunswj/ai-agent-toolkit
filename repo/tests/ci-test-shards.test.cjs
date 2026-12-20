@@ -341,7 +341,7 @@ const PACK_SYSTEMS = Object.freeze({ linux: 'Linux', windows: 'Windows' });
 function packGroups(workflow, system) {
   const [name, next] = PACK_JOBS[system];
   const job = workflow.split(`\n  ${name}:\n`)[1].split(`\n  ${next}:\n`)[0];
-  return [...job.matchAll(/^ {10}- \{ name: [a-z0-9 -]+, families: ([a-z+-]+) \}\r?$/gm)].map(([, group]) => group);
+  return [...job.matchAll(/^ {10}- name: [a-z0-9 -]+\r?\n {12}families: ([a-z+-]+)\r?$/gm)].map(([, group]) => group);
 }
 
 // The hook-pack README holds the one full list of each system's groups; every text about the jobs
@@ -632,12 +632,12 @@ function assertValidateGuard(WORKFLOW) {
     ['the hook pack dropped on Windows', WORKFLOW.replace('    runs-on: windows-latest\n    timeout-minutes: 15', '    runs-on: ubuntu-latest\n    timeout-minutes: 15')],
     ['the Windows pack job removed', WORKFLOW.replace(/\n  hook-pack-windows:\n[\s\S]*?(?=\n  issue-closure:\n)/, '')],
     ['the closure matrix family dropped', WORKFLOW.replace('families: closure-matrix+closure-powershell', 'families: closure-powershell')],
-    ['a Windows family dropped', WORKFLOW.replace('families: fault+gate-chat+merge-auto+merge-launch }', 'families: gate-chat+merge-auto+merge-launch }')],
-    ['a Windows family duplicated', WORKFLOW.replace('families: push }', 'families: push+merge }')],
-    ['a Windows group dropped', WORKFLOW.replace('          - { name: push, families: push }\n', '')],
+    ['a Windows family dropped', WORKFLOW.replace('families: fault+gate-chat+merge-auto+merge-launch\n', 'families: gate-chat+merge-auto+merge-launch\n')],
+    ['a Windows family duplicated', WORKFLOW.replace('families: push\n', 'families: push+merge\n')],
+    ['a Windows group dropped', WORKFLOW.replace('          - name: push\n            families: push\n', '')],
     ['the Windows group left unquoted for PowerShell', WORKFLOW.replace('--family "${{ matrix.pack.families }}" --budget-seconds 420', '--family ${{ matrix.pack.families }} --budget-seconds 420')],
     ['the Windows pack budget raised', WORKFLOW.replace(' --family "${{ matrix.pack.families }}" --budget-seconds 420', ' --family "${{ matrix.pack.families }}" --budget-seconds 480')],
-    ['a Linux group dropped', WORKFLOW.replace('          - { name: attribution and 2 more, families: attribution+env-edit+fault-stall }\n', '')],
+    ['a Linux group dropped', WORKFLOW.replace('          - name: attribution and 2 more\n            families: attribution+env-edit+fault-stall\n', '')],
     ['a hook-pack job named by all its families, which GitHub cuts', WORKFLOW.replace('    name: hook-pack (${{ matrix.pack.name }})\n', '    name: hook-pack (${{ matrix.pack.families }})\n')],
     ['a hook-pack job with no name of its own', WORKFLOW.replace('    name: hook-pack (${{ matrix.pack.name }})\n', '')],
     ['the Linux pack budget raised', WORKFLOW.replace(' --budget-seconds 360', ' --budget-seconds 480')],

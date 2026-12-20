@@ -1099,10 +1099,7 @@ test('a brief that only mentions merging starts at any length; a line that start
   const prose1mb = size => `Task #1409 merge-guard rules; merge 618 later, ${'x'.repeat(40)}\n`.repeat(Math.ceil(size / 89)).slice(0, size);
   const timed = hostile.timing(text => decide(ctx, prompted(ctx, 'SendMessage', text)), prose1mb, { maxSize: 1000000 });
   assert.ok(timed.ok, timed.message);
-  const started = process.hrtime.bigint();
-  assert.equal(decide(ctx, prompted(ctx, 'SendMessage', prose1mb(1000000))), null);
-  const ms = Number(process.hrtime.bigint() - started) / 1e6;
-  assert.ok(ms < 2000, `took ${ms.toFixed(0)} ms`);
+  hostile.quick(assert, text => assert.equal(decide(ctx, prompted(ctx, 'SendMessage', text)), null), prose1mb(1000000), 2000);
 });
 
 // PR 1818 G2d L3: PowerShell reads seven quote marks besides ' and "; each one quotes a line for the
@@ -1541,17 +1538,8 @@ test('a long run of escaped quotes is read in linear time, and a push after it i
   // its real reason.
   const ctx = context(t);
   const feature = repository(ctx.root, 'feature', { branch: 'work' });
-  const timed = command => {
-    const started = process.hrtime.bigint();
-    const result = decide(ctx, bash(feature, command));
-    return { result, ms: Number(process.hrtime.bigint() - started) / 1e6 };
-  };
-  const quiet = timed(`echo ${'\\"'.repeat(16 * 1024)}`);
-  assert.equal(quiet.result, null);
-  assert.ok(quiet.ms < 1000, `32k characters of \\" took ${quiet.ms} ms`);
-  const push = timed(`echo ${'\\"'.repeat(80 * 1024)} ; git push origin main`);
-  assert.match(push.result?.deny || '', /default branch `main`/);
-  assert.ok(push.ms < 5000, `160k characters and a push took ${push.ms} ms`);
+  hostile.quick(assert, command => assert.equal(decide(ctx, bash(feature, command)), null), `echo ${'\\"'.repeat(16 * 1024)}`, 1000);
+  hostile.quick(assert, command => assert.match(decide(ctx, bash(feature, command))?.deny || '', /default branch `main`/), `echo ${'\\"'.repeat(80 * 1024)} ; git push origin main`, 5000);
 });
 
 test('a push to the default branch is refused; other branches and evidence stores are not', (t) => {
@@ -2620,10 +2608,8 @@ test('the folder reader takes time in step with the command, never more', (t) =>
   ];
   for (const [label, run] of FOLDER_SHELLS) {
     for (const [cwd, command] of inputs) {
-      const started = process.hrtime.bigint();
-      run(ctx, cwd, command);
-      const ms = Number(process.hrtime.bigint() - started) / 1e6;
-      assert.ok(ms < 2000, `${label} took ${Math.round(ms)} ms in ${path.relative(ctx.root, cwd)} for ${command.slice(0, 20)}... (${command.length} chars)`);
+      const read = hostile.paceWithin(text => run(ctx, cwd, text), command, 2000);
+      assert.ok(read.ok, `${label} in ${path.relative(ctx.root, cwd)} for ${command.slice(0, 20)}...: ${read.message}`);
     }
   }
   // Past the moves it follows, the push reader counts the folder as one it cannot see.
@@ -2712,11 +2698,7 @@ test('round 5: many GIT_DIR settings before many pushes take time in step with t
   const settings = n => Array.from({ length: n }, (_, i) => `export GIT_DIR=/g${i}; `).join('');
   const command = `${settings(2000)}${'git push origin work; '.repeat(2000)}`;
   for (const input of [bash(ctx.repo, command), { cwd: os.tmpdir(), tool_name: 'exec_command', tool_input: { cmd: command, workdir: ctx.repo } }]) {
-    const started = process.hrtime.bigint();
-    const result = decide(ctx, input);
-    const ms = Number(process.hrtime.bigint() - started) / 1e6;
-    assert.ok(ms < 2000, `took ${Math.round(ms)} ms for ${command.length} chars`);
-    assert.match(result?.deny || '', /more GIT_DIR settings than Toolkit follows/);
+    hostile.quick(assert, () => assert.match(decide(ctx, input)?.deny || '', /more GIT_DIR settings than Toolkit follows/), command, 2000);
   }
   // Up to the cap each setting is still judged, and a feature-branch push passes.
   assert.equal(decide(ctx, bash(ctx.repo, `${settings(16)}git push origin work`)), null);

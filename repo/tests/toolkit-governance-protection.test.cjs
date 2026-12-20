@@ -479,10 +479,8 @@ test('P-17: the reader is default-deny: YAML outside its plain subset is unverif
   assert.equal(verdicts(aggregate([], ["    continue-on-error: 'false'"])).P4.status, 'unverified', 'quoted false on the job');
   // Long runs of spaces are read in linear time.
   const spaces = ' '.repeat(200000);
-  const started = Date.now();
-  verdicts(`on: [pull_request]${spaces}\njobs:\n  validate:\n    name: a${spaces}b\n    runs-on: x${spaces}#${spaces}\n`);
-  verdicts(aggregate().replace('--verify-ci s', `--verify-ci${spaces}s${spaces}!`));
-  assert.ok(Date.now() - started < 2000, `long lines took ${Date.now() - started} ms`);
+  const long = [`on: [pull_request]${spaces}\njobs:\n  validate:\n    name: a${spaces}b\n    runs-on: x${spaces}#${spaces}\n`, aggregate().replace('--verify-ci s', `--verify-ci${spaces}s${spaces}!`)];
+  hostile.quick(assert, () => long.forEach(text => verdicts(text)), long.join(''), 2000);
   // This repository's own workflows are inside the subset.
   const root = path.join(__dirname, '..', '..', '.github', 'workflows');
   for (const name of fs.readdirSync(root).filter(file => /\.ya?ml$/.test(file))) assert.deepEqual(protection.readWorkflow(fs.readFileSync(path.join(root, name), 'utf8')).problems, [], name);

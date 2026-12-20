@@ -389,9 +389,9 @@ test('a 100 KB commented line is refused promptly before screening its contents'
   const { run, paths, store } = harness(t);
   await run('edit');
   fs.writeFileSync(editFile(paths), `# ${'a'.repeat(100 * 1024)}\n`);
-  const started = performance.now();
+  const session = new EnvEditSession({ directory: path.dirname(editFile(paths)) });
+  require('./support/hostile-inputs.cjs').quick(assert, text => assert.equal(session.read(editFile(paths), Buffer.from(text)).problems.length, 1), `# ${'a'.repeat(100 * 1024)}\n`, 1000);
   const refused = await run('apply');
-  assert.ok(performance.now() - started < 1000, 'oversized comments must return promptly');
   assert.equal(refused.code, 1);
   assert.match(refused.stderr, /line 6: this comment looks like it may hold a key or token/);
   assert.equal(store.writes, 0);
