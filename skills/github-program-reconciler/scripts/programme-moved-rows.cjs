@@ -267,16 +267,25 @@ const MOVES_PER_PASS = 3;
 class SweepMoves {
   constructor({ transport, mover }) { Object.assign(this, { transport, mover }); }
 
-  // The effects for the open tasks that `takes` lets this pass act on. A pass that did not read every open pull request moves nothing.
+  // The effects for the open tasks that `takes` lets this pass act on. A pass that did not read every open pull request moves nothing. A page
+  // that refuses to be read for a move (`refused`: why) is named and left as it is, and takes no other page's place in the pass.
   plan({ parent, docs, observed, takes }) {
     if (observed.prGraph?.openComplete !== true) return [];
     const open = observed.prGraph.openListed.map(pr => ({ number: pr.number, body: pr.body || '' })), mover = this.mover(this.transport), effects = [];
+    let moves = 0;
     for (const { issue: number } of parent.outcomes) {
-      if (effects.length === MOVES_PER_PASS) break;
+      if (moves === MOVES_PER_PASS) break;
       const issue = observed.issues.get(number);
       if (!takes(number) || !docs.get(number) || issue?.state !== 'open' || issue.is_pull_request || typeof issue.body !== 'string') continue;
-      const due = mover.due(number, issue.body, open);
-      if (due.length) effects.push({ kind: 'move_rows', target: { issue: number }, rows: due.length });
+      try {
+        const due = mover.due(number, issue.body, open);
+        if (!due.length) continue;
+        effects.push({ kind: 'move_rows', target: { issue: number }, rows: due.length });
+        moves += 1;
+      } catch (error) {
+        if (!(error instanceof ProgrammeError)) throw error;
+        effects.push({ kind: 'move_rows', target: { issue: number }, rows: 0, refused: error.message });
+      }
     }
     return effects;
   }
@@ -287,6 +296,7 @@ class SweepMoves {
     const mover = this.mover({ graphql: (...args) => this.transport.graphql(...args),
       request: (method, ...args) => { if (method !== 'GET') wrote(); return this.transport.request(method, ...args); } });
     for (const effect of effects.filter(entry => entry.kind === 'move_rows')) {
+      if (effect.refused) { record(effect, 'HELD', `#${effect.target.issue}: ${effect.refused}`); continue; }
       if (stopped()) return;
       guard();
       try {
@@ -294,7 +304,7 @@ class SweepMoves {
         record(effect, moved ? 'DONE' : 'SKIPPED', moved ? `rows ${moved.rows.join(', ')} are in ${moved.comments.join(', ')}` : 'no row was left to move');
       } catch (error) {
         if (!(error instanceof ProgrammeError) || error.code === 'GH_AUTH' || stops.has(error.code)) throw error;
-        record(effect, 'HELD', error.message);
+        record(effect, 'HELD', `#${effect.target.issue}: ${error.message}`);
       }
     }
   }

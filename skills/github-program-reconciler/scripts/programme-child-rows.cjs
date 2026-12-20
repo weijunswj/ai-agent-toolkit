@@ -84,7 +84,8 @@ function rowOf(line, next) {
 
 // The one line a page keeps for its finished rows that moved off it (programme-moved-rows.cjs), under DONE WHEN: how many, and the number of
 // each with a link to the comment on the task that holds it in full, as `Finished rows moved off this page (4): [1-3](<link>), [5](<link>).`
-// They still count, ticked, so a line in any other shape is a doubt: the page then never reads as all done.
+// They still count, ticked, so a line that starts so and reads otherwise is a doubt: the page then never reads as all done. One changed by
+// hand until it no longer starts so is plain text, and its rows drop out of the count.
 const MOVED_OFF = /^Finished rows moved off this page\b/;
 const anyMoved = body => /^Finished rows moved off this page\b/m.test(String(body || ''));
 const MOVED_PART = /^\[([1-9][0-9, -]*)\]\((https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/[1-9][0-9]{0,8}#issuecomment-[1-9][0-9]{0,19})\)$/;
@@ -216,9 +217,9 @@ function doneWhenNumbers(body) {
   rows.forEach((row, index) => { row.id = !numbered ? index + 1 : row.number !== null && held.get(row.number) === 1 ? row.number : null; });
   return { numbered, last: numbered ? Math.max(0, ...marks.map(mark => mark.last), ...[...rows, ...off].map(row => row.number || 0)) : rows.length, marks, heading, rows, off, offLines };
 }
-// Every DONE WHEN row a reader counts: those on the page, then those that moved off it, each ticked, with `moved` the link to its comment.
+// Every DONE WHEN row a reader counts: those on the page, then those that moved off it, each ticked, with `copy` the link to its comment.
 const movedOff = body => (anyMoved(body) ? doneWhenNumbers(body).off : []);
-const movedRow = ({ number, url }) => ({ id: number, number, ticked: true, text: `finished, and kept in full at ${url}`, line: null, sure: true, top: true, moved: url });
+const movedRow = ({ number, url }) => ({ id: number, number, ticked: true, text: `finished, and kept in full at ${url}`, line: null, sure: true, top: true, copy: url });
 const doneWhenChecks = body => { const { rows, off } = doneWhenNumbers(body); return [...rows, ...off.map(movedRow)]; };
 
 // Why a page's rows cannot be read for certain, in plain words, or null.

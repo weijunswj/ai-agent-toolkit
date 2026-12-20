@@ -596,6 +596,14 @@ test('#1467 row 173: every place that tells the controller about queue numbers s
     assert.match(said, /gives? a new task its first (number|one) (by itself|yourself)/i, `${name}: the first number`);
     assert.match(said, /changes? (a number|one)[^.]*--shift[^.]*only after the owner agreed[^.]*--reason/, `${name}: a change`);
   }
+  // The messages that offer --shift say it too.
+  const { dueText, giveNumbers } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-queue-numbers.cjs'));
+  const shared = giveNumbers({ outcomes: [{ issue: 2, order: 1 }, { issue: 3, order: 0 }] }, [[3, 1]], { open: new Set([2, 3]), shift: false });
+  for (const [name, text] of [['a missing number', dueText({ missing: [3], shared: [] }, words => words)], ['a number in use', shared.refused],
+    ['a task setup filed', state.findingText({ code: 'SETUP_TASK_FILED', issue: 3, diagnostics: { waits: 'default-branch-protection' } })]]) {
+    assert.match(text, /--shift/, name);
+    assert.match(text, /only after the owner agreed, named in --reason/, name);
+  }
 });
 
 test('show --queue lists every open task by its number with whether it can start, and writes nothing', () => {

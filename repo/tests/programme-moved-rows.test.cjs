@@ -345,6 +345,34 @@ test('#1467 row 180: the refresh command, which every sweep runs, moves the rows
   assert.deepEqual([onPage(bodyOf(fx.fake)), offPage(bodyOf(fx.fake))], [[3], [1, 2, 4, 5, 6, 7, 8]]);
 });
 
+// A full page that has given every row number, with a row typed by hand after that: no move can number it.
+const noNumberLeft = () => pageOf({ open: [3] }).replace(rows.numbersLine(8), rows.numbersLine(rows.ROW_NUMBER_MAX)).replace('\n\n## Notes', '\n- [ ] A row typed by hand\n\n## Notes');
+
+test('#1467 row 180: a full page whose rows cannot be read for a move is held by its number, and the same refresh moves and draws every other page', () => {
+  const full = () => pageOf({ open: [3] });
+  const fx = programme({ 30: noNumberLeft(), 31: noNumberLeft(), 32: noNumberLeft(), 33: full(), 34: pageOf({ notes: 100 }) });
+  const planned = fx.pass({ apply: false });
+  assert.match(planned.effects.filter(effect => effect.kind === 'move_rows').map(effect => effect.text).join('\n'), /^Leave #30's full page as it is: The page has given all 9999 row numbers/);
+  const before = bodyOf(fx.fake);
+  const ran = fx.command(['refresh']);
+  const said = moves(ran);
+  assert.deepEqual(said.map(entry => [entry.target.issue, entry.outcome]), [[30, 'HELD'], [31, 'HELD'], [32, 'HELD'], [33, 'DONE']], JSON.stringify(ran).slice(0, 2000));
+  assert.match(said[0].detail, /^#30: The page has given all 9999 row numbers/);
+  const said30 = body => rows.doneWhenNumbers(body).rows.map(row => [row.number, row.ticked, row.text]);
+  assert.deepEqual(said30(bodyOf(fx.fake)), said30(before), 'the held page keeps its rows');
+  assert.deepEqual(offPage(bodyOf(fx.fake, 33)), [1, 2, 4, 5, 6, 7, 8], 'pages that cannot move take no place of one that can');
+  for (const issue of [30, 33, 34]) assert.match(bodyOf(fx.fake, issue), /BEGIN STATE /, `#${issue} is drawn`);
+});
+
+test('#1467 row 180: a pass leaves a closed page alone, moves at most three pages, and moves none when it did not read every open pull request', () => {
+  const page = () => pageOf({ open: [3] }), issues = [30, 31, 32, 33, 34];
+  const planOf = ({ complete = true, closed = null } = {}) => rowWrite.sweepMoves({ transport: github(page()), repository, binding, pause: () => {} }).plan({ parent: { outcomes: issues.map(issue => ({ issue })) }, docs: new Map(issues.map(issue => [issue, {}])),
+    observed: { prGraph: { openComplete: complete, openListed: [] }, issues: new Map(issues.map(issue => [issue, { state: issue === closed ? 'closed' : 'open', body: page() }])) }, takes: () => true }).map(effect => effect.target.issue);
+  assert.deepEqual(planOf(), [30, 31, 32]);
+  assert.deepEqual(planOf({ closed: 31 }), [30, 32, 33]);
+  assert.deepEqual(planOf({ complete: false }), []);
+});
+
 test('#1467 row 179: with a row above it removed, every reader still finds a row by the number it was given', () => {
   // Four numbered rows; the second was taken off the page by hand after pull request #7 settled row 4.
   const page = pageOf({ count: 4, open: [1, 4], notes: 100 });

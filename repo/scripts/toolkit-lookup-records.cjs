@@ -5,7 +5,7 @@
 // network or clock.
 //
 // A record: { key, node, kind, number, title, text, at, path } and, where they apply, `whole` (a comment's
-// text as read, which is all of it only when it came from GitHub in this run), `tag` (its own name, ownName), `outsider` (written by somebody who cannot write here), `receipt` (Toolkit wrote it about its own steps), `replaces` (the tags it says it replaces), `row` (its number on the task), `open` and
+// text as read, which is all of it only when it came from GitHub in this run), `held` (a finished row's copy in a comment), `tag` (its own name, ownName), `outsider` (written by somebody who cannot write here), `receipt` (Toolkit wrote it about its own steps), `replaces` (the tags it says it replaces), `row` (its number on the task), `open` and
 // `state`. `path` is its link after https://github.com/<owner>/<name>/. `node` is GitHub's id of the page
 // or comment it stands on, for checking it again before it is shown.
 
@@ -73,7 +73,7 @@ function rowsOf(body) {
   if (!/\[[\sxX]\]/.test(body)) return [];
   const listed = doneWhenChecks(body);
   // A row that moved off the page is found by its words in the comment that holds it.
-  if (Array.isArray(listed) && listed.length) return listed.filter(row => !row.moved).map(({ ticked, text, id }) => ({ ticked, text, row: id }));
+  if (Array.isArray(listed) && listed.length) return listed.filter(row => !row.copy).map(({ ticked, text, id }) => ({ ticked, text, row: id }));
   return [...String(body || '').matchAll(CHECKBOX)].map(([, mark, text], index) => ({ ticked: mark !== ' ', text, row: index + 1 }));
 }
 
@@ -97,12 +97,16 @@ function recordsOfIssue(issue, names) {
       title: '', line: text, text: `${text} ${issue.title}`, path }))];
 }
 
-// The rows in a comment that holds those moved off a task's page, each a finished row of that task.
+// Where a task's page says each row that moved off it stands now (row number: the path of its comment), as far as a writer wrote the page.
+const movedLinks = issue => new Map((isWriter(issue) ? doneWhenChecks(issue.body) || [] : []).filter(row => row.copy).map(row => [row.id, row.copy.split('/').slice(-2).join('/')]));
+
+// The rows in a comment that holds those moved off a task's page, each a finished row of that task. `held` marks one as a copy: it counts
+// only while the page links this comment for it (RecordSet), so a row opened again, or copied twice, is found once.
 function movedRows(comment) {
   const held = require('../../skills/github-program-reconciler/scripts/programme-moved-rows.cjs').readCopy(comment.body) || new Map();
   return [...held].map(([row, text]) => {
     const line = doneWhenChecks(`## DONE WHEN\n\n${text}`)[0].text;
-    return { key: `row ${comment.issue}.moved ${row}`, node: comment.node, kind: 'row', row, number: comment.issue, at: time(comment.created_at), state: 'closed', open: false, outsider: false,
+    return { held: true, key: `row ${comment.issue}.moved ${row}`, node: comment.node, kind: 'row', row, number: comment.issue, at: time(comment.created_at), state: 'closed', open: false, outsider: false,
       title: '', line, text: line, path: `issues/${comment.issue}#issuecomment-${comment.id}` };
   });
 }
@@ -126,7 +130,8 @@ function recordsOfComment(comment, names) {
 // The records of `copy` ({ issues, comments }, toolkit-lookup-sources.cjs), kept by the page or comment
 // they stand on, so one changed or deleted since is put right without reading the rest again.
 class RecordSet {
-  #names; #byNode = new Map(); #leftOut = new Map();
+  // `#moved`: for each task read, by its number, what its page says of rows that moved off it (movedLinks).
+  #names; #byNode = new Map(); #leftOut = new Map(); #moved = new Map();
 
   constructor({ issues = [], comments = [] }, names) {
     this.#names = names;
@@ -135,13 +140,14 @@ class RecordSet {
 
   lay({ issues = [], comments = [], gone = [] }) {
     for (const issue of issues) {
+      if (!issue.pull) this.#moved.set(issue.number, movedLinks(issue));
       this.#byNode.set(issue.node, recordsOfIssue(issue, this.#names));
       if (isLeftOut(issue, this.#names)) this.#leftOut.set(issue.node, { node: issue.node, number: issue.number, kind: issue.pull ? 'pull' : 'task', path: `${issue.pull ? 'pull' : 'issues'}/${issue.number}` });
       else this.#leftOut.delete(issue.node);
     }
     for (const comment of comments) this.#byNode.set(comment.node, recordsOfComment(comment, this.#names));
     for (const node of gone) { this.#byNode.delete(node); this.#leftOut.delete(node); }
-    this.all = [...this.#byNode.values()].flat();
+    this.all = [...this.#byNode.values()].flat().filter(({ held, number, row, path }) => !held || !this.#moved.has(number) || this.#moved.get(number).get(row) === path);
   }
 
   // The outsider's page of this number that no search shows, as { node, number, kind, path }, or null.

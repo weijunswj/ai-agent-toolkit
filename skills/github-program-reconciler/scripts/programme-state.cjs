@@ -1527,7 +1527,7 @@ function findingText(entry) {
     return `ARCHIVE_COMMENT_UNTRUSTED #${entry.issue}: a comment holding archived notes is ${entry.diagnostics.reason === 'missing' ? 'missing' : 'no longer as written'}; the notes are in the private store at page-copies/issue-${entry.issue}/${entry.diagnostics.copy}.md. Put them back on the page under \`## Archive\` for a fresh comment, or dispose of this finding`;
   }
   if (entry.code === 'SETUP_TASK_FILED' && entry.diagnostics?.waits) {
-    return `SETUP_TASK_FILED #${entry.issue}: Controller: governance setup filed this task, and ${entry.diagnostics.waits} waits on it: give it the lowest queue number, ${numberCommand(`number --set ${entry.issue}=1 --reason <why> --shift`)}, then confirm it`;
+    return `SETUP_TASK_FILED #${entry.issue}: Controller: governance setup filed this task, and ${entry.diagnostics.waits} waits on it: give it the lowest queue number, ${numberCommand(`number --set ${entry.issue}=1 --reason <why> --shift`)} (${queueNumbers.SHIFT_AGREED}), then confirm it`;
   }
   if (entry.code === 'QUEUE_NUMBER_DUE') return `QUEUE_NUMBER_DUE #${entry.issue}: ${queueDueText(entry.diagnostics)}`;
   if (entry.code === 'FREEZE_HELD' && entry.diagnostics) return `FREEZE_HELD #${entry.issue}: ${freezer().heldText(entry.diagnostics)}`;
@@ -8282,7 +8282,7 @@ function checkLifecycleObservation(observed, fresh) {
 }
 
 const EFFECT_TEXT = {
-  move_rows: effect => `Move ${effect.rows} finished row(s) off #${effect.target.issue}'s full page into a comment on it, read back before any row leaves the page`,
+  move_rows: effect => (effect.refused ? `Leave #${effect.target.issue}'s full page as it is: ${effect.refused}` : `Move ${effect.rows} finished row(s) off #${effect.target.issue}'s full page into a comment on it, read back before any row leaves the page`),
   freeze_page: effect => `Freeze the closed task page #${effect.target.issue}: write it whole with its RECORD part and the mark, its present page saved first`,
   reopen_child: effect => `Reopen #${effect.target.issue}, closed as completed with rows still unticked, and name them in one comment`,
   set_parent_state: effect => `${effect.target.state === 'open' ? 'Reopen' : 'Complete'} the programme parent #${effect.target.issue} from every native descendant's state`,
