@@ -149,7 +149,7 @@ test('H-04: timing fails on quadratic work and passes on linear work', () => {
   assert.deepEqual([boundary.result.ratio, boundary.result.ok], [10, true], 'the limit is inclusive');
   const above = measure(size => size === 128 ? 321 : size);
   assert.equal(above.result.ok, false, above.result.message);
-  for (const [smaller, larger] of [[8, 80], [1, 10]]) assert.ok(measure(size => size === 128 ? larger : smaller).result.rounds <= 40, 'a close call ends');
+  for (const [smaller, larger] of [[8, 80], [1, 10]]) assert.ok(measure(size => size === 128 ? larger : smaller).result.rounds <= 80, 'a close call ends');
   // A wider span: the larger text is `factor` times the smaller, as a cost that only a long text shows needs.
   const wide = cost => measure(cost, { startSize: 1 << 13, maxSize: 1 << 17, minMs: 20, factor: 16, maxRatio: 48 }).result;
   assert.deepEqual([wide(size => size / 128).ratio, wide(size => size / 128).ok, wide(size => size * Math.sqrt(size / 8192) / 128).ok], [16, true, false]);
@@ -192,6 +192,16 @@ test('pace tells a slow reader from a slow machine', () => {
     assert.equal(paced(4, { burstAt }).ok, true, `burst at ${burstAt}`);
     assert.equal(paced(13, { burstAt }).ok, false, `burst at ${burstAt}`);
   }
+});
+
+// A busy computer charges a step to whoever runs when it ends, so a whole sample can read as no work. Red before: the
+// other side was sized from such a sample, at a million reads of the slow text.
+test('a sample that reads as no work never sizes the other side', () => {
+  let ms = 0; let plain = 0; let reads = 0;
+  const pass = () => { plain += 1; if (plain < 16 || plain > 30) ms += 10; };
+  const read = hostile.pace(() => { reads += 1; ms += 50; }, 'a'.repeat(100), { maxPasses: 7, pass, clock: () => ms });
+  assert.equal(read.ok, true, read.message);
+  assert.ok(reads < 1000, `${reads} reads`);
 });
 
 // One burst of other work in any read, at any of these sizes, changes no verdict.

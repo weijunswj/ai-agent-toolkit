@@ -309,13 +309,19 @@ function indent(text, spaces) {
 // The speed checks below count the processor time this process spent, never the clock on the wall: a read
 // that waits for its turn on a busy computer costs no more, so a linear reader cannot fail there for want of
 // luck. Windows counts that time in whole steps of about 16 ms, so work shorter than a step often counts as
-// none: every sample of the side the limit is measured by holds SIDE_MS of work, ten steps, or more.
+// none: the side the limit is measured by is weighed until it holds SIDE_STEPS steps of work or more, in samples of
+// SAMPLE_STEPS. Other systems count finely, and a step there is only what one read differs from the next by.
 const TICK_MS = 16;
-const SIDE_MS = 10 * TICK_MS;
+const FINE_MS = 4;
+const SAMPLE_STEPS = 5;
+const SIDE_STEPS = 10;
+const FAR = 8;
+const MARGIN = 1.5;
 const MOST_CALLS = 1 << 20;
-const MOST_ROUNDS = 40;
-const MOST_WORK_MS = 6000;
+const MOST_ROUNDS = 80;
+const MOST_WORK_MS = 8000;
 const worked = () => { const { user, system } = (process.threadCpuUsage || process.cpuUsage).call(process); return (user + system) / 1000; };
+const stepOf = clock => (clock === worked && process.platform !== 'win32' ? FINE_MS : TICK_MS);
 
 const costOf = (clock, work, input, calls) => {
   const started = clock();
@@ -326,18 +332,19 @@ const costOf = (clock, work, input, calls) => {
 // One side of a weighing: samples of `calls` reads each. Its most costly sample is left out as soon as there
 // are two, so one burst of other work (a garbage collection, say) decides nothing.
 class Side {
-  constructor({ work, input }, clock, calls) { Object.assign(this, { work, input, clock, calls, samples: [] }); }
+  constructor({ work, input }, clock, calls) { Object.assign(this, { work, input, clock, calls, step: stepOf(clock), samples: [] }); }
   get kept() { return Math.max(1, this.samples.length - 1); }
   get total() { return this.samples.reduce((sum, cost) => sum + cost, 0) - (this.samples.length > 1 ? Math.max(...this.samples) : 0); }
   // The cost of one read, with every kept sample a step too long (+1) or too short (-1) where asked.
-  each(steps = 0) { return (this.total + steps * this.kept * TICK_MS) / this.kept / this.calls; }
+  each(steps = 0) { return (this.total + steps * this.kept * this.step) / this.kept / this.calls; }
   sample() { this.samples.push(costOf(this.clock, this.work, this.input, this.calls)); }
-  // Takes more reads a sample until one holds SIDE_MS of work; that one is the first sample.
+  // Takes more reads a sample until one holds SAMPLE_STEPS steps of work; that one is the first sample.
   fill() {
     this.sample();
-    while (this.samples[0] < SIDE_MS && this.calls < MOST_CALLS) {
+    const enough = SAMPLE_STEPS * this.step;
+    while (this.samples[0] < enough && this.calls < MOST_CALLS) {
       const [cost] = this.samples;
-      this.calls = Math.min(MOST_CALLS, cost > 2 * TICK_MS ? Math.ceil(this.calls * 1.25 * SIDE_MS / cost) : this.calls * 4);
+      this.calls = Math.min(MOST_CALLS, cost > 2 * this.step ? Math.ceil(this.calls * 1.25 * enough / cost) : this.calls * 4);
       this.samples = [];
       this.sample();
     }
@@ -345,16 +352,24 @@ class Side {
 }
 
 // What one read of `second` costs, as a number of reads of `first`, weighed turn about so whatever slows the
-// computer meets both. A sample of the second is as many reads as would hold SIDE_MS of work at the limit.
-// It ends once the second is within the limit even if every sample is a step out against it, or, from the sixth
-// round, over the limit even if every sample is a step out in its favour: no rounding can fake either. A closer call
-// goes on to MOST_WORK_MS or MOST_ROUNDS, where the steps have evened out.
+// computer meets both. A sample of the second is as many reads as would hold SIDE_STEPS steps of work at the limit.
+// A second FAR times inside the limit is done after one sample, against the less costly of two of the first: no
+// rounding hides that much, and one burst is left out. Any other is weighed until the first holds SIDE_STEPS steps,
+// and ends once the second is within the limit even if every sample is MARGIN steps out against it, or, from the
+// twelfth round, over the limit even if every sample is as far out in its favour. A closer call goes on to
+// MOST_WORK_MS or MOST_ROUNDS, where the steps have evened out.
 function weigh(first, second, { calls = 1, limit, clock }) {
   const one = new Side(first, clock, calls);
   one.fill();
-  const other = new Side(second, clock, Math.min(MOST_CALLS, Math.max(1, Math.ceil(SIDE_MS / (limit * Math.max(one.each(), 1 / MOST_CALLS))))));
-  const settled = () => other.each(1) <= limit * one.each(-1) || (other.samples.length > 5 && other.each(-1) > limit * one.each(1));
-  do { other.sample(); one.sample(); } while (one.samples.length <= MOST_ROUNDS && (one.total < SIDE_MS || (!settled() && other.total < MOST_WORK_MS)));
+  // Sized from the filled sample: a later one may read as no work at all.
+  const other = new Side(second, clock, Math.min(MOST_CALLS, Math.max(1, Math.ceil(SIDE_STEPS * one.step / (limit * Math.max(one.each(), 1 / MOST_CALLS))))));
+  one.sample();
+  other.sample();
+  if (other.each(1) * FAR > limit * one.each(-1)) {
+    while (one.total < SIDE_STEPS * one.step && one.samples.length < MOST_ROUNDS) one.sample();
+    const settled = () => other.each(MARGIN) <= limit * one.each(-MARGIN) || (other.samples.length > 11 && other.each(-MARGIN) > limit * one.each(MARGIN));
+    while (!settled() && other.total < MOST_WORK_MS && one.samples.length <= MOST_ROUNDS) { other.sample(); one.sample(); }
+  }
   const times = [one.each(), other.each()];
   return { ratio: times[1] / Math.max(times[0], 1 / MOST_CALLS), times, rounds: other.samples.length };
 }

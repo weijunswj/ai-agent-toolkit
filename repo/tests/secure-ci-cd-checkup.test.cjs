@@ -250,9 +250,12 @@ test('it writes nothing and reports in text and JSON', () => {
     assert.equal(JSON.parse(json.stdout).schema, 'ci-checkup-report/v1');
     assert.deepEqual(snapshot(), before);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-  const source = fs.readFileSync(SCRIPT, 'utf8');
-  assert.doesNotMatch(source, /\b(writeFileSync|appendFileSync|rmSync|unlinkSync|renameSync|mkdirSync|copyFileSync)\b/);
-  assert.doesNotMatch(source, /require\(['"](?!node:)/, 'zero dependencies');
+  // Its own file beside it is held to the same.
+  for (const [file, own] of [[SCRIPT, "'./ci-waits.cjs'"], [path.join(path.dirname(SCRIPT), 'ci-waits.cjs'), null]]) {
+    const source = fs.readFileSync(file, 'utf8');
+    assert.doesNotMatch(source, /\b(writeFileSync|appendFileSync|rmSync|unlinkSync|renameSync|mkdirSync|copyFileSync)\b/);
+    assert.doesNotMatch(source.replace(`require(${own})`, ''), /require\(['"](?!node:)/, 'zero dependencies');
+  }
 });
 
 test('this repository: no gap in parts, tests or workflow hygiene', () => {
