@@ -7,7 +7,7 @@
 //   node repo/scripts/ci-tests-result.cjs toolkit-tests.yml
 //
 // It only waits: it loads none of this repository's files, so the CI check-up can read that from this
-// file alone and never calls the job slow (onlyWaits in the secure-ci-cd skill's ci-checkup.cjs). The
+// file alone and never calls the job slow (the secure-ci-cd skill's ci-waits.cjs). The
 // route and legs jobs read GitHub through this script too (ci-validate-route.cjs). The token is the
 // workflow's own read-only token (actions: read). Nothing is written to GitHub.
 

@@ -653,8 +653,7 @@ class Fixture {
         lopsided: { level: 'GAP', check: 'speed.shards-lopsided', facts: { slow: 'CI / Tests (1)', slow_seconds: 900, fast: 'CI / Tests (2)', fast_seconds: 300 } },
       };
       const items = spec.slow_ci === 'both' ? Object.values(findings) : [findings[spec.slow_ci]];
-      const saved = new SlowCiRecord({ registryOptions: { userHome: this.home, testOnly: true }, now: () => this.#now() }).record(this.work, { items });
-      if (!saved) throw new Error('the fixture slow-CI result could not be saved');
+      if (!new SlowCiRecord({ registryOptions: { userHome: this.home, testOnly: true }, now: () => this.#now() }).record(this.work, { items })) throw new Error('the fixture slow-CI result could not be saved');
     }
     // The Claude Code entry point the session runs in, as the host names it.
     if (spec.entrypoint) this.env.CLAUDE_CODE_ENTRYPOINT = spec.entrypoint;
