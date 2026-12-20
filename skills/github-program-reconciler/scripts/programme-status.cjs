@@ -9,7 +9,7 @@
 
 const { isOwnerRecord, recheck, BlockerFacts } = require('./programme-blockers.cjs');
 
-const MOVED = /\bmoved to #(\d+)\b/i;
+const { MOVED } = require('./programme-child-rows.cjs');
 // The open findings the controller's turn-end read lists until each is answered.
 const TURN_END_CODES = Object.freeze(['UNBLOCKED', 'BLOCKED_RECHECK', 'ROWS_UNTICKED']);
 const GENERATED = ['programme-trace intent=', 'programme-page-archive key=', '<!-- AI-AGENT-TOOLKIT:'];
@@ -113,7 +113,7 @@ class TaskStatusReader {
     const snapshot = store.readSnapshot();
     const docs = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, store.snapshotDoc(snapshot, 'child', outcome.issue).doc || null]));
     const facts = new BlockerFacts({ request: (...args) => this.reader.transport.request(...args), repository: binding.repository, prefix: binding.record_prefix,
-      history: this.history, readComments: n => this.reader.comments(n), version: () => (installedVersion || undefined) });
+      history: this.history, readComments: n => this.reader.comments(n), version: () => (installedVersion || undefined), pageRows: require('./programme-rows.cjs').pageRows });
     const board = this.boardFacts(parentDoc, docs);
     const blocked = state.graphOrder(parentDoc, docs, new Map())
       .filter(outcome => state.blockerRecheckDue(outcome, docs.get(outcome.issue)))
@@ -197,10 +197,10 @@ function formatTurnEnd(result) {
   if (!result.blocked.length) lines.push('No started task lists a blocker.');
   for (const task of result.blocked) {
     const lane = task.entries.some(entry => entry.result === 'lane');
-    const verdict = task.unblocked ? `UNBLOCKED: remove its blockers${lane ? ' (a blocker naming the task itself or the parent, or waiting for a build slot, a free lane or the pick order, is its lane\'s own wait: put that wait in next_action)' : ''} and resume it in its own lane when it waited only on its own pull request${lane ? ' or its own lane' : ''}, else at its own queue number` : task.dead ? 'a pull request it waits on was closed unmerged: rewrite that blocker'
+    const verdict = task.unblocked ? `UNBLOCKED: remove its blockers${lane ? ' (a blocker naming the task itself or the parent, or waiting for a build slot, a free lane or the pick order, is its lane\'s own wait: put that wait in next_action)' : ''} and resume it in its own lane when it waited only on its own pull request${lane ? ' or its own lane' : ''}, else at its own queue number` : task.dead ? `a blocker can never be met (${[...new Set(task.entries.map(entry => entry.result === 'dead' && entry.why).filter(Boolean))].join('; ')}): rewrite it`
       : task.unreadable ? 'recheck its free-text blocker by hand' : 'still blocked';
     lines.push('', `#${task.issue} ${task.status}: ${verdict}`);
-    for (const entry of task.entries) lines.push(`- ${entry.result}: ${entry.text}`);
+    for (const entry of task.entries) lines.push(`- ${entry.result}: ${entry.text}${entry.why ? ` (${entry.why})` : ''}`);
   }
   lines.push('', result.findings.length ? `Open findings to answer: ${result.findings.map(entry => `${entry.code} #${entry.issue}${entry.state === 'acknowledged' ? ' (acknowledged)' : ''}`).join(', ')}` : 'Open findings to answer: none.');
   return `${lines.join('\n')}\n`;
