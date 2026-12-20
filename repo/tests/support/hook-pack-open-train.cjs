@@ -30,7 +30,7 @@ function withOpenTrain(landing, repository, green, answers) {
   const p3 = { number: 3, isDraft: false, headRefOid: HEAD, headRefName: 'toolkit-train/3', baseRefName: train.base, body: BODY,
     files: { pageInfo: { hasNextPage: false }, nodes: [{ path: 'src/change.js' }] }, comments: { nodes: train.ejected ? [left] : [] },
     commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: green } } } }] } };
-  return { ...answers, [list]: [...answers[list], pull], graphql: { data: { repository: { ...answers.graphql.data.repository, p3 } } } };
+  return { ...answers, whole: { ...answers.whole, [HEAD]: green }, [list]: [...answers[list], pull], graphql: { data: { repository: { ...answers.graphql.data.repository, p3 } } } };
 }
 
 module.exports = { withOpenTrain };

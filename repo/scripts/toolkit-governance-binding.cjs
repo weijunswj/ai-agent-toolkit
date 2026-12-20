@@ -510,7 +510,7 @@ function takeRefreshLock(folder, { lock, waitUntil, sleep, clock }) {
   let waited = false, met = false;
   for (;;) {
     let held;
-    try { held = lock(folder); } catch { return { acquired: false, error: 'cache-unwritable' }; }
+    try { held = lock(folder); } catch { return { acquired: false, error: met ? 'refresh-busy' : 'cache-unwritable' }; }
     if (held && held.acquired) return { acquired: true, waited, release: held.release };
     met ||= !held?.refused;
     const left = waitUntil - clock();

@@ -6,7 +6,7 @@ const REPOSITORY = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i;
 const { performance } = require('node:perf_hooks');
 const { WRITERS } = require('./g2-verdict.cjs');
 const KEYWORD = '\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\b';
-const TARGET = '(?:https://github\\.com/[a-z0-9_.-]+/[a-z0-9_.-]+/(?:issues|pull)/[1-9][0-9]*(?:#[a-z0-9_-]+)?|GH-[1-9][0-9]*|(?:[a-z0-9_.-]+/[a-z0-9_.-]+)?#[1-9][0-9]*)(?![a-z0-9_/#-])';
+const TARGET = '(?:https://github\\.com/[a-z0-9_.-]+/[a-z0-9_.-]+/(?:issues|pull)/[1-9][0-9]*(?:#[a-z0-9_-]+)?|GH-0*[1-9][0-9]*|(?:[a-z0-9_.-]+/[a-z0-9_.-]+)?#0*[1-9][0-9]*)(?![a-z0-9_/#-])';
 const MARKDOWN = `\\[[^\\]\\r\\n]*\\]\\([ \\t]*(${TARGET})[ \\t]*\\)`;
 const REFERENCE = `(?:${MARKDOWN}|(${TARGET}))`;
 
@@ -35,7 +35,7 @@ function closingReferences(text, repository) {
       offset, line: lineAt(offset), wordLine: lineAt(word), pattern, pullLink: url?.[2].toLowerCase() === 'pull' });
   };
   // GitHub's documented short forms and `GH-<n>` (commits and pull request bodies of that form alone closed issues
-  // in public repositories), with defensive URL/Markdown matching. A `/pull/<n>` link counts too: commits with one after a
+  // in public repositories), each with leading zeros too (`GH-0013` closed issue 13), with defensive URL/Markdown matching. A `/pull/<n>` link counts too: commits with one after a
   // closing word closed those pull requests. The closing word reaches its
   // first target across any white space, line breaks and blank lines included: GitHub closed #1808 from a
   // commit message whose subject ended "the same fix" and whose body began "#1808 row 132" (c6c0524,

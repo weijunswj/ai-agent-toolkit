@@ -478,10 +478,11 @@ test('both GraphQL check reads and the REST fallback carry each run\'s id, app, 
   const pr = { number: 7, title: 't', body: '', state: 'OPEN', isDraft: false, merged: false, mergedAt: null, mergeCommit: null, headRefOid: SHA_A, baseRefName: 'main', mergeable: 'MERGEABLE',
     commits: { nodes: [{ commit: { oid: SHA_A, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [node] } } } }] } };
   const queries = [];
+  const whole = checkFacts.answering(() => [node], (method, apiPath, body) => { queries.push(body.query); return { status: 200, json: { data: { repository: { defaultBranchRef: { name: 'main' }, p7: pr } } } }; }, 'example.test/app');
   const fields = /\.\.\. on CheckRun \{[^}]*\bdatabaseId\b[^}]*\bcheckSuite\s*\{\s*app\s*\{\s*databaseId\s*\}\s*workflowRun\s*\{\s*event\s+file\s*\{\s*path\s*\}\s*workflow\s*\{\s*resourcePath\s*\}\s*\}\s*\}/;
-  const single = new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { graphql: query => { queries.push(query); return { repository: { defaultBranchRef: { name: 'main' }, pullRequest: pr } }; } } });
+  const single = new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { request: whole, graphql: query => { queries.push(query); return { repository: { defaultBranchRef: { name: 'main' }, pullRequest: pr } }; } } });
   assert.deepEqual(single.pullRequest(7).contexts, [expected]);
-  const batched = new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { request: (method, apiPath, body) => { queries.push(body.query); return { status: 200, json: { data: { repository: { defaultBranchRef: { name: 'main' }, p7: pr } } } }; } } });
+  const batched = new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { request: whole } });
   assert.deepEqual(batched.pullRequests([7]).get(7).contexts, [expected]);
   assert.equal(queries.length, 2);
   for (const query of queries) assert.match(query, fields);
@@ -501,8 +502,9 @@ test('both GraphQL PR reads ask for no commit time, and the PR they return carri
   const pr = oid => ({ number: 7, title: 't', body: '', state: 'OPEN', isDraft: false, merged: false, mergedAt: null, mergeCommit: null, headRefOid: SHA_A, baseRefName: 'main', mergeable: 'MERGEABLE',
     commits: { nodes: [{ commit: { oid, committedDate: at, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [] } } } }] } });
   const queries = [];
-  const single = oid => new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { graphql: query => { queries.push(query); return { repository: { defaultBranchRef: { name: 'main' }, pullRequest: pr(oid) } }; } } });
-  const batched = oid => new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { request: (method, apiPath, body) => { queries.push(body.query); return { status: 200, json: { data: { repository: { defaultBranchRef: { name: 'main' }, p7: pr(oid) } } } }; } } });
+  const whole = oid => checkFacts.answering(() => [], (method, apiPath, body) => { queries.push(body.query); return { status: 200, json: { data: { repository: { defaultBranchRef: { name: 'main' }, p7: pr(oid) } } } }; }, 'example.test/app');
+  const single = oid => new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { request: whole(oid), graphql: query => { queries.push(query); return { repository: { defaultBranchRef: { name: 'main' }, pullRequest: pr(oid) } }; } } });
+  const batched = oid => new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { request: whole(oid) } });
   assert.equal('head_committed_at' in single(SHA_A).pullRequest(7), false);
   assert.equal('head_committed_at' in batched(SHA_A).pullRequests([7]).get(7), false);
   for (const query of queries) assert.doesNotMatch(query, /committedDate/);

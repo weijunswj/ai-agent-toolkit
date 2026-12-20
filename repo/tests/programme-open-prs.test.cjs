@@ -64,7 +64,7 @@ function fixture(tasks = [], bindingExtra = {}) {
   fx.store = store;
   fx.parent = () => store.read('parent', 421).doc;
   // An open pull request: opened `hours` before START unless created says otherwise.
-  fx.pr = (number, { hours = 0, checks = GREEN, head = sha('a'), ...options } = {}) => github.addPr(number, { head, contexts: checks, createdAt: hours === null ? null : iso(START - hours * HOUR), ...options });
+  fx.pr = (number, { hours = 0, checks = GREEN, head = number.toString(16).padStart(40, 'a'), ...options } = {}) => github.addPr(number, { head, contexts: checks, createdAt: hours === null ? null : iso(START - hours * HOUR), ...options });
   fx.storePr = (number, hours, title = `Store ${number}`) => github.storePulls.push({ number, title, draft: false, created_at: iso(START - hours * HOUR) });
   fx.make = (extra = {}) => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
     binding, writer: state.refreshWriter(fx.parent()), toolkitVersion: '3.9.0', refreshFacts: true, now: () => iso(fx.now), ...extra });

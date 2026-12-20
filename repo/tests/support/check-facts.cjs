@@ -70,6 +70,60 @@ function rollup(runs, statuses = [], { required = false } = {}) {
   ];
 }
 
+// GitHub leaves the runs of these events out of a commit's statusCheckRollup, and lists them everywhere else: in the
+// commit's check suites and over REST. Every fake below answers both ways from one list of rollup nodes, so a reader
+// that takes the rollup for the whole list fails here as it would live.
+const UNROLLED = new Set(['workflow_dispatch', 'schedule', 'issues', 'issue_comment', 'workflow_run']);
+const rolled = nodes => nodes.filter(node => !UNROLLED.has(node.checkSuite?.workflowRun?.event));
+
+// `nodes` at one commit as GraphQL's `status` and `checkSuites` give them, a suite a run, the page of `size` suites
+// after `after`.
+function suites(nodes, { repository = REPOSITORY, size = 100, after = 0 } = {}) {
+  const statuses = nodes.filter(node => node.__typename === 'StatusContext').map(({ context, state }) => ({ context, state }));
+  const all = nodes.filter(node => node.__typename !== 'StatusContext').map(({ checkSuite, databaseId, name, status, conclusion }) => {
+    const run = checkSuite?.workflowRun || null;
+    return { app: checkSuite?.app || null, workflowRun: run && { ...run, file: run.file ? { repositoryName: repository, ...run.file } : null },
+      checkRuns: { pageInfo: { hasNextPage: false }, nodes: [{ databaseId, name, status, conclusion }] } };
+  });
+  return { status: statuses.length ? { contexts: statuses } : null, checkSuites: { pageInfo: { hasNextPage: all.length > after + size, endCursor: String(after + size) }, nodes: all.slice(after, after + size) } };
+}
+
+// GitHub's answer to a whole-list GraphQL query (commit-checks.cjs), or null for any other: `nodesAt(sha)` gives the
+// rollup nodes of a commit's whole list, or null for a commit GitHub does not have.
+function wholeAnswer(query, nodesAt, repository = REPOSITORY) {
+  const asked = [...String(query).matchAll(/(c\d+): object\(oid:"([0-9a-f]{40})"\)/g)];
+  if (!asked.length) return null;
+  const page = { repository, size: Number(/checkSuites\(first:(\d+)/.exec(query)[1]), after: Number(/after:"(\d+)"/.exec(query)?.[1] || 0) };
+  return { data: { repository: { nameWithOwner: repository, ...Object.fromEntries(asked.map(([, key, sha]) => [key, nodesAt(sha) && suites(nodesAt(sha), page)])) } } };
+}
+
+// The REST answers to a check read by name at a commit, or null for another endpoint: its check runs, and the
+// workflow runs of one of their check suites (`suite` a run's id here).
+function namedAnswer(endpoint, nodesAt) {
+  const url = new URL(endpoint, 'https://api.github.com/');
+  const runsAt = /\/commits\/([0-9a-f]{40})\/check-runs$/.exec(url.pathname);
+  const lower = value => (value ? value.toLowerCase() : null);
+  const runs = sha => (nodesAt(sha) || []).filter(node => node.__typename !== 'StatusContext');
+  if (runsAt && url.searchParams.has('check_name')) {
+    const found = runs(runsAt[1]).filter(node => node.name === url.searchParams.get('check_name'));
+    return { total_count: found.length, check_runs: found.map(node => ({ id: node.databaseId, name: node.name, status: lower(node.status), conclusion: lower(node.conclusion), app: node.checkSuite?.app ? { id: node.checkSuite.app.databaseId } : null, check_suite: { id: node.databaseId } })) };
+  }
+  if (/\/actions\/runs$/.test(url.pathname) && url.searchParams.has('head_sha')) {
+    const suite = Number(url.searchParams.get('check_suite_id'));
+    const found = runs(url.searchParams.get('head_sha')).filter(node => node.checkSuite?.workflowRun && (!suite || node.databaseId === suite));
+    return { total_count: found.length, workflow_runs: found.map(node => ({ id: node.databaseId, check_suite_id: node.databaseId, event: node.checkSuite.workflowRun.event, path: node.checkSuite.workflowRun.file?.path, workflow_url: 'https://api.github.com/repos/example/repo/actions/workflows/1' })) };
+  }
+  return null;
+}
+
+// A transport's `request` that answers every read of a commit's whole list from `nodesAt(sha)`, and the rest with `other`.
+function answering(nodesAt, other, repository = REPOSITORY) {
+  return (method, endpoint, body, options) => {
+    const whole = endpoint === 'graphql' ? wholeAnswer(body.query, nodesAt, repository) : method === 'GET' && namedAnswer(endpoint, nodesAt);
+    return whole ? { status: 200, json: whole } : other(method, endpoint, body, options);
+  };
+}
+
 const GREEN = Object.freeze([{ id: 1 }]);
 const RUNNING = Object.freeze([{ id: 9, status: 'in_progress', conclusion: null }]);
 
@@ -119,4 +173,4 @@ function bindAt(repo, registryOptions, commit) {
   fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), commit }));
 }
 
-module.exports = Object.freeze({ ACTIONS, GREEN, RUNNING, UNPLACED, WORKFLOWS, bindAt, live, liveAll, rest, rollup, status, workflow, workflowTree, workflowsCommit });
+module.exports = Object.freeze({ ACTIONS, GREEN, RUNNING, UNPLACED, WORKFLOWS, answering, bindAt, live, liveAll, namedAnswer, rest, rolled, rollup, status, suites, UNROLLED, wholeAnswer, workflow, workflowTree, workflowsCommit });
