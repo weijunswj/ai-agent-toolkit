@@ -188,6 +188,42 @@ test('the #1546 case: a train\'s shared-file review runs beside the task\'s fix 
   assert.match(fx.refuses('EVIDENCE_STALE', `return --issue ${TASK} --consume g1-fix-r1 --verdict ACCEPT`), /assign --issue 424 --slice main --role G2/);
 });
 
+test('two builders on one task, each with its own pull request, are reviewed, fixed and accepted apart', () => {
+  const fx = fixture();
+  fx.pr(TASK_PR, TASK_HEAD, { verdict: 'PASS' });
+  fx.pr(SECOND_PR, SECOND_HEAD, { verdict: 'FAIL' });
+  fx.ok(assign('g1-a1', 'G1', 'main'));
+  fx.ok(assign('g1-b1', 'G1', 'docs'));
+  fx.tracks(TASK_PR, [SECOND_PR]);
+  fx.ok(`return --issue ${TASK} --record ra --assignment g1-a1 --at-head ${TASK_HEAD}`);
+  fx.ok(`return --issue ${TASK} --record rb --assignment g1-b1 --at-head ${SECOND_HEAD}`);
+  fx.ok(assign('g2-a1', 'G2', 'main'), '--supersede', '--reason', 'review');
+  fx.ok(assign('g2-b1', 'G2', 'docs'), '--supersede', '--reason', 'review');
+  fx.ok(`return --issue ${TASK} --record sa --assignment g2-a1 --at-head ${TASK_HEAD}`);
+  fx.ok(`return --issue ${TASK} --record sb --assignment g2-b1 --at-head ${SECOND_HEAD}`);
+  fx.ok(`return --issue ${TASK} --consume sa --verdict ACCEPT`);
+  const docs = () => fx.child().private.jobs[0];
+  assert.deepEqual([fx.child().gate.state, fx.child().gate.returns.map(entry => entry.verdict)], ['RETIRED', ['ACCEPT', 'ACCEPT']]);
+  assert.deepEqual([docs().gate.state, docs().gate.returns.map(entry => entry.verdict)], ['SUBMITTED', [null, null]], 'the other slice\'s returns wait for their own review');
+  assert.equal(state.completionAccepted(fx.child()), false);
+  fx.refuses('REVIEW_FAILED', `return --issue ${TASK} --consume sb --verdict ACCEPT`);
+  fx.ok(`return --issue ${TASK} --consume sb --verdict REOPEN`);
+  // The fix round of the failed slice works on its own pull request, whose new head passes.
+  const fixed = sha('c0ffee1');
+  fx.ok(assign('g1-b2', 'G1', 'docs'), '--supersede', '--reason', 'fix', '--for-pr', String(SECOND_PR));
+  Object.assign(fx.github.prs.get(SECOND_PR), { head: fixed, rollupOid: fixed });
+  fx.github.commitPulls.set(fixed, [SECOND_PR]);
+  fx.github.addComment(SECOND_PR, { body: verdict('PASS', fixed), association: 'OWNER' });
+  fx.tracks(TASK_PR, [SECOND_PR]);
+  fx.ok(`return --issue ${TASK} --record rb2 --assignment g1-b2 --at-head ${fixed}`);
+  fx.ok(assign('g2-b2', 'G2', 'docs'), '--supersede', '--reason', 'review');
+  fx.ok(`return --issue ${TASK} --record sb2 --assignment g2-b2 --at-head ${fixed}`);
+  fx.ok(`return --issue ${TASK} --consume sb2 --verdict ACCEPT`);
+  assert.deepEqual([docs().gate.state, docs().review.state, docs().review.verdicts.at(-1).head], ['RETIRED', 'PASSED', fixed]);
+  assert.deepEqual(fx.child().review.verdicts.map(entry => entry.head), [TASK_HEAD], 'the task\'s own review names only its own head');
+  assert.equal(state.completionAccepted(fx.child()), true);
+});
+
 test('a train review that fails is its own slice\'s verdict: the builder\'s job has none', () => {
   const fx = trainReview('FAIL');
   fx.ok(assign('g2-train-1872', 'G2', 'train-1872'));
