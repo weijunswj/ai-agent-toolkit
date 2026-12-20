@@ -37,20 +37,19 @@ const SAYS_START = new RegExp(`["'\`\u201c](?:yes,? )?start\\b[^"\`\u201d\\n]{0,
 const STARTS_GATE = new RegExp(`\\b(?:start|launch|open|park|begin|run|resume)(?:s|es|ing)?\\b:?[^.:;,\\n]{0,80}?${GATE_CHAT}|${GATE_CHAT}[^.:;,\\n]{0,80}?\\b(?:waits?|waiting|starts?|begins?|ready)\\b|\\bgo[- ]ahead (?:for|with|to)\\b[^.:;,\\n]{0,40}?${GATE_CHAT}`, 'i');
 // The word also approves something else here: the item is the owner's, unless the words to say name the gate's start.
 const APPROVAL_WORD = /\b(?:merg|deploy|releas|publish|delet|remov|approv|confirm)|\bland(?:ing)?\b|\blive\b|\bserver\b/i;
+// Lettered choices, a question, or money.
+const CHOICE_OR_MONEY = /\*\*[A-H]\.|\([A-H][,)]|\b[A-H](?:\/| or )[B-H]\b|\?(?=[\s*"')]|$)|\$\d|\bcosts?\b|\bpaid\b|\bspend/i;
+// A start refused by the app's safety check, however it is worded: only their yes allows it.
+const START_DENIED = /\bsafety check\b|\b(?:denied|refused) permission\b|\bpermission (?:check|rules?)\b[^.\n]{0,20}\b(?:said no|refus|deni|block)/i;
+// A message for another chat, or a chat of their own to open, as in an owner test.
+const THEIR_CHAT = /\bin (?:the|another|its) (?!desktop\b|app\b)[^.:;,\n]{0,60}?\b(?:chat|session)\b|\bin a (?:new|fresh) (?:\w+ )?chat,? (?:type|say|send|run|paste)\b|(?:[:.,][\s*]*|\b(?:then|and) )(?:start|open) a (?:new|fresh) (?:\w+ )?chat\b/i;
+// A limit of theirs, a standing OK, or a plan they say is right.
+const THEIR_LIMIT = /\bcap\b|\bopen (?:a|another|one more)\b[^.:;\n]{0,20}\blane\b|\bstanding (?:ok|okay|yes|permission)\b|\bfrom now on\b|\bwhen(?:ever)? they(?:['\u2019]re| are) ready\b|\bif (?:it|that|this|the plan) (?:is|looks) (?:right|fine|good|ok)\b/i;
+// A step only they can do, which the item opens with.
+const THEIR_STEP = /\*\*(?:Update|Install|Sign in|Log in|Trust)\b/i;
 // Always the owner's, as their own kinds (#1808 row 169: a standing OK, a short third lane and a denied start were
 // sent back as start asks).
-const OWNERS_CALL = [
-  // Lettered choices, a question, or money.
-  /\*\*[A-H]\.|\([A-H][,)]|\b[A-H](?:\/| or )[B-H]\b|\?(?=[\s*"')]|$)|\$\d|\bcosts?\b|\bpaid\b|\bspend/i,
-  // A start refused by the app's safety check, however it is worded: only their yes allows it.
-  /\bsafety check\b|\b(?:denied|refused) permission\b|\bpermission (?:check|rules?)\b[^.\n]{0,20}\b(?:said no|refus|deni|block)/i,
-  // A message for another chat, or a chat of their own to open, as in an owner test.
-  /\bin (?:the|another|its) (?!desktop\b|app\b)[^.:;,\n]{0,60}?\b(?:chat|session)\b|\bin a (?:new|fresh) (?:\w+ )?chat,? (?:type|say|send|run|paste)\b|(?:[:.,][\s*]*|\b(?:then|and) )(?:start|open) a (?:new|fresh) (?:\w+ )?chat\b/i,
-  // A limit of theirs, a standing OK, or a plan they say is right.
-  /\bcap\b|\bopen (?:a|another|one more)\b[^.:;\n]{0,20}\blane\b|\bstanding (?:ok|okay|yes|permission)\b|\bfrom now on\b|\bwhen(?:ever)? they(?:['\u2019]re| are) ready\b|\bif (?:it|that|this|the plan) (?:is|looks) (?:right|fine|good|ok)\b/i,
-  // A step only they can do, which the item opens with.
-  /\*\*(?:Update|Install|Sign in|Log in|Trust)\b/i,
-];
+const OWNERS_CALL = [CHOICE_OR_MONEY, START_DENIED, THEIR_CHAT, THEIR_LIMIT, THEIR_STEP];
 // Auto mode's refusal of a start needs their yes too, unless the item says that any message will do: then the app only
 // waits for a turn of theirs, which is no step.
 const AUTO_MODE_NO = /\bauto[- ]mode\b[^.\n]{0,60}\b(?:refus|deni|block|stop|only lets|lets? me)/i;

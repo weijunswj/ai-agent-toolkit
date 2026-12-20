@@ -26,6 +26,7 @@ const { DEFAULT_THRESHOLD, INDEX_COMMENT_MARKER, DIRECTORY_COMMENT_MARKER, MAX_I
 const { OTHER_COMMENTS } = require('./decision-tags.cjs');
 const { ProgrammeError, resolveExecutable } = require('./resolve-executable.cjs');
 const queueNumbers = require('./programme-queue-numbers.cjs');
+const { isBot, noticeTasks, reviewNotice } = require('./programme-review-notices.cjs');
 const SAFE_LIMIT = 55000;
 // The hold on a programme page that only the cloud sweep may archive (Reconciler.archiveReadOnly), when
 // the rows waiting for it would take the page to the size limit.
@@ -8171,7 +8172,7 @@ function buildLoad({ open, builds, blocked, repository, account }) {
   const claims = referencedIssues(mine, { repository });
   const tasksOf = number => [...new Set([...[...claims].filter(([, prs]) => prs.includes(number)).map(([issue]) => issue), ...[...builds, ...blocked].filter(entry => entry.pr === number).map(entry => entry.issue)])].sort((a, b) => a - b);
   return openPrLoad({ open: open.map(pr => ({ ...pr, tasks: tasksOf(pr.number) })), blocked, builds: builds.map(build => ({ issue: build.issue, prs: ownPrs(build, mine.filter(pr => pr.number === build.pr || claims.get(build.issue)?.includes(pr.number))) })),
-    repository, isBot: author => BOT_ACCOUNT.test(author), account });
+    repository, isBot: author => isBot({ author }), account });
 }
 
 // The tasks each ready pull request belongs to, for the open-PR cap (INT-TK1467-1: a ready PR holds only its
@@ -8238,42 +8239,23 @@ class BuildCapReader {
 // included; the controller, while the finding below is acknowledged and not past due; else none. A bare
 // mention, a task's free-text next action and a queued task own nothing: each has let a pull request
 // hang. Finding (`code`), only where no task owns it: red at its head, else open PR_UNOWNED_HOURS or
-// more (an unread open time counts as old), and a bot's pull request (BOT_ACCOUNT, not a dependency
+// more (an unread open time counts as old), and a bot's pull request (isBot, not a dependency
 // update) at once (BOT_PR_OPEN). A dependency update that auto-merge is not landing (`binding`, the merged
 // programme file, gives dependencyPolicy: { auto_merge, ready }) at once while Dependabot is off, else once it has
 // stayed un-armed DEPENDENCY_ARM_HOURS (DEPENDENCY_PR_OWNER); only when `ready` (readersReady), else it
 // goes by age as before. An un-armed read (`auto_merge` false) counts; an unread one (null) never does.
 // Check results not known keep a red finding already open at that head.
 // The evidence store has no tasks and no checks, so its rows go by age alone.
-// A review notice (reviewNotice) belongs to the task whose open row names it (`notices`, noticeTasks), and owes
+// A review notice (reviewNotice) belongs to the task whose open row names it (`notices`, trackedNotices), and owes
 // BOT_PR_OPEN when none does, whatever its checks say; where the pages were not read its open finding stands as it is.
-// A bot's login (GitHub Apps and Actions), and the dependency bots whose pull requests a governed
-// repository's dependency auto-merge workflow lands by itself.
-const BOT_ACCOUNT = /(?:\[bot\]$|^app\/)/i;
+// The dependency bots, whose pull requests a governed repository's dependency auto-merge workflow lands by itself.
 const DEPENDENCY_BOTS = new Set(['dependabot[bot]', 'app/dependabot', 'renovate[bot]']);
 // The dependency workflow arms a pull request within minutes of it opening; one still un-armed this long
 // after is waiting for the owner.
 const DEPENDENCY_ARM_HOURS = 1;
 function dependencyUpdate(pr) { return DEPENDENCY_BOTS.has(String(pr?.author || '').toLowerCase()); }
-// A review notice (the source-watch workflow's): a bot's pull request that only reports upstream moves to review. It
-// never merges, and its workflow closes it once every review is recorded.
-function reviewNotice(pr) { return BOT_ACCOUNT.test(String(pr?.author || '')) && /^This PR is a review notification only\./m.test(String(pr?.body || '')); }
-// Which open task tracks each open review notice: one with an open row on its page that names the pull request. The
-// issue number, null where none does, and no entry where a page that could hold the row was not read for certain.
-function noticeTasks({ open, parent, docs, issues }) {
-  const out = new Map();
-  const notices = open.filter(reviewNotice);
-  if (!notices.length) return out;
-  const pages = parent.outcomes.filter(outcome => issues.get(outcome.issue)?.state !== 'closed' && !isFinished(outcome, docs.get(outcome.issue) || null))
-    .map(({ issue }) => ({ issue, page: typeof issues.get(issue)?.body === 'string' ? rowsReader().closureRows.open(issues.get(issue).body) : { unreadable: 'not read' } }));
-  for (const { number } of notices) {
-    const names = new RegExp(`(?:\\bPRs? #?|/pull/|(?<![\\w/])#)${number}\\b`);
-    const found = pages.find(({ page }) => (page.rows || []).some(row => names.test(row.text)));
-    if (found) out.set(number, found.issue);
-    else if (!pages.some(({ page }) => page.unreadable)) out.set(number, null);
-  }
-  return out;
-}
+// Which open task tracks each open review notice (programme-review-notices.cjs).
+const trackedNotices = ({ open, parent, docs, issues }) => noticeTasks({ open, outcomes: parent.outcomes, issues, finished: outcome => isFinished(outcome, docs.get(outcome.issue) || null), rowsOf: body => rowsReader().closureRows.open(body) });
 // What the merged programme file says about dependency updates, for openPrRows: anything but
 // patch-minor is off, as the dependency workflow reads it.
 function dependencyPolicy(binding) {
@@ -8304,7 +8286,7 @@ function openPrRows({ open = [], storeOpen = [], parent, docs, checks = new Map(
     const red = where === 'repo' && !task && !notice && (known ? facts.state === 'RED' : findings.has(idOf('PR_RED_UNOWNED')));
     const opened = Date.parse(pr.created_at || '');
     const old = !Number.isFinite(opened) || time - opened >= PR_UNOWNED_HOURS * HOUR_MS;
-    const bot = where === 'repo' && BOT_ACCOUNT.test(String(pr.author || '')) && !dependencyUpdate(pr);
+    const bot = where === 'repo' && isBot(pr) && !dependencyUpdate(pr);
     const waits = where === 'repo' && dependency?.ready === true && dependencyUpdate(pr) && pr.auto_merge === false
       && (dependency.auto_merge !== 'patch-minor' || !Number.isFinite(opened) || time - opened >= DEPENDENCY_ARM_HOURS * HOUR_MS);
     const unread = notice && !task && !notices.has(pr.number) && !findings.has(idOf('BOT_PR_OPEN'));
@@ -9902,7 +9884,7 @@ class Reconciler {
     }
     const now = this.now();
     const open = openRead ? observed.prGraph.openListed : [];
-    for (const row of openPrRows({ open, storeOpen: facts.store || [], parent, docs, checks: facts.checks, now, binding: this.binding, account: this.reader.ownAccount(), notices: noticeTasks({ open, parent, docs, issues: observed.issues }) })) {
+    for (const row of openPrRows({ open, storeOpen: facts.store || [], parent, docs, checks: facts.checks, now, binding: this.binding, account: this.reader.ownAccount(), notices: trackedNotices({ open, parent, docs, issues: observed.issues }) })) {
       // A pull request whose opener could not be judged (the login unread) keeps its open finding as it stands.
       if (row.held) this.openPrHolds.push(...attentionEntries(parent).filter(entry => OPEN_PR_CODES.has(entry.code) && !LANDING_CODES.has(entry.code) && entry.kind !== 'store' && entry.issue === row.number).map(entry => entry.id));
       if (!row.code) continue;
@@ -12600,7 +12582,7 @@ class Reconciler {
     const number = this.binding.parent_issue;
     const facts = observed.openPrs;
     const now = this.now();
-    const rows = openPrRows({ open: observed.prGraph.openListed, storeOpen: facts.store || [], parent, docs, checks: facts.checks, now, binding: this.binding, account: this.reader.ownAccount(), notices: noticeTasks({ open: observed.prGraph.openListed, parent, docs, issues: observed.issues }) });
+    const rows = openPrRows({ open: observed.prGraph.openListed, storeOpen: facts.store || [], parent, docs, checks: facts.checks, now, binding: this.binding, account: this.reader.ownAccount(), notices: trackedNotices({ open: observed.prGraph.openListed, parent, docs, issues: observed.issues }) });
     const issue = observed.issues.get(number);
     const writer = new (require('./programme-handover.cjs').ParentHandover)({ binding: this.binding, state: module.exports });
     const result = writer.render({ parent, docs, unreadable, rows, storeUnread: facts.store_unread, comments: observed.comments.get(number) || [], earlier: earlier?.text ?? null,
