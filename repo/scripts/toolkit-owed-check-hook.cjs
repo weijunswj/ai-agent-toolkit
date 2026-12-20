@@ -179,7 +179,7 @@ const CACHE_OLD_MS = 3 * 60 * 60 * 1000;
 
 const { freeSlots, movedHeads, oneLine, reviewCapItems } = require('./toolkit-owed-landing-items.cjs');
 const { LiveGate, closedRead, landingRead, parentRecheck, unblockRead, unblockedStep } = require('./toolkit-owed-live-reads.cjs');
-const { NEXT_GATE, assignmentId, launchPrs, messagePrs, readyLine, taskOf } = require('./toolkit-owed-ready-line.cjs');
+const { NEXT_GATE, assignmentId, handsOver, launchPrs, messagePrs, readyLine, taskOf } = require('./toolkit-owed-ready-line.cjs');
 const { GO_AHEAD, PARK, ParkedGates } = require('./toolkit-owed-parked-gates.cjs');
 const { ChatMemory, RESTATED, TurnEnd, hashOf, refOf, waitable } = require('./toolkit-owed-turn-end.cjs');
 const { UnreadReads, heldWhy, unsavedWhy } = require('./toolkit-owed-unread.cjs');
@@ -383,7 +383,7 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
       const target = messageTarget(name, input);
       if (target) out.messages.push({ target, at: call.at });
       // The first message after the launch is the go-ahead, and the day to record in starts there.
-      for (const launch of out.launches) if (launch.held && target && launch.names.includes(target)) Object.assign(launch, { held: false, age, goAheadAt: call.at, prs: launch.prs.length ? launch.prs : messagePrs(input.message) });
+      for (const launch of out.launches) if (launch.held && target && launch.names.includes(target)) Object.assign(launch, { held: false, age, goAheadAt: call.at, prs: launch.prs.length ? launch.prs : messagePrs(input.message, launch.gate) });
     } else if (/(?:^|__)archive_session$/.test(name)) {
       if (age <= ARCHIVE_WINDOW_MS && CLAUDE_SESSION.test(String(input.session_id))) out.archived.push(input.session_id);
     } else if (/^(?:Bash|PowerShell)$/.test(name) && typeof input.command === 'string' && runsAsController(name, input.command)) {
@@ -543,9 +543,9 @@ const onlyAnswers = (turn, self) => turn.from === 'message' && Boolean(self) && 
 // stops on parked sessions that edited local drafts and waited on CI). A local file edit alone is no
 // result while a wait runs.
 const onlyWaits = turn => turn.waits.size > 0 && turn.delivers === 0;
-// A turn whose end is a result whatever still runs: it carries a return block, it is a review's verdict, or it
-// asked the owner something.
-const reports = (turn, launch) => turn.asks || turn.text.includes('```toolkit-return') || /\bToolkit-G2:/.test(turn.text) || (launch?.gate === 'G2' && /\b(?:PASS|FAIL)\b/.test(turn.text));
+// A turn whose end is a result whatever still runs: it carries a return block or hands its work over in plain words
+// (handsOver), it is a review's verdict, or it asked the owner something.
+const reports = (turn, launch) => turn.asks || turn.text.includes('```toolkit-return') || handsOver(turn.text, launch?.gate) || /\bToolkit-G2:/.test(turn.text) || (launch?.gate === 'G2' && /\b(?:PASS|FAIL)\b/.test(turn.text));
 // A session paused, and has nothing to act on, while a background job it started in any turn is not back or it
 // is already on a newer turn. In 7 days of December 2026, 406 of 844 listed results were such pauses: a
 // builder that pushed and then waits for CI did deliver something, so onlyWaits alone listed it.
@@ -588,7 +588,7 @@ function finishedSideSessions(self, env, deps) {
     if (typeof doc.isArchived !== 'boolean' || (doc.prs !== undefined && !Array.isArray(doc.prs)) || !CLAUDE_SESSION.test(String(doc.sessionId))) return none(FORMAT_NOTE);
     if (doc.isArchived) archived.add(doc.sessionId);
     started.push({ session: doc.sessionId, names: [doc.sessionId, doc.title, doc.spawnedFrom.title].filter(Boolean).map(String), title: oneLine(doc.spawnedFrom.title || doc.title), at: Number(doc.createdAt), askedAt: Number(doc.latestUserFrameAt || doc.createdAt),
-      archived: doc.isArchived, turns: Number(doc.completedTurns) || 0, endedAt: Number(doc.lastTurnEdgeAt), running: !(Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0)),
+      archived: doc.isArchived, effort: typeof doc.effort === 'string' ? doc.effort : null, turns: Number(doc.completedTurns) || 0, endedAt: Number(doc.lastTurnEdgeAt), running: !(Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0)),
       // Its own transcript's ids: the one its last reply went to first.
       cli: [...new Set([doc.lastAssistantCliSessionId, doc.cliSessionId].map(String).filter(id => UUID.test(id)))],
       // The pull requests the app shows as its own work (FIX_DUE's builder where no gate record names one).
@@ -991,6 +991,11 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const landing = controller ? landingRead({ root, repository, env, deps, gate }) : { read: false, items: [], notes: [] };
   unread.addAll(landing.notes);
   if (landing.failed) unread.live(landing.failed.what, landing.failed);
+  // A builder whose every pull request has a verdict at the head it returned waits for no review, whoever gave it.
+  for (const item of items.filter(entry => entry.covers?.length && !entry.parked && entry.covers.every(key => (landing.posted || []).some(one => `${one.number}:${one.head}` === key && Date.parse(one.at) > entry.since)))) {
+    items.splice(items.indexOf(item), 1);
+    results.gates.unsettle(item.builder);
+  }
   const held = new Set((cache?.held_landings || []).map(entry => `${entry.pr}:${entry.head}`));
   const waiting = landing.items.filter(item => !held.has(`${item.pr}:${item.head}`));
   items.push(...waiting.map(({ pr, head, ...item }) => item));
@@ -1028,7 +1033,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     items.push(...heads.items);
     for (const head of heads.unfinished) unread.live(head.what, head);
   }
-  for (const item of items) delete item.covers;
+  for (const item of items) for (const key of ['covers', 'builder', 'since']) delete item[key];
 
   // The codes the live landing read restates, left to it once it worked; and what a failed one leaves to the
   // cache. A review of the task started after a moved head was found answers it, as movedHeads reads it.

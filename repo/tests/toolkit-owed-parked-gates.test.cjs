@@ -534,6 +534,169 @@ test('red-first (#1808 row 173): a start the owner pressed No on is asked for by
   assert.match(items(parkOf(yes)), /^- the recheck of PR #21 /);
 });
 
+// ---- which review decides, and which parked chat is woken (PR 2219's review findings) ----
+
+test('red-first (#1808 row 159): with a first review and its next round both parked, the one whose turn it is gets the go-ahead', t => {
+  const wakened = (parked, then = () => []) => {
+    const fx = opens(fixture(t).controller(), 'peer', 5);
+    gate(fx, 1, 'G1', 'g1-11-a1');
+    fx.record(1, 'g1-11-a1', { issue: 11 });
+    const more = then(fx);
+    for (const [n, title, id, hoursAgo] of parked) fx.call({ name: START, hoursAgo, input: { title, prompt: `Gate: G2\nRoute: owner-claude REVIEWER fixture-model/high\nAssignment: ${id}\n${HOLD}` }, result: `Started session "${title}" (session_id: ${CHILD(n)}, name: g-${n}).` });
+    fx.writeTranscript().net([]).desktop({}, [builder(1), ...more, ...parked.map(([n]) => builder(n, { prs: [], completedTurns: 1 }))]);
+    isReady(fx, 1);
+    return /its review (.+?) \(session_id [\w-]+\) is parked/.exec(items(sectionOf(fx.run(), READY)))?.[1];
+  };
+  // The ids of 20 Dec 2026, whichever was parked first: the second names the pull request.
+  const first = [51, 'G2 #11 gate starts', 'g2-11-gate-starts', 3.5];
+  const second = [52, 'G2 recheck of PR 21', 'g2r-11-pr21', 3];
+  assert.equal(wakened([first, second]), 'G2 #11 gate starts');
+  assert.equal(wakened([[...second.slice(0, 3), 3.5], [...first.slice(0, 3), 3]]), 'G2 #11 gate starts');
+  // Ids as the turn end gives them mark no round: the one parked first.
+  assert.equal(wakened([[51, 'Review A', 'g2-11-1', 3.5], [52, 'Review B', 'g2-11-pr21-1', 3]]), 'Review A');
+  // Once a review ran, the next round's.
+  const ran = fx => { gate(fx, 50, 'G2', 'g2-11-pr21-1', { hoursAgo: 3.8 }); fx.record(50, 'g2-11-pr21-1', { issue: 11 }); posted(fx, 'FAIL', { hoursAgo: 3 }); return [closed(fx, 50, FAILED[0])]; };
+  assert.equal(wakened([first, second], ran), 'G2 recheck of PR 21');
+});
+
+// How the builder of 20 Dec 2026 closed while three background jobs of its were still open, with this fixture's head.
+const HANDED = `READY_FOR_G2: [PR 21](https://github.com/toolkit-test-fixture/owed/pull/21) at \`${READY_HEAD}\`, CI green (38 pass, 4 skipped by design, 0 failing).\n\n**Rows of #11**\n- **1, whole:** done.`;
+test('red-first (#1808 row 160): a builder that hands over in plain words returned, though an old background job is open', t => {
+  const run = text => {
+    const fx = opens(fixture(t).controller(), 'peer', 5);
+    gate(fx, 1, 'G1', 'g1-11-a1');
+    fx.record(1, 'g1-11-a1', { issue: 11 }).writeTranscript().net([]).desktop({}, [builder(1, { lastTurnEdgeAt: NOW - HOUR })]);
+    const calls = [{ name: 'Bash', input: { command: 'git push origin toolkit/x' } }, { name: 'Bash', input: { command: 'gh pr checks 21 --watch', run_in_background: true } }];
+    writeSide(fx, readyTurn({ n: 1, text, calls, endedAt: NOW - HOUR }), { cli: builderCli(1), folder: 'g1' });
+    return items(sectionOf(fx.run(), 'Session results not acted on'));
+  };
+  assert.match(run(HANDED), /^- Gate 1: session_id /);
+  assert.match(run(`**READY_FOR_G2:** https://github.com/toolkit-test-fixture/owed/pull/21\n\n**Head:** \`${READY_HEAD}\`, with main merged in.`), /^- Gate 1/);
+  for (const waits of ['CI is still running on 8f63a02, and I\'ll send the READY_FOR_G2 return once it\'s green.', 'Not READY_FOR_G2 yet: PR 21 went green at `1117b10`, but CI runs again.', 'READY_FOR_G2 goes out once CI is green on 1117b10.', 'READY_FOR_G2: waiting for CI.']) assert.equal(run(waits), '', waits);
+});
+
+test('red-first (#1808 row 161): the effort the app shows a chat has decides whether it runs below its pin', t => {
+  const run = ({ asked, effort, raise }) => {
+    const fx = opens(fixture(t).controller(), 'peer', 5);
+    fx.call({ name: START, hoursAgo: 4, input: { title: 'Review 51', effort: asked, prompt: `Gate: G2\nRoute: owner-claude REVIEWER fixture-model/xhigh\nAssignment: g2-11-pr21\n${HOLD}` },
+      result: `Started session "Review 51" (session_id: ${CHILD(51)}, name: review-51).` });
+    if (raise) fx.call({ name: RAISE, input: { session_id: CHILD(51), effort: 'xhigh' }, hoursAgo: 2, error: raise === 'failed' });
+    fx.send({ to: CHILD(51), message: 'Go ahead.' }, { hoursAgo: 1 }).record(51, 'g2-11-pr21', { issue: 11 }).writeTranscript().net([]).desktop({}, [{ ...review(fx, 51), ...(effort ? { effort } : {}) }]);
+    return items(sectionOf(fx.run(), READY));
+  };
+  const owed = why => `- Review 51 (session_id ${CHILD(51)}) got its go-ahead below its xhigh effort: ${why}. Raise it now, then tell it to carry on`;
+  // The start asked for the pin and the chat got less.
+  assert.equal(run({ asked: 'xhigh', effort: 'high' }), owed('no raise was made'));
+  assert.equal(run({ asked: 'medium', effort: 'high', raise: 'ok' }), owed('its chat shows high'));
+  assert.equal(run({ asked: 'medium', effort: 'xhigh', raise: 'failed' }), '', 'raised another way');
+  // An app that shows no effort: what the calls say, as before.
+  assert.equal(run({ asked: 'xhigh' }), '');
+  assert.equal(run({ asked: 'medium' }), owed('no raise was made'));
+});
+
+test('red-first (#1808 row 162): a go-ahead that names another pull request first gives the parked review to the one under review', t => {
+  const ready = text => {
+    const fx = opens(fixture(t).controller(), 'peer', 5);
+    for (const n of [1, 2]) gate(fx, n, 'G1', `g1-11-a${n}`);
+    gate(fx, 51, 'G2', 'g2-11-1', { held: true });
+    fx.send({ to: CHILD(51), message: text }, { hoursAgo: 1 }).writeTranscript().net([]).desktop({}, [builder(1), builder(2), builder(51, { prs: [] })]);
+    for (const n of [1, 2]) isReady(fx, n);
+    return [...items(sectionOf(fx.run(), READY)).matchAll(/PR #(\d+) \(#11\) is ready/g)].map(match => Number(match[1]));
+  };
+  for (const text of [`PR 21 landed, so go ahead with yours.\nReview PR 22 at ${READY_HEAD}.`, 'PR 21 is out of the way. Now recheck PR 22.', `After PR 21: PR 22 at \`${READY_HEAD}\`.`, 'Job: PR 22\nPR 21 is done.']) assert.deepEqual(ready(text), [21], text);
+  assert.deepEqual(ready('Go: PR 21, as agreed.'), [22], 'the first one named, with no other sign');
+});
+
+test('red-first (#1808 row 167): a finished review that was archived still counts, by the verdict on the pull request', t => {
+  const archived = (verdict, text = 'DONE', { ready = false } = {}) => {
+    const fx = parkCase(t, { then: fx2 => {
+      gate(fx2, 51, 'G2', 'g2-11-pr21-1', { hoursAgo: 3 });
+      fx2.record(51, 'g2-11-pr21-1', { issue: 11 });
+      if (verdict) posted(fx2, verdict, { hoursAgo: 2 });
+      fx2.archive(51, { hoursAgo: 0.9 });
+      return [{ ...closed(fx2, 51, text), isArchived: true }];
+    } });
+    if (ready) { isReady(fx, 1); fx.desktop({}, [builder(1), { ...builder(51, { prs: [] }), isArchived: true }]); }
+    const stop = fx.run();
+    return { park: items(sectionOf(stop, PARK)), ready: items(sectionOf(stop, READY)) };
+  };
+  assert.equal(archived('PASS').park, '', 'it passed and waits to land');
+  assert.equal(archived('FAIL').park, recheck('its review failed'));
+  assert.equal(archived(null, PASSED).park, '', 'by its closing words');
+  // A review archived before it gave a verdict ran no round.
+  assert.match(archived(null).park, /^- the review of PR #21 /);
+  // The recheck at work after a failed first review was archived.
+  const again = parkCase(t, { then: fx => {
+    gate(fx, 51, 'G2', 'g2-11-pr21-1', { hoursAgo: 3 });
+    posted(fx, 'FAIL', { hoursAgo: 2.5 });
+    fx.archive(51, { hoursAgo: 2.4 });
+    gate(fx, 52, 'G2', 'g2r-11-pr21', { hoursAgo: 2 });
+    return [{ ...closed(fx, 51, 'FAIL'), isArchived: true }, review(fx, 52)];
+  } });
+  assert.equal(items(parkOf(again)), '');
+  // The builder's return is not called unreviewed, whoever gave the verdict at its head.
+  assert.equal(archived('PASS', 'DONE', { ready: true }).ready, '');
+});
+
+test('red-first (#1808 row 170): only a verdict on the review counts as one in its closing words', t => {
+  const stopped = text => {
+    const fx = opens(fixture(t).controller(), 'peer', 5);
+    gate(fx, 51, 'G2', 'g2-11-pr21-1', { held: true });
+    fx.call({ name: RAISE, input: { session_id: CHILD(51), effort: 'high' }, hoursAgo: 3, error: true });
+    fx.send({ to: CHILD(51), message: 'Go ahead.\nJob: PR 21' }, { hoursAgo: 2.9 }).record(51, 'g2-11-pr21-1', { issue: 11 });
+    fx.writeTranscript().net([]).desktop({}, [closed(fx, 51, text)]);
+    return items(sectionOf(fx.run(), READY));
+  };
+  for (const text of ['The route check failed: this session runs at medium, the brief pins xhigh. I stopped before reading anything.', 'Stopped: the effort raise failed, so my route is not the pinned one.', 'CI has 2 failed checks on PR 21, so I stopped.']) assert.match(stopped(text), /the raise failed\. Raise it now/, text);
+  // A review of two pull requests is read for the builder's own.
+  const both = 'PR 33 fails G2 on one Medium, and PR 21 passes at `ccccccc`.';
+  assert.equal(items(parkOf(reviewed(t, both))), '');
+  assert.equal(items(parkOf(reviewed(t, both.replace('33', '21').replace('PR 21 passes', 'PR 33 passes')))), recheck('its review failed'));
+  assert.equal(items(parkOf(reviewed(t, 'CI failed once on PR 21 and passed on a rerun. **Verdict: PASS.**'))), '');
+});
+
+test('red-first (#1808 row 171): a builder\'s go-ahead or brief that names another pull request never lets that one\'s review decide', t => {
+  const other = (fx, verdict) => {
+    fx.github.addPr(33, { head: READY_HEAD, contexts: GREEN_RUN, createdAt: iso(NOW - 6 * HOUR) });
+    fx.github.addComment(33, { body: `Toolkit-G2: ${verdict} ${READY_HEAD} tier=RISKY\nRoute: host-verified fixture-model/xhigh pin=owner-claude/x\nLows: 0\nMediums: 0`, createdAt: iso(NOW - HOUR) });
+  };
+  const run = ({ brief = '', message: text, id = 'g1-11-a1' }) => {
+    const fx = opens(fixture(t).controller(), 'owner', 6);
+    gate(fx, 1, 'G1', id, { held: Boolean(text), hoursAgo: 5.5, extra: brief });
+    if (text) fx.send({ to: CHILD(1), message: text }, { hoursAgo: 5 });
+    fx.record(1, 'g1-11-a1', { issue: 11 });
+    gate(fx, 51, 'G2', 'g2-11-pr21-1', { hoursAgo: 3 });
+    posted(fx, 'PASS', { hoursAgo: 1.5 });
+    other(fx, 'FAIL');
+    fx.net([]);
+    opens(fx, 'owner', 0.2).writeTranscript().desktop({}, [builder(1, AT_WORK), closed(fx, 51, 'DONE')]);
+    isWorking(fx, 1);
+    return items(sectionOf(fx.run(), PARK));
+  };
+  assert.equal(run({ message: 'PR 33 is in review, so start now: row 5.' }), '');
+  assert.equal(run({ brief: 'It follows https://github.com/toolkit-test-fixture/owed/pull/33.' }), '');
+});
+
+test('red-first (#1808 row 172): the last verdict written on each of the builder\'s pull requests decides, never an edited old one or another pull request\'s', t => {
+  // Round 1's FAIL, edited after round 2 passed.
+  const edited = reviewed(t, 'DONE', fx => {
+    posted(fx, 'FAIL', { hoursAgo: 2.9 });
+    [...fx.github.comments.values()].at(-1).updated_at = iso(NOW - 0.5 * HOUR);
+    posted(fx, 'PASS', { hoursAgo: 1 });
+  });
+  assert.equal(items(parkOf(edited)), '');
+  // One builder, two pull requests, a review of each: the first failed, the later one passed.
+  const prs = [21, 22].map(prNumber => ({ prNumber, state: 'OPEN', repo: 'toolkit-test-fixture/owed', own: true }));
+  const two = verdicts => items(parkOf(parkCase(t, { doc: { ...AT_WORK, prs }, then: fx => verdicts.map((verdict, index) => {
+    gate(fx, 51 + index, 'G2', `g2-11-pr${21 + index}-1`, { hoursAgo: 3 - index / 2 });
+    fx.record(51 + index, `g2-11-pr${21 + index}-1`, { issue: 11 });
+    return review(fx, 51 + index, verdict);
+  }) })));
+  assert.equal(two(['FAIL', 'PASS']), recheck('its review failed'));
+  assert.equal(two(['PASS', 'PASS']), '');
+  assert.equal(two(['FAIL', 'FAIL']).split('\n').length, 2, 'each its own recheck');
+});
+
 // ---- none pile up ----
 
 test('red-first: a parked gate whose work never comes is named for archiving', t => {

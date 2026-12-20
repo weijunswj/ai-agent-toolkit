@@ -7800,7 +7800,7 @@ function boardingOf(read, open, required, now, options = {}) {
   const { repository = null, trainsOff = false, account } = options;
   const { OwnAccount } = require('./own-account.cjs');
   if (!(account instanceof OwnAccount)) throw new TypeError('boardingOf needs the controller\'s own account (own-account.cjs)');
-  const { movedPast, newestVerdict, verdictFor, verdictHeads } = require('./g2-verdict.cjs');
+  const { movedPast, postedVerdicts, verdictFor, verdictHeads } = require('./g2-verdict.cjs');
   const { mainCheckMayStart } = require('./issue-closure.cjs');
   const { TRAIN_CAP, ejectedAt, failedBoardings, landingRoute, theirLandings } = require('./landing-route.cjs');
   const branch = read.main.branch;
@@ -7859,9 +7859,9 @@ function boardingOf(read, open, required, now, options = {}) {
   // Every head a writer's verdict names on each open pull request, its current head or an older one
   // (REVIEW_DUE: a review was written for that head).
   const reviewed = [...pulls].flatMap(([number, pr]) => verdictHeads(pr.comments).map(head => ({ number, head }))).sort((a, b) => a.number - b.number);
-  // The newest verdict on each open pull request, whatever head it names: a fix pushed after a FAIL moves the head,
-  // and the turn-end owed check still has to know that the review failed (toolkit-owed-parked-gates.cjs).
-  const newest = [...pulls].map(([number, pr]) => ({ number, ...newestVerdict(pr.comments) })).filter(entry => entry.verdict).sort((a, b) => a.number - b.number);
+  // Every verdict on each open pull request, as written, whatever head it names: a fix pushed after a FAIL moves the
+  // head, and the turn-end owed check still has to know that the review failed (toolkit-owed-parked-gates.cjs).
+  const posted = [...pulls].sort((a, b) => a[0] - b[0]).flatMap(([number, pr]) => postedVerdicts(pr.comments).map(entry => ({ number, ...entry })));
   // With `options.carries` (the turn-end owed check's carry reader, programme-owner-steps.cjs carryReader):
   // each open pull request, not a draft or a train, whose head moved past its last passing review and needs
   // a delta review (g2-verdict.cjs movedPast, the merge train finder's judge: the PASS does not carry over
@@ -7899,7 +7899,7 @@ function boardingOf(read, open, required, now, options = {}) {
     const waiting = lone.length ? Math.min(...lone) : null;
     return { inflight: waiting ? `#${waiting} landing alone` : null, main: waiting ? 'lone' : running ? 'running' : 'free', route: waiting ? 'WAIT_FOR' : ready.length ? 'LAND_ALONE' : 'NONE',
       ready: waiting ? [] : ready.map(({ tier, ...entry }) => ({ ...entry, code: 'LAND_DUE', detail: `ready at ${shortSha(entry.head)} ${basis} with merge trains off here: it merges alone` })),
-      owner_wait: ownerMergeWaits(read, [], ready, required, options), verdicts, reviewed, newest, moved, main_red: mainRedOf(read.main, required), ...accounts };
+      owner_wait: ownerMergeWaits(read, [], ready, required, options), verdicts, reviewed, posted, moved, main_red: mainRedOf(read.main, required), ...accounts };
   }
   const trains = trainPrs.map(pr => ({ pr: pr.number, branch: read.pulls.get(pr.number)?.branch || pr.branch || null, base: read.pulls.get(pr.number)?.base || branch,
     head: pr.head, aboard: pr.train.length, closed: failed.get(pr.number).length > 0 }));
@@ -7913,7 +7913,7 @@ function boardingOf(read, open, required, now, options = {}) {
     }
     return { ...entry, code: 'TRAIN_BOARD_DUE', detail: `${at} while ${inflight} ${inflight.startsWith('train') ? 'is open' : 'run'}, and no train holds it` };
   });
-  return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), ejected, owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts, reviewed, newest,
+  return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), ejected, owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts, reviewed, posted,
     moved, main_red: mainRedOf(read.main, required), ...accounts };
 }
 

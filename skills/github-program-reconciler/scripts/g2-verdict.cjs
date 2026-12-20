@@ -79,6 +79,15 @@ function verdictHeads(comments) {
   return [...new Set(heads)];
 }
 
+// Every verdict comment from an account that can write here, for any head, as [{ verdict, head, at }] in the order they
+// were written. A verdict keeps its place when it is edited later (PR 2219 G2 L13: an older FAIL edited after a newer
+// round's PASS decided that round).
+function postedVerdicts(comments) {
+  return (Array.isArray(comments) ? comments : []).filter(comment => comment && WRITERS.includes(comment.author_association))
+    .map(comment => ({ at: comment.created_at || null, match: VERDICT.exec(String(comment.body || '').split(/\r?\n/)[0]) })).filter(entry => entry.match)
+    .map(({ at, match }) => ({ verdict: match[1], head: match[2], at })).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+}
+
 // The newest verdict comment from an account that can write here, for any head: { verdict, head, at }, or
 // null. An edited verdict counts from its edit.
 function newestVerdict(comments) {
@@ -122,4 +131,4 @@ function lowsOf(lines, pattern = LOWS) {
   return null;
 }
 
-module.exports = Object.freeze({ LOWS, MEDIUMS, VERDICT, WRITERS, CARRY, carryFloor, headerLines, lowsOf, movedPast, newestVerdict, resolutionFrom, verdictFor, verdictHeads });
+module.exports = Object.freeze({ LOWS, MEDIUMS, VERDICT, WRITERS, CARRY, carryFloor, headerLines, lowsOf, movedPast, newestVerdict, postedVerdicts, resolutionFrom, verdictFor, verdictHeads });
