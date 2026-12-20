@@ -10,7 +10,7 @@
 const { ProgrammeError } = require('./resolve-executable.cjs');
 
 // The two commands that start a gate, as the refusals print them.
-const assignCommand = ({ issue, role, assignment, supersede = false }) => `assign --issue ${issue} --role ${role} --assignment ${assignment}${supersede ? ' --supersede --reason <why>' : ''}`;
+const assignCommand = ({ issue, role, assignment, supersede = false, forPr = null }) => `assign --issue ${issue} --role ${role} --assignment ${assignment}${supersede ? ' --supersede --reason <why>' : ''}${forPr === null ? '' : ` --for-pr ${forPr}`}`;
 const reopenCommand = ({ issue, role, assignment }) => `reopen --issue ${issue} --role ${role} --assignment ${assignment} --reason <why>`;
 
 // Refuses an assignment the task's gate cannot take now. `live` says whether the gate holds a live assignment.
@@ -28,7 +28,7 @@ function refuseAssign(child, { assignment, role, supersede, forPr, live }) {
     if (accepted) throw new ProgrammeError('GATE_STATE', reopen);
     return;
   }
-  if (!live) throw new ProgrammeError('GATE_STATE', `--supersede replaces a live assignment, and #${issue} has none (${gate.state || 'no gate'}). ${accepted ? reopen : `Controller: assign it without --supersede and --reason (${assignCommand({ issue, role, assignment })}).`}`);
+  if (!live) throw new ProgrammeError('GATE_STATE', `--supersede replaces a live assignment, and #${issue} has none (${gate.state || 'no gate'}). ${accepted ? reopen : `Controller: assign it without --supersede and --reason (${assignCommand({ issue, role, assignment, forPr })}).`}`);
   const submitted = gate.returns.some(entry => entry.assignment === gate.assignment?.id && !entry.consumed);
   if (role !== 'G2' || gate.role !== 'G1' || !['ASSIGNED', 'ACTIVE'].includes(gate.state) || submitted) return;
   const builder = gate.assignment?.id || '(none recorded)';

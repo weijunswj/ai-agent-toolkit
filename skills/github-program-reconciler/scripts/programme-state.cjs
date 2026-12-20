@@ -524,7 +524,7 @@ const FINDING_CODES = Object.freeze({
   OWNER_OK_CLOSE: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: the task\'s PR merged, its agent UAT PASSED, no gate is open and every DONE WHEN row is ticked, so only the owner\'s OK to close is left: put "reply ok to close" for it in your next ask to the owner and ack this finding, then close the task with its closing comment on the owner\'s OK' },
   PAGE_SHAPE: { source: 'reconcile', net: true, next_action: 'Controller: this task page lacks a fixed part (the detail names it). Write PROBLEM, FIX, IF WE SKIP, DONE WHEN rows and a `Nearest child:` line from the task\'s own words, mark what nobody wrote as `Not written yet.` and ask the owner; new tasks are filed with the file command of the reconciler' },
   POLISH_CAP: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: the polish task is full (8 rows) or over its cap (more rows, or more than one polish task open): ship it as one PR and open a fresh one, or move rows out until it is under the cap and only one polish task is open' },
-  ROWS_UNTICKED: { source: 'reconcile', queue: true, next_action: 'Controller: check each named row is the one its merged PR built (ids move when a row is added above), then tick it, or mark it `(part)` in the PR body if unfinished; if the ids moved or the PR has no rows line, add a record comment on the task naming the PR with `Rows #<task>: <row ids>` or `: none`' },
+  ROWS_UNTICKED: { source: 'reconcile', queue: true, next_action: 'Controller: check each named row is the one its merged PR built (ids with no row number can move), then tick it, or mark it `(part)` in the PR body if unfinished; if the ids moved or the PR has no rows line, add a record comment on the task naming the PR with `Rows #<task>: <row ids>` or `: none`' },
   CLOSED_ROWS_UNTICKED: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: this task closed as completed with a DONE WHEN or ROWS checkbox row unticked: tick each row its merged PRs delivered, tick a row moved to another task with where it went (moved to #n), or reopen the task for the rest. It resolves once every row is ticked' },
   LIMIT_NOT_HOLDING: { source: 'reconcile', net: true, next_action: 'Controller: an entry under ACCEPTED KNOWN LIMITS on this task page does not hold (the detail names its line and why), so it counts as an open row and the task cannot close: fix its `Approved:` record link or `Doc:` line, get the owner\'s record for it, or turn it back into a row. It resolves once every entry holds' },
   ROWS_CLAIM: { source: 'reconcile', net: true, next_action: 'Controller: a PR claims a row of this task that it does not have or that is dropped, or merged claiming a row its newest G2 verdict does not list. Have its builder fix the Rows line, or settle the row with a record line on the task. It resolves once the claims read clean' },
@@ -1532,7 +1532,7 @@ function findingText(entry) {
     return `ARCHIVE_COMMENT_UNTRUSTED #${entry.issue}: a comment holding archived notes is ${entry.diagnostics.reason === 'missing' ? 'missing' : 'no longer as written'}; the notes are in the private store at page-copies/issue-${entry.issue}/${entry.diagnostics.copy}.md. Put them back on the page under \`## Archive\` for a fresh comment, or dispose of this finding`;
   }
   if (entry.code === 'SETUP_TASK_FILED' && entry.diagnostics?.waits) {
-    return `SETUP_TASK_FILED #${entry.issue}: Controller: governance setup filed this task, and ${entry.diagnostics.waits} waits on it: give it the lowest queue number, ${numberCommand(`number --set ${entry.issue}=1 --reason <why> --shift`)}, then confirm it`;
+    return `SETUP_TASK_FILED #${entry.issue}: Controller: governance setup filed this task, and ${entry.diagnostics.waits} waits on it: give it the lowest queue number, ${numberCommand(`number --set ${entry.issue}=1 --reason <why> --shift`)} (${queueNumbers.SHIFT_AGREED}), then confirm it`;
   }
   if (entry.code === 'QUEUE_NUMBER_DUE') return `QUEUE_NUMBER_DUE #${entry.issue}: ${queueDueText(entry.diagnostics)}`;
   if (entry.code === 'FREEZE_HELD' && entry.diagnostics) return `FREEZE_HELD #${entry.issue}: ${freezer().heldText(entry.diagnostics)}`;
@@ -8347,6 +8347,7 @@ function checkLifecycleObservation(observed, fresh) {
 }
 
 const EFFECT_TEXT = {
+  move_rows: effect => (effect.refused ? `Leave #${effect.target.issue}'s full page as it is: ${effect.refused}` : `Move ${effect.rows} finished row(s) off #${effect.target.issue}'s full page into a comment on it, read back before any row leaves the page`),
   freeze_page: effect => `Freeze the closed task page #${effect.target.issue}: write it whole with its RECORD part and the mark, its present page saved first`,
   reopen_child: effect => `Reopen #${effect.target.issue}, closed as completed with rows still unticked, and name them in one comment`,
   set_parent_state: effect => `${effect.target.state === 'open' ? 'Reopen' : 'Complete'} the programme parent #${effect.target.issue} from every native descendant's state`,
@@ -8501,7 +8502,7 @@ class Reconciler {
 
   // `frozenReadersSince` is the first release that reads frozen pages (programme-freeze.cjs
   // FROZEN_READERS_SINCE): pages are frozen only once the binding's min_toolkit is at or above it.
-  constructor({ store, reader, mutator, binding, writer = null, toolkitVersion = null, threshold = DEFAULT_THRESHOLD, now = null, refreshFacts = false, pass = null, readCache = null, frozenReadersSince = undefined, releaseUpdates = RELEASE_UPDATES, pageWriter = 'refresh', cloud = false }) {
+  constructor({ store, reader, mutator, binding, writer = null, toolkitVersion = null, threshold = DEFAULT_THRESHOLD, now = null, refreshFacts = false, pass = null, readCache = null, frozenReadersSince = undefined, releaseUpdates = RELEASE_UPDATES, pageWriter = 'refresh', cloud = false, rowMoves = null }) {
     // Which page writer this pass is (pageWriteDecision): the computer's refresh, the cloud sweep or the nightly audit.
     if (!['refresh', 'sweep', 'audit'].includes(pageWriter)) throw new ProgrammeError('USAGE', `A pass is the refresh, sweep or audit page writer, not ${pageWriter}.`);
     this.pageWriter = pageWriter;
@@ -8510,6 +8511,7 @@ class Reconciler {
     this.cloud = cloud === true;
     // The release data updates this copy runs (runReleaseUpdates).
     this.releaseUpdates = releaseUpdates;
+    this.rowMoves = rowMoves; // programme-moved-rows.cjs SweepMoves
     this.frozenReadersSince = frozenReadersSince === undefined ? freezer().FROZEN_READERS_SINCE : frozenReadersSince;
     this.store = store;
     // The clock attention findings are dated by (the store's clock dates only its own commits).
@@ -9719,7 +9721,7 @@ class Reconciler {
   blockerFacts(observed) {
     const { BlockerFacts } = require('./programme-blockers.cjs');
     return new BlockerFacts({ request: (...args) => this.reader.transport.request(...args), repository: this.binding.repository, prefix: this.binding.record_prefix,
-      history: require('./decision-history.cjs'), readComments: n => this.reader.comments(n), issues: observed.issues, comments: observed.comments, stops: STOPS_PASS, pageRows: rowsReader().pageRows });
+      history: require('./decision-history.cjs'), readComments: n => this.reader.comments(n), issues: observed.issues, comments: observed.comments, stops: STOPS_PASS, pageRows: this.rowMoves?.pageRows ?? rowsReader().pageRows });
   }
 
   // Work queue: AGENT_UAT_UNSTARTED, a landed task whose owed agent UAT has not started
@@ -11178,6 +11180,7 @@ class Reconciler {
     this.diffReviewDue(parent, desiredDocs, observed, findings);
     this.diffCloseDue(parent, desiredDocs, observed, only, findings);
     this.diffFreeze(parent, desiredDocs, observed, only, effects, findings);
+    effects.push(...(this.rowMoves?.plan({ parent, docs: desiredDocs, observed, takes: issue => (!only || issue === only) && (!this.scope || this.scope.has(issue)) }) ?? []));
     if (!only) this.diffDrift(parent, projected, observed, effects, findings, holds);
     const legacy = parent.outcomes.filter(outcome => LEGACY_CLASSES.includes(outcome.class) && (!only || outcome.issue === only));
     if (legacy.length) findings.push({ code: 'CLASS_LEGACY', issue: parent.parent_issue, patch: legacyMigrationPatch(parent),
@@ -12347,6 +12350,8 @@ class Reconciler {
 
     flush();
     phase('task_pages', plan.effects.filter(entry => entry.kind === 'replace_block' && entry.target.issue !== parentNumber).length);
+    // Finished rows leave a full page before it is drawn, so the drawing has its room.
+    this.rowMoves?.run(plan.effects, { guard, record, stopped: () => this.pass.stop(), stops: STOPS_PASS, wrote: () => { this.mutator.mutations += 1; } });
     renderPages(false);
 
     phase('lifecycle', plan.effects.filter(entry => ['set_parent_state', 'post_parent_repair'].includes(entry.kind)).length);

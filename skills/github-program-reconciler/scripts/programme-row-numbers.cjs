@@ -22,6 +22,17 @@ const plain = text => String(text).replace(/\s+/g, ' ').trim();
 // between the two would end it (PR 2177 G2 L5).
 const headingEnd = (lines, at) => (!/^ {0,3}#/.test(lines[at].text) && lines[at + 1]?.kind === 'mark' && /^ {0,3}(?:=+|-+)[ \t]*$/.test(lines[at + 1].text) ? at + 1 : at);
 
+// The last line of the row on line `at`, with what it holds (nested rows, more lines), blank lines after it left out.
+function rowEnd(lines, at) {
+  let end = at;
+  for (let next = at + 1; next < lines.length; next += 1) {
+    if (lines[next].kind === 'blank') continue;
+    if (lines[next].depth < 2 || (lines[next].depth === 2 && lines[next].item?.line === next)) break;
+    end = next;
+  }
+  return end;
+}
+
 // The page with the numbers `given` (line: number, or null to take one off) on its rows and `last` as its highest number, under the DONE WHEN heading. `read`
 // and `lines` are the page's rows and lines as read.
 function putNumbers(body, read, lines, given, last) {
@@ -39,7 +50,7 @@ function putNumbers(body, read, lines, given, last) {
 function misread(body, want) {
   const doubt = rows.unreadable(body);
   if (doubt) return doubt;
-  const got = rows.doneWhenChecks(body);
+  const got = rows.doneWhenNumbers(body).rows;
   return got.length !== want.length || got.some((row, at) => !row.sure || row.ticked !== want[at].ticked || row.text !== want[at].text || row.number !== (want[at].number ?? null)) ? 'the rows read otherwise' : null;
 }
 
@@ -83,7 +94,7 @@ class NumberLedger {
   }
 
   // `text` with the numbers its rows have by this edit list, and the highest number any of them gave, so none is given twice. Where rows
-  // share a number the first to have it keeps it. A row with none gets back the one its words had, or, said anew, its place on a page from
+  // share a number the first to have it keeps it, and the number of a row that moved off the page is never free. A row with none gets back the one its words had, or, said anew, its place on a page from
   // before the first numbers, or the number of the one row gone from `text` it reads like. A row that then has none gets a new one from
   // the next row command. `text` as it is when nothing is to be taken or the rows would not read the same.
   settled(text) {
@@ -92,7 +103,7 @@ class NumberLedger {
     if (now.heading === null) return text;
     const said = now.rows.map(row => plain(row.text)), number = now.rows.map(row => row.number);
     const can = now.rows.map(row => row.sure && ROW_WORDS.test(lines[row.line].text));
-    const free = wanted => wanted !== undefined && !number.includes(wanted);
+    const free = wanted => wanted !== undefined && !number.includes(wanted) && !now.off.some(row => row.number === wanted);
     for (const [shared, times] of tally(number.filter(one => one !== null))) if (times > 1) {
       const first = this.holders.get(shared)?.find(words => said.some((own, at) => own === words && number[at] === shared));
       if (first !== undefined) number.forEach((one, at) => { if (one === shared && said[at] !== first && can[at]) number[at] = null; });
@@ -121,7 +132,7 @@ class NumberLedger {
     const gave = (number, words) => mine.some(page => rows.doneWhenNumbers(page).rows.some(row => row.number === number && plain(row.text) === words));
     for (const row of now.rows) if (row.number !== null && !before.has(row.number) && !before.has(plain(row.text))) {
       const own = [...this.holders].find(([, held]) => held[0] === plain(row.text))?.[0];
-      if (own !== undefined && own !== row.number && (!now.rows.some(other => other.number === own) || gave(own, plain(row.text)))) given.set(row.line, own);
+      if (own !== undefined && own !== row.number && !now.off.some(moved => moved.number === own) && (!now.rows.some(other => other.number === own) || gave(own, plain(row.text)))) given.set(row.line, own);
     }
     if (!given.size) return next;
     const want = now.rows.map(row => ({ ...row, number: given.get(row.line) ?? row.number }));
@@ -130,4 +141,4 @@ class NumberLedger {
   }
 }
 
-module.exports = Object.freeze({ NUMBERED, NUMBERS, ROW_WORDS, plain, headingEnd, putNumbers, misread, tally, alike, NumberLedger });
+module.exports = Object.freeze({ NUMBERED, NUMBERS, ROW_WORDS, plain, headingEnd, rowEnd, putNumbers, misread, tally, alike, NumberLedger });

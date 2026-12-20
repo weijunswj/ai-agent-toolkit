@@ -30,6 +30,11 @@ const RETURN_VERDICTS_READERS_SINCE = '3.282.0';
 // at or above it; the merge bump sets it to the release that ships those readers.
 const GATE_COMPUTER_READERS_SINCE = '3.316.0';
 
+// The first release whose readers count the finished rows that moved off a full task page (programme-child-rows.cjs movedOffLine,
+// programme-moved-rows.cjs, INT-TK421-1755); an older copy would miss them. Rows move only once the binding's min_toolkit
+// is at or above it; the merge bump sets it to the release that ships those readers.
+const MOVED_ROWS_READERS_SINCE = '3.335.0';
+
 // The first release whose readers know a DONE WHEN row by the number its page gave it (programme-child-rows.cjs
 // doneWhenNumbers, INT-TK421-1755); an older copy counts rows by their place. A page gets its first numbers (row-write, and
 // file for a new task) only once the binding's min_toolkit is at or above it; the merge bump sets it to the release that
@@ -49,4 +54,4 @@ function readersReady(binding, since = NEW_READERS_SINCE) {
   return Boolean(since && typeof binding?.min_toolkit === 'string' && /^\d+\.\d+\.\d+$/.test(binding.min_toolkit) && compareVersions(binding.min_toolkit, since) >= 0);
 }
 
-module.exports = Object.freeze({ NEW_READERS_SINCE, FREEZE_REASONS_READERS_SINCE, CHILD_REOPEN_READERS_SINCE, RETURN_VERDICTS_READERS_SINCE, GATE_COMPUTER_READERS_SINCE, ROW_NUMBERS_READERS_SINCE, BLOCKER_PARTS_READERS_SINCE, readersReady });
+module.exports = Object.freeze({ NEW_READERS_SINCE, FREEZE_REASONS_READERS_SINCE, CHILD_REOPEN_READERS_SINCE, RETURN_VERDICTS_READERS_SINCE, GATE_COMPUTER_READERS_SINCE, ROW_NUMBERS_READERS_SINCE, BLOCKER_PARTS_READERS_SINCE, MOVED_ROWS_READERS_SINCE, readersReady });

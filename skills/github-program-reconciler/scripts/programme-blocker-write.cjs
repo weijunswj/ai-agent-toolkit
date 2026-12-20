@@ -15,7 +15,7 @@
 // refuses the write, and a plain retry works.
 
 const { blockerWait, BlockerFacts } = require('./programme-blockers.cjs');
-const { pageRows } = require('./programme-rows.cjs');
+const { rowReader } = require('./programme-moved-rows.cjs');
 const { BLOCKER_PARTS_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
 
 // The numbers a text gives after the word row or rows: `row 5`, `rows 5, 6 and 7`.
@@ -33,7 +33,7 @@ function rowsNamed(text, page) {
 }
 
 class BlockerWrite {
-  constructor({ ProgrammeError, binding, request, repository, facts = new BlockerFacts({ request, repository, pageRows }) }) {
+  constructor({ ProgrammeError, binding, request, repository, facts = new BlockerFacts({ request, repository, pageRows: rowReader({ request, repository }) }) }) {
     Object.assign(this, { ProgrammeError, binding, facts });
   }
 
@@ -76,7 +76,7 @@ class BlockerWrite {
   waitsOnWhole(text, wait, ready) {
     const page = this.page(wait.target, text);
     if (!page) this.refuse(text, `#${wait.target} is no task here`);
-    const read = ready ? pageRows(page.body) : {};
+    const read = ready ? this.facts.pageRows(page.body, wait.target) : {};
     const named = read.rows ? rowsNamed(text.slice(text.indexOf(': ') + 2), read) : [];
     if (!named.length) return;
     const whole = 'when the whole task must close first, say why without naming a row';
@@ -92,7 +92,7 @@ class BlockerWrite {
 
   holdsRows(text, wait, issue) {
     const page = this.page(issue, text);
-    const read = page ? pageRows(page.body) : { unreadable: `#${issue} is no task here` };
+    const read = page ? this.facts.pageRows(page.body) : { unreadable: `#${issue} is no task here` };
     if (read.unreadable) this.refuse(text, `the rows of #${issue} cannot be read: ${read.unreadable}`);
     if (!read.numbered) this.refuse(text, `the rows of #${issue} have no numbers yet: the next row-write on its page gives them`);
     const open = new Set(read.rows.filter(row => !row.settled).map(row => row.id));

@@ -2073,7 +2073,7 @@ test('a filed task that a held setting waits on asks for the lowest queue number
   const [entry] = f.open('SETUP_TASK_FILED');
   assert.equal(entry.issue, 3);
   assert.deepEqual(entry.diagnostics, { waits: 'default-branch-protection' });
-  assert.match(state.findingText(entry), /^SETUP_TASK_FILED #3: Controller: governance setup filed this task, and default-branch-protection waits on it: give it the lowest queue number, node ".*programme\.cjs" number --set 3=1 --reason <why> --shift --controller --session <id>, then confirm it$/);
+  assert.match(state.findingText(entry), /^SETUP_TASK_FILED #3: Controller: governance setup filed this task, and default-branch-protection waits on it: give it the lowest queue number, node ".*programme\.cjs" number --set 3=1 --reason <why> --shift --controller --session <id> \(--shift moves the tasks in the way, only after the owner agreed, named in --reason\), then confirm it$/);
 });
 
 test('only an exact weakness marker line makes a setup task; look-alikes stay CHILD_ADDED', () => {
