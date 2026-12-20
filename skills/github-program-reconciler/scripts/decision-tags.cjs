@@ -19,7 +19,8 @@
 
 // Archive contents are quotations, even when they contain old records or index markers.
 function isArchiveComment(body) { return /^<!-- programme-page-archive key=graph-(?:retired|completed|queued|now|optional|later)-[1-9][0-9]* -->\r?\n# Programme graph: (?:RETIRED|COMPLETED|QUEUED|NOW|OPTIONAL|LATER)\r?\n/.test(String(body || ''))
-    || /^<!-- programme-page-archive key=note-[0-9a-f]{12}-[1-9][0-9]* -->\r?\n# Archived notes: part [1-9][0-9]* of [1-9][0-9]*\r?\n/.test(String(body || '')); }
+    || /^<!-- programme-page-archive key=note-[0-9a-f]{12}-[1-9][0-9]* -->\r?\n# Archived notes: part [1-9][0-9]* of [1-9][0-9]*\r?\n/.test(String(body || ''))
+    || /^<!-- programme-page-archive key=rows-[0-9a-f]{12} -->\r?\n# Finished rows: [0-9]/.test(String(body || '')); }
 
 const OTHER_COMMENTS = 'Other comments';
 const TAG = /^[A-Za-z0-9][A-Za-z0-9 ._,'&/()-]{0,79}$/;

@@ -381,7 +381,9 @@ function openPageRows(body) {
 // is false for DONE WHEN rows whose ids are only their places. A row is { id, text, label, settled, moved, dropped }:
 // `label` the bold text it starts with or null, `settled` true when it is ticked, done, moved or dropped, `moved` the
 // task it moved to (a ticked row whose text says `moved to #n`) or null, `dropped` true for a struck-out table row and
-// for a ticked DONE WHEN row that says so (DROPPED_ROW).
+// for a ticked DONE WHEN row that says so (DROPPED_ROW). A finished row that moved off a full page (programme-moved-rows.cjs)
+// is one too, settled, with `copy` the link to the comment that holds its words, its label among them; a row that moved to
+// another task or was dropped never leaves the page that way.
 function pageRows(body) {
   const text = String(body || '').replace(/\r\n/g, '\n');
   const { readPage } = require('./github-page.cjs');
@@ -405,10 +407,10 @@ function pageRows(body) {
   const childRows = require('./programme-child-rows.cjs');
   const doubt = childRows.unreadable(text);
   if (doubt) return { unreadable: `it cannot be read for certain (${doubt})` };
-  const { numbered, rows: checks } = childRows.doneWhenNumbers(text);
+  const { numbered } = childRows.doneWhenNumbers(text), checks = childRows.doneWhenChecks(text);
   const shared = checks.find(check => check.id === null && check.number !== null);
   if (shared) return { unreadable: `more than one of its DONE WHEN rows has the number ${shared.number}: take it off the newer one, and the next row-write gives that row its own` };
-  return { numbered, rows: checks.map(check => rowRead(check.id, check.text.replace(/^~~/, ''), check.ticked, { text: check.text, dropped: check.ticked && DROPPED_ROW.test(check.text) })) };
+  return { numbered, rows: checks.map(check => ({ ...rowRead(check.id, check.text.replace(/^~~/, ''), check.ticked, { text: check.text, dropped: check.ticked && DROPPED_ROW.test(check.text) }), ...(check.copy ? { copy: check.copy } : {}) })) };
 }
 
 function rowRead(id, words, settled, { text = words, dropped = false } = {}) {
@@ -446,5 +448,5 @@ function mergedSettled(claims) {
 // the same `open`.
 const closureRows = Object.freeze({ open: openPageRows, settled: settledRows });
 
-module.exports = Object.freeze({ closureRows, pageRows, mergedSettled, parseRowsLine, rowsLines, namedTasks, prClaims, recordClaim, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf,
+module.exports = Object.freeze({ closureRows, pageRows, DROPPED_ROW, mergedSettled, parseRowsLine, rowsLines, namedTasks, prClaims, recordClaim, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf,
   ROWS_MAX, rowsProblems, rowsChangeProblems, doneWhenList, withoutDoneWhenList, storedStates, rowsCount, rowsLeft, rowsTableBody });
