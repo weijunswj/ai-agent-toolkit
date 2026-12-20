@@ -27,10 +27,12 @@ const OPENINGS = {
     'The user is working over Remote Control, and for now you can start a session only on a message typed in the desktop app.',
     "Not started: The user is working over Remote Control, and this session was started by another session or forked from one, so it can't start sessions that way.",
   ],
+  denied: [
+    'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [...]',
+  ],
   known: [
     'PreToolUse:mcp__ccd_session__start_session hook error: Toolkit gate launch check: the brief has no Route line.',
     'Proposal task_b0c327da is no longer pending, so there is nothing to start.',
-    'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [...]',
   ],
 };
 

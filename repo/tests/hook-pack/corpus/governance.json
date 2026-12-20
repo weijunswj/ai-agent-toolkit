@@ -2637,6 +2637,195 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-needs-you-start-ask-stops",
+      "source": "#1808 row 18 (INT-TK421-1581, INT-TK421-1790): ready reviews sat until the owner typed a word nobody needed; a Needs-you item that asks the owner to say start or go for a gate goes back to the controller with the step to do instead",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false,
+        "last_assistant_message": "**Needs you:**\n\n1. **Start the review:** say \"start\" and I launch the review of PR 5."
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "your last reply asks the owner to say \"start\" or \"go\" for a gate",
+          "A parked gate gets its go-ahead from you now, as a message, in any turn"
+        ],
+        "context_excludes": [
+          "with no numbered item under it"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-needs-you-merge-go-passes",
+      "source": "#1808 row 18 hostile control: a merge is the owner's own approval, so an item that asks for a merge reply is never taken for a gate start ask",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false,
+        "last_assistant_message": "**Needs you:**\n\n1. **Merge PR 5:** its review passed; reply \"merge 5\" to go."
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_excludes": [
+          "asks the owner to say \"start\""
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-needs-you-refused-start-yes-passes",
+      "source": "#1808 row 18: only the owner's yes allows a start the app's safety check refused, so the item that asks for it is never sent back as a start ask",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false,
+        "last_assistant_message": "**Needs you:**\n\n1. **PR 5 review start:** the app's safety check stopped me starting the review chat. Reply yes to go ahead."
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_excludes": [
+          "asks the owner to say \"start\""
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-needs-you-design-question-passes",
+      "source": "#1808 row 18: a question with choices that names starts and reviews is the owner's to answer, as on 8 Dec 2026, so it is never taken for a start ask",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false,
+        "last_assistant_message": "**Needs you:**\n\n1. **Question: How should a review get going with no idle turn after it starts?**\n   - **A.** The launch hook tells me to send the go-ahead in the same turn I start the review (my pick).\n   - **B.** First try a hook that calls the app directly."
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_excludes": [
+          "asks the owner to say \"start\""
+        ]
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-pr-unowned-blocks",
       "source": "turn-end owed check: an open pull request no task owns (PR_UNOWNED), new for 4 hours or more, stops the controller once",
       "hosts": [
@@ -5592,6 +5781,159 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-review-not-parked-stops",
+      "source": "#1808 row 18 (INT-TK421-1744, INT-TK421-1790; 19 Dec 2026: a pull request failed its first review at night with nobody parked for its recheck): in a turn the owner opened, a builder at work with no review parked beside it is named with a free assignment id, to start parked now",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_ready_g1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-7-a1\nBuild it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:90}",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_ready_g1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Started session \"G1 fixture\" (session_id: local_00000000-0000-4000-8000-000000000002, name: g1-fixture). It runs on its own."
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:20}",
+            "turnPosition": {
+              "promptIndex": 1,
+              "turnIndex": 1
+            },
+            "origin": {
+              "kind": "human"
+            },
+            "turnOrigin": "human",
+            "message": {
+              "role": "user",
+              "content": "K"
+            }
+          }
+        ],
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [
+              {
+                "prNumber": 5,
+                "state": "OPEN",
+                "repo": "toolkit-test-fixture/hook-pack-owed",
+                "own": true
+              }
+            ],
+            "completedTurns": 2,
+            "cliSessionId": "22222222-2222-4222-8222-000000000011",
+            "lastTurnEdgeAt": "{minutes_ago:60}",
+            "latestUserFrameAt": "{minutes_ago:30}"
+          }
+        ],
+        "side_transcripts": {
+          "22222222-2222-4222-8222-000000000011": [
+            {
+              "type": "user",
+              "isMeta": true,
+              "origin": {
+                "kind": "peer",
+                "from": "local_00000000-0000-4000-8000-000000000001",
+                "name": "Controller"
+              },
+              "message": {
+                "role": "user",
+                "content": "Fix the Lows."
+              },
+              "timestamp": "{minutes_ago:50}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_side_1",
+                    "name": "Bash",
+                    "input": {
+                      "command": "git push origin toolkit/x"
+                    }
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:45}"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_side_1",
+                    "content": "ok"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:45}"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "Gates to start now, parked, so each begins with no owner turn (1):",
+          "- the review of PR #5 (#7) (assignment id g2-7-pr5-1): its builder is at work and no review is parked beside it"
+        ],
+        "context_excludes": [
+          "Ready for the next gate"
+        ]
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-ready-review-parked-stops",
       "source": "turn-end owed check (#1808 row 8; 7-8 Dec 2026: six READY_FOR_G2 builders beside six reviews parked with no go-ahead showed only as generic results): the same builder beside its review parked here with no go-ahead names the parked review",
       "hosts": [
@@ -7728,7 +8070,7 @@
       "expect": {
         "decision": "deny",
         "reason": "toolkit-owed-check-hook",
-        "context_contains": ["so the app may refuse session starts in it (it allows one case: a side-sessions-event turn right after the owner's own turn", "call start_session once for each start named above"]
+        "context_contains": ["The app may refuse session starts in this turn (it allows them in a turn the owner's own message opened and in a side-session event right after one)", "call start_session once for each start named above"]
       },
       "note": "A turn a side-session event opened: the owed agent UAT start is asked for once, and a refused one waits for the owner's next message.",
       "status": "pass"
