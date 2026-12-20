@@ -952,6 +952,120 @@
       "status": "pass"
     },
     {
+      "id": "GOV.prompt-waiting-starts-no-row-yet",
+      "source": "#1808 row 18: Claude Code from 2.1.347 writes a message's opening row only after the prompt hook ran, so none of 89 owner turns with a waiting start got the line; with no row for the prompt it is listed, with what to do if someone else sent the message",
+      "hosts": [
+        "claude"
+      ],
+      "event": "UserPromptSubmit",
+      "payload": {
+        "prompt": "K",
+        "prompt_id": "00000000-0000-4000-8000-00000000a001"
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:35}",
+            "sessionId": "hook-pack",
+            "turnPosition": {
+              "promptIndex": 1,
+              "turnIndex": 1
+            },
+            "isMeta": true,
+            "turnOrigin": "system",
+            "message": {
+              "role": "user",
+              "content": "<side-sessions-event>done</side-sessions-event>"
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:30}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "stop_reason": "tool_use",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Gate: G1\nRoute: owner-claude BUILDER {pin-model:owner-claude/BUILDER}/high\nAssignment: g1-fixture\nBuild it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:30}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_start_1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you."
+                    }
+                  ],
+                  "is_error": true
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:29}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "stop_reason": "end_turn",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Done."
+                }
+              ]
+            }
+          },
+          {
+            "type": "system",
+            "subtype": "stop_hook_summary",
+            "timestamp": "{minutes_ago:29}",
+            "sessionId": "hook-pack",
+            "toolUseID": "stop-1",
+            "hookErrors": []
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "Start it first, before any other tool call, each with its same title and brief: G1 fixture.",
+          "If another session or the app sent this message, start none of them now."
+        ],
+        "context_excludes": [
+          "say go"
+        ]
+      },
+      "note": "The same chat as the row above, before the app wrote the opening row of this message.",
+      "status": "pass"
+    },
+    {
       "id": "GOV.prompt-waiting-starts-peer-silent",
       "source": "#1467 S1 (R3, INT-TK421-1581): a session start the app refused waits for the owner's next message: never an owner ask or a stop; the prompt hook lists it at the top of an owner-opened turn",
       "hosts": [
