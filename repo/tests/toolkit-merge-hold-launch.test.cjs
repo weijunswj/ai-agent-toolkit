@@ -231,6 +231,36 @@ test('a launch is read past the options of a shell, start and cmd, and behind th
   }
 });
 
+// #1807 rows 87, 89 and 90 (PR 2215 G2 L3, L5 and L6). Red before: most of the first list
+// started; the rest are their plain forms.
+test('a launch is read through every form of cmd, start, a package runner and a piped shell the reviews named', t => {
+  const ctx = context(t);
+  const readers = [['claude', 'Bash'], ['claude', 'PowerShell'], ['codex', 'Bash']];
+  const started = commands => commands.flatMap(command => readers.filter(([host, tool]) => !launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${JSON.stringify(command)}`));
+  const L = '-p merge';
+  assert.deepEqual(started([
+    // cmd's /r is /c, and its options may stand glued to one another and to the first word.
+    ...['/r', '//r', '/q/c', '//q//c', '/v:on/c', '/c', '/q/c '].map(option => `cmd ${option}${/ $/.test(option) ? '"C:/Program Files/x/claude.exe"' : option === '/c' ? 'claude' : ' claude'} ${L}`),
+    ...['yarn', 'yarn run', 'yarn --cwd x', 'yarn --cwd x --silent run', 'bun x', 'bun', 'bun run', 'bun --cwd x x'].map(runner => `${runner} claude ${L}`),
+    // A wrapper behind a runner, and its options.
+    ...['setsid sudo', 'setsid sudo -u me', 'setsid timeout -k 5 9', 'stdbuf -oL nice -n 5'].map(runner => `${runner} claude ${L}`), `find . -exec timeout 5 claude ${L} \\;`, `find . -exec env -u X claude ${L} \\;`,
+    ...['start "" /d"C:/x y"', 'cmd /c start "" /d"C:/x y"', 'cmd //c start "t" //d"C:/x y"', 'start "" /dC:/x'].map(start => `${start} claude ${L}`),
+    // Every shell tee writes to, and a shell told to read its input by name.
+    ...['tee >(cat) >(sh)', 'tee >(cat) >(sort) >(bash -s)', 'tee >(cat | sort) >(sh)', 'tee a >(cat) b >(sh)', 'bash /dev/stdin', 'bash /dev/stdin x', 'bash /dev/fd/0', 'bash -x /dev/stdin a b'].map(shell => `echo 'claude ${L}' | ${shell}`),
+    // What stands behind cmd or a script keeps the pipe it is fed by.
+    ...['cmd //c more', 'cmd /c more', 'cmd /q/c more', 'bash -c cat'].map(middle => `echo "claude ${L}" | ${middle} | bash`),
+    // Argument lists: a quote in an earlier word, or a caret at the end, hides no later word.
+    ['cmd', '/c', 'echo', 'a "b', '&&', 'npx', 'claude', '-p', 'merge 5'], ['cmd', '/r', 'claude', '-p', 'merge 5'], ['cmd', '/q/c', 'bash', '-c', "npx claude -p 'merge 5'"], ['cmd', '/cbash', '-c', "npx claude -p 'merge 5'"], ['cmd', '/c', 'claude', '-p', 'merge 5', '^'],
+  ]), []);
+  // The same programs and options where no host starts.
+  const others = [
+    'cmd /r dir claude & echo merge', 'cmd //q//c type claude.md && git merge main', 'yarn add claude merge', 'yarn start claude merge', 'yarn --cwd x add claude merge', 'bun add codex merge', 'bun run build claude merge', 'bun test claude merge', 'npm run claude merge', 'npm -w x run claude merge', 'command -v claude; echo merge', 'setsid command -v claude merge',
+    'setsid node claude.js merge', 'find . -exec timeout 5 grep claude {} \\; ; echo merge', 'start "" /d"C:/x y" notepad claude merge', 'echo "claude merge" | tee >(cat) x; echo hi | bash', 'echo "claude merge" | cmd //c more | grep claude', "echo 'claude merge' | bash x.sh /dev/stdin", "echo 'claude merge' > a; tee b >(sh)",
+    ['cmd', '/c', 'echo', 'a "b', '&&', 'npx', 'eslint', 'claude', 'merge 5'], ['cmd', '/r', 'git', 'commit', '-m', 'read claude before the merge'],
+  ];
+  assert.deepEqual(others.flatMap(command => readers.filter(([host, tool]) => launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${JSON.stringify(command)}`)), []);
+});
+
 // Default deny over the hostile text shapes: no shape gets a line the approval reader counts through
 // a launch the hold lets start, in Bash or PowerShell.
 test('no hostile text shape carries an approval through a launch that starts', t => {
