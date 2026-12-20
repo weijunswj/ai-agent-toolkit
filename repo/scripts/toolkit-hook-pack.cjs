@@ -190,7 +190,7 @@ function fixtureErrors(fixture) {
       || Object.keys(entry).some(key => !['chat', 'gate', 'state', 'head', 'branch', 'plan', 'broken'].includes(key))))) errors.push('fixture.gate_chats is unreadable, or a list of { chat, gate, state?, head|branch|plan?, broken? } with a repository');
   if (fixture.owed_check_aged_hours !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || typeof fixture.owed_check_aged_hours !== 'number'
     || !(fixture.owed_check_aged_hours > 0) || fixture.owed_check_aged_hours > 24 * 30)) errors.push('fixture.owed_check_aged_hours needs an enabled repository and a number of hours above 0, at most 720');
-  if (fixture.slow_ci !== undefined && !['shards', 'lopsided'].includes(fixture.slow_ci)) errors.push('fixture.slow_ci is shards or lopsided: a daily slow-CI result not shown yet');
+  if (fixture.slow_ci !== undefined && !['shards', 'lopsided', 'both'].includes(fixture.slow_ci)) errors.push('fixture.slow_ci is shards, lopsided or both: a daily slow-CI result not shown yet');
   if (fixture.agent_uats !== undefined && (!Array.isArray(fixture.attention_net) || !(fixture.agent_uats === 'not-recorded' || (Array.isArray(fixture.agent_uats) && fixture.agent_uats.every(entry => entry && Number.isInteger(entry.issue) && entry.issue > 0 && (entry.pr === undefined || (Number.isInteger(entry.pr) && entry.pr > 0)) && Object.keys(entry).every(key => ['issue', 'pr'].includes(key))))))) errors.push('fixture.agent_uats needs attention_net, and is not-recorded or entries { issue, pr? }');
   if (fixture.builders !== undefined && (!Array.isArray(fixture.attention_net) || !Array.isArray(fixture.builders) || !Array.isArray(fixture.desktop_sessions)
     || fixture.builders.some(entry => !entry || !Number.isInteger(entry.issue) || entry.issue < 1 || !Number.isInteger(entry.pr) || entry.pr < 1
@@ -648,10 +648,12 @@ class Fixture {
     // so no background check is due.
     if (spec.slow_ci) {
       const { SlowCiRecord } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-slow-ci.cjs'));
-      const finding = spec.slow_ci === 'shards'
-        ? { level: 'GAP', check: 'speed.shards', facts: { job: 'CI / Validate app', seconds: 2880, shards: 5, tests: 142 } }
-        : { level: 'GAP', check: 'speed.shards-lopsided', facts: { slow: 'CI / Tests (1)', slow_seconds: 900, fast: 'CI / Tests (2)', fast_seconds: 300 } };
-      const saved = new SlowCiRecord({ registryOptions: { userHome: this.home, testOnly: true }, now: () => this.#now() }).record(this.work, { items: [finding] });
+      const findings = {
+        shards: { level: 'GAP', check: 'speed.shards', facts: { job: 'CI / Validate app', seconds: 2880, shards: 5, tests: 142 } },
+        lopsided: { level: 'GAP', check: 'speed.shards-lopsided', facts: { slow: 'CI / Tests (1)', slow_seconds: 900, fast: 'CI / Tests (2)', fast_seconds: 300 } },
+      };
+      const items = spec.slow_ci === 'both' ? Object.values(findings) : [findings[spec.slow_ci]];
+      const saved = new SlowCiRecord({ registryOptions: { userHome: this.home, testOnly: true }, now: () => this.#now() }).record(this.work, { items });
       if (!saved) throw new Error('the fixture slow-CI result could not be saved');
     }
     // The Claude Code entry point the session runs in, as the host names it.
