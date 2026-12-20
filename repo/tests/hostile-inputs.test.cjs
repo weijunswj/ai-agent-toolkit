@@ -241,9 +241,11 @@ test('H-06: waiting for a turn is no work, and a reader that goes back over its 
   const text = size => 'a'.repeat(size);
   const waits = hostile.timing(given => Atomics.wait(pause, 0, 0, (given.length / 64) ** 2 / 64), text, { startSize: 1024, maxSize: 1 << 12 });
   assert.ok(waits.ok, waits.message);
+  // Its scan is the engine's own search: a loop over characters runs up to 1.6 times slower in many short calls than
+  // in one long call, so its growth came out anywhere from 8 to 16.
   const back = hostile.timing(given => {
     let seen = 0;
-    for (let at = 0; at < given.length; at += 16) for (let from = at; from < given.length; from += 16) seen += given.charCodeAt(from);
+    for (let at = 0; at < given.length; at += 4) seen += given.indexOf('b', at);
     return seen;
   }, text, { maxSize: 1 << 18 });
   assert.equal(back.ok, false, back.message);
