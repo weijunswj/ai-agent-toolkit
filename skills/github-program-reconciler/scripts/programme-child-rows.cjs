@@ -52,7 +52,7 @@ function sectionOf(body, heading) {
 //     STATE line) whose status cell starts MERGED and whose Merged SHA cell links a full commit.
 // Only a row in that subset counts as ticked, and only such a STATE row as merged: a deeper indent, another marker or
 // check character, or any other shape is never read as either. `done_when` counts the rows under DONE WHEN
-// alone (ticked, and all of them), for the graph's Progress count.
+// alone (ticked, and all of them), for the graph's Progress count, finished rows that moved off the page included.
 const ROW_WORDS = /^\s*(?:[-*+]|\d{1,9}[.)])\s+\[[\sxX]\](?:\s|$)/;
 const BOX_WORDS = /^\[[\sxX]\](?:\s|$)/;
 const ROW_MARK = /^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)?\[[\sxX]\]\s*/;
@@ -82,14 +82,46 @@ function rowOf(line, next) {
   return { ticked: false, nested, text: words.replace(ROW_MARK, '').trim() };
 }
 
+// The one line a page keeps for its finished rows that moved off it (programme-moved-rows.cjs), under DONE WHEN: how many, and the number of
+// each with a link to the comment on the task that holds it in full, as `Finished rows moved off this page (4): [1-3](<link>), [5](<link>).`
+// They still count, ticked, so a line that starts so and reads otherwise is a doubt: the page then never reads as all done. One changed by
+// hand until it no longer starts so is plain text, and its rows drop out of the count.
+const MOVED_OFF = /^Finished rows moved off this page\b/;
+const anyMoved = body => /^Finished rows moved off this page\b/m.test(String(body || ''));
+const MOVED_PART = /^\[([1-9][0-9, -]*)\]\((https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/[1-9][0-9]{0,8}#issuecomment-[1-9][0-9]{0,19})\)$/;
+const spans = numbers => numbers.reduce((runs, number) => { const run = runs.at(-1); if (run && run[1] === number - 1) run[1] = number; else runs.push([number, number]); return runs; }, [])
+  .map(([from, to]) => (from === to ? `${from}` : `${from}-${to}`)).join(', ');
+// The line for `off` ([{ number, url }]), each comment once, in the order of its lowest number; '' with none.
+function movedOffLine(off) {
+  if (!off.length) return '';
+  const parts = new Map();
+  for (const { number, url } of [...off].sort((a, b) => a.number - b.number)) parts.set(url, [...(parts.get(url) || []), number]);
+  return `Finished rows moved off this page (${off.length}): ${[...parts].map(([url, numbers]) => `[${spans(numbers)}](${url})`).join(', ')}.`;
+}
+// What such a line says, or null when it is not exactly the line movedOffLine writes.
+function readMovedOff(text) {
+  const said = /^Finished rows moved off this page \([1-9][0-9]{0,3}\): (.+)\.[ \t]*$/.exec(text);
+  const off = [];
+  for (const part of said ? said[1].split(/, (?=\[)/) : []) {
+    const read = MOVED_PART.exec(part);
+    if (!read) return null;
+    for (const span of read[1].split(', ')) {
+      const [from, to = from] = span.split('-').map(Number);
+      if (!(from >= 1 && to >= from && to <= ROW_NUMBER_MAX)) return null;
+      for (let number = from; number <= to; number += 1) off.push({ number, url: read[2] });
+    }
+  }
+  return new Set(off.map(({ number }) => number)).size === off.length && movedOffLine(off) === text.trimEnd() ? off : null;
+}
+
 // The one line walk every row reader below shares, so the rows the backfill converts are exactly the rows
 // the count then counts. `see(line, index, { doneWhen, rows, generated, row })` sees every line in page order:
 // whether it stands under a DONE WHEN or a ROWS heading (a ROWS heading inside DONE WHEN holds polish rows, which are
 // no DONE WHEN rows; `under` is true there too), between a generated block's BEGIN and END lines, and the row it holds
-// there (rowOf) or null. Returns the page.
+// there (rowOf) or null. `off` are the rows a line there says moved off the page. Returns the page, in doubt from such a line on that cannot be read.
 function walkRows(body, see) {
   const page = pageOf(body);
-  let doneWhen = 0, rows = 0, generated = 0;
+  let doneWhen = 0, rows = 0, generated = 0, doubt = null;
   page.lines.forEach((line, index) => {
     const heading = headingOf(line);
     if (heading) {
@@ -99,19 +131,25 @@ function walkRows(body, see) {
       if (!rows && ROWS.test(heading)) rows = line.level;
     }
     const managed = line.opens ? MANAGED.exec(line.text) : null;
-    see(line, index, { doneWhen: doneWhen > 0 && rows <= doneWhen, under: doneWhen > 0, rows: rows > 0, generated: generated > 0, row: doneWhen || rows ? rowOf(line, page.lines[index + 1]) : null });
+    const inside = doneWhen > 0 && rows <= doneWhen;
+    const off = inside && line.kind === 'text' && line.depth === 0 && !line.hidden && MOVED_OFF.test(line.text) ? readMovedOff(line.text) : undefined;
+    if (off === null) doubt ??= index;
+    see(line, index, { doneWhen: inside, off: off || null, under: doneWhen > 0, rows: rows > 0, generated: generated > 0, row: doneWhen || rows ? rowOf(line, page.lines[index + 1]) : null });
     if (managed) generated = Math.max(0, generated + (managed[1] === 'BEGIN' ? 1 : -1));
   });
-  return page;
+  if (doubt === null || (page.unsure && page.unsure.line <= doubt)) return page;
+  const unsure = { line: doubt, why: 'its line of finished rows moved off the page does not read as written' };
+  return { lines: page.lines, unsure, doubtFrom: () => `line ${doubt + 1}: ${unsure.why}` };
 }
 
 // Polish rows are the checkboxes under the child's ROWS heading, else under DONE WHEN; the result
-// says which it counted, so a body in another shape is visible rather than silently miscounted.
+// says which it counted, so a body in another shape is visible rather than silently miscounted. Rows moved off the page count.
 function polishRows(body) {
   const found = { ROWS: null, 'DONE WHEN': null };
   walkRows(body, (line, index, { doneWhen, rows, row }) => {
     for (const [under, inside] of [['ROWS', rows], ['DONE WHEN', doneWhen]]) if (inside) found[under] = (found[under] || 0) + (row && !row.nested ? 1 : 0);
   });
+  if (found['DONE WHEN'] !== null) found['DONE WHEN'] += movedOff(body).length;
   const under = ['ROWS', 'DONE WHEN'].find(name => found[name] !== null);
   return under ? { rows: found[under], under } : { rows: 0, under: 'no ROWS or DONE WHEN heading' };
 }
@@ -137,8 +175,8 @@ function rowTicks(body) {
   });
   const merged = begins.length === 1 && stops.length === 1 && begins[0] < stops[0]
     ? merges.filter(([index]) => index > begins[0] && index < stops[0]).map(([, number]) => number) : [];
-  const more = page.unsure ? 1 : 0;
-  return { ticked, unticked: unticked + more, merged: [...new Set(merged)].sort((a, b) => a - b), done_when: { ticked: doneTicked, total: doneTotal + more } };
+  const more = page.unsure ? 1 : 0, off = movedOff(body).length;
+  return { ticked: ticked + off, unticked: unticked + more, merged: [...new Set(merged)].sort((a, b) => a - b), done_when: { ticked: doneTicked + off, total: doneTotal + off + more } };
 }
 
 // A row's number, the id a PR's Rows line names, stands at the start of its text (`**12.** `), and one hidden line under the
@@ -149,36 +187,45 @@ const ROW_NUMBER_MAX = 9999;
 const numbersLine = last => `<!-- programme-rows last=${last} -->`;
 
 // The DONE WHEN checkbox rows rowTicks counts and their numbers, the one place that says which row has which number:
-// { numbered, last, marks, heading, rows }. `rows` is in page order: { id, number, ticked, text, line, sure, top }, text after the box and the
+// { numbered, last, marks, heading, rows, off, offLines }. `rows` is in page order: { id, number, ticked, text, line, sure, top }, text after the box and the
 // number, the 0-based line it stands on, whether GitHub certainly draws it there and whether it is in no other row.
 //   - On a page with no number yet (`numbered` false) a row's id is its place.
 //   - On a numbered page it is the number the row shows. A row with none (added by hand) and rows that share one have the id null:
 //     no Rows line names them until row-write gives them a number, so a claim never lands on a row it did not mean.
 // `last` is the highest number given, `marks` the lines that hold it and `heading` the line of the first DONE WHEN heading (null: none).
+// `off` are the finished rows that moved off the page, [{ number, url }], and `offLines` the lines that say so. Two writers at once may each
+// put one there, so they are read as one; a row that stands on the page is on it, whatever such a line says.
 function doneWhenNumbers(body) {
-  const rows = [], marks = [];
+  const rows = [], marks = [], offLines = [], moved = new Map();
   let heading = null;
-  walkRows(body, (line, index, { doneWhen, row }) => {
+  walkRows(body, (line, index, { doneWhen, row, off }) => {
     if (!doneWhen) return;
     heading ??= index;
+    if (off) offLines.push(index);
+    for (const { number, url } of off || []) if (!moved.has(number)) moved.set(number, url);
     const mark = line.opens ? NUMBERS_LINE.exec(line.text) : null;
     if (mark) marks.push({ line: index, last: Number(mark[1]) });
     if (!row || row.nested) return;
     const number = ROW_NUMBER.exec(row.text);
     rows.push({ id: null, number: number ? Number(number[1]) : null, ticked: row.ticked, text: number ? row.text.slice(number[0].length) : row.text, line: index, sure: line.sure, top: line.depth <= 2 });
   });
-  const numbered = marks.length > 0 || rows.some(row => row.number !== null);
+  for (const { number } of rows) moved.delete(number);
+  const off = [...moved].map(([number, url]) => ({ number, url })).sort((a, b) => a.number - b.number);
+  const numbered = marks.length > 0 || offLines.length > 0 || rows.some(row => row.number !== null);
   const held = new Map();
   for (const { number } of rows) held.set(number, (held.get(number) || 0) + 1);
   rows.forEach((row, index) => { row.id = !numbered ? index + 1 : row.number !== null && held.get(row.number) === 1 ? row.number : null; });
-  return { numbered, last: numbered ? Math.max(0, ...marks.map(mark => mark.last), ...rows.map(row => row.number || 0)) : rows.length, marks, heading, rows };
+  return { numbered, last: numbered ? Math.max(0, ...marks.map(mark => mark.last), ...[...rows, ...off].map(row => row.number || 0)) : rows.length, marks, heading, rows, off, offLines };
 }
-const doneWhenChecks = body => doneWhenNumbers(body).rows;
+// Every DONE WHEN row a reader counts: those on the page, then those that moved off it, each ticked, with `copy` the link to its comment.
+const movedOff = body => (anyMoved(body) ? doneWhenNumbers(body).off : []);
+const movedRow = ({ number, url }) => ({ id: number, number, ticked: true, text: `finished, and kept in full at ${url}`, line: null, sure: true, top: true, copy: url });
+const doneWhenChecks = body => { const { rows, off } = doneWhenNumbers(body); return [...rows, ...off.map(movedRow)]; };
 // A row that says its work went to another task: the task's number.
 const MOVED = /\bmoved to #([1-9][0-9]{0,8})\b/i;
 
 // Why a page's rows cannot be read for certain, in plain words, or null.
-const unreadable = body => pageOf(body).doubtFrom();
+const unreadable = body => (anyMoved(body) ? walkRows(body, () => {}) : pageOf(body)).doubtFrom();
 
 // What the DONE WHEN backfill reads and writes, over the same walk as rowTicks. It converts only a
 // page with no DONE WHEN checkbox row (rowTicks counts none), so a page that already shows a Progress
@@ -351,4 +398,4 @@ function limitsText(open) {
   return `${open.length} accepted known limit${open.length === 1 ? '' : 's'} not holding: ${open.map(entry => `line ${entry.line}: ${entry.problem}`).join('; ')}`;
 }
 
-module.exports = Object.freeze({ POLISH_CAP, DONE_WHEN, MOVED, LIMITS_TITLE, sectionOf, polishRows, uncheckedRows, rowTicks, ROW_NUMBER, ROW_NUMBER_MAX, numbersLine, doneWhenNumbers, doneWhenChecks, unreadable, doneWhenRows, knownLimits, openLimits, limitsNote, limitsText });
+module.exports = Object.freeze({ POLISH_CAP, DONE_WHEN, MOVED, LIMITS_TITLE, sectionOf, polishRows, uncheckedRows, rowTicks, ROW_NUMBER, ROW_NUMBER_MAX, numbersLine, movedOffLine, doneWhenNumbers, doneWhenChecks, unreadable, doneWhenRows, knownLimits, openLimits, limitsNote, limitsText });

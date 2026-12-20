@@ -11,6 +11,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
 const { WRITERS } = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
+const { holdsRows } = require('./toolkit-lookup-records.cjs');
 
 const PAGE = 100;
 // Pages asked for at once in a full read: more gains little and meets GitHub's limit on quick requests.
@@ -44,13 +45,15 @@ const firstLineOf = text => String(text || '').split('\n').map(line => line.trim
 
 const issueOf = raw => ({ id: raw.number, node: raw.node_id, number: raw.number, pull: Boolean(raw.pull_request), merged: Boolean(raw.pull_request?.merged_at),
   title: String(raw.title || ''), body: String(raw.body || ''), state: raw.state, created_at: raw.created_at, association: raw.author_association });
-const commentOf = raw => ({ id: raw.id, node: raw.node_id, issue: Number(String(raw.issue_url).split('/').pop()), body: String(raw.body || ''), created_at: raw.created_at, association: raw.author_association });
-const byWriter = comment => WRITERS.includes(comment.association);
+const commentOf = raw => ({ id: raw.id, node: raw.node_id, issue: Number(String(raw.issue_url).split('/').pop()), body: String(raw.body || ''), created_at: raw.created_at,
+  association: raw.author_association, ...(raw.user?.type === 'Bot' ? { bot: true } : {}) });
+// A comment is read when somebody who can write here posted it, and an app's when it holds rows it moved off a page.
+const byWriter = comment => WRITERS.includes(comment.association) || (comment.bot === true && holdsRows(comment.body));
 
 const CHECK = `query($ids:[ID!]!){nodes(ids:$ids){__typename id
   ... on Issue{number title body state createdAt authorAssociation}
   ... on PullRequest{number title body state merged createdAt authorAssociation}
-  ... on IssueComment{body createdAt authorAssociation}}}`;
+  ... on IssueComment{body createdAt authorAssociation author{__typename}}}}`;
 
 class GitHubSource {
   #repository; #run; #wait;
@@ -140,7 +143,7 @@ class GitHubSource {
       const base = { body: item.body, created_at: item.createdAt, author_association: item.authorAssociation, node_id: item.id };
       if (item.__typename === 'IssueComment') {
         const before = kept(item.id);
-        const comment = commentOf({ ...base, id: before?.id, issue_url: String(before?.issue) });
+        const comment = commentOf({ ...base, user: { type: item.author?.__typename }, id: before?.id, issue_url: String(before?.issue) });
         if (before && byWriter(comment)) result.comments.push(comment); else result.gone.push(item.id);
         return;
       }
