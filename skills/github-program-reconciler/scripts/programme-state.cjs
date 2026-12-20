@@ -9721,7 +9721,7 @@ class Reconciler {
   blockerFacts(observed) {
     const { BlockerFacts } = require('./programme-blockers.cjs');
     return new BlockerFacts({ request: (...args) => this.reader.transport.request(...args), repository: this.binding.repository, prefix: this.binding.record_prefix,
-      history: require('./decision-history.cjs'), readComments: n => this.reader.comments(n), issues: observed.issues, comments: observed.comments, stops: STOPS_PASS, pageRows: rowsReader().pageRows });
+      history: require('./decision-history.cjs'), readComments: n => this.reader.comments(n), issues: observed.issues, comments: observed.comments, stops: STOPS_PASS, pageRows: this.rowMoves?.pageRows ?? rowsReader().pageRows });
   }
 
   // Work queue: AGENT_UAT_UNSTARTED, a landed task whose owed agent UAT has not started

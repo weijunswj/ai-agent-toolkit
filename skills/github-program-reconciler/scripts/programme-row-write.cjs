@@ -229,7 +229,7 @@ function rowMover(writer, binding) {
     ready: numbersKnown(binding) && readersReady(binding, MOVED_ROWS_READERS_SINCE), number: body => withNumbers(body, { first: true }) });
 }
 // The moves a sweep makes (programme-state.cjs Reconciler `rowMoves`).
-const sweepMoves = ({ transport, repository, binding, pause }) => new SweepMoves({ transport, mover: through => rowMover(pageWriter({ transport: through, repository }, { pause }), binding) });
+const sweepMoves = ({ transport, repository, binding, pause }) => new SweepMoves({ transport, repository, mover: through => rowMover(pageWriter({ transport: through, repository }, { pause }), binding) });
 // What a command that wrote these pages says of it: a move that fails leaves the rows where they were, so it never fails the command.
 function movedOff(writer, binding, issues) {
   const said = {}, mover = rowMover(writer, binding);

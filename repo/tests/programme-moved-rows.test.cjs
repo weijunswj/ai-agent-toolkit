@@ -373,6 +373,25 @@ test('#1467 row 180: a pass leaves a closed page alone, moves at most three page
   assert.deepEqual(planOf({ complete: false }), []);
 });
 
+test('#1467 row 180: a stranger\'s copy is never used, a row that no longer reads as its copy stays, few finished rows wait, and a moved row\'s number is not given again', () => {
+  const { copyText, takeOff } = require(path.join(SCRIPTS, 'programme-moved-rows.cjs'));
+  const page = pageOf({ open: [3] }), fake = github(page);
+  const text = lineOf(page, 5), url = 'https://github.com/acme/app/issues/30#issuecomment-7';
+  fake.request('POST', 'repos/acme/app/issues/30/comments', { body: copyText([{ number: 5, text }]) });
+  const theirs = fake.commentsOf(30)[0].id, real = fake.request.bind(fake), mark = comment => (comment?.id === theirs ? { ...comment, author_association: 'NONE', user: { login: 'stranger', type: 'User' } } : comment);
+  fake.request = (...call) => { const got = real(...call); return call[0] === 'GET' && /\/comments\b/.test(call[1]) ? { ...got, json: Array.isArray(got.json) ? got.json.map(mark) : mark(got.json) } : got; };
+  mover(quiet(fake)).move(30);
+  const ours = fake.commentsOf(30)[1].id;
+  assert.ok(movedLine(bodyOf(fake))[0].includes(`issuecomment-${ours}`) && !movedLine(bodyOf(fake))[0].includes(`issuecomment-${theirs}`));
+  assert.equal(takeOff(new Map([[5, { text: `${text} and more`, url }]]))(page), page);
+  const few = github(pageOf({ open: [1, 2, 3, 4, 5, 6], notes: 52500 }));
+  assert.equal(mover(quiet(few)).move(30), null, `${bodyOf(few).length} characters, two finished rows`);
+  // The page's numbers line is taken off by hand; row 8, the highest, moved off before.
+  fake.issues.get(30).body = bodyOf(fake).replace(`${rows.numbersLine(8)}\n`, '');
+  command(fake, { add: ['A new row'] });
+  assert.deepEqual([onPage(bodyOf(fake)), offPage(bodyOf(fake))], [[3, 9], [1, 2, 4, 5, 6, 7, 8]]);
+});
+
 test('#1467 row 179: with a row above it removed, every reader still finds a row by the number it was given', () => {
   // Four numbered rows; the second was taken off the page by hand after pull request #7 settled row 4.
   const page = pageOf({ count: 4, open: [1, 4], notes: 100 });
@@ -398,6 +417,34 @@ test('#1467 row 180: a pass whose move GitHub refuses keeps every row and still 
   assert.match(moves(ran)[0].detail, /No row left the page/);
   assert.equal(onPage(bodyOf(fx.fake)).length, 8);
   assert.match(bodyOf(fx.fake), /BEGIN STATE /);
+});
+
+test('#1467 row 180: a blocker on a row reads met once the row is ticked and moved off its full page, by number and by label, and a dropped row stays there to read dead', () => {
+  const audit = `- [ ] **1.** **Audit rows:** ${FILL}`, docs = `- [ ] **2.** **Docs:** ${FILL}`, small = pageOf({ notes: 100, open: [1] });
+  const fx = programme({ 30: pageOf({ open: [3], extra: { 1: audit, 2: docs } }), 31: small, 32: small, 33: small, 34: small });
+  const holder = { session: 'controller-1', prefix: 'INT-TK421-' };
+  const block = (issue, blocker) => { const file = path.join(tmp(), 'patch.json'); fs.writeFileSync(file, JSON.stringify({ blockers: [blocker] })); return fx.command(['update', '--issue', String(issue), '--patch', file]); };
+  const waits = { 31: 'task #30 row 1: the audit', 32: 'task #30 row Audit rows: the audit', 33: 'task #30 row 2: the docs', 34: 'task #30 row Docs: the docs' };
+  for (const [issue, blocker] of Object.entries(waits)) {
+    // Started and stopped, so the sweep and the turn end both check its blockers.
+    fx.store.mutate('child', Number(issue), { writer: holder, parentDoc: fx.parent(), change: doc => state.interruptGate(state.assignGate({ ...doc, lifecycle: 'ACTIVE' }, { assignment: `g1-${issue}-a`, role: 'G1' }), { reason: 'stopped' }) });
+    block(issue, blocker);
+  }
+  const results = () => Object.fromEntries(fx.command(['status', '--turn-end']).blocked.map(task => [task.issue, task.entries.map(entry => entry.result).join()]));
+  assert.deepEqual(results(), { 31: 'unmet', 32: 'unmet', 33: 'unmet', 34: 'unmet' });
+  // Row 2 is dropped by hand; ticking row 1 then moves it at once.
+  fx.fake.issues.get(30).body = bodyOf(fx.fake).replace(docs, `- [x] **2.** ~~**Docs:** ${FILL}~~ **Dropped (owner):** not built.`);
+  fx.command(['row-write', '--issue', '30', '--tick', '1']);
+  assert.deepEqual([onPage(bodyOf(fx.fake)), offPage(bodyOf(fx.fake))], [[2, 3], [1, 4, 5, 6, 7, 8]]);
+  assert.deepEqual(results(), { 31: 'met', 32: 'met', 33: 'dead', 34: 'dead' });
+  const ran = fx.command(['refresh']), found = code => state.openFindings(fx.parent().attention).filter(entry => entry.code === code).map(entry => entry.issue).sort();
+  assert.deepEqual([found('UNBLOCKED'), found('BLOCKER_DEAD'), found('BLOCKED_RECHECK')], [[31, 32], [33, 34], []], JSON.stringify(ran.findings));
+  // update knows a moved row too, by its label as well as its number.
+  const settled = [['task #30 row 1: again', /row 1 of #30 is ticked already/], ['task #30 row Audit rows: again', /row Audit rows of #30 is ticked already/], ['task #30: its audit rows land first', /row 1 of #30 is settled already/], ['task #30 row 99: none', /#30 has no row 99/]];
+  for (const [blocker, why] of settled) assert.throws(() => block(31, blocker), error => error.code === 'PATCH_REFUSED' && why.test(error.message), blocker);
+  // A copy that is gone leaves its label unread: that is never met and never dead.
+  fx.fake.comments.clear();
+  assert.deepEqual(results(), { 31: 'met', 32: 'unreadable', 33: 'dead', 34: 'dead' });
 });
 
 test('#1467 row 180: an older copy that may still read the page keeps the sweep from moving rows', () => {

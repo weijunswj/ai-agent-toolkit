@@ -157,14 +157,16 @@ function checkBlocker(text, facts, compare, own = {}) {
 // removed row never reads met; 'unsure' when the page cannot be read for certain, gives its rows no numbers (a place
 // moves when a row is added) or has two rows of that name.
 function rowOn(page, issue, id, pageRows) {
-  const read = pageRows(page.body);
-  if (read.unreadable) return { state: 'unsure', why: `#${issue}: ${read.unreadable}` };
   const numeric = /^[1-9][0-9]{0,3}$/.test(id);
+  // The label of a finished row that moved off the page is only in its copy, which the reader takes the task for.
+  const read = numeric ? pageRows(page.body) : pageRows(page.body, issue);
+  if (read.unreadable) return { state: 'unsure', why: `#${issue}: ${read.unreadable}` };
   if (numeric && !read.numbered && read.rows.length) return { state: 'unsure', why: `the rows of #${issue} have no numbers yet` };
   const words = text => String(text || '').replace(/\s+/g, ' ').trim().replace(/[:.]$/, '').toLowerCase();
   const named = read.rows.filter(row => (numeric ? row.id === Number(id) : row.label && [words(row.label), words(row.label.replace(/ \([^()]*\):?$/, ''))].includes(words(id))));
   if (named.length > 1) return { state: 'unsure', why: `#${issue} has ${named.length} rows named ${id}` };
   const [row] = named;
+  if (!row && !numeric && read.rows.some(entry => entry.copy)) return { state: 'unsure', why: `#${issue} has no row ${id}, and finished rows moved off its page whose words cannot be read: name the row by its number` };
   if (!row) return { state: 'gone', why: `#${issue} has no row ${id}` };
   const number = row.id === null ? {} : { number: row.id };
   if (row.moved) return { state: 'gone', ...number, why: `row ${id} of #${issue} moved to #${row.moved}` };
@@ -193,7 +195,7 @@ function recheck(blockers, facts, compare, own = {}) {
 // GitHub transport's request, `comments(n)` reads an issue's comments, `issues` and `comments` maps hold
 // what the caller read already, and `version` gives the version to compare against (a function
 // returning 'x.y.z', null when none applies, undefined when unread), else this repository's main
-// version file is read. `pageRows` reads the rows of a page (programme-rows.cjs). A read that fails is undefined (not read); a missing issue, pull request or
+// version file is read. `pageRows` reads the rows of a page (programme-rows.cjs; with the task named, programme-moved-rows.cjs rowReader). A read that fails is undefined (not read); a missing issue, pull request or
 // version file null. An error whose code is in `stops` (a pass stop) is never swallowed.
 class BlockerFacts {
   constructor({ request, repository, prefix, history, readComments, issues = new Map(), comments = new Map(), version = null, stops = new Set(), pageRows }) {

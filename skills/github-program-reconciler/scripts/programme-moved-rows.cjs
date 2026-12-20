@@ -18,7 +18,7 @@ const { ROW_WORDS, plain, headingEnd, rowEnd, misread } = require('./programme-r
 const { COMMENT_LIMIT, digest, marker } = require('./programme-page-archive.cjs');
 const { ProgrammeError } = require('./resolve-executable.cjs');
 const { WRITERS } = require('./g2-verdict.cjs');
-const { prClaims } = require('./programme-rows.cjs');
+const { prClaims, pageRows, DROPPED_ROW } = require('./programme-rows.cjs');
 
 const MOVE_AT = 55000; // the size from which the sweep calls a page near its limit (programme-state.cjs SAFE_LIMIT)
 // A page full of open rows would else get one more comment for each row ticked; from MOVE_ANY on every row counts.
@@ -38,7 +38,6 @@ function blocksOf(read, lines) {
   });
 }
 
-const MOVED_ON = /\bmoved to #[1-9]/i;
 // A row of its own under it, open or counted apart.
 const MORE_BOXES = /\n[^\n]*\[[ xX]\]/;
 // A comment tells everybody it names, and the row named them once already.
@@ -46,13 +45,14 @@ const NAMES_SOMEBODY = /(?:^|[^\w`/.@-])@[A-Za-z\d]/;
 const PR_TAG = /\*\*PR ([1-9][0-9]{0,8}) G2/g;
 
 // The rows that leave a page now, [] while it is not full: ticked whole, in no open pull request (`open`: [{ number, body }]) by its
-// rows line or a review tag, and with nothing `screen` keeps off a public comment. A row moved to another task stays: readers tell it by its words.
+// rows line or a review tag, and with nothing `screen` keeps off a public comment. A row that moved to another task or was dropped stays:
+// readers tell it by its words.
 function dueRows(body, { issue, open, repository, parent = null, screen = () => [] }) {
   if (body.length < MOVE_AT || rows.unreadable(body)) return [];
   const read = rows.doneWhenNumbers(body), { lines } = readPage(body);
   const working = new Set(open.map(pr => pr.number));
   const claimed = new Set(open.flatMap(pr => prClaims(pr.body, { parent, repository }).claims.get(issue)?.items?.map(item => item.id) ?? []));
-  const due = blocksOf(read, lines).filter(row => row.ticked && row.sure && !claimed.has(row.number) && !MORE_BOXES.test(row.text) && !MOVED_ON.test(row.words) && !NAMES_SOMEBODY.test(row.text)
+  const due = blocksOf(read, lines).filter(row => row.ticked && row.sure && !claimed.has(row.number) && !MORE_BOXES.test(row.text) && !rows.MOVED.test(row.words) && !DROPPED_ROW.test(row.words) && !NAMES_SOMEBODY.test(row.text)
     && ![...row.text.matchAll(PR_TAG)].some(([, pr]) => working.has(Number(pr))) && !screen(row.text).length && readCopy(copyText([row]))?.get(row.number) === row.text);
   return body.length >= MOVE_ANY || due.reduce((size, row) => size + row.text.length, 0) >= MOVE_LEAST ? due : [];
 }
@@ -216,6 +216,18 @@ class RowCopies {
   }
 }
 
+// programme-rows.cjs `pageRows` for a caller that asks for rows by their labels: with the page's task named, a finished row that moved off it is
+// read from its copy, and one whose copy is gone stays as the page gives it, with `copy`.
+const rowReader = ({ request, repository }) => (body, issue = null) => {
+  const read = pageRows(body);
+  if (issue === null || !read.rows?.some(row => row.copy)) return read;
+  const copies = new Map(new RowCopies({ transport: { request }, repository, issue }).list().map(copy => [copy.url, copy.rows]));
+  return { ...read, rows: read.rows.map(row => {
+    const text = row.copy && copies.get(row.copy)?.get(row.id);
+    return text ? { ...pageRows(`## DONE WHEN\n\n${text}`).rows[0], id: row.id } : row;
+  }) };
+};
+
 // ---- The move ----
 
 // Moves the finished rows off one full page. `writer` is the page writer (programme-row-write.cjs), `ready` whether every Toolkit copy that
@@ -263,9 +275,9 @@ class RowMover {
 const MOVES_PER_PASS = 3;
 
 // The moves of one pass. `mover(transport)` gives its RowMover. A move reads the page and the open pull requests again and is safe to run
-// twice, so it keeps no intent: one a crash cut short is planned again from the page.
+// twice, so it keeps no intent: one a crash cut short is planned again from the page. `pageRows` is the pass's reader of rows (rowReader).
 class SweepMoves {
-  constructor({ transport, mover }) { Object.assign(this, { transport, mover }); }
+  constructor({ transport, mover, repository }) { Object.assign(this, { transport, mover, pageRows: rowReader({ request: (...args) => transport.request(...args), repository }) }); }
 
   // The effects for the open tasks that `takes` lets this pass act on. A pass that did not read every open pull request moves nothing. A page
   // that refuses to be read for a move (`refused`: why) is named and left as it is, and takes no other page's place in the pass.
@@ -310,4 +322,4 @@ class SweepMoves {
   }
 }
 
-module.exports = Object.freeze({ MOVE_AT, RowCopies, RowMover, SweepMoves, bringBack, copyText, dueRows, readCopy, takeOff });
+module.exports = Object.freeze({ MOVE_AT, RowCopies, RowMover, SweepMoves, bringBack, copyText, dueRows, readCopy, rowReader, takeOff });
