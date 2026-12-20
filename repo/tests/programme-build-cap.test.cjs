@@ -450,6 +450,22 @@ test('row 113: assigning a G2 over an accepted G2, with or without --supersede, 
   assert.match(build.assign('G1', 'g1-a2').error.message, /--role G1 --assignment g1-a2 --reason <why>, with --for-pr <n> for a fix round on its open PR\)/);
 });
 
+test('row 129: a fix round refused for --supersede with nothing live names the same fix round, which starts over the cap', () => {
+  const fx = fixture();
+  fx.openPrs(OPEN_PR_CAP + 2);
+  fx.github.addPr(150, { head: sha(150), contexts: GREEN, branch: 'task/424', body: `Refs #${TASK}` });
+  fx.setGate(TASK, { role: 'G2', state: 'RETIRED', assignment: { id: 'g2-a1', role: 'G2' } });
+  const run = fx.assign('G1', 'g1-fix', { extra: ['--supersede', '--reason', 'review findings', '--for-pr', '150'] });
+  fx.refuses(run, 'GATE_STATE', 'nothing live');
+  // Red before: the command had no --for-pr, so it was held as a new build over the cap.
+  const started = fx.run(named(run, 'assign'));
+  assert.equal(started.error, null, started.error?.message);
+  assert.deepEqual(fx.child(TASK).private.fix_round, { assignment: 'g1-fix', pr: 150 });
+  // Without one, none is named.
+  fx.setGate(TASK, { role: 'G2', state: 'RETIRED', assignment: { id: 'g2-a1', role: 'G2' } });
+  assert.doesNotMatch(fx.assign('G2', 'g2-a2', { extra: ['--supersede', '--reason', 'x'] }).error.message, /for-pr/);
+});
+
 test('row 113: a G1 return refused as EVIDENCE_STALE names the G2 to assign, and one sent back says the same head needs a second return', () => {
   const returned = () => {
     const fx = fixture();
