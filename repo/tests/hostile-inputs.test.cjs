@@ -235,7 +235,7 @@ test('H-06: waiting for a turn is no work, and a reader that goes back over its 
     let seen = 0;
     for (let at = 0; at < given.length; at += 16) for (let from = at; from < given.length; from += 16) seen += given.charCodeAt(from);
     return seen;
-  }, text, { maxSize: 1 << 17 });
+  }, text, { maxSize: 1 << 18 });
   assert.equal(back.ok, false, back.message);
 });
 
