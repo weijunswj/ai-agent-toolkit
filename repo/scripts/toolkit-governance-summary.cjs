@@ -281,29 +281,33 @@ function settingsRows(reads) {
   const protection = require('./toolkit-governance-protection.cjs');
   const security = require('./toolkit-governance-security.cjs');
   const changes = [];
+  // What each part of the fix changes, by the part's name, so a yes to the fix is spent once any part of it
+  // reads back in place (toolkit-governance-standing.cjs inPlace, which reads these names).
+  const fixParts = {};
+  const offerPart = (part, change) => { changes.push(change); fixParts[part] = change; };
   const ownRulesets = [];
   const dependabotRulesets = [];
   const rules = { on: [], drift: [], free: [], waiting: [], after: [], controller: [], unread: [], held: [] };
   const findings = [];
   // The checks a held setting waits on: the controller's task for each names what it waits for.
   const heldChecks = [];
-  const rulesetPart = (result, { on, missing, change }) => {
+  const rulesetPart = (result, { key, on, missing, change }) => {
     if (!result || result.status === 'not-applicable') return;
     if (result.status === 'present') rules.on.push(on);
     else if (result.status === 'not-enforceable') rules.free.push(on);
-    else if (result.status === 'missing') { rules.drift.push(missing); changes.push(change); }
+    else if (result.status === 'missing') { rules.drift.push(missing); offerPart(`ruleset:${key}`, change); }
     else if (result.status === 'old-shape') {
       // Each one named, the repository's own included: the yes changes exactly the ones shown.
       for (const entry of result.old) {
         rules.drift.push(`the "${entry.name}" ruleset stops Dependabot updating its own pull requests`);
-        changes.push(`leaves Dependabot's own branches out of ${entry.toolkit ? 'the' : 'the repository\'s own'} "${entry.name}" ruleset, so Dependabot can update its pull requests (every other branch stays covered)`);
+        offerPart(`ruleset:old-${entry.id}`, `leaves Dependabot's own branches out of ${entry.toolkit ? 'the' : 'the repository\'s own'} "${entry.name}" ruleset, so Dependabot can update its pull requests (every other branch stays covered)`);
         if (!entry.toolkit) dependabotRulesets.push({ id: entry.id, name: entry.name });
       }
     }
     else rules.unread.push({ name: on, why: unreadWhy(result.reason) });
   };
-  rulesetPart(reads.rulesetResult, { on: 'the no-force-push ruleset', missing: 'no ruleset blocks force pushes', change: `adds the "${rulesets.RULESET_NAME}" ruleset (every branch but Dependabot's own, no bypass)` });
-  rulesetPart(reads.keepState, { on: 'the ruleset that keeps the programme state branch', missing: 'no ruleset keeps the programme state branch', change: `adds the "${rulesets.KEEP_STATE_RULESET_NAME}" ruleset (that branch only, no deletion, no bypass)` });
+  rulesetPart(reads.rulesetResult, { key: 'no-force-push', on: 'the no-force-push ruleset', missing: 'no ruleset blocks force pushes', change: `adds the "${rulesets.RULESET_NAME}" ruleset (every branch but Dependabot's own, no bypass)` });
+  rulesetPart(reads.keepState, { key: 'keep-state', on: 'the ruleset that keeps the programme state branch', missing: 'no ruleset keeps the programme state branch', change: `adds the "${rulesets.KEEP_STATE_RULESET_NAME}" ruleset (that branch only, no deletion, no bypass)` });
   const branch = reads.protectionResult;
   const name = 'default-branch protection';
   // Whether this yes adds Toolkit's ruleset on the default branch, for the security settings below.
@@ -343,14 +347,14 @@ function settingsRows(reads) {
     // The repository's own ruleset changes governance needs (owner decision INT-TK421-1398): in the
     // same one yes, each with its before and after.
     const own = !unreadCheck && Array.isArray(branch.own_rulesets) ? branch.own_rulesets : [];
-    for (const entry of own) { changes.push(protection.ownRulesetWords(entry)); ownRulesets.push(entry); }
+    for (const entry of own) { offerPart(`own:${entry.id}`, protection.ownRulesetWords(entry)); ownRulesets.push(entry); }
     if (unreadCheck) { rules.unread.push({ name, why: unreadWhy(unreadCheck.details[0]) }); protectionCause = 'unread'; }
     else if (offer.offered) {
       protectionInYes = true;
       rules.drift.push(...settingsDrift);
       // Written after the own ruleset change, only where that change leaves it needed (governance review, 28 November 2026).
       const stillNeeded = own.length ? ` where still needed after the change to the repository's own ${own.length === 1 ? 'ruleset' : 'rulesets'}` : '';
-      changes.push(`${branch.toolkit_ruleset ? 'updates' : 'adds'} the "${protection.RULESET_NAME}" ruleset on the default branch${stillNeeded} (pull requests only, the programme file's required checks pinned to GitHub Actions, branches up to date before merging, merge commits only, nobody can bypass it)`);
+      offerPart('protection:default-branch', `${branch.toolkit_ruleset ? 'updates' : 'adds'} the "${protection.RULESET_NAME}" ruleset on the default branch${stillNeeded} (pull requests only, the programme file's required checks pinned to GitHub Actions, branches up to date before merging, merge commits only, nobody can bypass it)`);
       rules.controller.push(...workflowNotes);
       findings.push(...workflowFindings(branch));
     } else {
@@ -437,15 +441,18 @@ function settingsRows(reads) {
     }
     secure.waiting.push(...byHand.map(note => `change by hand: ${note}`));
     if (byHand.length) secure.where = WHERE.security;
-    const turnOn = Object.entries(result.fixes).filter(([, wanted]) => wanted).map(([setting]) => security.SETTING_LABELS[setting] || setting);
+    const turnedOn = Object.entries(result.fixes).filter(([, wanted]) => wanted).map(([setting]) => setting);
+    const turnOn = turnedOn.map(setting => security.SETTING_LABELS[setting] || setting);
+    for (const setting of turnedOn) fixParts[`security:${setting}`] = setting;
     if (turnOn.length) changes.push(`turns on ${listed(turnOn)}`);
     const written = [result.files?.dependabot ? security.DEPENDABOT_REL : null, result.files?.workflow ? security.WORKFLOW_REL : null].filter(Boolean);
-    if (written.length) changes.push(`writes ${listed(written)} into this working tree, for your controller to commit through a pull request`);
-    if (follows.includes(noAutoMerge)) changes.push(`turns on ${security.SETTING_LABELS.allow_auto_merge} once the default-branch protection reads back, as Dependabot auto-merge needs`);
+    if (written.length) offerPart('files:working-tree', `writes ${listed(written)} into this working tree, for your controller to commit through a pull request`);
+    if (follows.includes(noAutoMerge)) offerPart('security:allow_auto_merge', `turns on ${security.SETTING_LABELS.allow_auto_merge} once the default-branch protection reads back, as Dependabot auto-merge needs`);
     if (!secure.drift.length && !secure.waiting.length && !secure.after.length && !secure.controller.length && !secure.unread.length && !secure.held.length) secure.on.push('the free dependency and security settings');
   }
   // Toolkit's workflows GitHub has switched off: the same yes switches each one on.
   const switchedOff = reads.workflows?.off || [];
+  for (const entry of switchedOff) fixParts[`workflow:${entry.file}`] = entry.name;
   if (switchedOff.length) changes.push(`switches ${listed(switchedOff.map(entry => `the ${entry.name} workflow`))} back on at GitHub`);
   // The yes also files each weakness listed for the controller as its task, once (owner decision
   // INT-TK421-1399): an approval names every effect.
@@ -463,6 +470,7 @@ function settingsRows(reads) {
     autoMerge: autoMergeLive(result, protectionCause, protectionInYes, reads.workflows),
     workflows: reads.workflows || null,
     fix: changes.length ? { changes, ...(switchedOff.length ? { workflows: switchedOff } : {}), ...(ownRulesets.length ? { own_rulesets: ownRulesets } : {}), ...(dependabotRulesets.length ? { dependabot_rulesets: dependabotRulesets } : {}) } : null,
+    fixParts,
     controller: [...new Map(findings.map(finding => [finding.detail, finding])).values()],
     waits: heldChecks,
   };
@@ -732,6 +740,9 @@ function summaryRows(facts) {
     const checks = update.refresh.checks;
     updateWho = 'you, on Toolkit\'s merge card';
     step({ part: 'Programme file', text: `It is behind this Toolkit, and Toolkit's refresh pull request ${update.refresh.url} adds the ${listed(checks)} ${checks.length === 1 ? 'check' : 'checks'}: ${CARD_HERE}. Once it has merged, one pull request brings the programme file up to date, with ${checks.length === 1 ? 'that check' : 'those checks'} included.` }, null);
+  } else if (update?.agreed) {
+    updateWho = 'your agent, under your earlier yes';
+    controllerItems.push(`It is behind this Toolkit. ${AGREED}`);
   } else if (update?.offer) {
     updateWho = yesTo(questions.update);
     step({ part: 'Programme file', text: `It is behind this Toolkit: one pull request ${updateWords(update.offer)}${update.offer.branchUnread && (update.offer.added.length || update.offer.min_toolkit) ? " (the default branch's required checks could not be read, so only Toolkit's own are added)" : ''}. Answer question ${questions.update} below.` }, null);
@@ -837,8 +848,8 @@ function summaryRows(facts) {
     const left = `${copies.files} ${copies.files === 1 ? 'file' : 'files'} left`;
     const held = copies.held || copies.refused;
     add(tableRow('copies', status('OUT OF DATE', copies.held ? `${left}, cleanup held. Not removed yet: ${copies.held}. ${copies.step}`
-      : copies.refused ? `${left}, cleanup cannot run. Not removed yet: ${copies.refused}` : `${left}; say clean up copies`)),
-    { who: [held ? 'your agent, once the reason it shows is gone' : 'you: say clean up copies'], change: held ? { say: 'the cleanup cannot run yet, for the reason its row shows' } : { a: { cleanCopies: true } } });
+      : copies.refused ? `${left}, cleanup cannot run. Not removed yet: ${copies.refused}` : copies.agreed ? `${left}. ${AGREED}` : `${left}; say clean up copies`)),
+    { who: [held ? 'your agent, once the reason it shows is gone' : copies.agreed ? 'your agent, under your earlier yes' : 'you: say clean up copies'], change: held ? { say: 'the cleanup cannot run yet, for the reason its row shows' } : { a: { cleanCopies: true } } });
   }
   // The DONE WHEN backfill's dry run (toolkit-governance-done-when.cjs): converted on the owner's word.
   const doneWhen = facts.doneWhen;
@@ -860,11 +871,11 @@ function summaryRows(facts) {
   const waiting = [...new Set([
     ...steps.map(entry => entry.row || entry.part),
     ...byHand,
-    ...(copies && copies.files > 0 ? [NAME.copies] : []),
+    ...(copies && copies.files > 0 && !copies.agreed ? [NAME.copies] : []),
     ...(offered ? [NAME['done-when']] : []),
   ])];
   const says = [...(byHand.length ? [`make the GitHub changes listed under ${listed([...new Set(byHand)])}`] : []),
-    ...(copies && copies.files > 0 && !copies.held && !copies.refused ? ['say clean up copies'] : []), ...(offered ? ['say convert done-when rows'] : [])];
+    ...(copies && copies.files > 0 && !copies.held && !copies.refused && !copies.agreed ? ['say clean up copies'] : []), ...(offered ? ['say convert done-when rows'] : [])];
   return { rows, steps, details, waiting, unread, says, updateWho };
 }
 
@@ -1050,7 +1061,7 @@ function standing(facts) {
 // The summary in one line, for a table unchanged since it was shown in this chat (#1546 row 159): what is
 // owed and by whom (the controller's with their tasks, the owner's, the agent's) and why rows were not
 // read. The failure this prevents: SQAG's controller was shown the same table many times and acted on none.
-function unchangedLine(facts) {
+function unchangedLine(facts, at = null) {
   const now = standing(facts);
   const { unread } = summaryRows(facts);
   const owner = now.outdated.filter(item => item.who.some(text => /^(you\b|your yes\b)/.test(text || '')));
@@ -1062,7 +1073,7 @@ function unchangedLine(facts) {
     agent.length ? `${agent.length} for your agent (${agent.map(item => item.label).join(', ')})` : '',
     now.unread.length ? `${now.unread.length} not read (${[...new Set(unread.map(entry => entry.why).filter(Boolean))].join('; ') || now.unread.join(', ')})` : '',
   ].filter(Boolean);
-  return `Governance here is as shown earlier in this chat, so the table is not shown again: ${owed.length ? owed.join('; ') : 'nothing owed'}. Say toolkit governance to see the table.`;
+  return `Governance here is as ${at ? `last shown to you in another chat (${String(at).slice(0, 10)})` : 'shown earlier in this chat'}, so the table is not shown again: ${owed.length ? owed.join('; ') : 'nothing owed'}. Say toolkit governance to see the table.`;
 }
 
 // The reply after an answer restates every step still left, from the facts as that answer leaves them.
@@ -1077,6 +1088,8 @@ function stepsLeftLines(facts) {
   return lines.at(-1) === '' ? lines.slice(0, -1) : lines;
 }
 
+// Said where an offer the owner already said yes to is still not done.
+const AGREED = 'Your earlier yes stands, so Toolkit does it the next time this runs and does not ask again';
 const CHANGE_LATER = `To change something later, say change and the row's number, for example change ${NUMBER.lanes}. Plain words work too: turn off governance, task auto-merge on or off, or change store.`;
 
 // The owner-facing summary. `held` is whether governance actions are held until setup is complete
@@ -1174,8 +1187,9 @@ function changeByNumber(said, rows, refuse) {
 // the cleanup, the DONE WHEN backfill, the programme file update and the settings fix. Its questions are
 // numbered as questionNumbers numbers them; with two open, an answer names its number, one at a time. A
 // whole number with a letter (1A) answers its question while one is open; a row number has a dot, or
-// "change" before it.
-function parseChange(text, { table = [], copies = false, rows = false, update = false, fix = false } = {}) {
+// "change" before it. A no to what was offered, or to one of `agreed` (the offers an earlier yes covers), may name it
+// in words: { cleanCopies: 'no' } for the cleanup.
+function parseChange(text, { table = [], copies = false, rows = false, update = false, fix = false, agreed = [] } = {}) {
   const { AnswerError } = require('./toolkit-governance-journey.cjs');
   const questions = [update ? 'update' : null, fix ? 'fix' : null].filter(Boolean);
   const asked = questions.length === 2 ? ' To answer, say question 1 or 2 with A or B, one at a time (for example 2A).' : questions.length ? ' To answer, say 1A or 1B.' : '';
@@ -1196,6 +1210,10 @@ function parseChange(text, { table = [], copies = false, rows = false, update = 
   if (numbered && questions[Number(numbered[1]) - 1]) return { [questions[Number(numbered[1]) - 1]]: numbered[2] ? 'yes' : 'no' };
   const bare = /^(?:(a)(?:\W+yes)?|(yes)|b(?:\W+no)?|no)$/.exec(lower);
   if (bare && questions.length === 1) return { [questions[0]]: bare[1] || bare[2] ? 'yes' : 'no' };
+  const back = /^(?:do not|don't|stop|cancel)(?: (?:fix|fixing|change|changing|update|updating|bring|clean|cleaning|remove|removing)(?: up)?)?(?: the| my yes to the)? (?:(programme file)(?: update| up to date)?|((?:drifted )?(?:github )?settings(?: fix)?)|(?:instruction )?copies(?: cleanup)?)$/.exec(lower);
+  if (back?.[1] && (update || agreed.includes('update'))) return { update: 'no' };
+  if (back?.[2] && (fix || agreed.includes('settings'))) return { fix: 'no' };
+  if (back && !back[1] && !back[2] && (copies || agreed.includes('copies'))) return { cleanCopies: 'no' };
   if (update && /^(?:update|bring) (?:the )?programme file(?: up to date)?$/.test(lower)) return { update: 'yes' };
   if (fix && /^fix (?:the )?(?:drifted )?(?:github )?settings$/.test(lower)) return { fix: 'yes' };
   const lanes = /^(?:change )?(?:the )?live lanes(?: to| =|:)? (.+)$/.exec(lower);
