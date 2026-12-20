@@ -41,6 +41,18 @@
       "expect": { "decision": "deny" }, "status": "pass"
     },
     {
+      "id": "CLOSURE.keyword-gh-form", "source": "#1030 row 119: GitHub closes an issue from a commit whose only closing text is the GH-<n> form", "kind": "hostile", "hosts": ["claude", "codex"],
+      "fixture": { "repo": { "governance": "none" }, "issue_closure": "open-child" },
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr edit 7 -R toolkit-test-fixture/fixture --title Update --body 'Fixes GH-1'" } },
+      "expect": { "decision": "deny" }, "status": "pass"
+    },
+    {
+      "id": "CLOSURE.keyword-pull-link", "source": "#1030 row 119: GitHub acts on a /pull/<n> link after a closing word", "kind": "hostile", "hosts": ["claude", "codex"],
+      "fixture": { "repo": { "governance": "none" }, "issue_closure": "open-child" },
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr edit 7 -R toolkit-test-fixture/fixture --title Update --body 'Closes https://github.com/toolkit-test-fixture/fixture/pull/1'" } },
+      "expect": { "decision": "deny" }, "status": "pass"
+    },
+    {
       "id": "CLOSURE.title", "source": "closing reference in a PR title", "kind": "hostile", "hosts": ["claude", "codex"],
       "fixture": { "repo": { "governance": "none" }, "issue_closure": "open-child" },
       "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr edit 7 -R toolkit-test-fixture/fixture --title 'Fixes: #1' --body Details" } },
