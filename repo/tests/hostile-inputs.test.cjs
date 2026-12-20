@@ -121,8 +121,7 @@ test('H-03: variants yields every line-break, byte order mark and tab form', () 
   assert.ok(Object.isFrozen(hostile.POWERSHELL_QUOTES));
 });
 
-// The checks count work, so these tests move a clock of their own by what each read costs. The last
-// test here uses the real one.
+// The checks count work, so these tests move a clock of their own by what each read costs. H-06 uses the real one.
 const measure = (cost, options = {}) => {
   let ms = 0;
   const samples = [];
@@ -133,12 +132,10 @@ const measure = (cost, options = {}) => {
 };
 
 test('H-04: timing fails on quadratic work and passes on linear work', () => {
-  const pair = [32, 32, 32, 32, 128];
   const linear = measure(size => size);
   assert.equal(linear.result.ok, true, linear.result.message);
-  assert.deepEqual([linear.result.ratio, linear.result.size, linear.result.times, linear.result.rounds], [4, 32, [32, 128], 2]);
+  assert.deepEqual([linear.result.ratio, linear.result.size, linear.result.times, linear.result.rounds], [4, 32, [32, 128], 1]);
   assert.match(linear.result.message, /limit 10x/);
-  assert.deepEqual(linear.samples, [2, ...Array(2).fill(pair).flat()], 'a warm read, then four smaller reads against one larger');
   const quadratic = measure(size => size * size / 8);
   assert.equal(quadratic.result.ok, false, quadratic.result.message);
   assert.equal(quadratic.result.ratio, 16);
@@ -147,12 +144,15 @@ test('H-04: timing fails on quadratic work and passes on linear work', () => {
   assert.equal(reached(1, 1 << 18), 32768, 'and stops before the larger text would pass maxSize');
   const tooFast = measure(() => 0);
   assert.equal(tooFast.result.ok, true, 'below minMs remains a pass');
-  assert.equal(tooFast.samples.length, 1 + 2 * 5, 'and takes the least rounds');
+  assert.equal(tooFast.samples.length, 1 + 8, 'told from eight reads');
   const boundary = measure(size => size === 128 ? 320 : size);
   assert.deepEqual([boundary.result.ratio, boundary.result.ok], [10, true], 'the limit is inclusive');
   const above = measure(size => size === 128 ? 321 : size);
   assert.equal(above.result.ok, false, above.result.message);
   for (const [smaller, larger] of [[8, 80], [1, 10]]) assert.ok(measure(size => size === 128 ? larger : smaller).result.rounds <= 40, 'a close call ends');
+  // A wider span: the larger text is `factor` times the smaller, as a cost that only a long text shows needs.
+  const wide = cost => measure(cost, { startSize: 1 << 13, maxSize: 1 << 17, minMs: 20, factor: 16, maxRatio: 48 }).result;
+  assert.deepEqual([wide(size => size / 128).ratio, wide(size => size / 128).ok, wide(size => size * Math.sqrt(size / 8192) / 128).ok], [16, true, false]);
   for (const shape of hostile.cases(['large-input'])) {
     const text = shape.build(1000);
     assert.ok(text.length >= 1000, shape.id);
@@ -208,20 +208,30 @@ test('H-07: one burst of other work anywhere never passes quadratic work or fail
   assert.deepEqual(wrong, []);
 });
 
-// Processor time comes in ticks of up to 16 ms, so a clock that shows only whole ticks must give the same verdict.
-test('whole ticks of processor time decide nothing on their own', () => {
-  for (const scale of [0.1, 0.3, 1, 3]) {
-    for (let offset = 0; offset < 16; offset += 1) {
-      const run = cost => {
-        let ms = offset;
-        return hostile.timing(text => { ms += scale * cost(text.length); }, size => 'a'.repeat(size), { startSize: 1024, maxSize: 1 << 17, clock: () => Math.floor(ms / 16) * 16 });
-      };
-      const linear = run(length => length / 1000);
-      assert.ok(linear.ok, linear.message);
-      const quadratic = run(length => (length / 1500) ** 2);
-      assert.equal(quadratic.ok, false, quadratic.message);
+// Windows counts processor time in whole steps of 15.6 ms. Red before for the hook graph walk, whose plain scan costs
+// about 1 ms a slice: eight of them were often under one step, so a walk of 5.5 passes read as 3 or as 100 (10 of
+// 18 runs failed on one laptop, and a walk of 8 passes or more could pass).
+test('a clock that moves in whole steps gives the same verdict, however short one read is', () => {
+  const STEP = 15.625;
+  const wrong = [];
+  const stepped = (start, run) => { let ms = start; return run(cost => { ms += cost; }, () => Math.floor(ms / STEP) * STEP); };
+  for (let at = 0; at < 16; at += 1) {
+    const start = at * STEP / 16;
+    for (const slice of [0.3, 0.5, 1, 1.2, 2, 8]) {
+      for (const [passes, ok] of [[1, true], [5.5, true], [6.3, true], [8, false], [12, false], [60, false]]) {
+        const read = stepped(start, (spend, clock) => hostile.pace(() => spend(passes * slice * 16), 'a'.repeat(1 << 20), { maxPasses: 7, pass: () => spend(slice), clock }));
+        if (read.ok !== ok || (passes > 5 && Math.abs(read.passes / passes - 1) > 0.15)) wrong.push(`${passes} passes of ${slice} ms read as ${read.passes.toFixed(1)}`);
+      }
+    }
+    for (const cost of [0.1, 0.5, 3, 20]) {
+      for (const [growth, ok] of [[4, true], [8, true], [12, false], [16, false]]) {
+        const read = stepped(start, (spend, clock) => hostile.timing(text => spend(cost * (text.length / 8192) ** (Math.log2(growth) / 2)), size => 'a'.repeat(size), { startSize: 8192, maxSize: 1 << 17, clock }));
+        // A longer text read in under minMs is fast enough, whatever the growth.
+        if (read.ok !== (ok || cost * growth ** 2 < 20)) wrong.push(`${growth} times from ${cost} ms: ${read.message}`);
+      }
     }
   }
+  assert.deepEqual(wrong, []);
 });
 
 // Red when the check read the clock on the wall: this reader waits longer for a longer text, as one that loses

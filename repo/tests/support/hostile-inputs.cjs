@@ -308,12 +308,13 @@ function indent(text, spaces) {
 
 // The speed checks below count the processor time this process spent, never the clock on the wall: a read
 // that waits for its turn on a busy computer costs no more, so a linear reader cannot fail there for want of
-// luck. Processor time comes in ticks of up to 16 ms, so one sample says little: rounds are added up until
-// the ticks no longer decide.
+// luck. Windows counts that time in whole steps of about 16 ms, so work shorter than a step often counts as
+// none: every sample of the side the limit is measured by holds SIDE_MS of work, ten steps, or more.
 const TICK_MS = 16;
-const LEAST_ROUNDS = 2;
+const SIDE_MS = 10 * TICK_MS;
+const MOST_CALLS = 1 << 20;
 const MOST_ROUNDS = 40;
-const MOST_WORK_MS = 2000;
+const MOST_WORK_MS = 6000;
 const worked = () => { const { user, system } = (process.threadCpuUsage || process.cpuUsage).call(process); return (user + system) / 1000; };
 
 const costOf = (clock, work, input, calls) => {
@@ -322,46 +323,73 @@ const costOf = (clock, work, input, calls) => {
   return clock() - started;
 };
 
-// Weighs one read (`second`) against `calls` reads that should cost about as much (`first`), turn about, so
-// whatever slows the computer meets both. The ratio is what the second costs, as a number of single first
-// reads. Each side leaves out its most costly round, so one burst of work (a garbage collection, say) can
-// neither fail a reader within the limit nor pass one over it. At least two rounds; more only while the
-// ratio is not within the limit with a tick against it, until MOST_ROUNDS or MOST_WORK_MS. A second read
-// that costs about half of minMs or less is fast enough to need no more.
-function weigh(first, second, { calls, limit, minMs = 0, clock }) {
-  const sides = [[], []];
-  const rest = costs => costs.reduce((sum, cost) => sum + cost, 0) - Math.max(...costs);
-  const settled = () => calls * (rest(sides[1]) + TICK_MS) <= limit * (rest(sides[0]) - TICK_MS);
-  const open = rounds => rounds < MOST_ROUNDS && rest(sides[1]) < MOST_WORK_MS && rest(sides[1]) >= (rounds - 1) * minMs / 2;
-  do {
-    sides[0].push(costOf(clock, first.work, first.input, calls));
-    sides[1].push(costOf(clock, second.work, second.input, 1));
-  } while (sides[0].length < LEAST_ROUNDS || (!settled() && open(sides[0].length)));
-  const rounds = sides[0].length;
-  const [one, other] = [rest(sides[0]) / (rounds - 1) / calls, rest(sides[1]) / (rounds - 1)];
-  return { ratio: other / Math.max(one, 0.5 / calls), times: [one, other], rounds };
+// One side of a weighing: samples of `calls` reads each. Its most costly sample is left out as soon as there
+// are two, so one burst of other work (a garbage collection, say) decides nothing.
+class Side {
+  constructor({ work, input }, clock, calls) { Object.assign(this, { work, input, clock, calls, samples: [] }); }
+  get kept() { return Math.max(1, this.samples.length - 1); }
+  get total() { return this.samples.reduce((sum, cost) => sum + cost, 0) - (this.samples.length > 1 ? Math.max(...this.samples) : 0); }
+  // The cost of one read, with every kept sample a step too long (+1) or too short (-1) where asked.
+  each(steps = 0) { return (this.total + steps * this.kept * TICK_MS) / this.kept / this.calls; }
+  sample() { this.samples.push(costOf(this.clock, this.work, this.input, this.calls)); }
+  // Takes more reads a sample until one holds SIDE_MS of work; that one is the first sample.
+  fill() {
+    this.sample();
+    while (this.samples[0] < SIDE_MS && this.calls < MOST_CALLS) {
+      const [cost] = this.samples;
+      this.calls = Math.min(MOST_CALLS, cost > 2 * TICK_MS ? Math.ceil(this.calls * 1.25 * SIDE_MS / cost) : this.calls * 4);
+      this.samples = [];
+      this.sample();
+    }
+  }
 }
 
-// A large-input check: reads build(size) and build(size * 4), growing size until the smaller read takes
+// What one read of `second` costs, as a number of reads of `first`, weighed turn about so whatever slows the
+// computer meets both. A sample of the second is as many reads as would hold SIDE_MS of work at the limit.
+// It ends once the second is within the limit even if every sample is a step out against it, or, from the sixth
+// round, over the limit even if every sample is a step out in its favour: no rounding can fake either. A closer call
+// goes on to MOST_WORK_MS or MOST_ROUNDS, where the steps have evened out.
+function weigh(first, second, { calls = 1, limit, clock }) {
+  const one = new Side(first, clock, calls);
+  one.fill();
+  const other = new Side(second, clock, Math.min(MOST_CALLS, Math.max(1, Math.ceil(SIDE_MS / (limit * Math.max(one.each(), 1 / MOST_CALLS))))));
+  const settled = () => other.each(1) <= limit * one.each(-1) || (other.samples.length > 5 && other.each(-1) > limit * one.each(1));
+  do { other.sample(); one.sample(); } while (one.samples.length <= MOST_ROUNDS && (one.total < SIDE_MS || (!settled() && other.total < MOST_WORK_MS)));
+  const times = [one.each(), other.each()];
+  return { ratio: times[1] / Math.max(times[0], 1 / MOST_CALLS), times, rounds: other.samples.length };
+}
+
+// Whether a read takes under minMs of work, told from up to eight reads in a row, so steps do not decide it.
+function underMs(clock, work, input, minMs) {
+  const started = clock();
+  let reads = 0;
+  do { work(input); reads += 1; } while (reads < 8 && clock() - started < 8 * minMs);
+  return (clock() - started) / reads < minMs;
+}
+
+// A large-input check: reads build(size) and build(size * factor), growing size until the smaller read takes
 // minMs of work or the larger would pass maxSize, and fails when the work grows by more than maxRatio
-// (linear work grows about fourfold, quadratic about sixteenfold). Four smaller reads are weighed against
-// one larger one (see weigh). A larger read in under minMs is fast enough whatever the growth.
+// (for a factor of 4, linear work grows about fourfold, quadratic about sixteenfold), weighed as weigh does.
+// A larger read in under minMs is fast enough whatever the growth.
 // The smaller text is never under LEAST_SIZE where maxSize allows, however slow the computer: the work of
 // a reader that goes back over its text stays hidden under the rest of the read in a short one.
 // clock returns milliseconds that only go up (processor time by default).
 // Returns { ok, ratio, size, times, rounds, message }.
 const LEAST_SIZE = 8192;
-function timing(fn, build, { startSize = 1024, maxSize = 1 << 20, minMs = 20, maxRatio = 10, clock = worked } = {}) {
+function timing(fn, build, { startSize = 1024, maxSize = 1 << 20, minMs = 20, maxRatio = 10, factor = 4, clock = worked } = {}) {
   let size = startSize;
   let input = build(size);
   fn(input);
-  while (size * 16 <= maxSize && (size < LEAST_SIZE || costOf(clock, fn, input, 1) < minMs)) {
+  let cost = 0;
+  while (size * factor * 4 <= maxSize && (size < LEAST_SIZE || (cost = costOf(clock, fn, input, 1)) < minMs)) {
     size *= 4;
     input = build(size);
   }
-  const { ratio, times, rounds } = weigh({ work: fn, input }, { work: fn, input: build(size * 4) }, { calls: 4, limit: maxRatio, minMs, clock });
+  const larger = build(size * factor);
+  if (cost < minMs && underMs(clock, fn, larger, minMs)) return { ok: true, ratio: null, size, times: null, rounds: 0, message: `size ${size * factor} took under ${minMs} ms of work` };
+  const { ratio, times, rounds } = weigh({ work: fn, input }, { work: fn, input: larger }, { limit: maxRatio, clock });
   const ok = times[1] < minMs || ratio <= maxRatio;
-  return { ok, ratio, size, times, rounds, message: `size ${size} took ${times[0].toFixed(1)} ms of work, size ${size * 4} took ${times[1].toFixed(1)} ms (growth ${ratio.toFixed(1)}x, limit ${maxRatio}x, ${rounds} rounds)` };
+  return { ok, ratio, size, times, rounds, message: `size ${size} took ${times[0].toFixed(1)} ms of work, size ${size * factor} took ${times[1].toFixed(1)} ms (growth ${ratio.toFixed(1)}x, limit ${maxRatio}x, ${rounds} rounds)` };
 }
 
 // The least a reader of a text does: one pass over its characters, collecting its words.
@@ -378,16 +406,13 @@ function plainPass(text) {
 // How fast a reader is, whatever the machine: the work fn(text) takes as a number of plain passes over the
 // same text, weighed turn about (see weigh), so no limit in milliseconds is needed. timing() finds a cost
 // that grows too fast; this finds one that is too high. A plain pass costs the same for every character, so it
-// is sampled on the first SLICE characters and counted up to the whole text: SAMPLE characters a round, about
-// two ticks of work.
+// is sampled on the first SLICE characters and counted up to the whole text.
 const SLICE = 1 << 16;
-const SAMPLE = 1 << 19;
 // Returns { ok, passes, times, rounds, message }.
 function pace(fn, text, { maxPasses, pass = plainPass, clock = worked }) {
   const slice = text.slice(0, SLICE);
   const whole = text.length / slice.length;
-  const calls = Math.min(64, Math.ceil(SAMPLE / slice.length));
-  const { ratio, times, rounds } = weigh({ work: pass, input: slice }, { work: fn, input: text }, { calls, limit: maxPasses * whole, clock });
+  const { ratio, times, rounds } = weigh({ work: pass, input: slice }, { work: fn, input: text }, { limit: maxPasses * whole, clock });
   const passes = ratio / whole;
   return { ok: passes <= maxPasses, passes, times: [times[0] * whole, times[1]], rounds, message: `${text.length} characters took ${times[1].toFixed(1)} ms of work, a plain pass ${(times[0] * whole).toFixed(1)} ms (${passes.toFixed(1)} passes, limit ${Number(maxPasses.toFixed(1))}, ${rounds} rounds)` };
 }

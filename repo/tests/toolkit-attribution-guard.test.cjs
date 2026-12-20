@@ -143,9 +143,11 @@ test('repeated -C options compose and affect only files in that git command', (t
 });
 
 test('long command detection is bounded and commands beyond the limit are refused', () => {
-  const long = ['git '.repeat(20000), 'git -c x=y '.repeat(20000)];
-  hostile.quick(assert, () => { for (const command of long) assert.equal(attributionRefusal(command), ''); }, long.join(''), 1000);
-  hostile.quick(assert, command => assert.match(attributionRefusal(command), /character limit/), 'x'.repeat(1024 * 1024 + 1), 1000);
+  const long = ['git '.repeat(20000), 'git -c x=y '.repeat(20000)], over = 'x'.repeat(1024 * 1024 + 1);
+  hostile.quick(assert, () => {
+    for (const command of long) assert.equal(attributionRefusal(command), '');
+    assert.match(attributionRefusal(over), /character limit/);
+  }, long.join('') + over, 1000);
 });
 
 test('repeated -C resolution is capped before paths can grow quadratically', (t) => {

@@ -641,7 +641,9 @@ test('LS-21: the history line splitter grows linearly with a very long line', ()
     child.stdout.emit('data', Buffer.from('\n'));
     child.emit('close', 0);
   };
-  const grew = require('./support/hostile-inputs.cjs').timing(read, size => size, { startSize: 2 << 20, maxSize: 32 << 20 });
+  // A splitter that joins each chunk to the line so far takes 6 times the work for 8 MB as for 2 MB, and shows itself only
+  // by 32 MB (about 60 times, for 16 times the data).
+  const grew = require('./support/hostile-inputs.cjs').timing(read, size => size, { startSize: 2 << 20, maxSize: 32 << 20, factor: 16, maxRatio: 48 });
   assert.ok(grew.ok, grew.message);
 });
 
