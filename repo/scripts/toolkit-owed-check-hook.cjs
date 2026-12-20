@@ -74,7 +74,7 @@
 //   its own transcript: it is listed when any of them did work (a turn with no tool call, a
 //   background-task wake that wrote and sent nothing, or a turn this chat's message started that wrote
 //   nothing, is no result), naming the end of the newest working turn; a transcript that cannot be read
-//   is listed. A turn with no return block, verdict or question is a pause, not a result, while a background job
+//   is listed. A turn with no return block, verdict, plain-word hand-over or question is a pause, not a result, while a background job
 //   the session started is not back or it is already on a newer turn; a pause of 2 hours is listed as one. Also a message from such a session with nothing sent to it, archived or
 //   recorded for it here since, once per message. While sessions it started are at work, also a missing waiter:
 //   the background command whose end wakes this chat when one returns (toolkit-claude-session-waiter.cjs, #1808).
@@ -308,7 +308,7 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
   const results = new Map();
   // When this chat itself began: its first assistant row that was not carried over.
   let beganMs = null;
-  const { turnOpening } = require('./toolkit-message-sender.cjs'), { ownerOpening, sideEventOpening } = require('./toolkit-claude-waiting-launches.cjs');
+  const { turnOpening } = require('./toolkit-message-sender.cjs'), { ownerOpening, sideEventOpening, turnRefused } = require('./toolkit-claude-waiting-launches.cjs');
   // The messages sessions sent here (peer rows), in order.
   const peers = [];
   for (const [index, line] of lines.entries()) {
@@ -361,6 +361,8 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
       out.starts.calls.push(call);
       if (results.has(call.id)) out.starts.results.set(call.id, results.get(call.id));
       if (errors.has(call.id)) out.starts.errors.add(call.id);
+      // The app's own answer on this turn decides over who opened it: the owner's message may have joined one under way.
+      if (call.turn && errors.has(call.id) && turnRefused(results.get(call.id))) out.turns[call.turn - 1].starts = false;
     }
     if (/(?:^|__)set_session_effort$/.test(name)) for (const launch of out.launches) if (launch.session === input.session_id) launch.raise = { failed: errors.has(call.id) || input.effort !== launch.pin };
     if (errors.has(call.id)) {
@@ -1510,7 +1512,8 @@ function owedCheck(input, deps = {}) {
   // The wind-down's asks are made once each: a stop that lists one remembers it.
   const remember = () => {
     const wind = (judged.decision.list ? windDown.after(judged.items, nowMs) : windDown).state;
-    return { ...turn.after(judged.decision, judged.items, { liveFailed: unread.liveFailed, slow: gate.slow || cutOff, finishedAt: clock() }), ...(untried.length ? { starts: untried.map(({ name, id }) => ({ name, ...(id ? { id } : {}) })) } : {}), ...(Object.values(wind).some(value => value !== null) ? { wind_down: wind } : {}) };
+    return { ...turn.after(judged.decision, judged.items, { liveFailed: unread.liveFailed, slow: gate.slow || cutOff, finishedAt: clock() }), ...(untried.length ? { starts: untried.map(({ name, id }) => ({ name, ...(id ? { id } : {}) })) } : {}),
+      ...(owed.waiting.length ? { refused: owed.waiting.map(({ title, proposal, fallback }) => ({ title, ...(proposal ? { proposal } : {}), ...(fallback ? { fallback } : {}) })) } : {}), ...(Object.values(wind).some(value => value !== null) ? { wind_down: wind } : {}) };
   };
   const prepared = memory.prepare(remember());
   if (!prepared && says.saved) {

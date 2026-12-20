@@ -69,7 +69,7 @@ function messagePrs(text, gate) {
 // gate waits for and, for a builder, names a commit. All 113 such closings of the 30 days to 20 Dec 2026 read so, 56 of
 // them with an old background job still open (PR 2218 waited 2 hours as paused); a note that only promises one ("I'll
 // send READY_FOR_G2 once CI is green") does not.
-const HANDS_OVER = { G0: /^[\s*_`#>-]*PLAN_READY\b[*_`.]*(?=\s*(?:[:([`*]|$))/, G1: /^[\s*_`#>-]*READY_FOR_G2\b[*_`.]*(?=\s*(?:[:([`*]|at\b|PR\b|https:|[0-9a-f]{7,40}\b|$))/m };
+const HANDS_OVER = { G0: /^[\s*_`#>-]*PLAN_READY\b[*_`.]*(?=\s*(?:[:([`*]|$))/, G1: /^[\s*_`#>-]*READY_FOR_G2\b[*_`.]*(?=\s*(?:[:([`*]|at\b|PR\b|https:|[0-9a-f]{7,40}\b|$))/ };
 function handsOver(text, gate) {
   const opening = String(text || '').split('\n').find(line => line.trim()) || '';
   return Boolean(HANDS_OVER[gate]?.test(opening)) && (gate !== 'G1' || /\b[0-9a-f]{7,40}\b/.test(text));

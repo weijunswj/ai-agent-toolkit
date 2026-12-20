@@ -106,6 +106,41 @@ test('T1 M2: a shard refresh and a source-watch notice nobody owns are findings 
   for (const code of ['PR_WITHOUT_TASK', 'PR_UNTRACKED']) assert.equal((fx.parent().attention || []).some(entry => entry.code === code), false, `${code} still leaves these bots out`);
 });
 
+test('red-first (#1808 row 164): a review notice is told to be reviewed, never landed, and is quiet while an open task row names it', () => {
+  // The body of PR 1832, the source-watch notice of 20 Dec 2026, by its first lines, and two of the rows that track it.
+  const NOTICE = 'This PR is a review notification only.\nNo source files or advisory tracking documents were updated.\nNo auto-merge is allowed.';
+  const ROW = mark => `## DONE WHEN\n\n- [x] **5.** PR 1832 was planned.\n- [${mark}] **6.** ui-ux-pro-max is reviewed through upstream's tip, and source-watch PR 1832 closes itself.\n- [ ] **7.** The task is done.\n`;
+  const fx = fixture([{ issue: 500 }, { issue: 501 }]);
+  fx.pr(1832, { hours: 2 * 24, author: 'app/github-actions', branch: 'source-watch/review-active-third-party-updates', title: 'Review active source-watch updates', body: NOTICE, checks: RED });
+  fx.pr(1471, { hours: 1, author: SHARD_BOT, branch: 'toolkit/shard-timings-20261123', title: 'Refresh the test shards' });
+  fx.pass();
+  assert.deepEqual(fx.flagged(), ['BOT_PR_OPEN 1471', 'BOT_PR_OPEN 1832'], 'red or not, it is named as a notice');
+  const step = fx.run(['attention']).result.findings.find(entry => entry.code === 'BOT_PR_OPEN').next_action;
+  assert.match(step, /A review notice \("This PR is a review notification only"\) is never brought up to date or merged: review what it names and record the reviews/);
+  assert.ok(step.indexOf('never brought up to date') < step.indexOf('toolkit-merge-train.cjs'), 'before the step that lands another');
+  // A queued task's open row names it: quiet, at every sweep, and the task is its owner.
+  fx.github.issues.get(501).body = ROW(' ');
+  for (const hours of [1, 25]) {
+    fx.now = START + hours * HOUR;
+    fx.pass();
+    assert.deepEqual(fx.flagged(), ['BOT_PR_OPEN 1471']);
+  }
+  assert.deepEqual([fx.row(1832).code, fx.row(1832).next], [null, 'a review notice: flagged by the next sweep unless an open task row names it']);
+  // Ticked, the row tracks nothing: named again.
+  fx.github.issues.get(501).body = ROW('x');
+  fx.now = START + 26 * HOUR;
+  fx.pass();
+  assert.deepEqual(fx.flagged(), ['BOT_PR_OPEN 1471', 'BOT_PR_OPEN 1832']);
+  assert.equal(fx.row(1832).next, `flagged ${fx.entry('BOT_PR_OPEN', 1832).id}`);
+  // A row that names another pull request, or a person's pull request with the same words, changes nothing.
+  fx.github.issues.get(501).body = ROW(' ').replace('source-watch PR 1832', 'PR 18321');
+  fx.pr(1500, { hours: 30, author: PERSON, branch: 'notice', body: NOTICE });
+  fx.now = START + 27 * HOUR;
+  fx.pass();
+  assert.deepEqual(fx.flagged(), ['BOT_PR_OPEN 1471', 'BOT_PR_OPEN 1832', 'PR_UNOWNED 1500']);
+  assert.deepEqual(state.validateParent(fx.parent()), []);
+});
+
 test('T2 M1: under 24 hours nothing is raised, at 24 hours it is, and an unread open time counts as old', () => {
   const fx = fixture([{ issue: 500 }]);
   fx.pr(1471, { hours: 24 - 1 / 60, author: PERSON, branch: 'toolkit/500-slice' });

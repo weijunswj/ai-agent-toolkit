@@ -74,11 +74,14 @@ function textOf(content) {
 }
 
 // go, desktop, denied, declined, known or unknown, by the result's opening (leading whitespace trimmed, nothing else).
+const asRemote = text => text.startsWith(REMOTE) || text.startsWith(`Not started: ${REMOTE}`);
+// Whether the app refused a start for the turn it was made in, so every other start in that turn is refused too.
+const turnRefused = content => { const text = textOf(content).trimStart(); return text.startsWith(GO) || asRemote(text); };
 function refusalKind(content) {
   const text = textOf(content).replace(/^\s+/, '');
   if (!text) return 'unknown';
   if (text.startsWith(GO) || NO_VERDICT.test(text)) return 'go';
-  if (text.startsWith(REMOTE) || text.startsWith(`Not started: ${REMOTE}`)) return 'desktop';
+  if (asRemote(text)) return 'desktop';
   if (text.startsWith('PreToolUse:') && text.includes('hook error:')) return 'known';
   if (text.startsWith('Proposal task_') && text.includes('is no longer pending')) return 'known';
   if (text.startsWith(DENIED)) return 'denied';
@@ -454,15 +457,16 @@ function governed(cwd, governanceState) {
 }
 
 // A hook input's chat, { file, sessionId }, where the owed check runs: a chat with a transcript, in a
-// repository whose GitHub governance is on, not started by a Toolkit launcher; else null.
-function governedChat(input, { environment, governanceState }) {
+// repository whose GitHub governance is on (not read again where the caller knows it: `known`), not started by a
+// Toolkit launcher; else null.
+function governedChat(input, { environment, governanceState, known = false }) {
   if (!input || typeof input !== 'object') return null;
   const file = typeof input.transcript_path === 'string' && input.transcript_path ? input.transcript_path : null;
   const sessionId = typeof input.session_id === 'string' && input.session_id.trim() ? input.session_id : null;
   if (!file || !sessionId) return null;
   const { LAUNCHER_MARKERS } = require('./toolkit-governed-repo.cjs');
   if (LAUNCHER_MARKERS.some(name => String(environment[name] || '').trim())) return null;
-  return governed(input.cwd, governanceState) ? { file, sessionId } : null;
+  return known || governed(input.cwd, governanceState) ? { file, sessionId } : null;
 }
 
 // Only the controller's chat counts, as the owed check decides it: never a gate session (its first message
@@ -523,10 +527,10 @@ function refusedText(entries, by) {
     `If one is refused again, never retry it in this turn${desktop.length ? `; for ${titlesOf(desktop, toldAs)}, tell the owner in one plain line to start it in the desktop app (the app's own fallback)` : ''}. The owner owes no go-ahead for them.`].join(' ');
 }
 
-// The gates the last turn end named and nobody started (the owed check's memory, `starts`: { name, id }), less those
+// The gates the last turn end named and nobody started (the owed check's `memory`, `starts`: { name, id }), less those
 // a start here named since.
-function untriedStarts(sessionId, { assigned, denied }, home) {
-  const memory = require('./toolkit-owed-check-hook.cjs').chatMemory(sessionId, { home }).read();
+const memoryOf = (sessionId, home) => require('./toolkit-owed-check-hook.cjs').chatMemory(sessionId, { home }).read();
+function untriedStarts(memory, { assigned, denied } = {}) {
   // A start denied since that turn end (its own end was cut off) may be one of them under another name.
   if ((denied || []).some(entry => lastTry(entry) > memory?.checked_at)) return [];
   const starts = memory?.starts;
@@ -546,13 +550,15 @@ function untriedText(starts) {
 // a turn is under way (the message joins it and starts nothing, F5), outside a repository whose GitHub governance
 // is on (where the owed check runs), in a session a Toolkit launcher started, in a gate session or a chat that has
 // not acted as the controller (the owed check's own two tests), when nothing waits, and when anything cannot
-// be read: it is advice, so a failure only drops it. Cost per message in a governed repository: one read of
+// be read: it is advice, so a failure only drops it. With no `room` for the scan (a computer at full load starts the
+// hook late) it says what the last turn end saved in its memory, which only a governed controller's chat has; a turn
+// after a side-session event is then left to its turn end (PR 2219 G2 L7: the line was dropped without a word). Cost per message in a governed repository: one read of
 // the transcript's last 256 KB and, when no turn is under way, one scan of the whole transcript (the owed check's
 // scanTranscript, about 0.55 s for a 39 MB transcript on the owner's computer) plus, only when a refusal is found,
 // the desktop session files written since it.
-function promptContext(input, { environment = process.env, nowMs = Date.now(), localAppData, home, governanceState } = {}) {
+function promptContext(input, { environment = process.env, nowMs = Date.now(), localAppData, home, governanceState, room = true } = {}) {
   try {
-    const chat = governedChat(input, { environment, governanceState });
+    const chat = governedChat(input, { environment, governanceState, known: !room });
     if (!chat) return '';
     const { file, sessionId } = chat;
     const { readTail } = require('./toolkit-transcript-tail.cjs');
@@ -570,14 +576,22 @@ function promptContext(input, { environment = process.env, nowMs = Date.now(), l
       opening = promptOpening(own, input.prompt_id);
     }
     const by = openedBy(opening, input);
-    if (!by || turnUnderWay(own) || gateChat(file)) return '';
+    if (!by || turnUnderWay(own)) return '';
+    const answer = (entries, starts) => {
+      const said = [refusedText(entries, by), untriedText(starts)].filter(Boolean);
+      if (said.length && by === 'unsure') said.push('If another session or the app sent this message, start none of them now.');
+      return said.join(' ');
+    };
+    if (!room) {
+      const memory = by === 'event' ? null : memoryOf(sessionId, home);
+      return answer(Array.isArray(memory?.refused) ? memory.refused : [], untriedStarts(memory));
+    }
+    if (gateChat(file)) return '';
     const { entries, denied, note, controller, starts, assigned } = read(environment, { nowMs, localAppData, home, cwd: input.cwd, file, sessionId });
     if (note || controller !== true) return '';
     // `starts` is the newest turn's: the one before an event whose row is not written yet, else the event's own.
     if (by === 'event' && (!starts || entries.some(entry => entry.kind === 'desktop'))) return '';
-    const said = [refusedText(entries, by), untriedText(untriedStarts(sessionId, { assigned, denied }, home))].filter(Boolean);
-    if (said.length && by === 'unsure') said.push('If another session or the app sent this message, start none of them now.');
-    return said.join(' ');
+    return answer(entries, untriedStarts(memoryOf(sessionId, home), { assigned, denied }));
   } catch { return ''; }
 }
 
@@ -590,6 +604,6 @@ function main(argv = process.argv.slice(2), { environment = process.env, stdout 
   return 0;
 }
 
-module.exports = Object.freeze({ HELD_STEPS, WINDOW_MS, boundOf, coverOf, governed, line, listCommand, main, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, sideEventOpening, startedFromHere, turnEnd, turnUnderWay, waitingLaunches });
+module.exports = Object.freeze({ HELD_STEPS, WINDOW_MS, boundOf, coverOf, governed, line, listCommand, main, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, sideEventOpening, startedFromHere, turnEnd, turnRefused, turnUnderWay, waitingLaunches });
 
 if (require.main === module) process.exitCode = main();

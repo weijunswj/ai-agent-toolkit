@@ -266,4 +266,4 @@ class ParkedGates {
   }
 }
 
-module.exports = Object.freeze({ GO_AHEAD, PARK, ParkedGates, UNUSED_MS, verdictWords });
+module.exports = Object.freeze({ GO_AHEAD, PARK, ParkedGates, UNUSED_MS });

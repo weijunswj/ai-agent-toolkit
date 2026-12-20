@@ -66,11 +66,12 @@ const review = (fx, n, verdict = null) => {
 };
 const items = section => section.split('\n').filter(line => line.startsWith('- ')).join('\n');
 const env = fx => ({ ...fx.deps.env, CLAUDE_CODE_SESSION_ID: SESSION, CLAUDE_CONFIG_DIR: fx.dir });
-const message = (fx, text, { row = null, id = 'p1' } = {}) => {
+const message = (fx, text, { row = null, id = 'p1', hook = null } = {}) => {
   if (row) { opens(fx, row, 0); fx.rows.at(-1).promptId = id; }
   fx.writeTranscript();
-  return waiting.promptContext({ cwd: fx.work, session_id: SESSION, prompt_id: id, prompt: text, transcript_path: fx.transcript },
-    { environment: {}, nowMs: NOW, home: fx.home, localAppData: fx.deps.localAppData, governanceState: fx.deps.governanceState });
+  const input = { cwd: fx.work, session_id: SESSION, prompt_id: id, prompt: text, transcript_path: fx.transcript };
+  const options = { environment: {}, nowMs: NOW, home: fx.home, localAppData: fx.deps.localAppData, governanceState: fx.deps.governanceState };
+  return hook ? hook(input, options) : waiting.promptContext(input, options);
 };
 
 // ---- (b) and #1030 row 37: the go-ahead reaches the parked reviewer with no owner turn ----
@@ -294,6 +295,44 @@ test('red-first (f): in a turn the app allows no starts in, a gate nobody parked
   // Once a start names that id it is not named again.
   gate(fx, 51, 'G2', 'g2-11-pr21-1', { held: true, hoursAgo: 0.1 });
   assert.equal(message(idle(fx), 'thanks', { id: 'p2' }), '');
+});
+
+test('red-first (#1808 row 174): a start the app refused for its turn makes every further gate wait for the owner\'s next turn', t => {
+  // The refusal of 20 Dec 2026, whole, in a turn an owner's message seemed to open.
+  const ON_THIS_TURN = 'Not started: The user is working over Remote Control, and this turn didn\'t begin with a message from them (theirs joined work already under way, or the turn began by itself). Don\'t try again on this turn. If they asked for it, tell them why in one line, and that they can ask again in a new message once this turn ends.';
+  const tried = result => parkCase(t).call({ name: START, hoursAgo: 0.1, error: true, result, input: { title: 'G1 #30', prompt: 'Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-30-1' } }).writeTranscript();
+  for (const refusal of [ON_THIS_TURN, REFUSED]) {
+    const fx = tried(refusal);
+    const first = fx.run();
+    assert.equal(sectionOf(first, PARK), '');
+    assert.doesNotMatch(first.output?.reason || '', /The app allows session starts in this turn/);
+    assert.match(fx.run().output.systemMessage, /^2 sessions start on your next message: G1 #30; the review of PR #21 \(#11\)(?:;|$)/);
+  }
+  // Refused for its own sake, the turn still allows the others.
+  assert.match(items(parkOf(tried(DENIED))), /the review of PR #21/);
+});
+
+test('red-first (#1808 row 163): the line about waiting starts is there at the owner\'s message when the hook starts late on a busy computer', t => {
+  const governance = require('../scripts/toolkit-governance-hook.cjs');
+  const real = require('../scripts/toolkit-governance-gate.cjs');
+  // Claude Code's prompt hook with `left` ms before its own deadline.
+  const at = left => (input, options) => governance.respond('UserPromptSubmit', { ...input, hook_event_name: 'UserPromptSubmit' }, { ...options, deadline: require('node:perf_hooks').performance.now() + left,
+    gate: { ...real, PromptHold: class { decide() { return { action: 'pass' }; } }, sessionIdOf: () => SESSION }, mergeHold: { recordPromptNote: () => ({ count: 0, note: '' }) }, sessionRules: { given: () => null } }).hookSpecificOutput?.additionalContext || '';
+  const fx = parkCase(t, { by: 'task', then: fx2 => {
+    fx2.call({ name: START, hoursAgo: 2, error: true, result: REFUSED, input: { title: 'G1 #30', prompt: 'Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-30-1' } });
+    deny(fx2, { id: 'g1-31-1', title: 'G1 #31', hoursAgo: 1.9 });
+    return [];
+  } });
+  fx.run();
+  idle(fx);
+  const whole = message(fx, 'thanks', { hook: at(60000) });
+  assert.match(whole, /^Toolkit waiting session starts: .*brief: G1 #30\. .*Toolkit gates to start: the last turn end named the review of PR #21 \(#11\)/s);
+  assert.equal(message(fx, 'thanks', { hook: at(1000) }), whole, 'the same words');
+  assert.doesNotMatch(whole, /G1 #31/, 'a denied start is never asked for here');
+  // A message another session sent, or one that joins a running turn, is told nothing; nor is a chat with no turn end.
+  assert.equal(message(fx, OPENERS.peer.text, { hook: at(1000) }), '');
+  const started = parkCase(t);
+  assert.equal(message(idle(started), 'thanks', { hook: at(1000) }), '');
 });
 
 test('(f): a refused start and a gate nobody tried share the one line, and a recorded wait leaves it', t => {
@@ -744,6 +783,31 @@ test('red-first (d): a Needs you item that asks the owner to say start for a gat
   const { outcome, output } = fx.run({ last_assistant_message: '**Needs you:**\n\n1. **Start:** say "start" for the review of PR 21.' });
   assert.equal(outcome, 'START_ASK');
   assert.match(output.reason, /A parked gate gets its go-ahead from you now, as a message, in any turn/);
+});
+
+test('red-first (#1808 row 169): a step that is the owner\'s own passes though it speaks of a start, and a plain start ask does not', t => {
+  const { ownerFormat } = require('../scripts/toolkit-owner-format.cjs');
+  const outcome = item => ownerFormat.replyNote(`**Needs you:**\n\n1. ${item}`)?.outcome ?? null;
+  // Real items of 4 to 12 Dec 2026 that were sent back, then the review's own cases (PR 2219 G2 L10).
+  for (const own of ['**Standing OK for reviews:** if you want this, reply "start review chats when they\'re ready".',
+    '**Fix for the frozen programme page:** Reply "yes" to let me open a short third lane for #1671 row 14, the bad answered-finding rule that has failed every sweep since 05:52 UTC. Waiting on you: say go in the desktop app to start 2 sessions: G2 PR 1787: #1546 row 31 S1 readers-first check; G2 PR 1788: #1467 row 31 S1 gate chat rule text.',
+    '**Start three review chats:** Claude Code\'s auto mode keeps blocking me from opening review chats on turns you didn\'t start. Three are waiting: PR 2039, PR 2042 and train PR 2045. Reply "go" and I\'ll start all three.',
+    '**Review chats:** reply "start the three review chats" so auto mode lets me open them.',
+    '**Owner test (Toolkit 3.336.0):** type `setup toolkit`, then start a new chat and check the review card shows.',
+    '**Test PR 2219:** in a new chat type "start the review of PR 5" and check the card shows.',
+    '**PR 2218, third review round:** over the two-round cap, so it needs your OK. Reply "go" to start a third review.',
+    '**Raise the lane cap:** every lane is in use. Reply "go" to start a sixth build beside the five.',
+    '**Plan for #1900:** read it, then reply "go" if it is right. The build starts after that.',
+    '**Sign in to Codex:** then reply "go" and I start the Codex review.',
+    '**PR 21 review start:** Claude Code denied permission for this start. Reply yes to go ahead with the review.',
+    '**PR 21 review start:** the permission check said no. Say yes and I start the review.']) assert.equal(outcome(own), null, own);
+  // Asks that only wait for a turn the owner opens, or that name a lane, an update or a round and ask for nothing else.
+  for (const ask of ['**PR 2009 follow-up review:** Auto mode blocked starting this chat because no message from you opened the turn. Send any message (for example "retry the 2009 review") and I\'ll start it.',
+    '**Start the next build:** one of the 5 lanes is free, and #1808 is next. Reply "start the 1808 build".',
+    '**Start the PR 607 review:** Send any message, for example "go". The app on Remote Control only lets me open a new chat on a turn your own message starts. This review would be the fifth of 6 lanes.',
+    '**Start the waiting gate chats:** Send me any new message, for example "go". Three are waiting: the PR 602 fix round, and fresh reviews of PR 579 and PR 604 after their updates from main.',
+    '**Start 1 session:** Say go in the desktop app to start: G2 #1546: capped delta review PR 1787 (1a2ce9c to 1e7e6b6).',
+    '**Start the PR 1788 round-2 review:** Say "go" in the desktop app. This chat can only start a review chat in a turn you began.']) assert.equal(outcome(ask), 'START_ASK', ask);
 });
 
 // ---- (a) at the start itself ----
