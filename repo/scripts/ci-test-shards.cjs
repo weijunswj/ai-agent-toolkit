@@ -115,7 +115,7 @@ function verifyCiSummaries(options) {
 const TESTS_VERIFY_COMMAND = 'node repo/scripts/run-tests.cjs --verify-ci "$RUNNER_TEMP/test-summaries"';
 const GATE_VERIFY_COMMAND = 'node repo/scripts/run-tests.cjs --verify-jobs gate';
 const VERIFY_COMMAND = 'node repo/scripts/run-tests.cjs --verify-jobs validate';
-const TESTS_RESULT_COMMAND = 'node repo/scripts/ci-validate-route.cjs tests-result';
+const TESTS_RESULT_COMMAND = 'node repo/scripts/ci-tests-result.cjs toolkit-tests.yml';
 const GATE_STEP = 'Run validation';
 const TESTS_STEP = 'Check the test legs';
 const ROUTE_COMMAND = 'node repo/scripts/ci-validate-route.cjs route validate';

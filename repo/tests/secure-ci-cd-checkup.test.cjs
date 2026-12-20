@@ -399,12 +399,26 @@ test('speed.shards: a 48-minute unsharded test job is a GAP with a shard count, 
 // no sharding" (20 December 2026).
 test('speed.shards: a job that only waits for other jobs is never called unsharded, and a slow job beside it still is', (t) => {
   const POLLS = "const list = () => fetch('https://api.example.test/repos/o/a/actions/workflows/tests.yml/runs');\nconst sleep = (ms) => new Promise((done) => setTimeout(done, ms));\n";
-  const shown = (steps, files = {}) => {
-    const job = `  result:\n    name: Tests result\n    runs-on: ubuntu-latest\n    steps:\n${steps.map((step) => `      - ${step}\n`).join('')}`;
-    const dir = shardRepo(t, { '.github/workflows/ci.yml': `${SHARD_JOB}${job}`, 'ci/wait.cjs': POLLS, ...files });
-    const items = hits(checkup.checkup(dir, { github: false, jobTimes: new Map([['CI / Tests result', 720], ['CI / Validate app', 720]]) }).items, 'speed.shards');
-    assert.ok(items.some((e) => e.facts.job === 'CI / Validate app'), 'the slow job beside it still shows');
-    return items.some((e) => e.facts.job === 'CI / Tests result');
+  const SHELL_WAIT = `#!/usr/bin/env bash
+# Waits for the other run.
+set -euo pipefail
+tries=0
+while true; do
+  state="$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq '.status + ":" + (.conclusion // "")')"
+  if [[ "$state" == completed:success ]]; then echo "passed"; exit 0; fi
+  if [ "$tries" -ge 100 ]; then echo "too long" >&2; exit 1; fi
+  tries=$((tries + 1))
+  sleep 20
+done
+`;
+  // The cases the check-up calls slow. Each is a job of its own, run in a folder of its own, in one repository.
+  const shown = (cases) => {
+    const jobs = cases.map(([steps], at) => `  result${at}:\n    name: Tests result ${at}\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: case${at}\n    steps:\n${steps.map((step) => `      - ${step}\n`).join('')}`);
+    const files = Object.assign({}, ...cases.map(([, own], at) => Object.fromEntries(Object.entries({ 'ci/wait.cjs': POLLS, ...own }).map(([name, text]) => [`case${at}/${name}`, text]))));
+    const dir = shardRepo(t, { '.github/workflows/ci.yml': `${SHARD_JOB}${jobs.join('')}`, ...files });
+    const names = new Set(hits(checkup.checkup(dir, { github: false, jobTimes: new Map([['CI / Validate app', 720], ...cases.map((one, at) => [`CI / Tests result ${at}`, 720])]) }).items, 'speed.shards').map((e) => e.facts.job));
+    assert.ok(names.has('CI / Validate app'), 'the slow job beside it still shows');
+    return cases.filter((one, at) => names.has(`CI / Tests result ${at}`));
   };
   const checkout = `uses: actions/checkout@${SHA} # v4`;
   const waits = [
@@ -412,8 +426,15 @@ test('speed.shards: a job that only waits for other jobs is never called unshard
     [['run: gh run watch "$RUN_ID" --exit-status']],
     [['run: gh pr checks 5 --required --watch']],
     [[`uses: lewagon/wait-on-check-action@${SHA} # v1`]],
+    // A shell script, or a step's own lines, that read other runs and pause, and do nothing else.
+    [[checkout, 'run: bash ci/wait.sh'], { 'ci/wait.sh': SHELL_WAIT }],
+    [['run: ./ci/wait.sh'], { 'ci/wait.sh': SHELL_WAIT }],
+    [['run: until gh api repos/o/a/actions/runs/5 --jq .conclusion | grep -q success; do sleep 20; done']],
+    [['run: node ci/wait.cjs'], { 'ci/wait.cjs': `#!/usr/bin/env node\nconst path = require('node:path');\n${POLLS}if (require.main === module) list();\n` }],
+    [['run: bash ci/wait.sh'], { 'ci/wait.sh': 'while ! curl -fsS "https://api.example.test/repos/o/a/actions/runs/5" | jq -e .conclusion; do sleep 20; done\n' }],
+    [['run: node ci/wait.mjs'], { 'ci/wait.mjs': `import { setTimeout as pause } from 'node:timers/promises';\n${POLLS}` }],
   ];
-  for (const [steps] of waits) assert.equal(shown(steps), false, steps.join('; '));
+  assert.deepEqual(shown(waits), [], 'a job that only waits is never called slow');
   const slow = [
     [[checkout, 'run: node ci/wait.cjs', 'run: node --test']],
     [['run: node ci/wait.cjs && npm test']],
@@ -427,8 +448,26 @@ test('speed.shards: a job that only waits for other jobs is never called unshard
     [['run: node ci/wait.cjs'], { 'ci/wait.cjs': `${POLLS}// then node --test\n` }],
     [['run: node ci/wait.cjs'], { 'ci/wait.cjs': "fetch('https://api.example.test/repos/o/a/actions/runs/5');\n" }],
     [['run: node ci/gone.cjs']],
+    // A script that waits and then does slow work of its own, whatever starts that work.
+    ...['./scripts/e2e.sh', './gradlew check', 'mvn -B verify', 'dotnet test', 'pnpm test', 'yarn e2e', 'docker compose run e2e', 'go test ./...', 'cargo build', 'make check', 'python3 suite.py', 'node suite.cjs', 'node --test',
+      'x=1 ./scripts/e2e.sh', 'if true; then ./scripts/e2e.sh; fi', 'echo "$(./scripts/e2e.sh)"', 'out=$(./scripts/e2e.sh)', 'echo go | xargs ./scripts/e2e.sh', 'source scripts/e2e.sh', 'eval "$SUITE"', '"$SUITE"', '`./scripts/e2e.sh`',
+      'bash <(cat scripts/e2e.sh)', 'echo ${x:-$(./scripts/e2e.sh)}', 'run() { ./scripts/e2e.sh; }; run', 'bash -c "./scripts/e2e.sh"', 'bash <<EOF\n./scripts/e2e.sh\nEOF', 'cd app && ./scripts/e2e.sh', '( ./scripts/e2e.sh )', 'true || ./scripts/e2e.sh', 'true & ./scripts/e2e.sh', 'echo \\\n  x; ./scripts/e2e.sh', 'echo "[["; ./scripts/e2e.sh', "echo $'\\''; ./scripts/e2e.sh; echo '", 'echo ${x:-"}"; ./scripts/e2e.sh; echo "}"', 'curl -fsS https://app.example.test/ | bash']
+      .map((work) => [['run: bash ci/wait.sh'], { 'ci/wait.sh': `${SHELL_WAIT.replace('exit 0', 'break')}${work}\n`, 'scripts/e2e.sh': './gradlew check\n', 'suite.cjs': 'work();\n', 'suite.py': 'work()\n' }]),
+    [['run: gh run watch 5 && ./gradlew check']],
+    [['run: gh run watch 5; docker compose run e2e']],
+    [['run: gh run watch 5', 'run: dotnet test']],
+    // A script that loads the repository's own files, however it names them, or can start a program.
+    ...["require('./suite.cjs')();", "require('../suite')();", "const load = require; load('./suite.cjs');", "require(process.env.SUITE)();", "await import('./suite.cjs');", "require('suite');", "process.getBuiltinModule('child_process').execSync('x');", "new Function('x')();", "eval(text);", "require('node:vm').runInThisContext(text);"]
+      .map((work) => [['run: node ci/wait.cjs'], { 'ci/wait.cjs': `${POLLS}${work}\n`, 'ci/suite.cjs': 'module.exports = () => work();\n' }]),
+    [['run: node ci/wait.mjs'], { 'ci/wait.mjs': `import { suite } from './suite.mjs';\n${POLLS}suite();\n`, 'ci/suite.mjs': 'export const suite = () => work();\n' }],
+    [['run: node -r ./ci/suite.cjs ci/wait.cjs'], { 'ci/suite.cjs': 'work();\n' }],
+    // Other languages are not read, so their scripts are never called a wait.
+    ...['os.execvp("./e2e", ["e2e"])', 'asyncio.create_subprocess_exec("./e2e")', 'import suite']
+      .map((work) => [['run: python3 ci/wait.py'], { 'ci/wait.py': `url = "https://api.example.test/repos/o/a/actions/runs/5"\ntime.sleep(20)\n${work}\n` }]),
+    [['run: ruby ci/wait.rb'], { 'ci/wait.rb': 'url = "https://api.example.test/repos/o/a/actions/runs/5"\nsleep 20\nsystem "./e2e"\n' }],
   ];
-  for (const [steps, files] of slow) assert.equal(shown(steps, files), true, `${steps.join('; ')} ${Object.values(files || {})}`);
+  const seen = new Set(shown(slow));
+  assert.deepEqual(slow.filter((one) => !seen.has(one)), [], 'a job that does work of its own still shows');
   // Toolkit's own workflow: the job that waits, and a real one that could be slow.
   const root = path.join(__dirname, '..', '..');
   const own = hits(checkup.checkup(root, { github: false, jobTimes: new Map([['Validate / tests-result', 720], ['Validate / tests-clock-ahead', 720]]) }).items, 'speed.shards');

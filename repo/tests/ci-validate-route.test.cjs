@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const route = require('../scripts/ci-validate-route.cjs');
+const waiting = require('../scripts/ci-tests-result.cjs');
 const shards = require('../scripts/ci-test-shards.cjs');
 const { writeTestConfig } = require('./support/test-config-fixture.cjs');
 
@@ -339,7 +340,7 @@ test('the route job always exits 0 and chooses full on any error', async () => {
     assert.equal(code, 0);
     assert.equal(lightOut.text(), 'Validate runs light: its test jobs are reused because run 102 already tested this exact code.\n');
     assert.deepEqual(outputs(output), { mode: 'light', run_id: '102' });
-    for (const argv of [['other'], [], ['route'], ['route', 'other'], ['route', 'tests', 'extra'], ['legs'], ['tests-result', 'x']]) {
+    for (const argv of [['other'], [], ['route'], ['route', 'other'], ['route', 'tests', 'extra'], ['legs'], ['tests-result']]) {
       assert.equal(await route.main(argv, { env: env(), out: sink(), err: sink() }), 2, JSON.stringify(argv));
     }
   });
@@ -437,7 +438,7 @@ test('the validate job passes only when the newest Toolkit Tests run on the same
     let time = 0;
     return { now: () => time, sleep: async (ms) => { time += ms; } };
   };
-  const result = (testRuns, extra = {}, timing = clock()) => route.testsResult({ env: env({ HEAD_SHA: HEAD, ...extra }), fetchImpl: github([], { testRuns }).fetchImpl, ...timing });
+  const result = (testRuns, extra = {}, timing = clock()) => waiting.testsResult({ workflow: path.posix.basename(TESTS.path), env: env({ HEAD_SHA: HEAD, ...extra }), fetchImpl: github([], { testRuns }).fetchImpl, ...timing });
   assert.deepEqual(await result([testsRun(10)]), { ok: true, line: `Toolkit Tests run 10 passed its tests job on ${HEAD.slice(0, 12)}.` });
   // The newest run decides, never an older pass; the run must be of this event.
   const older = testsRun(11, { createdAt: '2026-11-13T09:00:00Z' });
@@ -452,8 +453,8 @@ test('the validate job passes only when the newest Toolkit Tests run on the same
   // It waits for a run still going and for a run not yet started, then reads the result.
   const going = testsRun(17, { status: 'in_progress', conclusion: null });
   let polls = 0;
-  const waiting = { now: () => polls * 1000, sleep: async () => { polls += 1; if (polls === 3) Object.assign(going.run, { status: 'completed' }); going.jobs[2].conclusion = 'success'; } };
-  assert.equal((await result([going], {}, waiting)).ok, true);
+  const finishing = { now: () => polls * 1000, sleep: async () => { polls += 1; if (polls === 3) Object.assign(going.run, { status: 'completed' }); going.jobs[2].conclusion = 'success'; } };
+  assert.equal((await result([going], {}, finishing)).ok, true);
   assert.equal(polls, 3);
   // No run within the start wait, or a run still going past the whole wait, fails with the reason.
   assert.match((await result([])).line, /No Toolkit Tests run started for 111111111111 \(pull_request\) within 5 minutes/);
@@ -461,11 +462,12 @@ test('the validate job passes only when the newest Toolkit Tests run on the same
   // Missing inputs and unreadable answers fail; main prints the line and exits 1.
   await assert.rejects(result([testsRun(10)], { HEAD_SHA: 'main' }), /HEAD_SHA and GITHUB_EVENT_NAME are needed/);
   const err = sink();
-  assert.equal(await route.main(['tests-result'], { env: env({ HEAD_SHA: HEAD }), fetchImpl: github([], { fail: /runs/ }).fetchImpl, out: sink(), err, ...clock() }), 1);
+  assert.equal(await waiting.main(['toolkit-tests.yml'], { env: env({ HEAD_SHA: HEAD }), fetchImpl: github([], { fail: /runs/ }).fetchImpl, out: sink(), err, ...clock() }), 1);
   assert.match(err.text(), /The Toolkit Tests result could not be read: GitHub answered 502/);
   const out = sink();
-  assert.equal(await route.main(['tests-result'], { env: env({ HEAD_SHA: HEAD }), fetchImpl: github([], { testRuns: [testsRun(10)] }).fetchImpl, out, err: sink(), ...clock() }), 0);
+  assert.equal(await waiting.main(['toolkit-tests.yml'], { env: env({ HEAD_SHA: HEAD }), fetchImpl: github([], { testRuns: [testsRun(10)] }).fetchImpl, out, err: sink(), ...clock() }), 0);
   assert.match(out.text(), /run 10 passed its tests job/);
+  for (const argv of [[], ['toolkit-tests.yml', 'x'], ['../x.yml'], ['tests']]) assert.equal(await waiting.main(argv, { env: env({ HEAD_SHA: HEAD }), out: sink(), err: sink() }), 2, JSON.stringify(argv));
 });
 
 test('the check run and artifact names the route expects are the ones the two workflows produce', () => {
@@ -494,5 +496,5 @@ test('the check run and artifact names the route expects are the ones the two wo
   }
   assert.ok(validate.includes('name: clock-ahead-summary-attempt-${{ github.run_attempt }}-${{ github.sha }}'));
   assert.ok(validate.includes('node repo/scripts/ci-validate-route.cjs route validate') && validate.includes('node repo/scripts/ci-validate-route.cjs legs validate'));
-  assert.ok(validate.includes('node repo/scripts/ci-validate-route.cjs tests-result'));
+  assert.ok(validate.includes(`node repo/scripts/ci-tests-result.cjs ${path.posix.basename(TESTS.path)}`));
 });
