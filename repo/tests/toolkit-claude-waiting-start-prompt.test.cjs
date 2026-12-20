@@ -184,18 +184,30 @@ test('#2069 S1 gap B: a cross-session idle notice, plain text but not the owner\
   assert.equal(fx.prompt('<system-reminder>\nThe session "G1 x" you started finished a turn.\n</system-reminder>', { by: 'host' }), '');
 });
 
-test('#2069 S1 acceptance 5 and 6: an opening row of any other shape, or none matching the prompt id, gets nothing', t => {
+// #1808 row 18: Claude Code from 2.1.347 writes a message's opening row only after the hook ran, so with no row for
+// the prompt the words say what to do if someone else sent it. Red on 80b63ab: no owner turn got the line there.
+const UNSURE = / If another session or the app sent this message, start none of them now\.$/;
+test('#2069 S1 acceptance 5 and 6: an opening row of any other shape gets nothing; with no row for the prompt the line says who it is for', t => {
   const fx = fixture(t, WAITING_ROWS);
   for (const [name, fields] of [['no turnOrigin', { turnOrigin: undefined }], ['origin not human', { origin: { kind: 'task-notification' } }], ['no origin', { origin: undefined }],
-    ['marked meta', { isMeta: true }], ['a compaction summary', { isCompactSummary: true }], ['no turn number', { turnPosition: undefined }]]) {
+    ['marked meta', { isMeta: true }]]) {
     assert.equal(fx.prompt('K', { row: fields }), '', name);
   }
-  assert.equal(fx.prompt('K', { promptId: '00000000-0000-4000-8000-ffffffffffff' }), '', 'the row is another prompt\'s');
+  for (const [name, options] of [['a compaction summary opens nothing', { row: { isCompactSummary: true } }], ['a row with no turn number opens nothing', { row: { turnPosition: undefined } }],
+    ['the row is another prompt\'s', { promptId: '00000000-0000-4000-8000-ffffffffffff' }], ['no row written yet', { by: 'none' }]]) {
+    const context = fx.prompt('K', options).split('\n')[0];
+    assert.match(context.replace(UNSURE, ''), START_FIRST, name);
+    assert.match(context, UNSURE, name);
+  }
   assert.equal(fx.prompt('K', { promptId: null }), '', 'no prompt_id in the hook input');
   assert.equal(fx.prompt('K', { promptId: '' }), '', 'an empty prompt_id');
-  assert.equal(fx.prompt('K', { by: 'none' }), '', 'no row written yet');
   // The control: the same message with its own row and id.
   assert.match(fx.prompt('K').split('\n')[0], START_FIRST);
+  assert.doesNotMatch(fx.prompt('K').split('\n')[0], UNSURE);
+  // With no row yet, a message the app marks as its own or another session's still gets nothing.
+  for (const text of [IDLE, '<task-notification>CI done</task-notification>', '<system-reminder>\nThe session "G1 x" finished a turn.\n</system-reminder>', '<side-sessions-event>g1 done</side-sessions-event>']) {
+    assert.equal(fx.prompt(text, { by: 'none' }), '', text);
+  }
 });
 
 // PR 2097 G2 L1 (#2069 S2): the reader's two lookup rules. Claude Code 2.1.325 to 2.1.331 reused one prompt id
@@ -213,8 +225,8 @@ test('PR 2097 G2 L1: the newest opening row with the prompt id decides, and only
   assert.match(fixture(t, [...WAITING_ROWS, opening(2, 20, 'host'), ...turnEnd(19), opening(3, 0, 'owner')]).prompt('K', { by: 'none', promptId: ID }).split('\n')[0], START_FIRST,
     'older non-owner row, newer owner row');
   // An owner row another session wrote, with this prompt's id: not this chat's opening.
-  assert.equal(fixture(t, [...WAITING_ROWS, opening(2, 0, 'owner', { sessionId: '00000000-0000-4000-8000-0000000000ff' })]).prompt('K', { by: 'none', promptId: ID }), '',
-    'an owner row of another session');
+  assert.match(fixture(t, [...WAITING_ROWS, opening(2, 0, 'owner', { sessionId: '00000000-0000-4000-8000-0000000000ff' })]).prompt('K', { by: 'none', promptId: ID }).split('\n')[0], UNSURE,
+    'an owner row of another session proves nothing');
 });
 
 // PR 2097 G2 L2 (#2069 S2): an owner message larger than the 256 KB tail (7 of 2,484 owner openings on the owner's

@@ -1,5 +1,38 @@
 # Toolkit Changelog
 
+## 3.336.0
+
+### Added
+
+- **Gates start without asking the owner:** in a turn the Claude desktop app allows session starts in, the controller is told to start each next gate early and parked: the review beside every builder at work, a recheck beside every first review at work, the next round of a review that failed or owes a fix (read from its verdict on the pull request), a planner's build, and the lowest queue number that can start. Each comes with an assignment id this computer has not used.
+- **Ready work reaches its parked chat in any turn:** when a builder returns, the turn-end check and the waiter name the chat parked for it, also when it was parked before the pull request existed, with the steps: raise it to its pinned effort, assign it, send the go-ahead. A go-ahead sent while the raise failed is listed until the raise is made.
+- **The owner's one line covers starts nobody tried:** "Starts on your next message: ..." also names gates the app could not start yet, and a **Needs you:** item that asks the owner to say "start" for a gate is sent back to the controller. Questions with choices, plans to confirm and approvals stay the owner's.
+- **A start the app's safety check refused is named once, as refused:** it is never asked for again on its own, and the controller may ask the owner for the yes it needs. Such an agent UAT cannot be recorded as started.
+- **Parked chats nobody used are listed for archiving:** once their pull request closed, their builder finished, or 48 hours passed with no builder at work.
+
+### Fixed
+
+- **The controller hears of waiting starts again at the owner's message:** newer Claude Code versions record a message only after the check at its start has run, so that line had stopped showing. A side-session event right after the owner's own turn is now used for waiting starts too, since the app allows them there.
+
+## 3.335.1
+
+### Fixed
+
+- **An update check that runs out of time is no longer called a failure:** on a computer at full load, a Toolkit check can reach its time limit before it finishes. The update report and the session line now say it ran out of time and that Toolkit tries again at the next start; no window opens and the owner is not asked to act. Only when the same check runs out of time at three session starts in a row, over at least an hour, does the report open once and ask. A check that failed, or that printed a failure before its limit, is still reported as a failure, and an earlier problem that is still open is still named first.
+- **An error code stays readable when a path is hidden:** a message such as `spawnSync <private-path> ETIMEDOUT` keeps its code, which the hidden path used to take with it.
+- **The Codex quick screen reads a command as the shell reader does:** with a safety check that never finishes loading, these commands ran unchecked after they spent the reader's brace limit and are now refused:
+  - a quote mark left open on the line that opens a heredoc;
+  - a `#` right after `}`;
+  - a quote mark after a backtick that closes nothing;
+  - quotes left open inside a nested `$(...)`;
+  - quoted braces in a word that also has unquoted ones, and a very long run of escaped braces.
+- **A landing whose method stands in a variable waits for the owner:** `O="-X PUT"; P=repos/o/a/pulls/; gh api $O "${P}5/merge"` passed the merge check, though the same call with the method written out, or with a slash after the variable, was refused. A GitHub API call with its options in a variable is now read like one with the method written out, in any letter case, on Claude Code and Codex. A read such as `gh api $O "${P}5/files"` still passes.
+- **A write to `{branch}` waits for the owner:** `gh api -X PATCH "repos/{owner}/{repo}/git/refs/heads/{branch}"` passed, though gh fills in the folder's own branch there, which may be the default one. Reads, deletions and names such as `feature-{branch}` still pass.
+- **More ways to start Claude or Codex are read:** a launch whose prompt mentions merge is now also refused when it is piped to a shell with options (`bash -o pipefail`, `bash -s -- x`) or to `tee >(bash)`, when it stands behind `source`, `setsid`, `stdbuf`, `ionice`, `watch`, `npm exec`, `yarn dlx` or `find -exec`, behind `start` with an option that takes a value or two slashes (`start //b`), in a quoted path with a blank in it after `cmd /c start ""`, and after a window title inside a nested shell.
+- **`cmd //c` is read as `cmd /c`:** Git Bash needs the two slashes, so the hooks now read the command behind them, whatever it is: a merge, a push or a launch. What stands in quotes behind `cmd /c` or `cmd //c` is now read whole, so `cmd /c bash -c "npx claude -p 'merge 5'"`, `cmd /c bash -c "gh issue close 7"` and a pull request edit whose quoted text closes an issue no longer pass.
+- **A broken merge check refuses more landings:** while the merge check cannot load, the hooks' short check now also refuses an API merge that `xargs` completes on a later line through `$@`, `$*` or a substitution, before a query (`"$1"?x=1`), or with its method in small letters.
+- **Bridge doc:** the list of what the merge check misses now names a launch held in a variable and programs such as `flock` and `parallel` that run the words they are given.
+
 ## 3.335.0
 
 ### Added

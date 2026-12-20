@@ -277,6 +277,48 @@ test('an API landing is refused whatever stretch of its path is filled in, and o
   ]), []);
 });
 
+// #1807 row 80 (PR 2209's re-review): the options that make an API call a write may stand in a variable, and then the
+// path is read as it is with the method written out. Red before: 254 of the 552 generated commands passed.
+test('an API landing with its method in a variable is refused whenever the method written out is', t => {
+  const ctx = context(t);
+  const starts = path => [...path].flatMap((letter, at) => (at > 5 ? [[path.slice(0, at), path.slice(at)]] : []));
+  const landings = { PUT: ['repos/o/a/pulls/5/merge'], PATCH: ['repos/o/a/git/refs/heads/main'], POST: ['repos/o/a/merges', 'repos/o/a/merge-upstream'] };
+  const holders = [`O="-X METHOD"; gh api $O "PATH"`, `O=-XMETHOD; gh api $O "PATH" --silent`, `O="--method LOWER"; gh api "PATH" $O`, `O="-X LOWER"; gh api $O --silent "PATH"`];
+  const kept = []; let written = 0;
+  for (const [method, paths] of Object.entries(landings)) for (const [head, tail] of paths.flatMap(starts)) for (const [held, path] of [[head, `\${P}${tail}`], [tail, `${head}\${P}`], [head.replace(/\/$/, ''), `$P${head.endsWith('/') ? '/' : ''}${tail}`]]) {
+    if (path === '$P' + tail && !tail.startsWith('/')) continue;
+    if (!decide(ctx, BASH[0], `P=${held}; gh api -X ${method} "${path}" -f sha=x`)) continue;
+    written += 1;
+    for (const holder of holders) { const command = `P=${held}; ${holder.replace('METHOD', method).replace('LOWER', method.toLowerCase()).replace('PATH', () => path)}`; if (!decide(ctx, BASH[0], command)) kept.push(command); }
+  }
+  t.diagnostic(`${written} written-out forms refused, ${kept.length} of ${written * holders.length} pass with the method hidden`);
+  assert.ok(written > 100,`only ${written} of the written-out forms are refused`);
+  assert.deepEqual(kept, []);
+  const readers = [BASH[0], BASH[2], POWERSHELL[0]];
+  assert.deepEqual(passing(ctx, readers, [
+    'O="-X PUT"; P=repos/o/a/pulls/; gh api $O "${P}5/merge"', 'O="-X PUT"; P=repos/o/a/pulls; gh api $O "$P/5/merge"', 'O=-X; M=PUT; gh api $O $M "${P}5/merge"', 'gh api "${P}5/merge" $O; O="-X PUT"', 'O="-X PUT"; P=repos/o/a/pulls/; gh api -i $O "${P}5/merge"',
+    'O="-X PUT"; W=merge; gh api $O https://api.github.com/repos/o/a/pulls/5/$W', 'O="-X PUT"; ./hub api $O "${P}5/merge"; P=repos/o/a/pulls/', 'O=(-X PUT); gh api "${O[@]}" "${P}5/merge"', 'O="-X PATCH"; P=repos/o/a/git/refs/; gh api $O "${P}heads/main" -f sha=a',
+  ]), []);
+  assert.deepEqual(refused(ctx, readers, [
+    'O="--paginate"; P=repos/o/a/pulls/; gh api $O "${P}5/comments"', 'gh api $O "${P}5" --jq .merged', 'gh api $URL a/b', 'P=repos/o/a/; gh api $O "${P}issues/5" ; git merge main', 'gh api "$P" --jq ".a/b"; echo merge', 'gh api $O "${P}5/files"; git merge main', 'gh api "$U" "$X/y"; git merge main', 'gh api $O "${P}heads"; git merge main', 'gh api $O "${P}feature-x" -f sha=a',
+  ]), []);
+});
+
+// #1807 row 82 (PR 2209's re-review): gh fills in the name of the folder's own branch, which may be the default one. Red
+// before: each of the first list passed.
+test('a write to the branch gh itself fills in waits like one to a branch that may be main', t => {
+  const ctx = context(t);
+  const readers = [BASH[0], BASH[2], POWERSHELL[0]];
+  assert.deepEqual(passing(ctx, readers, [
+    'gh api -X PATCH "repos/{owner}/{repo}/git/refs/heads/{branch}" -f sha=a', 'gh api -X PATCH repos/{owner}/{repo}/git/refs/heads/{branch} -f sha=a', 'gh api -X PATCH repos/:owner/:repo/git/refs/heads/:branch -f sha=a', 'gh api --method PATCH "/repos/o/a/git/refs/heads/{branch}" -F force=true', 'P=repos/o/a/git/refs; gh api -X PATCH "$P/heads/{branch}" -f sha=a',
+    './hub api -X PATCH repos/o/a/git/refs/heads/{branch} -f sha=a', 'gh api repos/o/a/git/refs/heads/{branch} -f sha=a', 'O="-X PATCH"; gh api $O "repos/{owner}/{repo}/git/refs/heads/{branch}"', 'gh api -X PATCH "repos/{owner}/{repo}/git/refs/heads%2F{branch}" -f sha=a',
+  ]), []);
+  assert.deepEqual(refused(ctx, readers, [
+    'gh api "repos/{owner}/{repo}/git/ref/heads/{branch}" --jq .object.sha', 'gh api "repos/{owner}/{repo}/branches/{branch}"', 'gh api -X DELETE "repos/{owner}/{repo}/git/refs/heads/{branch}"', 'gh api -X PATCH "repos/{owner}/{repo}/git/refs/heads/feature-{branch}" -f sha=a', 'gh api -X PATCH "repos/{owner}/{repo}/git/refs/heads/{branch}-x" -f sha=a',
+    'gh api -X PUT "repos/{owner}/{repo}/branches/{branch}/protection" --input b.json', 'gh api "repos/{owner}/{repo}/commits/{branch}/check-runs"; git merge main', 'gh api -X PUT "repos/{owner}/{repo}/contents/a.md?ref={branch}" -f message="merge pulls"', 'gh api -X POST repos/{owner}/{repo}/statuses/{branch} -f state=success', 'gh api -X PATCH "repos/{owner}/{repo}/git/refs/tags/{branch}" -f sha=a',
+  ]), []);
+});
+
 // A variable's letters in a printed string are read one way only. Red before: each variable more took twice as
 // long, so a string of 30 that never closes held the check far past its own time.
 test('a printed string of many variables that never closes is read at once', t => {
@@ -318,6 +360,8 @@ const REF_WRITES = [
   // Half a word that xargs completes, a gh alias or an API write it fills in, and the same under another name (PR 2209 G2 M2). Red before: each passed.
   ...['gh pr me{} 5', 'gh -R owner/a pr me{} 5', 'gh pr -R owner/a m{}e 5', 'gh alias {} 5', 'gh alias set a {}', 'gh alias import {}', 'gh pr me`cat {}` 5', 'gh api -X PUT {}', 'gh api --method=PUT repos/owner/a/pulls/5/{}', 'gh api -X PUT repos/owner/a/pulls/{} -f sha=x', 'gh api -X {} repos/owner/a/pulls/5/m{}'].flatMap(line => ["\n", 'echo a\n  '].map(start => `cat words | xargs -I{} sh -c '${start}${line}'`)),
   ...['-IX', '-I X', '-n 1 -I X', '-iX', '--replace=X'].map(name => `cat words | xargs ${name} sh -c '\n  gh pr meX 5'`), "cat words | xargs -I item sh -c '\n  gh pr meitem 5'", "cat words | xargs -I% sh -c '\n  gh -R owner/a alias % 5'",
+  // An API merge xargs completes by the shell's own words, before a query, by a substitution or with the method in any letters (#1807 row 83). Red before: each passed.
+  ...['gh api -X PUT "$@"', 'gh api -X PUT $(cat w)', 'gh api --method=Put "$1"', 'gh api -X post repos/owner/a/m$1 -f base=main', ...['"$@"', 'm$*', 'm"$@"', '"$1"?x=1', '"${1}?x=1"', '$(cat w)', '"$(cat w)?x=1"', '`cat w`'].map(last => `gh api -X PUT repos/owner/a/pulls/5/${last}`), 'gh api -X PUT "repos/owner/a/pulls/5/$1#x"', 'gh api -X put repos/owner/a/pulls/5/"$1"'].map(line => `cat w | xargs -n1 sh -c 'echo a\n  ${line}' _`),
   // The path filled in at two places, and with a slash doubled.
   `G=git; H=heads; gh api -X PATCH repos/owner/a/$G/refs/$H/main -f sha=${SHA}`, `G=git/refs; gh api -X PATCH repos/owner/a/$G/heads/main -f sha=${SHA}`, `gh api -X PATCH repos/owner/a/\${G:-git}/refs/h$H/main -f sha=${SHA}`,
   // Filled in by the shell's own words or by find (#1807 row 77), or at its start. Red before: the first three passed.
@@ -331,7 +375,7 @@ const ODD_FED = ['gh p{} 5', 'gh repo s{}c owner/a', 'gh pr --subject x me{} 5',
 // Each hook keeps its own copy of that screen, since a module they share may be what failed to load: a copy changed
 // alone would leave one host narrower than the other.
 test('both hooks screen a merge hold that cannot load with the same lines', () => {
-  const copied = file => ['^const LANDS = .*$', '^const GH_OPTIONS = .*$', '^const GH_WORD = .*$', ...['API_WORDS', 'API_METHOD', 'WORD_END', 'FED_PULL', 'FED_BRANCH', 'FED_PATH', 'FED_API'].map(name => `^const ${name} = .*$`), '^const PLAIN_GH = .*$', '^function fedGh\\(text\\) \\{\\n[\\s\\S]*?\\n\\}$', '^const FED_NAME = .*$', '^const named = .*$', '^const API_WRITE = .*$', '^const brokenLines = .*$','^const FILLED_REF = .*$', '^const FILLED_FIELD = .*$', '^const landsIn = .*$', '^function mentionsMergeOrPush\\(input\\) \\{\\n[\\s\\S]*?\\n\\}$']
+  const copied = file => ['^const LANDS = .*$', '^const GH_OPTIONS = .*$', '^const GH_WORD = .*$', ...['API_WORDS', 'API_METHOD', 'WORD_END', 'FED_PULL', 'FED_BRANCH', 'FED_PATH', 'FED_API', 'filled'].map(name => `^const ${name} = .*$`), '^const PLAIN_GH = .*$', '^function fedGh\\(text\\) \\{\\n[\\s\\S]*?\\n\\}$', '^const FED_NAME = .*$', '^const named = .*$', '^const API_WRITE = .*$', '^const brokenLines = .*$','^const FILLED_REF = .*$', '^const FILLED_FIELD = .*$', '^const landsIn = .*$', '^function mentionsMergeOrPush\\(input\\) \\{\\n[\\s\\S]*?\\n\\}$']
     .map(line => new RegExp(line, 'm').exec(fs.readFileSync(path.join(__dirname, '..', 'scripts', file), 'utf8').replace(/\r\n/g, '\n'))?.[0]);
   assert.ok(copied('toolkit-governance-hook.cjs').every(Boolean));
   assert.deepEqual(copied('toolkit-codex-helper-hook.cjs'), copied('toolkit-governance-hook.cjs'));
@@ -366,6 +410,8 @@ test('with the merge hold unable to load, a write to a branch\'s ref is refused 
       // A line's end is a command's end: the next line's words are its own.
       // #1807 row 78 (PR 2206 G2 L5). Red before: each of these but the one after a return was refused.
       ...['gh -R owner/a issue list', 'gh --version', '  gh pr view 5', 'x=$(gh pr view 5 --json title)', 'gh pr -R owner/a view 5', 'gh --repo "$R" pr view 5', '\r\ngh pr view 5', 'gh pr update-branch 5', 'gh alias list', 'x=`gh pr list`', 'gh alias set co "pr checkout"', 'gh repo view owner/a'].map(next => `git ls-files | xargs wc -l\n${next}`),
+      // The same by the shell's own words, with a query and in any letters: reads, and writes elsewhere.
+      ...['gh api repos/owner/a/pulls/"$1"?x=1 --jq .state', 'gh api "$@"', 'gh api repos/owner/a/pulls/$(cat w)', 'gh api -X patch repos/owner/a/issues/"$@" -f state=open', 'gh api -X put repos/owner/a/contents/"$1"?x=1 --input b.json', 'gh api -X post repos/owner/a/issues/$*/comments -f body=hi'].map(line => `ls | xargs -n1 sh -c 'echo a\n  ${line}' _`),
       // What xargs fills in is no landing: a read, and a write to an issue, a file or a review request.
       ...['gh api repos/owner/a/pulls/{} --jq .state', 'gh api -X PATCH repos/owner/a/issues/{} -f state=open', 'gh api -X POST repos/owner/a/issues/{}/comments -f body=hi', 'gh api -X PUT repos/owner/a/contents/{} --input b.json', 'gh api repos/owner/a/pulls/{}/requested_reviewers -f reviewer=x', 'gh api -X PATCH repos/owner/a/pulls/{} -f body=x'].map(line => `ls | xargs -I{} sh -c '\n${line}'`),
       "ls | xargs -I{} sh -c '\n  gh pr view {} --json title'", "ls | xargs -I item sh -c '\n  gh pr view item\n  gh issue list'",
@@ -497,7 +543,7 @@ test('hostile shapes beside an unread landing never let it through, and the read
     // long for twice the text.
     '1', '-R gh ', '-R $a ', '> gh ', '< gh ', '--repo gh ', '> ', '>"', '<(', 'alias a=gh ', 'f() gh f ', 'alias.a=gh a ', 'xargs -I% ', 'gh api repos/$a/$b ', 'gh pr -x ',
     // What the later rules look for: a function's body, a renamed gh, a git alias and a fed name with {} in it.
-    'f() { echo ', 'f() { echo "', 'f() { echo "$a0', 'f() { echo a; ', 'x api -X PUT ', 'x repo sync ', 'api ', 'Alias.m= git m ', 'xargs -I {}x ', 'x api -X PUT $U;', 'x gh;', 'x api -X PUT $U /a/repos/b;']) {
+    'f() { echo ', 'f() { echo "', 'f() { echo "$a0', 'f() { echo a; ', 'x api -X PUT ', 'x repo sync ', 'api ', 'Alias.m= git m ', 'xargs -I {}x ', 'x api -X PUT $U;', 'x gh;', 'x api -X PUT $U /a/repos/b;', '{branch}', 'gh api $O $O ', 'gh api $O a/b ', '-X ', 'echo a | bash -o ', 'echo a | tee >(bash) | ', 'cmd //c "a b" c; ', 'cmd //c cmd /c "a b" ']) {
     const result = growth(text => decide(ctx, BASH[0], text), size => piece.repeat(Math.floor(size / piece.length)), { maxSize: 1 << 17 });
     assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
   }
@@ -507,6 +553,14 @@ test('hostile shapes beside an unread landing never let it through, and the read
   for (const [lead, piece] of [['W=merge; gh api -X PUT repos/o/a/$W ', 'git -x;'], ['$G $P $V ', 'gh -x;']]) {
     const result = growth(text => decide(ctx, BASH[0], text), size => lead + piece.repeat(Math.floor(size / piece.length)), { startSize: 1 << 16, maxSize: 1 << 18 });
     assert.ok(result.ok, `${JSON.stringify(lead + piece)}: ${result.message}`);
+  }
+  // However many methods gh api is given, its path is read a few times at most (PR 2215 G2 L1). Red before: it was read
+  // again for each new one, so twice the text took four times as long, after a variable and without one.
+  const letters = number => [...number.toString(26)].map(digit => String.fromCharCode(97 + parseInt(digit, 26))).join('');
+  for (const lead of ['gh api $O ', 'gh api ', 'gh api --unknown x ']) {
+    const build = size => { let text = lead; for (let count = 0; text.length < size; count += 1) text += `-X${letters(count)} `; return text; };
+    const result = growth(text => decide(ctx, BASH[0], text), build, { maxSize: 1 << 17 });
+    assert.ok(result.ok, `${lead}with a new method each time: ${result.message}`);
   }
   // The screens read it too. Red before: a run of redirections after pr took twice as long for each one more.
   for (const screen of [landing.landingWords, command => codex.flagged({ tool_name: 'Bash', tool_input: { command } })]) for (const piece of ['<&>', '>|', 'pr ', 'pr >&1 ', '1']) {
@@ -524,8 +578,8 @@ test('the launch reader and the short check for a hold that cannot load read lon
   const broken = { decide() { throw new Error('boom'); }, mayMerge() { throw new Error('boom'); } };
   const short = command => claude.respond('PreToolUse', { cwd: os.tmpdir(), tool_name: 'Bash', tool_input: { command } }, { environment: {}, ...ctx.options, mergeHold: broken });
   const cases = [
-    ...['coproc ', 'start ', 'start "a b" ', 'start /b ', 'start "'].map(piece => [text => launches.starts(text, 'posix'), '', piece]),
-    ...['=', '-R =', '-R gh ', '-a ', ' ', 'gh alias ', 'gh pr m', 'gh api -X PUT ', 'gh api repos/o/a/pulls/', 'xargs x\ngh api -X PUT a ', 'xargs x\ngh api -X PUT a={} ', 'xargs gh ', '-I X ', 'a-'].map(piece => [short, 'ls | xargs -n1 ls\ngh -R ', piece]),
+    ...['coproc ', 'start ', 'start "a b" ', 'start /b ', 'start "', 'start /d ', 'start "" /node ', "start '' ", 'cmd //c "', 'watch -n ', 'find -exec ', "find -exec watch 'a b' ", 'setsid ', '/d "a b" ', '/d "'].map(piece => [text => launches.starts(text, 'posix'), '', piece]),
+    ...['=', '-R =', '-R gh ', '-a ', ' ', 'gh alias ', 'gh pr m', 'gh api -X PUT ', 'gh api repos/o/a/pulls/', 'xargs x\ngh api -X PUT a ', 'xargs x\ngh api -X PUT a={} ', 'xargs gh ', '-I X ', 'a-', '$@', '$(', '$(a)', 'gh api -X PUT $(cat w)?x=1 '].map(piece => [short, 'ls | xargs -n1 ls\ngh -R ', piece]),
   ];
   for (const [read, lead, piece] of cases) {
     const result = growth(read, size => lead + piece.repeat(Math.floor(size / piece.length)), { startSize: 1 << 14, maxSize: 1 << 18 });

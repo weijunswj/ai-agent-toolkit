@@ -233,9 +233,9 @@ test('WD-7 (PR 2079 G2 M1): winding down, a ready line not started and a moved h
     answer(fx, word);
     return sectionOf(fx.run(), READY);
   };
-  assert.match(ready('no', false), /- PR #21 \(#11\) is ready for review at ccccccc; its review has not started\nSend the parked session its go-ahead, or start the next gate, this turn\.$/);
+  assert.match(ready('no', false), /- PR #21 \(#11\) is ready for review at ccccccc; its review has not started\nStart each gate that has not started, this turn\.$/);
   assert.equal(ready('yes', false), '', 'its review has not started: a new start');
-  assert.match(ready('yes', true), new RegExp(`- PR #21 \\(#11\\) is ready for review at ccccccc; its review Gate 51 \\(session_id ${CHILD(51)}\\) is parked with no go-ahead\\nSend each parked session its go-ahead this turn\\.$`));
+  assert.match(ready('yes', true), new RegExp(`- PR #21 \\(#11\\) is ready for review at ccccccc; its review Gate 51 \\(session_id ${CHILD(51)}\\) is parked with no go-ahead\\nA message to an open chat needs no owner turn, so do this now`));
   // A moved head (PR #21 passed at d..., now at e... by a fix commit) with no review running.
   const REGISTRY = require(path.join(ROOT, 'repo', 'contracts', 'controller-kernel', 'stack-registry-v3.json'));
   const stack = (function find(node) {

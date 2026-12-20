@@ -2185,6 +2185,31 @@ test('diagnostic path sanitizer handles bounded synthetic path forms without har
       suffixes: ['bridge\\update.lock'],
       placeholders: 1
     },
+    // Node ends a command's error with its code, which the masked path took with it.
+    {
+      name: 'Windows program with an error code after it',
+      input: 'spawnSync C:\\Program Files\\nodejs\\node.exe ETIMEDOUT',
+      expected: 'spawnSync <private-path> ETIMEDOUT',
+      paths: ['C:\\Program Files\\nodejs\\node.exe'],
+      suffixes: ['nodejs', 'node.exe'],
+      placeholders: 1
+    },
+    {
+      name: 'POSIX program with an error code after it',
+      input: 'spawn /synthetic/home/bin dir/node ENOENT.',
+      expected: 'spawn <private-path> ENOENT.',
+      paths: ['/synthetic/home/bin dir/node'],
+      suffixes: ['bin dir', 'node'],
+      placeholders: 1
+    },
+    {
+      name: 'a last path word that is no error code stays hidden',
+      input: 'cannot open C:\\synthetic\\PROJECT SECRETNAME',
+      expected: 'cannot open <private-path>',
+      paths: ['C:\\synthetic\\PROJECT SECRETNAME'],
+      suffixes: ['SECRETNAME'],
+      placeholders: 1
+    },
     {
       name: 'ordinary HTTPS URL stays readable',
       input: 'see https://example.test/docs/setup/path for guidance',

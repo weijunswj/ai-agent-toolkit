@@ -69,7 +69,9 @@ test('S-2 nine of nine slots in use lists no picks and no free-lane pick', t => 
   const fx = slotsCase(t, { prs: [21, 22, 23, 24, 25, 26, 27, 28], builds: [{ issue: 30, pr: null }] });
   const result = fx.run();
   assert.equal(slotsOf(result), '');
-  assert.doesNotMatch(JSON.stringify(result.output), /build slot|start #6/);
+  assert.doesNotMatch(result.output.reason, /build slots? (?:free|is)|start #6/);
+  // Only the parked start of #6, which takes no slot until its go-ahead (#1808 row 18).
+  assert.match(sectionOf(result, 'Gates to start now, parked, so each begins with no owner turn'), /- the next gate by queue number, #6 /);
 });
 
 // INT-TK1467-1 (1A, owner 11 Dec 2026): a ready pull request holds only its own task's next build. Red on

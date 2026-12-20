@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
+const { stripVTControlCharacters } = require('node:util');
 const {
   verifyInstalledCacheFreshness
 } = require('./setup-codex-toolkit-plugin.cjs');
@@ -48,6 +49,7 @@ const FULL_VALIDATION_TESTS = Object.freeze(['toolkit-local-bridge.test.cjs', 't
 const HOOK_LIGHT_VALIDATION_TEST = path.join('repo', 'tests', 'toolkit-local-bridge-hook-light.test.cjs');
 const VALIDATE_TOOLKIT_TIMEOUT_MS = 120000;
 const HOOK_LIGHT_VALIDATION_TIMEOUT_MS = 30000;
+const INSTALL_CHECK_TIMEOUT_MS = 60000;
 const NATIVE_PLUGIN_CACHE_REPORT_ERROR_LIMIT = 5;
 const GIT_CREDENTIAL_HELPERS = ['manager', 'manager-core'];
 // Per host, the instruction files whose Toolkit markers make a repository Toolkit-managed. Toolkit
@@ -403,10 +405,12 @@ function runCommand(command, commandArgs, options = {}) {
       status: result.status,
       stdout: result.stdout || '',
       stderr: result.stderr || '',
-      error: result.error ? result.error.message : ''
+      error: result.error ? result.error.message : '',
+      // With an exit code the command did finish: only something it left running kept its output open.
+      outOfTime: result.error?.code === 'ETIMEDOUT' && result.status === null
     };
   } catch (error) {
-    return { ok: false, status: null, stdout: '', stderr: '', error: error.message };
+    return { ok: false, status: null, stdout: '', stderr: '', error: error.message, outOfTime: false };
   }
 }
 
@@ -524,6 +528,9 @@ function getRepoValidationLabels(options = {}) {
   return buildValidationSuite(options).map((entry) => entry.label);
 }
 
+// A check stopped at its limit ran out of time, unless it had already printed a failure by then.
+const FAILURE_LINE = /^\s*(?:not ok\b|\u2716|FAIL:)/m;
+const printedFailure = ({ stdout, stderr }) => FAILURE_LINE.test(stripVTControlCharacters(`${stdout}\n${stderr}`));
 function runRepoValidation(repoPath, options = {}) {
   const validations = buildValidationSuite(options);
   const commands = [];
@@ -533,6 +540,10 @@ function runRepoValidation(repoPath, options = {}) {
       cwd: repoPath,
       timeout: validation.timeout
     });
+    if (result.outOfTime && !printedFailure(result)) {
+      const message = `${validation.label} ran out of time after ${validation.timeout / 1000} seconds (ETIMEDOUT)`;
+      throw repoUpdateError('validation-out-of-time', message, { error: message, validationStatus: 'out of time', validationCommand: validation.label });
+    }
     if (!result.ok) {
       throw repoUpdateError(
         'validation-failed',
@@ -1604,9 +1615,8 @@ function repoReportContextFromState(state, args) {
   const changedFiles = state.repo_path && fromCommit && toCommit
     ? changedFilesBetween(state.repo_path, fromCommit, toCommit)
     : [];
-  const validationStatus = status === 'validation-failed'
-    ? 'failed'
-    : (status && !state.last_repo_update_error ? 'passed' : 'not run');
+  const validationStatus = { 'validation-failed': 'failed', 'validation-out-of-time': 'out of time' }[status]
+    || (status && !state.last_repo_update_error ? 'passed' : 'not run');
   return {
     status,
     fromCommit,
@@ -1688,6 +1698,7 @@ function repoTldr(repo, previousCommit, commit, error) {
   if (repo.branchSwitchedFrom && repo.status === 'updated') return `auto-switched to ${inlineCode(repo.branch || 'configured branch')}; updated from ${shortCommit(previousCommit)} to ${shortCommit(commit)}`;
   if (repo.status === 'updated') return `updated from ${shortCommit(previousCommit)} to ${shortCommit(commit)}`;
   if (repo.externalAdvanceDetected) return 'already updated before this hook run';
+  if (repo.status === 'validation-out-of-time') return `updated to ${shortCommit(commit)}, but its checks ran out of time`;
   if (repo.status === 'validation-failed') return `updated to ${shortCommit(commit)}, but validation failed`;
   if (repo.status === 'sync-delegation-failed') return 'updated, but the hub sync from the updated checkout failed';
   if (repo.status === 'skipped' && error === REPO_ERRORS.DIRTY) return 'skipped (configured Toolkit source checkout is dirty)';
@@ -1704,9 +1715,9 @@ function triggeredFromTldr(syncSource) {
   return app ? `${app} plugin hook (${inlineCode(syncSource)})` : `manual or repo run (${inlineCode(syncSource || 'repo')})`;
 }
 
-function runProblems(args, state, context, open) {
+function runProblems(args, state, context, open, now) {
   return problemsIn(context, { app: args.syncSource, appName: APP_NAMES[args.syncSource], retries: state.codex_plugin_auto_refresh_enabled === true,
-    isOpen: (key) => open.has(key), folder: state.repo_path ? ` (${inlineCode(state.repo_path)})` : '' });
+    open, now, folder: state.repo_path ? ` (${inlineCode(state.repo_path)})` : '' });
 }
 
 const PLUGIN_VERSION_LABELS = Object.freeze({ 'codex-plugin': 'Recorded Codex plugin version', 'claude-plugin': 'Recorded Claude plugin version' });
@@ -1792,6 +1803,8 @@ function buildUpdateReport({ args, state, checksum, context, problems, reportPat
       : '- Codex plugin updated. It takes effect in your next Codex session.');
   } else if (nativePluginCache.status === 'refresh-failed') {
     lines.push('- Codex native plugin cache auto-refresh failed. Run `setup toolkit` to refresh Codex plugin skills, hooks, and metadata manually.');
+  } else if (nativePluginCache.status === 'refresh-out-of-time') {
+    lines.push('- The plugin copy in this app was not refreshed: the checks before it ran out of time. The next start runs them again.');
   } else if (nativePluginCache.status === 'stale') {
     if (state.codex_plugin_auto_refresh_enabled) {
       lines.push('- Codex native plugin cache is stale even though auto-refresh is enabled. The hook will retry automatic refresh on the next run; use `setup toolkit` only if this persists.');
@@ -1895,7 +1908,7 @@ function maybeWriteUpdateReport({ args, hubPath, state, checksum, context, nextR
   };
   const classification = classifyUpdateReport(context);
   const open = new OpenProblems(state.open_action_report);
-  const found = runProblems(args, state, reportContext, open);
+  const found = runProblems(args, state, reportContext, open, reportContext.timestamp);
   const solved = open.solved(found, lookedAt(context, args.syncSource));
   open.close(solved);
   state.open_action_report = open.value();
@@ -2001,6 +2014,9 @@ function unquotedOutputPathEnd(message, start, kind) {
   }
 
   while (end > start && message[end - 1] === ' ') end -= 1;
+  // Node ends a command's error with its code (`spawnSync <program> ETIMEDOUT`), which is no part of the path.
+  const code = / ([A-Z][A-Z0-9_]+)\.?$/.exec(message.slice(Math.max(start, end - 32), end));
+  if (code && Object.hasOwn(os.constants.errno, code[1])) end -= code[0].length;
   const candidate = message.slice(start, end);
   for (const boundary of OUTPUT_PATH_TRAILING_TEXT_BOUNDARIES) {
     let offset = candidate.indexOf(boundary);
@@ -2059,7 +2075,8 @@ function sanitizeOutputMessage(message) {
 }
 
 // One line per hook run: a run that needs action names the cause, how many session starts in a row
-// have met it and that the owner hears first; otherwise "sync complete" when a report was written.
+// have met it and that the owner hears first; a check that only ran out of time says so and asks for
+// nobody; otherwise "sync complete" when a report was written.
 // Never a full path: the report is named by its file name.
 function printUpdateReportLine(args, report) {
   const value = typeof report === 'string' ? { reportPath: report } : (report || {});
@@ -2067,7 +2084,8 @@ function printUpdateReportLine(args, report) {
   if (open) {
     const since = open.since ? ` since ${String(open.since).slice(0, 10)}` : '';
     const count = open.sessions > 1 ? `${open.sessions} session starts in a row${since}` : 'this session start';
-    console.log(`Toolkit: action needed (${count}): ${open.cause}. Update report: ${path.basename(open.path)} in the Toolkit update-report folder. Tell the owner before other work.`);
+    const [need, tell] = open.waits ? ['no action needed yet', ''] : ['action needed', ' Tell the owner before other work.'];
+    console.log(`Toolkit: ${need} (${count}): ${open.cause}. Update report: ${path.basename(open.path)} in the Toolkit update-report folder.${tell}`);
     return;
   }
   if (!value.reportPath) return;
@@ -2539,13 +2557,16 @@ function sessionStartInstallCheck(args, hubPath, codexGlobalRules = null) {
   const root = runtimeClaudePluginRoot();
   const result = runCommand(process.execPath, [path.join(root, 'repo', 'scripts', 'toolkit-install-health.cjs'), '--session-start', '--hub', hubPath], {
     cwd: root,
-    timeout: 60000
+    timeout: INSTALL_CHECK_TIMEOUT_MS
   });
   if (result.ok) {
     let check = null;
     try { check = JSON.parse(result.stdout.trim().split(/\r?\n/).pop()); }
     catch { /* reported below */ }
     if (check) return check;
+  }
+  if (result.outOfTime) {
+    return { status: 'action-required', outOfTime: true, checks: [], actions: [`The Toolkit install check ran out of time after ${INSTALL_CHECK_TIMEOUT_MS / 1000} seconds (ETIMEDOUT). The next session start runs it again.`] };
   }
   const reason = sanitizeOutputMessage(commandOutput(result)) || 'no result';
   return { status: 'action-required', checks: [], actions: [`The Toolkit install check could not run (${reason}). Run \`setup toolkit\`.`] };
@@ -2560,6 +2581,7 @@ function refreshCodexNativePluginCacheFromRepo({ args, state, repoPath, validate
     try {
       runRepoValidation(resolvedRepoPath, { hookMode: true });
     } catch (error) {
+      if (error.repoUpdateStatus === 'validation-out-of-time') return { ...before, status: 'refresh-out-of-time', errors: [error.message] };
       return {
         ...before,
         status: 'refresh-failed',

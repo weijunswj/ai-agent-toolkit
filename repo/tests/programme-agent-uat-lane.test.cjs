@@ -358,7 +358,7 @@ function chat(fx, starts) {
   const at = new Date(new Date(fx.github.clock).getTime() - 3600000).toISOString();
   const rows = starts.flatMap(([title, prompt, refused], index) => [
     { type: 'assistant', sessionId: CHAT, timestamp: at, message: { role: 'assistant', content: [{ type: 'tool_use', id: `toolu_${index}`, name: 'mcp__ccd_session__start_session', input: { title, prompt } }] } },
-    { type: 'user', sessionId: CHAT, timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `toolu_${index}`, ...(refused ? { content: REFUSED, is_error: true } : { content: `Started session "${title}" (session_id: local_00000000-0000-4000-8000-000000000009, name: u).` }) }] } },
+    { type: 'user', sessionId: CHAT, timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `toolu_${index}`, ...(refused ? { content: refused === true ? REFUSED : refused, is_error: true } : { content: `Started session "${title}" (session_id: local_00000000-0000-4000-8000-000000000009, name: u).` }) }] } },
   ]);
   fs.writeFileSync(path.join(folder, `${CHAT}.jsonl`), `${rows.map(row => JSON.stringify(row)).join('\n')}\n`);
   return { CLAUDE_CONFIG_DIR: config, CLAUDE_CODE_SESSION_ID: CHAT };
@@ -373,6 +373,17 @@ test('S4.11 a STARTED record for a UAT whose start the app refused is refused, a
   assert.match(run.error.message, /The agent UAT start for #423, "Agent UAT #423", was refused by the app and has not started since\. Nothing was written\. It waits for the owner's next message, which needs no ask: start it first in that turn, before any other tool call, then record STARTED\.$/);
   assert.doesNotMatch(run.error.message, /say go/);
   assert.equal(fx.child(LANDED).private.agent_uat, undefined, 'the store is unchanged');
+});
+
+test('S4.11b a UAT start the app\'s safety check denied is refused a STARTED record too, and the message asks for the owner\'s yes', () => {
+  const DENIED = 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [External System Writes].';
+  const fx = fixture();
+  const run = started(fx, chat(fx, [['Agent UAT #423', UAT_BRIEF, DENIED]]));
+  assert.equal(run.error?.code, 'WAITING_LAUNCH');
+  assert.match(run.error.message, /was refused by the app's safety check and has not started since\. Nothing was written\. Only the owner's yes allows it/);
+  assert.equal(fx.child(LANDED).private.agent_uat, undefined, 'the store is unchanged');
+  const again = fixture();
+  assert.equal(started(again, chat(again, [['Agent UAT #423', UAT_BRIEF, DENIED], ['Agent UAT #423', UAT_BRIEF, false]])).error, null, 'started after the yes');
 });
 
 test('S4.12 a later start of that title, another task\'s UAT, a PASSED record and a brief with no Agent UAT line are written', () => {

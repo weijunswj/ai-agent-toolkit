@@ -48,6 +48,15 @@ function launchPrs(brief) {
   return [];
 }
 
+// The pull request a message names, as launchPrs gives them: its `Job: PR <n>` line's, else the first it names. A
+// parked gate whose brief names none is for this one from its go-ahead on.
+function messagePrs(text) {
+  const body = String(text || '');
+  const job = /^[ \t]*`?Job:[ \t]*`?PR (\d+)\b/m.exec(body);
+  const first = job ? Number(job[1]) : plainPrs(body)[0] ?? Number(/\/pull\/(\d+)\b/.exec(body)?.[1] ?? NaN);
+  return Number.isInteger(first) ? [first] : [];
+}
+
 // The ready line (#1808 row 8). On 7-8 Dec 2026 six builders returned READY_FOR_G2 while their six
 // reviews sat parked with no go-ahead, and each showed only as a session result not acted on. A G1 whose
 // newest turn that did work (or that carried a return block) requests READY_FOR_G2 or ACCEPT at a full
@@ -55,12 +64,13 @@ function launchPrs(brief) {
 // is read default-deny (programme-checkpoint.cjs parseReturnBlock), and the task from the launch's
 // Assignment line (taskOf); else no ready turn, and the turn stays a generic result. The return counts
 // from the first turn that carried it (same return_id and at_head), so a repeated block is not ready again
-// (PR 1974 G2 M1); the next gate is matched to the builder's pull requests (launchPrs), to the task only
-// when it has none, so parallel builders on a task keep their own lines (G2 M2). Null for no ready turn;
-// else `item`, null once a matched next gate started or got its go-ahead after the return, or once a
-// programme record here consumed it.
+// (PR 1974 G2 M1); the next gate is matched by `gates` (toolkit-owed-parked-gates.cjs ParkedGates nextOf): to the
+// builder's pull requests, so parallel builders on a task keep their own lines (G2 M2), with one parked before
+// the pull request existed as that builder's spare. Null for no ready turn;
+// else `item`, null once a matched next gate started or got its go-ahead after the return, once a programme
+// record here consumed it, or when the app's safety check refused the start made for it.
 const NEXT_GATE = Object.freeze({ G1: { next: 'G2', asks: ['READY_FOR_G2', 'ACCEPT'] }, G0: { next: 'G1', asks: ['PLAN_READY', 'ACCEPT'] } });
-function readyLine({ entry, launch, turns, quiet, transcript, own, cover }) {
+function readyLine({ entry, launch, turns, quiet, transcript, own, cover, gates }) {
   const gate = NEXT_GATE[launch.gate];
   const task = taskOf(launch.assignment);
   const carries = item => item.text.includes('```toolkit-return');
@@ -72,7 +82,7 @@ function readyLine({ entry, launch, turns, quiet, transcript, own, cover }) {
   const same = item => carries(item) && (found => found?.return_id === block.return_id && (found.at_head || '') === (block.at_head || ''))(parseReturnBlock(item.text).entry);
   const since = turns.find(same).lastAt;
   const prs = [...new Set(entry.prs.filter(pr => pr.repo === own).map(pr => pr.number))];
-  const next = transcript.launches.filter(item => item.gate === gate.next && taskOf(item.assignment) === task && (!prs.length || item.prs.some(number => prs.includes(number))));
+  const next = gates.nextOf(launch, task, prs);
   // A `return --consume <id>` record naming exactly this return (never a longer id that starts with it).
   const consumes = command => {
     const words = command.split(/\s+/).map(word => word.replace(/^['"]|['"]$/g, ''));
@@ -80,16 +90,20 @@ function readyLine({ entry, launch, turns, quiet, transcript, own, cover }) {
   };
   const consumed = transcript.records.some(record => record.at > since && consumes(record.command));
   // A start of the next gate that waits for the owner's next message covers it too (#2069 S2).
-  if (consumed || next.some(item => !item.held && (item.goAheadAt ?? item.at) > since) || cover?.next(gate.next, task, prs, since)) return { item: null };
+  if (consumed || next.some(item => !item.held && (item.goAheadAt ?? item.at) > since) || cover?.next(gate.next, task, prs, since)) return { item: null, started: !consumed };
   // A launch still held waits for its go-ahead whenever it was made (a review parked beside its builder).
   const parked = next.filter(item => item.held).at(-1);
+  // One the app's safety check refused is never asked for again: the work that now waits on it is said once.
+  const refused = parked ? null : cover?.refused(gate.next, task, prs);
+  if (parked) gates.give(parked, launch);
   const state = parked ? `its ${launch.gate === 'G1' ? 'review' : 'build'} ${parked.title || '(no title)'} (session_id ${parked.session}) is parked with no go-ahead`
     : `its ${launch.gate === 'G1' ? 'review' : 'build'} has not started`;
   const what = launch.gate === 'G1'
     ? `${prs.length ? `PR ${prs.map(number => `#${number}`).join(', ')} (#${task})` : `#${task}`} is ready for review at ${block.at_head.slice(0, 7)}`
     : `#${task}'s plan is ready (${block.return_id})`;
-  return { item: { key: `ready:${entry.session}:${block.return_id}:${block.at_head || ''}:${parked ? parked.session : ''}`, section: 'ready', parked: Boolean(parked), text: `${what}; ${state}`,
+  if (refused) return { item: refused.at > since ? null : { key: `denied:${entry.session}:${block.return_id}:${block.at_head || ''}`, section: 'denied', daily: false, text: `${what}; the app's safety check refused its ${launch.gate === 'G1' ? 'review' : 'build'}` }, started: false };
+  return { item: { key: `ready:${entry.session}:${block.return_id}:${block.at_head || ''}:${parked ? parked.session : ''}`, section: 'ready', parked: Boolean(parked), name: parked ? null : `the ${launch.gate === 'G1' ? 'review' : 'build'} of ${prs.length ? `PR ${prs.map(number => `#${number}`).join(', ')} (#${task})` : `#${task}`}`, text: `${what}; ${state}`,
     covers: launch.gate === 'G1' ? prs.map(number => `${number}:${block.at_head}`) : [] } };
 }
 
-module.exports = Object.freeze({ NEXT_GATE, assignmentId, launchPrs, readyLine, taskOf });
+module.exports = Object.freeze({ NEXT_GATE, assignmentId, launchPrs, messagePrs, readyLine, taskOf });

@@ -162,7 +162,7 @@ function landingRead({ root, repository, env, deps, gate = new LiveGate() }) {
     const red = due.main_red && !due.main_red.unread && typeof due.main_red.head === 'string' ? due.main_red.head.slice(0, 7) : null;
     // The landing in flight ('train #N', main's required checks or one landing alone), null with none: the
     // wind-down's quiet point waits for none (toolkit-owed-check-wind-down.cjs).
-    return { read: true, notes: [], open, account, inflight: typeof due.inflight === 'string' ? due.inflight : null, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], ejected: due.ejected || [], ownerWait: Array.isArray(due.owner_wait) ? due.owner_wait.map(entry => entry.number) : [],
+    return { read: true, notes: [], open, account, inflight: typeof due.inflight === 'string' ? due.inflight : null, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], newest: due.newest || [], ejected: due.ejected || [], ownerWait: Array.isArray(due.owner_wait) ? due.owner_wait.map(entry => entry.number) : [],
       moved: (Array.isArray(due.moved) ? due.moved : []).map(entry => (unchecked.has(entry.head) ? { ...entry, unread: unchecked.get(entry.head) } : entry)), items: due.ready.map(entry => ({ key: `landing:${entry.code}:${entry.number}:${entry.head}`, section: 'landing', live: true, fact: `${entry.code}:${entry.number}`,
         restates: `${entry.code}:${entry.number}`, pr: entry.number, head: entry.head, ...(red ? { red } : {}), text: `${entry.code} on PR #${entry.number}: ${oneLine(entry.detail, 200)}` })) };
   } catch (error) {
@@ -324,4 +324,18 @@ function readOnlyTransport(transport) {
   });
 }
 
-module.exports = Object.freeze({ LATEST_START_MS, LIVE_READ_DEADLINES_MS, LiveGate, closedRead, landingRead, parentRecheck, recheckTransport, unblockRead });
+// The unblocked step (#1467 row 49): a task freed by another task or pull request starts at its own queue
+// number; one whose wait was only its own pull request never left its lane and continues there.
+function unblockedStep(command, rows) {
+  const update = command('update --issue <n> --patch <file>');
+  const own = rows.filter(item => item.own).length;
+  const free = `Each${own ? ' other one' : ''} can start again at its own queue number, never ahead of a lower one that can start: remove its met blockers (${update}), then start or resume its gate when its number comes up (${command('show --queue')}). A task that only waited on its \`after\` list starts as it stands.`;
+  if (!own) return free;
+  if (own === rows.length) return `Each waited only on its own pull request, so it never left its lane: it continues in its own lane. Remove its met blockers (${update}), then resume its gate there.`;
+  // The count decides the words (G2 PR 1877 L2): one such task, or several.
+  return own === 1
+    ? `${free} The one marked as its own pull request waited only on that, so it never left its lane: it continues in its own lane once its met blockers are removed.`
+    : `${free} The ${own} marked as their own pull request waited only on that, so they never left their lanes: each continues in its own lane once its met blockers are removed.`;
+}
+
+module.exports = Object.freeze({ LATEST_START_MS, LIVE_READ_DEADLINES_MS, LiveGate, closedRead, landingRead, parentRecheck, recheckTransport, unblockRead, unblockedStep });

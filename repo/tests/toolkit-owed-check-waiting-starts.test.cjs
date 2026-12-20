@@ -27,7 +27,7 @@ const REFUSED_GO = "Start sessions only on the user's own words to you here; thi
 const SLOTS = 'Free build slots (read live from GitHub)';
 const AGENT_UAT = 'Landed tasks whose agent UAT has not started';
 const MOVED = 'Pull requests whose head moved past their G2 PASS, with no review running (read live from GitHub)';
-const ONCE = /This turn was not opened by the owner's own message, so the app may refuse session starts in it \(it allows one case: a side-sessions-event turn right after the owner's own turn, or after another such turn, for a step the owner asked for\): call start_session once for each start named above; a refused one waits for the owner's next message \(the prompt hook lists it at the top of that turn, and this check stops asking for it\), so never call it again before then\./;
+const ONCE = /The app may refuse session starts in this turn \(it allows them in a turn the owner's own message opened and in a side-session event right after one\): call start_session once for each start named above; a refused one waits for the owner's next message \(the prompt hook lists it at the top of that turn, and this check stops asking for it\), so never call it again before then\./;
 const HEAD = 'c'.repeat(40);
 const PICKS = [{ issue: 6, pr: null }, { issue: 9, pr: null }, { issue: 11, pr: null }, { issue: 14, pr: null }];
 

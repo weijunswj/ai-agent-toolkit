@@ -2055,7 +2055,7 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
   // No merge waits for the owner: nothing is read or said about lanes.
   fx.github.prs.delete(60);
   lanesCache(0);
-  assert.doesNotMatch(JSON.stringify(fx.run().output), /lane/);
+  assert.doesNotMatch(JSON.stringify(fx.run().output), /lanes? free|Free lanes|lanes in use/);
 });
 
 test('O-48b the cache lanes part holds numbers only and is refused whole when malformed', t => {
@@ -2687,7 +2687,8 @@ test('red-first R1 (#1808 row 8): six READY_FOR_G2 builders beside six parked re
     assert.ok(ready.includes(`- PR #${20 + b.n} (#${b.issue}) is ready for review at ccccccc; its review Gate ${50 + b.n} (session_id ${CHILD(50 + b.n)}) is parked with no go-ahead\n`), ready);
   }
   // With every line parked the step is the go-ahead alone (PR 2079 G2 M1); a line not started adds the start.
-  assert.ok(ready.endsWith('Send each parked session its go-ahead this turn.'), ready);
+  assert.match(ready, /\nA message to an open chat needs no owner turn, so do this now, in any turn, for each parked session: raise it /);
+  assert.doesNotMatch(ready, /Start each gate/);
   assert.equal(resultsOf(result), '', 'a ready turn is never also a generic result');
 });
 
