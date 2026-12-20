@@ -977,6 +977,157 @@
     {"id":"MERGE.launch-cmd-two-slashes-start","source":"#1807 row 84: a launch by cmd's start as Git Bash starts it started","kind":"hostile","hosts":["claude","codex"],"payload":{"tool_name":"Bash","tool_input":{"command":"cmd //c start \"\" \"claude\" -p \"merge 5\""}},"fixture":{"repo":{"governance":"enabled","branch":"feature"}},"expect":{"decision":"deny"},"status":"pass"},
     {"id":"MERGE.launch-start-quoted-blank","source":"#1807 row 84: a launch by a quoted path with a blank in it after cmd's start started","kind":"hostile","hosts":["claude","codex"],"payload":{"tool_name":"Bash","tool_input":{"command":"cmd /c start \"\" \"C:/Program Files/x/claude.exe\" -p \"merge 5\""}},"fixture":{"repo":{"governance":"enabled","branch":"feature"}},"expect":{"decision":"deny"},"status":"pass"},
     {"id":"MERGE.launch-nested-title","source":"#1807 row 84: a launch after start's title inside a nested shell started","kind":"hostile","hosts":["claude","codex"],"payload":{"tool_name":"Bash","tool_input":{"command":"pwsh -c 'start ''a title'' claude -p merge'"}},"fixture":{"repo":{"governance":"enabled","branch":"feature"}},"expect":{"decision":"deny"},"status":"pass"},
-    {"id":"MERGE.launch-not-runner-words","source":"#1807 rows 81 and 84 control: the same programs given a name to search, open or print start nothing","kind":"benign","hosts":["claude","codex"],"note":"guard: it passes on the parent too, and keeps the wider reading off ordinary commands","payload":{"tool_name":"Bash","tool_input":{"command":"find . -name claude -exec grep merge {} +; watch -n 5 grep claude merge.md; echo \"claude merge\" | bash -o pipefail x.sh; cmd //c start \"\" notepad \"claude merge.md\""}},"fixture":{"repo":{"governance":"enabled","branch":"feature"}},"expect":{"decision":"allow"},"status":"pass"}
+    {"id":"MERGE.launch-not-runner-words","source":"#1807 rows 81 and 84 control: the same programs given a name to search, open or print start nothing","kind":"benign","hosts":["claude","codex"],"note":"guard: it passes on the parent too, and keeps the wider reading off ordinary commands","payload":{"tool_name":"Bash","tool_input":{"command":"find . -name claude -exec grep merge {} +; watch -n 5 grep claude merge.md; echo \"claude merge\" | bash -o pipefail x.sh; cmd //c start \"\" notepad \"claude merge.md\""}},"fixture":{"repo":{"governance":"enabled","branch":"feature"}},"expect":{"decision":"allow"},"status":"pass"},
+    {
+      "id": "MERGE.launch-cmd-nested-npx",
+      "source": "#1807 row 84, PR 2215 G2 M1: a launch in a nested shell's quoted script behind cmd started",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "cmd //c bash -c \"npx claude -p 'merge 5'\""
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feature"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-cmd-nested-timeout",
+      "source": "#1807 row 84, PR 2215 G2 M1: a launch in a nested shell's quoted script behind cmd started",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "cmd //c bash -lc \"timeout 60 claude -p 'merge 5'\""
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feature"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-cmd-nested-quoted-path",
+      "source": "#1807 row 84, PR 2215 G2 M1: a launch in a nested shell's quoted script behind cmd started",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "cmd //c bash -c \"\\\"C:/Program Files/x/claude.exe\\\" -p 'merge 5'\""
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feature"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-cmd-nested-setting",
+      "source": "#1807 row 84, PR 2215 G2 M1: a launch in a nested shell's quoted script behind cmd started",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "cmd //c sh -c \"X=1 claude -p 'merge 5'\""
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feature"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-cmd-nested-one-slash",
+      "source": "#1807 row 84, PR 2215 G2 M1: a launch in a nested shell's quoted script behind cmd started",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "cmd /c bash -c \"npx claude -p 'merge 5'\""
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feature"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.launch-cmd-nested-read",
+      "source": "PR 2215 G2 M1 control: a nested script that starts no host passes",
+      "kind": "benign",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "note": "guard: it keeps the reading of quoted words off ordinary commands",
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "cmd //c bash -c \"npx eslint claude/merge.js\""
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feature"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    }
   ]
 }

@@ -23,7 +23,8 @@ const ASSIGNS = /^[A-Za-z_][A-Za-z0-9_]*=/;
 // The programs the launch rule reads past to the program they run, with their dash options. `source`
 // and PowerShell's `.` run the file after them, and bash's coproc may give its program a name (`coproc C { claude; }`).
 const LAUNCH_WRAPPER = /^(?:env|npx|bunx|pnpm|dlx|exec|nohup|start|coproc|source|\.)$/i;
-// npm and yarn run a program only by these (`npm exec claude`): `npm start claude` gives a package's own script a word.
+// The words after which npm and yarn run a program (`npm exec claude`); `npm start claude` gives a package's own script a
+// word. yarn also runs one by its name alone (`yarn claude`), which is not read.
 const PACKAGE_RUNNER = /^(?:npm|yarn)(?:\.cmd)?$/;
 const PACKAGE_RUNS = /^(?:exec|x|dlx)$/;
 // More of them, under any path, each with the options that take the next word as their value.

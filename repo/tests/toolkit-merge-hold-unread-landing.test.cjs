@@ -554,6 +554,14 @@ test('hostile shapes beside an unread landing never let it through, and the read
     const result = growth(text => decide(ctx, BASH[0], text), size => lead + piece.repeat(Math.floor(size / piece.length)), { startSize: 1 << 16, maxSize: 1 << 18 });
     assert.ok(result.ok, `${JSON.stringify(lead + piece)}: ${result.message}`);
   }
+  // However many methods gh api is given, its path is read a few times at most (PR 2215 G2 L1). Red before: it was read
+  // again for each new one, so twice the text took four times as long, after a variable and without one.
+  const letters = number => [...number.toString(26)].map(digit => String.fromCharCode(97 + parseInt(digit, 26))).join('');
+  for (const lead of ['gh api $O ', 'gh api ', 'gh api --unknown x ']) {
+    const build = size => { let text = lead; for (let count = 0; text.length < size; count += 1) text += `-X${letters(count)} `; return text; };
+    const result = growth(text => decide(ctx, BASH[0], text), build, { maxSize: 1 << 17 });
+    assert.ok(result.ok, `${lead}with a new method each time: ${result.message}`);
+  }
   // The screens read it too. Red before: a run of redirections after pr took twice as long for each one more.
   for (const screen of [landing.landingWords, command => codex.flagged({ tool_name: 'Bash', tool_input: { command } })]) for (const piece of ['<&>', '>|', 'pr ', 'pr >&1 ', '1']) {
     const result = growth(screen, size => `merge pr ${piece.repeat(Math.floor(size / piece.length))}`, { maxSize: 1 << 17 });

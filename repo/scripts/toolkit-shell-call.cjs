@@ -150,7 +150,7 @@ const SCRIPT_RUN = /[^$`\\"'()<#{}&;|\n]+/y;
 // A shell program at the start of an argument list, and the option that hands it a script.
 const POSIX_SHELL = /^(?:bash|sh|zsh|dash|ksh)$/;
 const POWERSHELL = /^(?:pwsh|powershell)$/;
-const SCRIPT_OPTION = { posix: /^-[A-Za-z]*c$/, powershell: /^-(?:c|co|com|comm|comma|comman|command)$/i, cmd: /^\/{1,2}[ck]$/i };
+const SCRIPT_OPTION = { posix: /^-[A-Za-z]*c$/, powershell: /^-(?:c|co|com|comm|comma|comman|command)$/i, cmd: /^\/[ck]$/i };
 // Backslashes are quoted too: outside quotes, one before a space or quote escapes it.
 const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
 // A command word that runs its quoted arguments as a further command line (bash -c "...",
@@ -428,6 +428,19 @@ function quoteWords(words) {
   return words.map(word => (word && PLAIN_WORD.test(word) ? word : `'${word.replace(/'/g, "''")}'`)).join(' ');
 }
 
+// The words after cmd's /c as cmd hands them to the program they start, or '' where no word holds a blank: one with a
+// blank stays one word, and one without keeps what cmd itself reads in it (`&&`, `|`).
+function cmdWords(words) {
+  if (words.length < 2 || !words.some(word => /\s/.test(word))) return '';
+  return words.map(word => (word && !/[\s"'`#{\\]/.test(word) ? word : quoteWords([word]))).join(' ');
+}
+
+// The same for an argument list that starts cmd, '' for any other.
+function cmdListWords(words) {
+  const at = words.length && programName(words[0]) === 'cmd' ? words.findIndex((word, index) => index > 0 && /^\/{1,2}[ck]$/i.test(word)) : -1;
+  return at < 0 ? '' : cmdWords(words.slice(at + 1));
+}
+
 // The command line an argument list runs.
 function argvText(words) {
   const program = words.length ? programName(words[0]) : '';
@@ -511,7 +524,7 @@ class ShellCall {
       const value = named[field];
       if (value === undefined || value === null) continue;
       if (typeof value === 'string') texts.push(value);
-      else if (stringList(value)) { texts.push(argvText(value)); joined.push(value.join(' ')); }
+      else if (stringList(value)) { texts.push([argvText(value), cmdListWords(value)].filter(Boolean).join('\n')); joined.push(value.join(' ')); }
       else unreadable = true;
     }
     const folders = [];
@@ -1069,7 +1082,7 @@ function executableCommands(text, depth = 0, context = {}) {
     if (/^(?:export|unset)$/i.test(words[0]) && words.slice(1).some(word => /^GH_REPO(?:=|$)/.test(word))) movesTarget = true;
     if (MOVES_TARGET.test(words[0] + ' ') || /^\$env:GH_REPO$/i.test(words[0])) movesTarget = true;
     const program = programName(words[0]);
-    let script = null; let outerExpansion = Boolean(context.outerExpansion);
+    let script = null; let outerExpansion = Boolean(context.outerExpansion); let handed = '';
     if (/^(?:start-process|saps|start)$/i.test(program)) {
       const start = startProcess(words, expanding, masked, command.offsets.slice(command.words.length - words.length));
       movesTarget ||= start.movesTarget;
@@ -1085,6 +1098,13 @@ function executableCommands(text, depth = 0, context = {}) {
       const here = kind === 'posix' ? words.findIndex(word => word.startsWith('<<<')) : -1;
       const expression = /^(?:eval|iex|invoke-expression)$/.test(program);
       script = expression ? words.slice(1).join(' ') : index >= 0 ? (kind === 'posix' ? words[scriptAt] : [attachedScript, ...words.slice(index + 1)].filter(Boolean).join(' ')) : here >= 0 ? words[here].slice(3) || words[here + 1] : program === 'powershell' ? words.slice(1).join(' ') : null;
+      // cmd hands a quoted word on whole, or drops its line's first and last quote: `script` is its words with no quotes,
+      // `handed` the same words with theirs, and both are read (`cmd /c bash -c "npx claude"`, `cmd /c "cd x &" claude`).
+      if (kind === 'cmd' && index >= 0) {
+        handed = cmdWords([attachedScript, ...words.slice(index + 1)].filter((word, at) => at || word).map(word => documentScript(word, docs).text));
+        // A guarded gh write in words of its own after Git Bash's `//c` is refused as one not run as its own command.
+        if (words[index].startsWith('//') && words.length > index + 2) nextContext.hidden = true;
+      }
       // Words after a POSIX -c script are its $0, $1 ...; "$0" "$@" runs them as a command.
       if (kind === 'posix' && index >= 0) {
         const extra = words.slice(scriptAt + 1); const at = extra.findIndex((_, n) => guardedGh(ghCommand(extra.slice(n, n + 8))));
@@ -1130,7 +1150,7 @@ function executableCommands(text, depth = 0, context = {}) {
     if (script) {
       const knownShell = POSIX_SHELL.test(program) || POWERSHELL.test(program) || program === 'cmd';
       const fromDocument = documentScript(script, docs); script = fromDocument.text; outerExpansion ||= fromDocument.expands;
-      const inner = executableCommands(script, depth + 1, { ...nextContext, cmd: program === 'cmd', powershell: POWERSHELL.test(program) ? true : knownShell ? false : context.powershell, uncertainShell: knownShell ? false : context.uncertainShell, codexBash: knownShell ? false : context.codexBash, outerExpansion, movesTarget });
+      const inner = [script, ...(handed ? [handed] : [])].flatMap((one, at) => executableCommands(one, depth + 1, { ...nextContext, cmd: program === 'cmd' && at === 0, powershell: POWERSHELL.test(program) ? true : knownShell ? false : context.powershell, uncertainShell: knownShell ? false : context.uncertainShell, codexBash: knownShell ? false : context.codexBash, outerExpansion, movesTarget }));
       result.push(...inner);
       // PowerShell hands cmd.exe a script with legacy quoting, so embedded quotes may not quote there.
       if (program === 'cmd' && powershellLike(context) && script.includes('"') && /\bgh\b/i.test(script)) result.push(...executableCommands(script.replace(/"/g, ' '), depth + 1, { ...nextContext, cmd: true, powershell: false, uncertainShell: false, codexBash: false, outerExpansion, movesTarget, hidden: true }));

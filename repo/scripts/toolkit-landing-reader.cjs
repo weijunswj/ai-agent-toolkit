@@ -421,6 +421,8 @@ const HOME_FOLDER = /\$(?:HOME\b|\{HOME\}|env:(?:HOME|USERPROFILE)\b)(?=["']?[/\
 
 // The methods that land nothing.
 const READS = ['GET', 'DELETE'];
+// The methods a landing takes. Every other one lands nothing, so all of them are read as one.
+const LANDS = ['PUT', 'POST', 'PATCH'];
 // A text without one of these names no gh, as written, filled in or by a name the command defines.
 const MAY_NAME_GH = /gh|[\u0001@]|\balias|\b(?:sal|nal|function)\b|\(\s{0,8}\)/i;
 // One reading of the command: its commands, and the words no plain gh command accounts for. Each
@@ -524,8 +526,9 @@ class Reading {
     // gh reads joined short options: -iX PUT, -iXPUT, -fbase=main.
     const rest = words.map(word => word.replace(/^-i+(?=[A-Za-z])/, '-'));
     const given = rest.join(' ');
-    // gh takes the last method, and one written in a field's text is none, so every write named counts.
-    const named = [...given.matchAll(/(?:^|\s)(?:-X|--method)[\s=]{0,4}([A-Za-z\u0001]+)/g)].map(([, one]) => (one.includes(HOLE) ? '?' : one.toUpperCase()));
+    // gh takes the last method, and one written in a field's text is none, so every write named counts, each kind once:
+    // the path is read for each, so the cost stays in step with the words however many methods they name.
+    const named = [...given.matchAll(/(?:^|\s)(?:-X|--method)[\s=]{0,4}([A-Za-z\u0001]+)/g)].map(([, one]) => (one.includes(HOLE) ? '?' : [...READS, ...LANDS].find(method => method === one.toUpperCase()) || 'OTHER'));
     const methods = named.length ? [...new Set(named)] : [/(?:^|\s)(?:-[fF]|--(?:raw-)?field\b|--input\b)/.test(given) ? 'POST' : 'GET'];
     if (renamed && methods.some(method => !READS.includes(method)) && this.namesApi(given)) return true;
     // Whether a path hidden to its last part may be GitHub's.
