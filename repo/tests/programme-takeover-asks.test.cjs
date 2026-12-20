@@ -354,7 +354,9 @@ test('red-first: a takeover is claimed, not done, while a live open task has no 
   const owed = done.result.owed[0];
   assert.ok(owed.startsWith(`This takeover is not done until every open task has its own queue number: ${due}. Controller: `), owed);
   assert.match(owed, /number --set 512=<number>,511=<number> --reason <why>/);
-  assert.doesNotMatch(owed, /[Oo]wner/, 'it is the controller\'s to settle, never the owner\'s');
+  const { SHIFT_AGREED } = require('../../skills/github-program-reconciler/scripts/programme-queue-numbers.cjs');
+  assert.ok(owed.includes(SHIFT_AGREED), 'only a number an open task has already waits for the owner (#1467 row 173)');
+  assert.doesNotMatch(owed.replace(SHIFT_AGREED, ''), /[Oo]wner/, 'it is the controller\'s to settle, never the owner\'s');
 });
 
 test('a takeover that could not read the live task list is not done, and says which command shows it', () => {

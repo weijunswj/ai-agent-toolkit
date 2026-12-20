@@ -321,8 +321,10 @@ function carryReader({ transport, repository }) {
   // Whether a commit changes nothing but the wording of the pull request's own changelog note
   // (toolkit-version-at-merge.cjs wordingOnly, read from the note's two texts): true, false or 'unknown' (a
   // list cut short). Its own note is the one note the branch adds against the default branch: with another one
-  // there, as on a branch stacked on another pull request, whose it is cannot be told, so it never carries.
-  const ownNoteWording = (sha, parent, files) => {
+  // there, as on a branch stacked on another pull request, whose it is cannot be told, so it never carries; nor
+  // does a note that came with the lower pull request (addedHere). `from` and `to` are the reviewed head and the
+  // pull request's head now.
+  const ownNoteWording = (sha, parent, files, from, to) => {
     const { isFragment, wordingOnly } = require('../../../repo/scripts/toolkit-version-at-merge.cjs');
     if (!Array.isArray(files) || files.length !== 1 || files[0]?.status !== 'modified' || !isFragment(files[0].filename)) return false;
     const branch = get(`repos/${repository}/compare/${mainName()}...${sha}`).files;
@@ -330,7 +332,25 @@ function carryReader({ transport, repository }) {
     const notes = branch.filter(file => names(file).some(isFragment));
     if (notes.length !== 1 || notes[0].status !== 'added' || notes[0].filename !== files[0].filename) return false;
     const [before, after] = [parent, sha].map(ref => text(ref, files[0].filename));
-    return before !== null && after !== null && wordingOnly(before, after);
+    return before !== null && after !== null && wordingOnly(before, after) && addedHere(files[0].filename, sha, from, to);
+  };
+  // Whether the pull request at head `to` added `note` itself, by the commit that first wrote it: true, false or
+  // 'unknown' (a list cut short). A pull request stacked on this one's reviewed head `from` holds that commit as
+  // well, so it does not count against it; any other that holds it may be the one this branch is stacked on.
+  const addedHere = (note, sha, from, to) => {
+    const list = endpoint => {
+      const rows = get(`repos/${repository}/${endpoint}per_page=100`);
+      return Array.isArray(rows) && rows.length < 100 ? rows : null;
+    };
+    const written = list(`commits?sha=${sha}&path=${encodeURIComponent(note)}&`);
+    const holding = written && list(`commits/${shaOf(written.at(-1))}/pulls?`);
+    if (!holding) return 'unknown';
+    const mine = holding.filter(pull => pull.state === 'open' && shaOf(pull.head) === to);
+    if (mine.length !== 1) return false;
+    const others = holding.filter(pull => pull.number !== mine[0].number);
+    if (!others.length) return true;
+    const above = list(`commits/${from}/pulls?`);
+    return above ? others.every(pull => above.some(({ number }) => number === pull.number)) : 'unknown';
   };
   // One merge of the default branch: true (clean, generated-only or fixed in place), false, 'unknown' (a list
   // of changed files is cut short), { cannot } (files it could not judge) or { short } (only hand-fixed files
@@ -399,7 +419,7 @@ function carryReader({ transport, repository }) {
       if (parents.length === 1) {
         const { trainBumpFiles } = require('../../../repo/scripts/toolkit-issue-closure.cjs');
         const changed = get(`repos/${repository}/commits/${sha}`).files;
-        const carries = trainBumpFiles(changed) || ownNoteWording(sha, parents[0], changed);
+        const carries = trainBumpFiles(changed) || ownNoteWording(sha, parents[0], changed, from, to);
         if (!carries) return { verdict: 'FULL' };
         if (carries === 'unknown') unknown = true;
       } else if (parents.length === 2) {

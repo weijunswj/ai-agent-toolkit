@@ -587,6 +587,25 @@ test('show --queue says "can start" on each task that can, whatever its `after` 
     [6, 'can start (after #7 does not hold it)'], [8, 'waits (waits on #3), after #3'], [9, 'no queue number yet, never picked, after #7']]);
 });
 
+test('#1467 row 173: every place that tells the controller about queue numbers says the owner agrees before an open task\'s number changes', () => {
+  // The command's own help, without its comment marks and line breaks.
+  const help = fs.readFileSync(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme.cjs'), 'utf8').split(/^\/\/ {3}number --set/m)[1].split(/^\/\/ {3}takeover/m)[0];
+  const read = file => fs.readFileSync(path.join(ROOT, file), 'utf8');
+  for (const [name, text] of [['the number command\'s help', help], ...['repo/CONTROLLER.md', 'repo/docs/TOOLKIT-DELIVERY.md', 'skills/github-program-reconciler/SKILL.md'].map(file => [file, read(file)])]) {
+    const said = text.replace(/^\/\//gm, '').replace(/`/g, '').replace(/\s+/g, ' ');
+    assert.match(said, /gives? a new task its first (number|one) (by itself|yourself)/i, `${name}: the first number`);
+    assert.match(said, /changes? (a number|one)[^.]*--shift[^.]*only after the owner agreed[^.]*--reason/, `${name}: a change`);
+  }
+  // The messages that offer --shift say it too.
+  const { dueText, giveNumbers } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-queue-numbers.cjs'));
+  const shared = giveNumbers({ outcomes: [{ issue: 2, order: 1 }, { issue: 3, order: 0 }] }, [[3, 1]], { open: new Set([2, 3]), shift: false });
+  for (const [name, text] of [['a missing number', dueText({ missing: [3], shared: [] }, words => words)], ['a number in use', shared.refused],
+    ['a task setup filed', state.findingText({ code: 'SETUP_TASK_FILED', issue: 3, diagnostics: { waits: 'default-branch-protection' } })]]) {
+    assert.match(text, /--shift/, name);
+    assert.match(text, /only after the owner agreed, named in --reason/, name);
+  }
+});
+
 test('show --queue lists every open task by its number with whether it can start, and writes nothing', () => {
   const f = fixture([...NUMBERED, { issue: 11, order: 0 }]);
   f.run();

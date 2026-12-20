@@ -10,8 +10,9 @@ const pages = require('./programme-page-write.cjs');
 const { ProgrammeError, screenSecrets } = require('./programme-state.cjs');
 const { withoutBlocks } = require('./programme-page-layout.cjs');
 const { DEFAULT_THRESHOLD } = require('./decision-trace-audit.cjs');
-const { ROW_NUMBERS_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
-const { NUMBERED, NUMBERS, ROW_WORDS, plain, headingEnd, putNumbers, misread, alike } = require('./programme-row-numbers.cjs');
+const { ROW_NUMBERS_READERS_SINCE, MOVED_ROWS_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
+const { NUMBERED, NUMBERS, ROW_WORDS, plain, headingEnd, rowEnd, putNumbers, misread, alike } = require('./programme-row-numbers.cjs');
+const { MOVE_AT, RowCopies, RowMover, SweepMoves, bringBack } = require('./programme-moved-rows.cjs');
 
 const ROW_LIMIT = 4000;
 // A page at this size is drawn no more (programme-state.cjs), so first numbers never take one there.
@@ -38,19 +39,21 @@ function rowsOf(body) {
   return { page, read, list: read.rows };
 }
 
-// The one row `words` names: its number, its whole text, else words only it holds.
+// The one row `words` names: its number, its whole text, else words only it holds. `off` are the page's finished rows that moved off it.
 const BY_NUMBER = /^[1-9][0-9]{0,3}$/;
 const names = (words, row) => (BY_NUMBER.test(plain(words)) ? row.number === Number(words) : plain(row.text).includes(plain(words)));
-function findRow(list, words) {
+function findRow(list, words, off = []) {
   const wanted = plain(words);
   if (BY_NUMBER.test(wanted)) {
     const row = list.find(entry => entry.number !== null && entry.id === Number(wanted));
+    const moved = off.find(entry => entry.number === Number(wanted));
+    if (!row && moved) throw refuse(`Row ${wanted} is finished and moved off the page to ${moved.url}: untick it first to open it again`);
     if (!row) throw refuse(`${list.some(entry => entry.number === Number(wanted)) ? `More than one DONE WHEN row has the number ${wanted}` : `No DONE WHEN row has the number ${wanted}`}${list.some(entry => entry.number !== null) ? '' : ' (this page\'s rows have none yet: row-write --number gives them)'}; give its words`);
     return row;
   }
   const whole = list.filter(row => plain(row.text) === wanted);
   const found = whole.length ? whole : list.filter(row => plain(row.text).includes(wanted));
-  if (!found.length) throw refuse(`No DONE WHEN row holds "${wanted.slice(0, 120)}"`);
+  if (!found.length) throw refuse(`No DONE WHEN row holds "${wanted.slice(0, 120)}"${off.length ? ` (${off.length} finished rows moved off the page: name one of those by its number)` : ''}`);
   if (found.length > 1) throw refuse(`${found.length} DONE WHEN rows hold "${wanted.slice(0, 120)}": ${found.slice(0, 4).map(row => `"${row.text.slice(0, 60)}"`).join(', ')}. Give words only one of them holds`);
   return found[0];
 }
@@ -158,22 +161,22 @@ const MOVED = /^(.*): moved to #(\d+), which owns it$/;
 const movedText = (text, to) => `${text.replace(/[.\s]+$/, '')}: moved to #${to}, which owns it`;
 
 const rowChange = Object.freeze({
-  // New rows go after the last one, so no row's place changes. A row already there, ticked or not, is left.
-  add: texts => numbering(Object.assign(body => {
+  // New rows go after the last one, so no row's place changes. A row already there, ticked or not, is left. One a finished row that
+  // moved off the page has (`copies`, its RowCopies) is that row, opened again by its number and never added beside it.
+  add: (texts, copies = null) => numbering(Object.assign(body => {
     const read = rowsOf(body);
     const missing = texts.filter(text => !read.list.some(row => plain(row.text) === plain(text)));
     if (!missing.length) return body;
-    const { lines } = read.page;
-    const last = read.list.at(-1);
-    let at = last ? last.line : lines.findIndex(line => line.kind === 'heading' && !line.hidden && /^(?:#{1,6}\s+)?DONE WHEN\b/i.test(line.text.trim()));
-    if (at === -1) throw refuse('The page has no DONE WHEN heading to put a row under');
-    if (!last) at = headingEnd(lines, at);
-    // What the last row holds (nested rows, more lines) stays with it: the new rows start after that.
-    if (last) for (let next = at + 1; next < lines.length; next += 1) {
-      if (lines[next].kind === 'blank') continue;
-      if (lines[next].depth < 2 || (lines[next].depth === 2 && lines[next].item?.line === next)) break;
-      at = next;
+    for (const text of missing) {
+      const moved = copies && !BY_NUMBER.test(plain(text)) ? copies.find(read.read.off, text) : null;
+      if (moved && plain(moved.words) === plain(text)) throw refuse(`The page has this row already: row ${moved.number}, finished and moved off it to ${moved.url}. Untick ${moved.number} to open it again`);
     }
+    const { lines } = read.page;
+    const last = read.list.at(-1), under = last ? undefined : read.read.offLines.at(-1);
+    let at = last ? last.line : under ?? lines.findIndex(line => line.kind === 'heading' && !line.hidden && /^(?:#{1,6}\s+)?DONE WHEN\b/i.test(line.text.trim()));
+    if (at === -1) throw refuse('The page has no DONE WHEN heading to put a row under');
+    // What the last row holds stays with it: the new rows start after that.
+    if (last) at = rowEnd(lines, at); else if (under === undefined) at = headingEnd(lines, at);
     const eol = lines.find(line => line.ending)?.ending || '\n';
     const marker = last?.top ? /^(\s*)([-*+])\s/.exec(lines[last.line].text) : null;
     const lead = marker ? `${marker[1]}${marker[2]}` : '-';
@@ -182,11 +185,15 @@ const rowChange = Object.freeze({
     const before = `${body.slice(0, end)}${lines[at].ending ? '' : eol}${last ? '' : eol}`;
     return proved(before + block + (last || !body.slice(end).trim() ? '' : eol) + body.slice(end), [...read.list, ...missing.map(text => ({ ticked: false, text }))]);
   }, { changedIn: (...pages) => changedRow({ wrote: texts }, ...pages) })),
-  tick: (words, ticked = true) => numbering(body => {
+  // A finished row that moved off the page (`copies`, its RowCopies) is ticked there, and unticking it brings it back.
+  tick: (words, ticked = true, copies = null) => numbering(body => {
     const read = rowsOf(body);
     return words.reduce((text, wanted) => {
-      const now = text === body ? read : rowsOf(text);
-      const row = findRow(now.list, wanted);
+      const now = text === body ? read : rowsOf(text), { off } = now.read;
+      if (ticked && off.some(({ number }) => names(wanted, { number, text: '' }))) return text;
+      const moved = !copies || now.list.some(row => names(wanted, row)) ? null : copies.find(off, wanted);
+      if (moved) return ticked ? text : bringBack(text, moved);
+      const row = findRow(now.list, wanted, off);
       return row.ticked === ticked ? text : rewrite(text, now, row, { ticked });
     }, body);
   }),
@@ -194,17 +201,17 @@ const rowChange = Object.freeze({
     const read = rowsOf(body);
     const there = read.list.find(row => plain(row.text) === plain(text));
     if (there) {
-      const named = BY_NUMBER.test(plain(words)) ? [findRow(read.list, words)] : read.list.filter(row => names(words, row));
+      const named = BY_NUMBER.test(plain(words)) ? [findRow(read.list, words, read.read.off)] : read.list.filter(row => names(words, row));
       if ((named.length && !named.includes(there)) || named.some(row => row !== there && plain(row.text) === plain(words))) throw refuse('Another row already has that text');
       return body;
     }
-    return rewrite(body, read, findRow(read.list, words), { text });
+    return rewrite(body, read, findRow(read.list, words, read.read.off), { text });
   }, { changedIn: (...pages) => changedRow({ wrote: [text], was: words }, ...pages) })),
   // The row a move leaves behind: ticked in its old place, naming the task that owns it now.
   movedAway: (text, to) => numbering(body => {
     const read = rowsOf(body);
     if (read.list.some(row => row.ticked && row.text === movedText(text, to))) return body;
-    const row = findRow(read.list, text);
+    const row = findRow(read.list, text, read.read.off);
     if (plain(row.text) !== plain(text)) throw refuse(`The row "${text.slice(0, 80)}" changed while it was moved`);
     if (row.ticked) throw refuse(`The row "${text.slice(0, 80)}" was ticked while it was moved`);
     return rewrite(body, read, row, { ticked: true, text: movedText(text, to) });
@@ -213,12 +220,35 @@ const rowChange = Object.freeze({
   number: () => numbering(body => { rowsOf(body); return body; }),
 });
 
+// The comments of a task that hold its finished rows, read only when a page names one.
+const copiesOf = (writer, issue) => new RowCopies({ transport: writer.transport, repository: writer.repository, issue });
+
+// Moves the finished rows off a full page of one of the programme's tasks (programme-moved-rows.cjs).
+function rowMover(writer, binding) {
+  return new RowMover({ writer, parent: binding?.parent_issue ?? null, screen: text => screenText(text, 'the row'),
+    ready: numbersKnown(binding) && readersReady(binding, MOVED_ROWS_READERS_SINCE), number: body => withNumbers(body, { first: true }) });
+}
+// The moves a sweep makes (programme-state.cjs Reconciler `rowMoves`).
+const sweepMoves = ({ transport, repository, binding, pause }) => new SweepMoves({ transport, repository, mover: through => rowMover(pageWriter({ transport: through, repository }, { pause }), binding) });
+// What a command that wrote these pages says of it: a move that fails leaves the rows where they were, so it never fails the command.
+function movedOff(writer, binding, issues) {
+  const said = {}, mover = rowMover(writer, binding);
+  for (const issue of issues) try {
+    const moved = mover.move(issue);
+    if (moved) (said.finished_rows_moved ??= []).push({ issue, ...moved });
+  } catch (error) {
+    if (!(error instanceof ProgrammeError) || error.code === 'GH_AUTH') throw error;
+    (said.finished_rows_not_moved ??= []).push({ issue, why: error.message });
+  }
+  return said;
+}
+
 // Moves one unticked row to another page: written there first, then ticked here as moved. A run that stops in between
 // leaves the row on both pages, never on none, and the same command again finishes it.
 function moveRow(writer, { issue, to, words, check, binding }) {
   const source = writer.read(issue);
   check(issue)(source);
-  const row = findRow(rowsOf(source.body).list, words);
+  const from = rowsOf(source.body), row = findRow(from.list, words, from.read.off);
   if (row.ticked && Number(MOVED.exec(row.text)?.[2]) === to) return { outcome: 'NOOP', kept: 0, row: row.text };
   if (row.ticked) throw refuse(`The row "${row.text.slice(0, 80)}" is ticked; only an open row moves`);
   rowChange.movedAway(row.text, to)(source.body);
@@ -226,7 +256,8 @@ function moveRow(writer, { issue, to, words, check, binding }) {
   check(to)(target);
   // A ticked copy there would close this row with its work open.
   if (rowsOf(target.body).list.some(entry => entry.ticked && plain(entry.text) === plain(row.text))) throw refuse(`#${to} already has this row, ticked: "${row.text.slice(0, 80)}". Check which of the two is right`);
-  const there = writer.write(to, rowChange.add([row.text]), check(to), thenNumbers(rowChange.add([row.text]), binding));
+  const added = rowChange.add([row.text], copiesOf(writer, to));
+  const there = writer.write(to, added, check(to), thenNumbers(added, binding));
   try {
     const here = writer.write(issue, rowChange.movedAway(row.text, to), check(issue), thenNumbers(rowChange.movedAway(row.text, to), binding));
     return { outcome: 'DONE', kept: there.kept + here.kept, row: row.text };
@@ -271,26 +302,29 @@ function runRowWrite({ args, tasks, writer, rehearsal, binding }) {
   if (args.number) {
     if (!numbersKnown(binding)) throw refuse('Older Toolkit copies that may still run here cannot read row numbers: raise min_toolkit first (refresh governance)');
     change = rowChange.number();
-  } else if (args.add) change = rowChange.add(given());
+  } else if (args.add) change = rowChange.add(given(), copiesOf(writer, args.issue));
   else if (args.reword !== undefined) {
     const texts = given();
     if (texts.length !== 1) throw refuse('A reword takes one row');
     change = rowChange.reword(args.reword, texts[0]);
-  } else if (!to) change = rowChange.tick([].concat(args.tick || args.untick), Boolean(args.tick));
+  } else if (!to) change = rowChange.tick([].concat(args.tick || args.untick), Boolean(args.tick), copiesOf(writer, args.issue));
   if (args['dry-run'] || rehearsal) {
     const page = writer.read(args.issue);
     check(args.issue)(page);
     if (to) {
-      const row = findRow(rowsOf(page.body).list, args.move), there = writer.read(to);
+      const row = findRow(rowsOf(page.body).list, args.move, rowsOf(page.body).read.off), there = writer.read(to);
       check(to)(there);
-      if (!row.ticked) rowChange.add([row.text])(there.body);
+      if (!row.ticked) rowChange.add([row.text], copiesOf(writer, to))(there.body);
       change = row.ticked ? body => body : rowChange.movedAway(row.text, to);
     }
     change = thenNumbers(change, binding) ?? change;
     const was = rowsOf(page.body).list, after = rowsOf(change(page.body)), now = after.list;
     if (rehearsal && !args['dry-run']) return { outcome: 'WOULD_RUN', issue: args.issue };
     const shown = row => `[${row.ticked ? 'x' : ' '}] ${row.text}`;
-    return { outcome: 'DRY_RUN', issue: args.issue, numbered: after.read.numbered, rows: now.flatMap((row, at) => (was[at] && shown(was[at]) === shown(row) && !args.number ? [] : [{ row: row.id, from: was[at] ? shown(was[at]) : null, to: shown(row) }])) };
+    return { outcome: 'DRY_RUN', issue: args.issue, numbered: after.read.numbered, rows: now.flatMap((row, at) => {
+      const old = row.id === null ? was[at] : was.find(entry => entry.id === row.id);
+      return old && shown(old) === shown(row) && !args.number ? [] : [{ row: row.id, from: old ? shown(old) : null, to: shown(row) }];
+    }) };
   }
   const done = to ? moveRow(writer, { issue: args.issue, to, words: args.move, check, binding }) : writer.write(args.issue, change, check(args.issue), thenNumbers(change, binding));
   const ticks = done.page ? rows.rowTicks(done.page.body).done_when : null;
@@ -298,7 +332,8 @@ function runRowWrite({ args, tasks, writer, rehearsal, binding }) {
   if (args.number && !read.numbered) throw refuse(read.rows.length ? `The rows of #${args.issue} keep their places as their numbers: the page has no room for numbers, or holds a row GitHub draws no plain task box for` : `#${args.issue} has no DONE WHEN row to number`);
   // The numbers the new rows have, for the Rows line that will name them.
   const added = args.add && read.numbered ? read.rows.filter(row => given().map(plain).includes(plain(row.text))).map(row => row.id) : null;
-  return { outcome: done.outcome, issue: args.issue, ...(to ? { to, row: done.row } : {}), ...(ticks ? { done_when: ticks } : {}), ...(added ? { numbers: added } : {}), other_edits_kept: done.kept };
+  return { outcome: done.outcome, issue: args.issue, ...(to ? { to, row: done.row } : {}), ...(ticks ? { done_when: ticks } : {}), ...(added ? { numbers: added } : {}), other_edits_kept: done.kept,
+    ...movedOff(writer, binding, to ? [args.issue, to] : done.page.body.length < MOVE_AT ? [] : [args.issue]) };
 }
 
-module.exports = Object.freeze({ PageWriter, checkArgs, findRow, firstNumbers, moveRow, newRows, numbering, pageWriter, rowChange, rowsOf, runRowWrite, screenText });
+module.exports = Object.freeze({ PageWriter, checkArgs, findRow, firstNumbers, moveRow, newRows, numbering, pageWriter, rowChange, rowMover, rowsOf, runRowWrite, screenText, sweepMoves });

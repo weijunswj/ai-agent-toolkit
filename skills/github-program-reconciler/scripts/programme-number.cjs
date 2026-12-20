@@ -4,6 +4,7 @@
 // it, the once-a-day check and the controller takeover share, and what `show --queue` prints.
 //
 //   programme.cjs number --set <task>=<number>[,...] --reason <why> [--shift]   give or change them, the only way
+//                                                                               (a number an open task has: only after the owner agreed, named in <why>)
 //   programme.cjs number --check                                                read the live task list; exit 1 while one is due
 
 const state = require('./programme-state.cjs');

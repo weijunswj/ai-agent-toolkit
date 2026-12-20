@@ -1,5 +1,30 @@
 # Toolkit Changelog
 
+## 3.335.0
+
+### Added
+
+- **Finished rows leave a full task page by themselves:** once a task page holds 55,000 characters, its ticked DONE WHEN rows move word for word to a comment on the same task, at the next sweep or row command. The page keeps one line with their count, their numbers and a link to each comment, and they still count as done everywhere. A row leaves the page only after its copy was read back from GitHub; open rows, rows an open pull request names, dropped rows and rows moved to another task stay. `row-write --untick <number>` opens a moved row again, and the lookup finds it in its comment. A blocker on a row reads met once that row is ticked, on the page or moved off it. A page whose rows cannot be moved is named and left as it is, and every other page goes on.
+
+### Changed
+
+- **The owner agrees before a queue number changes:** the controller gives a new task its first number by itself, and changes a number an open task already has, `--shift` included, only after the owner agreed, with that agreement named in `--reason`. The controller file, the delivery contract, the reconciler skill and the `number` command's help all say so. The messages that offer `--shift` say it too.
+- **The rows-unticked finding no longer says numbered rows move:** only a page whose rows show no numbers counts them by place.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release:** finished rows start moving off full task pages only once `min_toolkit` reaches `MOVED_ROWS_READERS_SINCE`, since an older copy would not count the rows behind that line.
+
+## 3.334.1
+
+### Fixed
+
+- **A merge that closes tasks gets through on a busy computer:** the check of what a merge closes asked GitHub for the pull request, its commits, each task and each sub-issue one after another, and started again on every try. It now asks for all of them in one read, and remembers for 30 minutes which tasks that merge named, so a retry goes straight to them. It keeps the questions, never the answers, and an unfinished read still refuses.
+- **More closing words are read as GitHub reads them:** a closing word before `GH-<n>` or a full `/pull/<n>` link now counts, like one before `#<n>` or an issue link, with a line break between too. GitHub acts on `GH-<n>` in a pull request's text as well as in a commit message. It is proved to act on a `/pull/<n>` link or a line break only in a commit message, so a refusal for either elsewhere says that Toolkit counts it to be safe.
+- **A reworded changelog note carries a review only where that pull request added it:** on a branch stacked on another pull request with no note of its own, new words in the lower one's note carried the review as its own. A delta review is asked for now. A changed line that opens an HTML block which hides the rest, such as `<details>` or `<pre>`, needs one too.
+- **A governance read names the real cause when its lock file is refused:** on Windows, a lock folder this account cannot write in read as another session being busy, and the read ran up to 1.6 seconds past its limit. It now says this computer's cache could not be written, inside the limit. A wait that met another session still reads as busy.
+- **A refused fix round keeps its pull request:** the command printed when `assign --supersede` finds nothing live now keeps `--for-pr`, so it starts a fix round and not a new build.
+
 ## 3.334.0 (Blockers on one row, and checked closes)
 
 ### Added

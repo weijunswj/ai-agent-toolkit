@@ -174,9 +174,10 @@ test('with GitHub slow, calls that are not merges read nothing and answer at onc
     }
   } finally { Atomics.wait = wait; }
   assert.deepEqual([reads, waits], [[], 0]);
-  // The merge itself spends reads on the same slow transport: where the default branch is, then its pull request.
+  // The merge itself spends reads on the same slow transport: where the default branch is, then its pull request in
+  // the closing check's one call, read on its own when GitHub refuses that (as this transport does).
   ctx.hook(ctx.call(exact(5, ctx.head)), { closureGuard: undefined, transport });
-  assert.ok(NEWEST.test(reads[0]) && /pulls\/5$/.test(reads[1]), JSON.stringify(reads));
+  assert.ok(NEWEST.test(reads[0]) && reads[1] === 'graphql' && /pulls\/5$/.test(reads[2]), JSON.stringify(reads));
 });
 
 // #1585 (PR 1954 G2 L3): run as a command, the hook counts its deadline from its process start
@@ -196,7 +197,7 @@ test('as a command, the PreToolUse deadline counts from the process start', () =
   const reads = [];
   const github = signedIn(undefined, undefined, ctx.repo);
   const early = runMain(hook, 'PreToolUse', call, { ...options, transport: { request(method, endpoint, body) { reads.push(endpoint); return github.request(method, endpoint, body); } } }, 1000).hookSpecificOutput;
-  assert.ok(NEWEST.test(reads[0]) && /pulls\/5$/.test(reads[1]), JSON.stringify(reads));
+  assert.ok(NEWEST.test(reads[0]) && reads[1] === 'graphql' && /pulls\/5$/.test(reads[2]), JSON.stringify(reads));
   assert.doesNotMatch(early.permissionDecisionReason || '', /ran out of its own time/);
 });
 

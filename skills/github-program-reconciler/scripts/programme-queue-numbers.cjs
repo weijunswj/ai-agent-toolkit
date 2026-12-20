@@ -60,11 +60,14 @@ function setArgs({ missing, shared }) {
   return `number --set ${tasks.map(issue => `${issue}=<number>`).join(',')} --reason <why>`;
 }
 
+// What every message that offers --shift says of it (delivery contract, When the owner agrees first).
+const SHIFT_AGREED = '--shift moves the tasks in the way, only after the owner agreed, named in --reason';
+
 // The finding in words: every task, and the command that settles it. The same text in the sweep's finding, the
 // once-a-day check (programme-state.cjs queueDueText) and the takeover, which names its own session in it. `command`
 // builds the line to run from the number command's arguments.
 function dueText(problems, command) {
-  return `${problemText(problems)}. Controller: give each its own number now, 1 first, with ${command(setArgs(problems))} (--shift moves the tasks in the way); work is taken by it, and a task with none is never picked`;
+  return `${problemText(problems)}. Controller: give each its own number now, 1 first, with ${command(setArgs(problems))} (${SHIFT_AGREED}); work is taken by it, and a task with none is never picked`;
 }
 
 // Whether stored problems read (validateAttention).
@@ -125,7 +128,7 @@ function setNumbers(outcomes, pairs, { open, shift = false }) {
     }
   } else {
     const clash = rest.filter(outcome => taken.has(outcome.order));
-    if (clash.length) return { refused: `${clash.map(outcome => `#${outcome.issue} already has ${outcome.order}`).join(', ')}: two open tasks never share a number. Give ${clash.length === 1 ? 'it' : 'them'} another in the same command, or add --shift to move each task in the way to the next number free` };
+    if (clash.length) return { refused: `${clash.map(outcome => `#${outcome.issue} already has ${outcome.order}`).join(', ')}: two open tasks never share a number. Give ${clash.length === 1 ? 'it' : 'them'} another in the same command, or add --shift to move each task in the way to the next number free; an open task's number changes only after the owner agreed, named in --reason` };
   }
   const given = new Set(next.values());
   const changed = [];
@@ -185,4 +188,4 @@ function keepNumbers(previous, outcomes) {
   return { outcomes: outcomes.map(outcome => (outcome && typeof outcome === 'object' ? { ...outcome, order: numberOf(outcome) } : outcome)) };
 }
 
-module.exports = Object.freeze({ NO_NUMBER, RETIRED_FIELDS, WHY_LIMIT, byNumber, numberOf, clearAutomatic, dueText, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, startPicks });
+module.exports = Object.freeze({ SHIFT_AGREED, NO_NUMBER, RETIRED_FIELDS, WHY_LIMIT, byNumber, numberOf, clearAutomatic, dueText, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, startPicks });

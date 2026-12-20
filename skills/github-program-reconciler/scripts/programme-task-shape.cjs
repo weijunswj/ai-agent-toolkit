@@ -12,7 +12,7 @@
 // files, refusing a spec that lacks a part, holds a PLAN part, a secret, personal data or closing words.
 
 const layout = require('./programme-page-layout.cjs');
-const { doneWhenNumbers } = require('./programme-child-rows.cjs');
+const { doneWhenNumbers, rowTicks } = require('./programme-child-rows.cjs');
 
 const REQUIRED = Object.freeze(['PROBLEM', 'FIX', 'IF WE SKIP', 'DONE WHEN']);
 const NOT_WRITTEN = 'Not written yet.';
@@ -43,7 +43,7 @@ function shapeProblems(body) {
     else if (text.replace(NEAREST_NOT_WRITTEN, '').includes(NOT_WRITTEN)) problems.push(`${part} is not written yet`);
   }
   const doneWhen = specs.get('DONE WHEN')?.text || '';
-  if (!split.rows && doneWhen.trim() && !doneWhen.replace(NEAREST_NOT_WRITTEN, '').includes(NOT_WRITTEN) && !LIST_ROW.test(doneWhen)) problems.push('DONE WHEN has no rows');
+  if (!split.rows && doneWhen.trim() && !doneWhen.replace(NEAREST_NOT_WRITTEN, '').includes(NOT_WRITTEN) && !LIST_ROW.test(doneWhen) && !rowTicks(body).done_when.total) problems.push('DONE WHEN has no rows');
   if (!hasNearest(body)) problems.push('no `Nearest child:` line');
   for (const heading of ownHeadings(layout.withoutBlocks(body))) if (!heading.under.trim()) problems.push(`no text under the heading "${heading.name.slice(0, 80)}"`);
   return problems;
