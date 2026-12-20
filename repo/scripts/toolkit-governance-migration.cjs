@@ -157,7 +157,7 @@ function protectionNotes(result) {
 // It never reads, copies, repairs or writes a historical local governance answer. Keep the command
 // name for existing operators until the explicit migration route separates inventory and maintenance.
 class GovernanceMaintenance {
-  #stdout; #confirm; #interactive; #registryOptions; #rulesetReader; #rulesetCreator; #dependabotExclusionWriter; #stateRulesetCreator; #protectionReader; #protectionWriter; #securityReader; #securityWriter; #securityFileWriter; #ownRulesetWriter; #workflowReader; #workflowWriter; #firstSweep; #weaknessTasks; #beforeWrite; #owner = null; #held = new Set(); #wrote = new Set(); #now;
+  #stdout; #confirm; #interactive; #registryOptions; #rulesetReader; #rulesetCreator; #dependabotExclusionWriter; #stateRulesetCreator; #protectionReader; #protectionWriter; #securityReader; #securityWriter; #securityFileWriter; #ownRulesetWriter; #workflowReader; #workflowWriter; #firstSweep; #weaknessTasks; #beforeWrite; #entered; #owner = null; #held = new Set(); #wrote = new Set(); #now;
   // Every step line this run said, kept in its private run record. The owner never sees this log:
   // the finish's outcome is what they read (SQAG, 28 November 2026: about 20 raw lines after a yes,
   // the same CI line three times).
@@ -165,9 +165,9 @@ class GovernanceMaintenance {
 
   // `firstSweep` runs the first-install sweep (toolkit-governance-first-sweep.cjs), or null where it cannot run here.
   // `beforeWrite` is called once everything a write needs is read, before each group of writes: it throws where the
-  // owner said more meanwhile (toolkit-governance-later-words.cjs). migrate, whose
-  // one Enter covers several repositories, makes the same check itself in front of each one's writes (OwnerEnter).
-  constructor({ stdout, confirm, interactive, registryOptions = {}, rulesetReader = null, rulesetCreator = null, dependabotExclusionWriter = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, ownRulesetWriter = null, workflowReader = null, workflowWriter = null, firstSweep = null, weaknessTasks = null, beforeWrite = () => {}, now = () => new Date() }) {
+  // owner said more meanwhile (toolkit-governance-later-words.cjs). `entered` makes the same check for
+  // run, whose one Enter covers several repositories, so it stands in front of each one's writes (AnswerCheck.entered).
+  constructor({ stdout, confirm, interactive, registryOptions = {}, rulesetReader = null, rulesetCreator = null, dependabotExclusionWriter = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, ownRulesetWriter = null, workflowReader = null, workflowWriter = null, firstSweep = null, weaknessTasks = null, beforeWrite = () => {}, entered, now = () => new Date() }) {
     this.#stdout = stdout;
     this.#confirm = confirm;
     this.#interactive = interactive === true;
@@ -187,6 +187,7 @@ class GovernanceMaintenance {
     this.#firstSweep = firstSweep;
     this.#weaknessTasks = weaknessTasks;
     this.#beforeWrite = beforeWrite;
+    this.#entered = entered;
     this.#now = now;
   }
 
@@ -206,8 +207,7 @@ class GovernanceMaintenance {
   }
 
   #ownerSaid(first, rows) {
-    const { OwnerEnter } = require('./toolkit-governance-later-words.cjs'), { OwnerWords } = require('./toolkit-governance-words.cjs');
-    return new OwnerEnter({ words: new OwnerWords({ folder: userStateDirectory(this.#registryOptions) }), first, ids: rows.map(row => row.state.repository_id), confirm: this.#confirm, print: lines => this.#say(lines) });
+    return this.#entered({ first, ids: rows.map(row => row.state.repository_id), confirm: this.#confirm, print: lines => this.#say(lines) });
   }
 
   async run(roots) {

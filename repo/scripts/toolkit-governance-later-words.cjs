@@ -220,6 +220,9 @@ class AnswerCheck {
   // after the owner's merge) has nothing to check.
   beforeWrite() { this.#current?.beforeWrite(); }
 
+  // The check for an Enter that covers several repositories (OwnerEnter), given now.
+  entered(given) { return new OwnerEnter({ words: this.#replies.words, ...given }); }
+
   // Asks once whether an earlier answer (`chosen`, as parsed) still goes ahead (ChatReplies.ask `about`); `again` says how
   // the owner sees the question where that cannot be noted. Returns the exit code.
   ask(more, about, chosen = {}, again = 'Type toolkit governance to see it again.') {
@@ -282,4 +285,4 @@ class AnswerCheck {
   }
 }
 
-module.exports = Object.freeze({ AnswerCheck, OwnerEnter, SAID_OFF, noLine, placed, unsureLine });
+module.exports = Object.freeze({ AnswerCheck, SAID_OFF, noLine, placed, unsureLine });

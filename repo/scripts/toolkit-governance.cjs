@@ -246,7 +246,7 @@ class ToolkitGovernanceCli {
         stdout: this.#stdout, confirm: this.#confirm, interactive: this.#interactive, registryOptions: this.#registryOptions,
         rulesetReader: this.#rulesetReader, rulesetCreator: this.#rulesetCreator, dependabotExclusionWriter: this.#dependabotExclusionWriter, stateRulesetCreator: this.#stateRulesetCreator,
         protectionReader: this.#protectionReader, protectionWriter: this.#protectionWriter,
-        securityReader: this.#securityReader, securityWriter: this.#securityWriter, securityFileWriter: this.#securityFileWriter,
+        securityReader: this.#securityReader, securityWriter: this.#securityWriter, securityFileWriter: this.#securityFileWriter, entered: given => this.#later.entered(given),
       }).run(roots.length ? roots : [this.#cwd]);
       if (command === 'status') return this.#status(json);
       if (command === 'discover') return this.#discover(json);
