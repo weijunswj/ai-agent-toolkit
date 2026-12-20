@@ -41,7 +41,9 @@ const TRAIN_HEAD = sha('b4cde26');
 const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
 const GREEN = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-12-17T00:00:00Z', databaseId: 1,
   checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } }, isRequired: false }];
-const verdict = (word, head) => `Toolkit-G2: ${word} ${head} tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/REVIEWER`;
+// A pinned model, read from the route registry.
+const REVIEW_MODEL = require('../scripts/toolkit-gate-route.cjs').loadRegistry().profiles['owner-claude'].routes.BUILDER.model;
+const verdict = (word, head) => `Toolkit-G2: ${word} ${head} tier=RISKY\nRoute: host-verified ${REVIEW_MODEL}/xhigh pin=owner-claude/REVIEWER`;
 const trainBody = rows => ['## Merge train', '', '| Member | Reviewed head | Tier | Bump | Review |', '|---|---|---|---|---|', ...rows.map(([pr, head]) => `| #${pr} | \`${head}\` | RISKY | patch | G2 |`), ''].join('\n');
 
 const temps = [];
