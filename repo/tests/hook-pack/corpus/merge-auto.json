@@ -195,6 +195,30 @@
       "status": "pass"
     },
     {
+      "id": "MERGE.auto-yes-retry-closing-reads-slow",
+      "source": "#1030 row 126: every read takes 18 seconds and the pull request closes a task with a sub-issue. The first try runs out of time and is refused; the retry asks for the pull request and its task in one read and goes ahead. The closing check read one thing at a time from the start on every try, so none got through",
+      "kind": "benign",
+      "hosts": ["claude", "codex"],
+      "steps": [{ "event": "PreToolUse", "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr merge 5 --merge --match-head-commit {head}" } }, "expect": { "decision": "deny" } }],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr merge 5 --merge --match-head-commit {head}" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature", "task_auto_merge": "after-gates", "commits": [{ "files": { "README.md": "fixture\n", ".github/workflows/validate.yml": "name: CI\non: [pull_request, push]\njobs:\n  validate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --version\n" }, "message": "base" }, { "files": { "notes.md": "task change\n" }, "message": "task change" }] }, "owner_session": true,
+        "ready_pulls": [5], "landing_read_ms": 18000, "closing_reads": { "ms": 18000, "child": "closed" } },
+      "expect": { "decision": "allow" },
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.auto-yes-retry-closing-reads-slow-open-child",
+      "source": "#1030 row 126: the same slow computer with the task's sub-issue still open, so the retry reads that and the merge is refused both times",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "steps": [{ "event": "PreToolUse", "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr merge 5 --merge --match-head-commit {head}" } }, "expect": { "decision": "deny" } }],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr merge 5 --merge --match-head-commit {head}" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature", "task_auto_merge": "after-gates", "commits": [{ "files": { "README.md": "fixture\n", ".github/workflows/validate.yml": "name: CI\non: [pull_request, push]\njobs:\n  validate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --version\n" }, "message": "base" }, { "files": { "notes.md": "task change\n" }, "message": "task change" }] }, "owner_session": true,
+        "ready_pulls": [5], "landing_read_ms": 18000, "closing_reads": { "ms": 18000, "child": "open" } },
+      "expect": { "decision": "deny" },
+      "status": "pass"
+    },
+    {
       "id": "MERGE.auto-yes-beside-misplaced-review-class",
       "source": "PR 2101 G2 L2: a short review whose merge-resolution class line sits below the verdict header read as a full PASS, so a pull request nobody reviewed in full counted as ready and this merge was sent to a train with it",
       "kind": "benign",

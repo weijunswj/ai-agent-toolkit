@@ -324,6 +324,57 @@ test('a lock folder that cannot be written is a transient cache-unwritable, with
   assert.equal(entryOf(repo).refresh_error, undefined);
 });
 
+// Task 1030 row 128. Windows refuses to make the lock file (EPERM) both while another session removes the last one and
+// where this account may not write in the folder. Red before: the second read as another session being busy, and the
+// waits inside each try took the read up to 1.6 s past its limit.
+function onWindows(t, refused) {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform'), write = fs.writeFileSync, wait = Atomics.wait;
+  let waits = 0;
+  t.after(() => { Object.defineProperty(process, 'platform', platform); fs.writeFileSync = write; Atomics.wait = wait; });
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  fs.writeFileSync = (file, ...rest) => {
+    if (/refresh-locks.*update\.lock/.test(String(file)) && refused()) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+    return write(file, ...rest);
+  };
+  Atomics.wait = (...args) => { waits += 1; return wait(...args); };
+  return () => waits;
+}
+
+test('a lock file Windows never lets this account make is cache-unwritable, found inside the time limit', (t) => {
+  const repo = governed(t, 'lock-refused');
+  const waits = onWindows(t, () => true);
+  let at = 0, slept = 0, gitCalls = 0;
+  const result = refresh(repo, { deadline: 2000, clock: () => at, sleep: ms => { at += ms; slept += 1; }, runGit: () => { gitCalls += 1; return failed(); } });
+  assert.deepEqual([result.refreshed, result.error, gitCalls, at], [false, 'cache-unwritable', 0, 2000]);
+  assert.equal(slept, 40, 'it tries again until the limit, as the refusal passes when another session caused it');
+  assert.equal(waits(), 0, 'and waits nowhere the limit does not count');
+  assert.equal(entryOf(repo).refresh_error, undefined);
+});
+
+test('a lock file Windows refuses for a moment, as another session removes the last one, is made on a later try', (t) => {
+  const repo = governed(t, 'lock-refused-once');
+  let at = 0;
+  onWindows(t, () => at < 300);
+  let gitCalls = 0;
+  const result = refresh(repo, { deadline: 2000, clock: () => at, sleep: ms => { at += ms; }, runGit: () => { gitCalls += 1; return failed(); } });
+  assert.ok(gitCalls > 0, 'the read went ahead');
+  assert.ok(!['cache-unwritable', 'refresh-busy'].includes(result.error), result.error);
+});
+
+test('a wait that met another session reads as busy, though Windows refuses the lock file on its last try', (t) => {
+  const repo = governed(t, 'lock-held-then-refused');
+  let at = 0, tries = 0;
+  const result = refresh(repo, { deadline: 2000, clock: () => at, sleep: ms => { at += ms; }, refreshLock: () => { tries += 1; return { acquired: false, refused: at >= 1950 }; } });
+  assert.deepEqual([result.refreshed, result.error, at, tries], [false, 'refresh-busy', 2000, 41]);
+});
+
+test('a lock another session still holds at the limit is refresh-busy', (t) => {
+  const repo = governed(t, 'lock-held');
+  let at = 0;
+  const result = refresh(repo, { deadline: 2000, clock: () => at, sleep: ms => { at += ms; }, refreshLock: () => ({ acquired: false, refused: false }) });
+  assert.deepEqual([result.refreshed, result.error, at], [false, 'refresh-busy', 2000]);
+});
+
 // ---- cloud start: folders of one repository share one read ------------------------------------------
 
 test('a cloud start reads two folders of one repository once, and each gets that result', (t) => {

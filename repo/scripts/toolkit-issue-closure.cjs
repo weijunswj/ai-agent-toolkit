@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
 const { ShellCall, closureCommands, connectorTarget, GRAPHQL_OPERATION, shellPath, wordText, stdinText, fileIsGenerated, ghCommand } = require('./toolkit-shell-call.cjs');
-const { IssueClosureGuard, closingReferences, patchChanges } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
+const { IssueClosureGuard, closingReferences, patchChanges, unprovedClosing } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 const { GitHubTransport } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
 const { uatVerdict } = require('./toolkit-auto-merge-eligible.cjs');
@@ -349,7 +349,7 @@ function uatClosingDecision(body, references) {
   const ref = references[0];
   const where = `${ref.source ? `${ref.source}, ` : ''}line ${ref.line}`;
   const why = uat.state === 'invalid' ? `this PR's UAT line is invalid (${uat.problem})` : "this PR's UAT line is OWNER_TEST_NEEDED";
-  return `${where} closes #${ref.number}, but ${why}, so the merge would close the issue before the owner's test. Use Refs #${ref.number} until the owner's OK makes the line UAT: PASSED.`;
+  return `${where} closes #${ref.number}, but ${why}, so the merge would close the issue before the owner's test. Use Refs #${ref.number} until the owner's OK makes the line UAT: PASSED.${unprovedClosing(ref)}`;
 }
 function issueClosureDecision(input, options = {}) {
   try {

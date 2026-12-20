@@ -252,7 +252,7 @@ function isFragment(rel) {
 // review still holds (programme-owner-steps.cjs carryReader). Everything that decides a release or names what
 // older copies cannot read stays as it was: the Title line, every heading, the whole "Older copies must update"
 // section, and each bullet, numbered item and paragraph in its place, none added, dropped or emptied. So does
-// every fence and comment mark, which could hide the rest. A text with a fragment problem is never judged.
+// every fence, comment mark and HTML tag that could hide the rest. A text with a fragment problem is never judged.
 function wordingOnly(before, after) {
   if ([before, after].some((text) => fragmentProblems('it', text).length)) return false;
   const kept = (text) => {
@@ -260,7 +260,7 @@ function wordingOnly(before, after) {
     return text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').trimEnd().split('\n').flatMap((line) => {
       // A section ends where the fold ends it (mergeSections), so a smaller heading inside it changes nothing.
       if (line.startsWith('### ')) verbatim = line.trimEnd() === OLDER_COPIES_HEADING;
-      if (verbatim || /^Title:|^ {0,3}#{1,6}(?:\s|$)|^ {0,3}(?:=+|-+)\s*$|^\s*(?:`{3}|~{3})|<!--|--!?>/.test(line)) return [line];
+      if (verbatim || /^Title:|^ {0,3}#{1,6}(?:\s|$)|^ {0,3}(?:=+|-+)\s*$|^\s*(?:`{3}|~{3})|<[!?]|--!?>|<\/?(?:details|pre|script|style|textarea)\b/i.test(line)) return [line];
       if (!line.trim()) return [''];
       const item = /^(\s*(?:[-*+]|\d+[.)])\s+)\S/.exec(line);
       return item ? [item[1]] : [];
