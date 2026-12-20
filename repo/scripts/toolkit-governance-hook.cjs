@@ -214,13 +214,13 @@ function commandLine(prompt) {
   try { return require('./toolkit-commands.cjs').promptContext(prompt); } catch { return ''; }
 }
 
-// The session starts the app refused earlier, for the top of a turn the owner's own message opens: advice
-// only, so the message passes without it if it cannot be read. Whether the owner opened the turn is read from
-// the transcript row the app wrote for this prompt (#2069 S1), never from the prompt text.
+// The session starts the app refused earlier and the gates nobody started yet, for the top of a turn the app allows
+// starts in: advice only, so the message passes without it if it cannot be read. Who opened the turn is that
+// module's to say (openedBy).
 function waitingStarts(input, options) {
   try {
     return require('./toolkit-claude-waiting-launches.cjs').promptContext(input, { environment: options.environment || process.env,
-      ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}), localAppData: options.localAppData, governanceState: options.governanceState });
+      ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}), localAppData: options.localAppData, home: options.home, governanceState: options.governanceState });
   } catch { return ''; }
 }
 

@@ -76,9 +76,10 @@ class StartedSessions {
     if (side.note) throw new Error(side.note);
     const launches = require('./toolkit-claude-waiting-launches.cjs');
     const recorded = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs').readGateSessions(repository, this.#deps);
-    const cover = launches.coverOf(launches.turnEnd({ transcript, side, recorded, nowMs }).entries);
+    const { entries: waiting, denied } = launches.turnEnd({ transcript, side, recorded, nowMs });
+    const cover = launches.coverOf(waiting, denied);
     const turn = new TurnEnd({ memory, nowMs, transcript });
-    const { items, working } = hook.resultsOwed({ repository, transcript, side, nowMs, self: this.#self, cover, checkDue: session => turn.checkDue(session) });
+    const { items, working } = hook.resultsOwed({ repository, transcript, side, nowMs, self: this.#self, cover, recorded, waiting: [...waiting, ...denied], checkDue: session => turn.checkDue(session) });
     // A session's message opens a turn by itself.
     return { items: turn.untold(items.filter(item => item.section !== 'message')), working };
   }
@@ -149,7 +150,7 @@ class SessionWaiter {
     const { items, working } = this.#read();
     this.#reported.push(...items.map(item => hashOf(item.key)));
     if (items.length) this.#claim(this.#sessions.claim);
-    if (items.length) return this.#end('RETURNED', `work came back here.\n${items.map(item => `- ${item.text}`).join('\n')}\nAct on each now: read its final report, record it, then send its next step, start its next gate, or archive it once its work is stored.${working.length ? ` Still at work: ${titles(working)}. ${startStep()}` : ''}`);
+    if (items.length) return this.#end('RETURNED', `work came back here.\n${items.map(item => `- ${item.text}`).join('\n')}\nAct on each now: read its final report, record it, then send its next step, start its next gate, or archive it once its work is stored.${items.some(item => item.parked) ? ` ${require('./toolkit-owed-parked-gates.cjs').GO_AHEAD}.` : ''}${working.length ? ` Still at work: ${titles(working)}. ${startStep()}` : ''}`);
     if (atLimit && working.length) return this.#end('LIMIT', `its time limit passed, ${Math.round(this.#limitMs / 60000)} minutes with no return. Still at work: ${titles(working)}. Check that each still runs. ${startStep()}`);
     if (atLimit) this.#end('LIMIT', 'no session this chat started is at work any more. Nothing to do.');
   }
