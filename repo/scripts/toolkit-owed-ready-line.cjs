@@ -67,8 +67,8 @@ function messagePrs(text) {
 // (PR 1974 G2 M1); the next gate is matched by `gates` (toolkit-owed-parked-gates.cjs ParkedGates nextOf): to the
 // builder's pull requests, so parallel builders on a task keep their own lines (G2 M2), with one parked before
 // the pull request existed as that builder's spare. Null for no ready turn;
-// else `item`, null once a matched next gate started or got its go-ahead after the return, or once a
-// programme record here consumed it.
+// else `item`, null once a matched next gate started or got its go-ahead after the return, once a programme
+// record here consumed it, or when the app's safety check refused the start made for it.
 const NEXT_GATE = Object.freeze({ G1: { next: 'G2', asks: ['READY_FOR_G2', 'ACCEPT'] }, G0: { next: 'G1', asks: ['PLAN_READY', 'ACCEPT'] } });
 function readyLine({ entry, launch, turns, quiet, transcript, own, cover, gates }) {
   const gate = NEXT_GATE[launch.gate];
@@ -93,12 +93,15 @@ function readyLine({ entry, launch, turns, quiet, transcript, own, cover, gates 
   if (consumed || next.some(item => !item.held && (item.goAheadAt ?? item.at) > since) || cover?.next(gate.next, task, prs, since)) return { item: null, started: !consumed };
   // A launch still held waits for its go-ahead whenever it was made (a review parked beside its builder).
   const parked = next.filter(item => item.held).at(-1);
+  // One the app's safety check refused is never asked for again: the work that now waits on it is said once.
+  const refused = parked ? null : cover?.refused(gate.next, task, prs);
   if (parked) gates.give(parked, launch);
   const state = parked ? `its ${launch.gate === 'G1' ? 'review' : 'build'} ${parked.title || '(no title)'} (session_id ${parked.session}) is parked with no go-ahead`
     : `its ${launch.gate === 'G1' ? 'review' : 'build'} has not started`;
   const what = launch.gate === 'G1'
     ? `${prs.length ? `PR ${prs.map(number => `#${number}`).join(', ')} (#${task})` : `#${task}`} is ready for review at ${block.at_head.slice(0, 7)}`
     : `#${task}'s plan is ready (${block.return_id})`;
+  if (refused) return { item: refused.at > since ? null : { key: `denied:${entry.session}:${block.return_id}:${block.at_head || ''}`, section: 'denied', daily: false, text: `${what}; the app's safety check refused its ${launch.gate === 'G1' ? 'review' : 'build'}` }, started: false };
   return { item: { key: `ready:${entry.session}:${block.return_id}:${block.at_head || ''}:${parked ? parked.session : ''}`, section: 'ready', parked: Boolean(parked), name: parked ? null : `the ${launch.gate === 'G1' ? 'review' : 'build'} of ${prs.length ? `PR ${prs.map(number => `#${number}`).join(', ')} (#${task})` : `#${task}`}`, text: `${what}; ${state}`,
     covers: launch.gate === 'G1' ? prs.map(number => `${number}:${block.at_head}`) : [] } };
 }

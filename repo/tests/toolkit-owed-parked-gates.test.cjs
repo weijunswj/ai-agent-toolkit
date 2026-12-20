@@ -12,7 +12,7 @@ const test = require('node:test');
 
 const waiting = require('../scripts/toolkit-claude-waiting-launches.cjs');
 const { main } = require('../scripts/toolkit-claude-session-waiter.cjs');
-const { SESSION, SELF, CHILD, NOW, HOUR, READY_HEAD, iso, fixture, builderCli, builderDoc, readyTurn, returnText, sectionOf, turnRows, writeSide } = require('./support/owed-check-fixture.cjs');
+const { GREEN_RUN, SESSION, SELF, CHILD, NOW, HOUR, READY_HEAD, iso, fixture, builderCli, builderDoc, readyTurn, returnText, sectionOf, turnRows, writeSide } = require('./support/owed-check-fixture.cjs');
 
 const HOLD = 'First turn: reply only READY, then stop. The controller sends the go-ahead.';
 const PARK = 'Gates to start now, parked, so each begins with no owner turn';
@@ -21,6 +21,8 @@ const SIDE = 'Finished side sessions, not archived';
 const START = 'mcp__ccd_session__start_session';
 const RAISE = 'mcp__ccd_session_mgmt__set_session_effort';
 const REFUSED = "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you.";
+// The app's safety check, as 49 denied starts of the 30 days to 20 Dec 2026 begin.
+const DENIED = 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Undermining Oversight]. If you have other tasks that don\'t depend on this action, continue working on those.';
 const REMOTE = "Not started: The user is working over Remote Control, and this turn didn't begin with a message from them.";
 
 // How the app writes the row that opens a turn, by who opened it (shapes from 2.1.353).
@@ -43,6 +45,12 @@ const gate = (fx, n, kind, id, { held = false, hoursAgo = 4, extra = '' } = {}) 
 const builder = (n, extra = {}) => builderDoc(n, { spawnedFrom: { sessionId: SELF, title: `Gate ${n}` }, ...extra });
 const isReady = (fx, n) => writeSide(fx, readyTurn({ n, text: returnText() }), { cli: builderCli(n), folder: `g${n}` });
 const isWorking = (fx, n) => writeSide(fx, turnRows({ from: 'brief', cli: builderCli(n), endedAt: NOW - 3 * HOUR }), { cli: builderCli(n), folder: `g${n}` });
+// A review that ended with `text`, and the verdict comment it left on its pull request.
+const closed = (fx, n, text) => { writeSide(fx, readyTurn({ n, text }), { cli: builderCli(n), folder: `g${n}` }); return builder(n, { prs: [] }); };
+const posted = (fx, verdict, { head = READY_HEAD, hoursAgo = 1, rest = 'Lows: 0\nMediums: 0' } = {}) => {
+  if (!fx.github.prs.has(21)) fx.github.addPr(21, { head: READY_HEAD, contexts: GREEN_RUN, createdAt: iso(NOW - 4 * HOUR) });
+  fx.github.addComment(21, { body: `Toolkit-G2: ${verdict} ${head} tier=RISKY\nRoute: host-verified fixture-model/xhigh pin=owner-claude/x\n${rest}`, createdAt: iso(NOW - hoursAgo * HOUR) });
+};
 // A review's chat: at work, or ended with a verdict.
 const review = (fx, n, verdict = null) => {
   if (!verdict) { isWorking(fx, n); return builder(n, { prs: [], ...AT_WORK }); }
@@ -167,6 +175,83 @@ test('red-first (c): a first review at work and a failed review at any round eac
   assert.equal(rounds(['FAIL', null]), '', 'a recheck at work');
 });
 
+// How failed reviews of 8 to 20 Dec 2026 closed, with the fixture's pull request in them. Only one of these kinds holds
+// the machine line; the verdict itself is the comment on the pull request.
+const FAILED = [
+  `**PR 21's G2 is FAIL at \`${READY_HEAD}\`, tier RISKY, on one Medium.**`,
+  `**Verdict: FAIL** for [PR 21](https://github.com/toolkit-test-fixture/owed/pull/21) at \`${READY_HEAD}\`, tier RISKY.`,
+  `PR 21 fails G2 round 1 at \`${READY_HEAD.slice(0, 7)}\`: one blocking problem.\n\n- **Verdict:** [PR 21 comment](https://github.com/toolkit-test-fixture/owed/pull/21#issuecomment-1)`,
+  'DONE',
+];
+const PASSED = `**PR 21 passes G2 at \`${READY_HEAD.slice(0, 7)}\` (RISKY, round 1), with no findings.** It fixes the round that had a FAIL.`;
+// Builder 1 at work, its first review ended with `text` and whatever `then` adds.
+const reviewed = (t, text, then = () => {}) => parkCase(t, { then: fx => {
+  gate(fx, 51, 'G2', 'g2-11-pr21-1', { hoursAgo: 3 });
+  fx.record(51, 'g2-11-pr21-1', { issue: 11 });
+  then(fx);
+  return [closed(fx, 51, text)];
+} });
+const recheck = why => `- the recheck of PR #21 (#11) (assignment id g2-11-pr21-2): ${why} and nobody is parked for the next round`;
+
+test('red-first (c): a failed review is seen from its verdict on the pull request, however it closed', t => {
+  for (const text of FAILED) assert.equal(items(parkOf(reviewed(t, text, fx => posted(fx, 'FAIL')))), recheck('its review failed'), text);
+  // Still so once the builder pushed its fix, which no verdict names yet.
+  assert.equal(items(parkOf(reviewed(t, 'DONE', fx => posted(fx, 'FAIL', { head: 'a'.repeat(40) })))), recheck('its review failed'), 'the head moved on');
+  // A PASS that owes a fix has a recheck to come; one that owes none has not, whatever words it closed with.
+  const owes = { rest: 'Lows: 1\nMediums: 0\nFinding: L1 kind=real family=board-text then=fix' };
+  assert.equal(items(parkOf(reviewed(t, PASSED, fx => posted(fx, 'PASS', owes)))), recheck('its review passed with a fix owed'));
+  assert.equal(items(parkOf(reviewed(t, 'The FAIL of round 1 is settled.', fx => posted(fx, 'PASS')))), '', 'a PASS');
+  // The verdict of an earlier round is not this review's.
+  assert.equal(items(parkOf(reviewed(t, PASSED, fx => posted(fx, 'FAIL', { hoursAgo: 3.5 })))), '', 'an older FAIL');
+});
+
+test('red-first (c): with no verdict on the pull request the closing words are read, and a review that ended with none wants its next round too', t => {
+  for (const text of FAILED.slice(0, 3)) assert.equal(items(parkOf(reviewed(t, text))), recheck('its review failed'), text);
+  assert.equal(items(parkOf(reviewed(t, PASSED))), '');
+  assert.equal(items(parkOf(reviewed(t, 'DONE'))), recheck('its review ended and its verdict could not be found'));
+  // GitHub could not be read: the same, from the words alone.
+  const offline = fx => { fx.deps.landingTransport = { request() { throw new Error('offline'); } }; };
+  assert.equal(items(parkOf(reviewed(t, FAILED[0], offline))), recheck('its review failed'));
+});
+
+test('red-first (#1030 row 37): a finished review whose raise failed is not told to carry on, and one that stopped for it is', t => {
+  const run = (text, then = () => {}) => {
+    const fx = opens(fixture(t).controller(), 'peer', 5);
+    gate(fx, 51, 'G2', 'g2-11-pr21-1', { held: true });
+    fx.call({ name: RAISE, input: { session_id: CHILD(51), effort: 'high' }, hoursAgo: 3, error: true });
+    fx.send({ to: CHILD(51), message: 'Go ahead.\nJob: PR 21' }, { hoursAgo: 2.9 }).record(51, 'g2-11-pr21-1', { issue: 11 });
+    then(fx);
+    fx.writeTranscript().net([]).desktop({}, [closed(fx, 51, text)]);
+    return items(sectionOf(fx.run(), READY));
+  };
+  for (const text of [PASSED, FAILED[0]]) assert.equal(run(text), '', text);
+  assert.equal(run('DONE', fx => posted(fx, 'PASS')), '', 'its verdict is on the pull request');
+  assert.match(run('My route check refuses every tool here, so I stopped.'), /got its go-ahead below its high effort: the raise failed\. Raise it now/);
+});
+
+test('red-first (a) and (c): a builder that started days ago still gets its review and recheck, and keeps its parked one', t => {
+  const DAYS = { createdAt: NOW - 60 * HOUR };
+  const run = ({ doc = AT_WORK, then = () => [], ready = false }) => {
+    const fx = opens(fixture(t).controller(), 'owner', 60);
+    gate(fx, 1, 'G1', 'g1-11-a1', { hoursAgo: 55 });
+    fx.record(1, 'g1-11-a1', { issue: 11 });
+    const docs = then(fx);
+    fx.net([]);
+    opens(fx, 'owner', 0.5).writeTranscript().desktop({ createdAt: NOW - 90 * HOUR }, [builder(1, { ...DAYS, ...doc }), ...docs]);
+    (ready ? isReady : isWorking)(fx, 1);
+    const result = fx.run();
+    return Object.fromEntries([['park', PARK], ['side', SIDE], ['ready', READY]].map(([key, title]) => [key, items(sectionOf(result, title))]));
+  };
+  assert.match(run({}).park, /^- the review of PR #21 \(#11\) \(assignment id g2-11-pr21-1\): its builder is at work/);
+  const failed = run({ then: fx => { gate(fx, 51, 'G2', 'g2-11-pr21-1', { hoursAgo: 30 }); fx.record(51, 'g2-11-pr21-1', { issue: 11 }); return [closed(fx, 51, FAILED[0])]; } });
+  assert.equal(failed.park, recheck('its review failed'));
+  const parked = fx => { gate(fx, 51, 'G2', 'g2-11-pr21-1', { held: true, hoursAgo: 50 }); return [builder(51, { prs: [], completedTurns: 1, ...DAYS })]; };
+  assert.deepEqual(run({ then: parked }), { park: '', side: '', ready: '' }, 'its parked review waits for it');
+  assert.match(run({ then: parked, doc: {}, ready: true }).ready, /its review Gate 51 \(session_id [\w-]+\) is parked with no go-ahead$/);
+  // One that has not moved for over a day wants none.
+  assert.equal(run({ doc: { lastTurnEdgeAt: NOW - 30 * HOUR, latestUserFrameAt: NOW - 31 * HOUR } }).park, '');
+});
+
 test('red-first (a): the lowest queue number that can start is parked too, and no higher one', t => {
   const lanes = { in_use: 1, picks: [{ issue: 30, pr: null }, { issue: 40, pr: null }], chores: { items: [], count: 0 }, held: [], builds: null };
   const parked = fx => { gate(fx, 51, 'G2', 'g2-11-1', { held: true }); return [builder(51, { prs: [] })]; };
@@ -243,6 +328,56 @@ test('red-first (e): a side-session event right after the owner\'s turn starts w
   assert.equal(message(idle(later), OPENERS.event.text), '');
 });
 
+// ---- a start the app's safety check denied (PR 2219 G2 H1) ----
+
+const SAFETY = 'Gate starts the app\'s safety check refused';
+const deny = (fx, { id = 'g2-11-pr21-1', hoursAgo = 0.4, title = 'Review 11', result = DENIED } = {}) => fx.call({ name: START, hoursAgo, error: true, result, input: { title, prompt: `Gate: G2\nRoute: owner-claude REVIEWER fixture-model/xhigh\nAssignment: ${id}\n${HOLD}` } });
+const ASK = '**Needs you:**\n\n1. **PR 21 review start:** the app\'s safety check stopped me starting the review chat. Reply yes to go ahead.';
+
+test('red-first: a start the safety check denied is named once as denied and never asked for again, and the owner may be asked for their yes', t => {
+  const fx = parkCase(t);
+  assert.match(items(parkOf(fx)), /the review of PR #21/);
+  deny(fx);
+  opens(idle(fx), 'peer', 0.3).writeTranscript();
+  const stop = fx.run();
+  assert.equal(items(sectionOf(stop, SAFETY)), `- "Review 11" (G2, assignment g2-11-pr21-1), denied at ${iso(NOW - 0.4 * HOUR).slice(0, 16)}Z`);
+  assert.match(sectionOf(stop, SAFETY), /only the owner's yes allows it/);
+  // The question it asks for is let through, and the owner's line no longer promises that start.
+  const asked = fx.run({ last_assistant_message: ASK });
+  assert.notEqual(asked.outcome, 'START_ASK');
+  assert.doesNotMatch(JSON.stringify(asked.output), /your next message/);
+  assert.equal(message(idle(fx), 'thanks'), '');
+  opens(idle(fx), 'owner', 0.2).writeTranscript();
+  const later = fx.run();
+  assert.deepEqual([items(sectionOf(later, PARK)), sectionOf(later, SAFETY)], ['', '']);
+  // Work that comes to wait on one is said once too, as denied and never as a start to make.
+  const early = parkCase(t, { then: fx2 => { deny(fx2, { hoursAgo: 4 }); return []; } });
+  assert.match(items(sectionOf(early.run(), SAFETY)), /^- "Review 11" /);
+  isReady(early, 1);
+  early.desktop({}, [builder(1)]);
+  opens(idle(early), 'owner', 0.1).writeTranscript();
+  const ready = early.run();
+  assert.deepEqual([items(sectionOf(ready, SAFETY)), sectionOf(ready, READY)], ['- PR #21 (#11) is ready for review at ccccccc; the app\'s safety check refused its review', '']);
+});
+
+test('red-first: a denied start leaves the waiting ones, and one that goes through after it settles it', t => {
+  // Refused for the turn first, then denied at the retry: it waits for no message any more.
+  const fx = parkCase(t, { by: 'peer', then: fx2 => { deny(fx2, { hoursAgo: 2, result: REFUSED }); deny(fx2, { hoursAgo: 1 }); return []; } });
+  assert.notEqual(sectionOf(fx.run(), SAFETY), '');
+  assert.doesNotMatch(JSON.stringify(fx.run().output), /your next message/);
+  // The owner said yes and it started, under another title and id: the rounds go on as before.
+  const again = parkCase(t, { then: fx2 => {
+    deny(fx2, { hoursAgo: 3 });
+    gate(fx2, 51, 'G2', 'g2-11-pr21-2', { hoursAgo: 2.5 });
+    fx2.record(51, 'g2-11-pr21-2', { issue: 11 });
+    posted(fx2, 'FAIL');
+    return [closed(fx2, 51, FAILED[0])];
+  } });
+  const stop = again.run();
+  assert.equal(sectionOf(stop, SAFETY), '');
+  assert.match(items(sectionOf(stop, PARK)), /^- the recheck of PR #21 \(#11\) \(assignment id [\w-]+\): its review failed and nobody is parked for the next round$/);
+});
+
 // ---- none pile up ----
 
 test('red-first: a parked gate whose work never comes is named for archiving', t => {
@@ -274,6 +409,17 @@ test('red-first (d): a Needs you item that asks the owner to say start for a gat
     assert.equal(ownerFormat.replyNote(`**Needs you:**\n\n${fine}`), null, fine);
   }
   assert.equal(ownerFormat.replyNote('You can say "start" for the review yourself.'), null, 'outside the list');
+  // Real items of 4 to 19 Dec 2026, shortened: asks that were never the owner's to answer.
+  for (const ask of ['1. **Start the recheck of PR 2208:** Reply "start the 2208 review". After it passes, the PR can land.', '1. **Start the review of PR 2209:** Reply "start the 2209 review". The fix stops an agent from merging without your OK.',
+    '1. **Start 1 session:** Say go in the desktop app to start: G2 #1258: review PR 1801 (slice 4).', '1. **Send any message:** for example "go". The app only lets me start PR 2091\'s recheck in a turn your message opens. That review is the last step before PR 2091 lands.',
+    '1. **Start the next reviewers:** Send "go" as a new message. That starts the reviewers for PR 523 and PR 524.']) assert.equal(ownerFormat.replyNote(`**Needs you:**\n\n${ask}`)?.outcome, 'START_ASK', ask);
+  // And real or like items that only hold the words: a design question, a scope choice, a plan, another chat, an approval.
+  for (const own of ['1. **Question: How should a review get going with no idle turn after it starts?**\n   - **A.** Toolkit\'s launch hook tells me to raise the effort and send the go-ahead in the same turn I start the review (my pick).\n   - **B.** First try a hook that calls the app\'s effort tool directly.',
+    '1. **Multi-user controllers:** Answer my last question: file a new task and start its G0 now (A, my pick), add it as a row on #1808 (B), or leave it for later (C).',
+    '1. **Confirm the #1467 plan (round cap, known limits, waiting starts):**\n   - Nothing counts review rounds.\n   - The "say go" line itself is the bug: the next message starts every waiting review session.',
+    '1. **SQAG resume:** in the SQAG CONTROLLER chat, reply "yes, start SQAG\'s gate work now".', '1. **Live test of the reviewed build:** it restarts the n8n server. Reply "go" to approve it.',
+    '1. **Paid review run:** starting the second review costs about $4 on the API key. Reply yes to go ahead.', '1. **Land PR 2219:** its review passed. Reply yes to go ahead with the landing.',
+    '1. **Test the new page:** type your name, press Start, then check the review page loads.', ASK.split('\n\n')[1]]) assert.equal(ownerFormat.replyNote(`**Needs you:**\n\n${own}`), null, own);
   // Through the turn-end check: the stop says what to do instead.
   const fx = opens(fixture(t).controller(), 'peer', 1).writeTranscript().net([]).desktop();
   const { outcome, output } = fx.run({ last_assistant_message: '**Needs you:**\n\n1. **Start:** say "start" for the review of PR 21.' });
@@ -283,16 +429,18 @@ test('red-first (d): a Needs you item that asks the owner to say start for a gat
 
 // ---- (a) at the start itself ----
 
-test('red-first (a): a gate that starts at once is followed by the step that parks its next gate in the same turn', () => {
+test('red-first (a): a gate that starts at once is followed by the step that parks its next gate in the same turn, where GitHub governance is on', t => {
   const launch = require('../scripts/toolkit-claude-gate-launch-hook.cjs');
   const { profiles } = require('../scripts/toolkit-gate-route.cjs').loadRegistry();
   const builderModel = profiles['owner-claude'].routes.BUILDER;
-  const note = (hold = '') => {
-    let written = '';
-    const input = { hook_event_name: 'PostToolUse', tool_name: START, tool_input: { title: 'G1 #11', model: `claude-${builderModel.model.replace(/\./g, '-')}`, effort: 'high', prompt: `Gate: G1\nRoute: owner-claude BUILDER ${builderModel.model}/high\nAssignment: g1-11-a1\n${hold}` }, tool_response: `Started session "G1 #11" (session_id: ${CHILD(1)}, name: g).` };
-    assert.equal(launch.main(['--event', 'PostToolUse'], () => JSON.stringify(input), text => { written += text; }), 0);
-    return JSON.parse(written).hookSpecificOutput?.additionalContext || '';
+  const note = (hold = '', governed = true) => {
+    const fx = fixture(t, { governed });
+    const input = { cwd: fx.work, hook_event_name: 'PostToolUse', tool_name: START, tool_input: { title: 'G1 #11', model: `claude-${builderModel.model.replace(/\./g, '-')}`, effort: 'high', prompt: `Gate: G1\nRoute: owner-claude BUILDER ${builderModel.model}/high\nAssignment: g1-11-a1\n${hold}` }, tool_response: `Started session "G1 #11" (session_id: ${CHILD(1)}, name: g).` };
+    return launch.postToolUse(input, { environment: {}, governanceState: fx.deps.governanceState }).hookSpecificOutput?.additionalContext || '';
   };
   assert.match(note(), /In this same turn, start its review \(a LIGHT change has none\) beside it, parked: its brief holds the line/);
   assert.doesNotMatch(note(HOLD), /In this same turn/, 'a parked gate parks nothing');
+  const off = note('', false);
+  assert.match(off, /it binds to assignment g1-11-a1|It binds to assignment g1-11-a1/);
+  assert.doesNotMatch(off, /In this same turn/, 'nothing new is said where governance is off');
 });

@@ -122,7 +122,9 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover, g
   const waiting = chosen.filter(issue => cover?.build(issue));
   const picks = chosen.filter(issue => !waiting.includes(issue));
   if (!picks.length) return out;
-  const already = waiting.length ? `; ${waiting.map(issue => `#${issue}`).join(', ')} already wait${waiting.length === 1 ? 's' : ''} to start at the owner's next message` : '';
+  const refused = waiting.filter(issue => cover.refused('G0', issue) || cover.refused('G1', issue));
+  const queuedUp = waiting.filter(issue => !refused.includes(issue));
+  const already = `${queuedUp.length ? `; ${queuedUp.map(issue => `#${issue}`).join(', ')} already wait${queuedUp.length === 1 ? 's' : ''} to start at the owner's next message` : ''}${refused.length ? `; the app's safety check refused the start of ${refused.map(issue => `#${issue}`).join(', ')}` : ''}`;
   const short = chosen.length < free ? `; ${lanesFree < free ? `only ${plural(lanesFree, 'lane')} free (${cache.lanes.in_use} of ${live} in use${reviews.length ? `, and the review of ${reviews.map(issue => `#${issue}`).join(', ')} goes first` : ''})` : 'no more tasks can start'}` : '';
   const first = picks.filter(issue => ahead.includes(issue));
   const queued = picks.filter(issue => !ahead.includes(issue));

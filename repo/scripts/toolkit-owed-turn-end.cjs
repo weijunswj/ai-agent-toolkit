@@ -52,10 +52,12 @@ const CHECK_MAX_HOURS = 24;
 // A session's result or message that arrives while the controller works on a stop waits for the next turn end.
 const ARRIVALS = new Set(['result', 'message', 'ready']);
 // Told once, never sent back.
-const TOLD_ONCE = new Set(['waitmiss', 'windstart']);
+const TOLD_ONCE = new Set(['waitmiss', 'windstart', 'denied']);
 // Settled by a numbered Needs-you item in the reply, and leaving the list once told, so never read again.
 const OWNERS = new Set(['owner', 'ownerack', 'refused', 'winddown', 'takeover']);
 const LEAVES_ONCE_TOLD = new Set(['refused', 'winddown', 'takeover']);
+// Listed in one stop and in none after it.
+const LISTED_ONCE = new Set(['refused', 'denied']);
 // Answered on the parent itself (ack or dispose), never by a wait kept here.
 const ANSWERED = new Set(['findings', 'close']);
 // The findings a live read restates: after a stop nothing is read live, so a cached one this chat was not told
@@ -229,7 +231,7 @@ class TurnEnd {
     const open = items.filter(item => {
       const hash = hashOf(item.key);
       if (this.#after && !item.live && RESTATED.has(String(item.fact || '').split(':')[0]) && this.#isNew(item)) return false;
-      if (item.section === 'refused' && this.#told.includes(hash)) return false;
+      if (LISTED_ONCE.has(item.section) && this.#told.includes(hash)) return false;
       const check = this.#inProgress(item);
       if (check) {
         waiting.push(`${item.text} (still at work, next check ${new Date(check.until).toISOString().slice(0, 16)}Z: ${String(check.reason)})`);
@@ -326,7 +328,7 @@ class TurnEnd {
     const present = new Set(items.map(item => hashOf(item.key)));
     const kept = listed ? [] : [...this.#left].filter(hash => present.has(hash) || live.has(hash));
     const left = [...new Set([...kept, ...decision.left])];
-    const refused = listed ? items.filter(item => item.section === 'refused').map(item => hashOf(item.key)) : [];
+    const refused = listed ? items.filter(item => LISTED_ONCE.has(item.section)).map(item => hashOf(item.key)) : [];
     const past = this.#memory;
     const rest = slow ? now + REST_MS : isTime(past.slow_until) && past.slow_until > now ? past.slow_until : null;
     return {

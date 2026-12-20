@@ -76,10 +76,10 @@ class StartedSessions {
     if (side.note) throw new Error(side.note);
     const launches = require('./toolkit-claude-waiting-launches.cjs');
     const recorded = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs').readGateSessions(repository, this.#deps);
-    const waiting = launches.turnEnd({ transcript, side, recorded, nowMs }).entries;
-    const cover = launches.coverOf(waiting);
+    const { entries: waiting, denied } = launches.turnEnd({ transcript, side, recorded, nowMs });
+    const cover = launches.coverOf(waiting, denied);
     const turn = new TurnEnd({ memory, nowMs, transcript });
-    const { items, working } = hook.resultsOwed({ repository, transcript, side, nowMs, self: this.#self, cover, recorded, waiting, checkDue: session => turn.checkDue(session) });
+    const { items, working } = hook.resultsOwed({ repository, transcript, side, nowMs, self: this.#self, cover, recorded, waiting: [...waiting, ...denied], checkDue: session => turn.checkDue(session) });
     // A session's message opens a turn by itself.
     return { items: turn.untold(items.filter(item => item.section !== 'message')), working };
   }

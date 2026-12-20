@@ -2734,6 +2734,98 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-needs-you-refused-start-yes-passes",
+      "source": "#1808 row 18: only the owner's yes allows a start the app's safety check refused, so the item that asks for it is never sent back as a start ask",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false,
+        "last_assistant_message": "**Needs you:**\n\n1. **PR 5 review start:** the app's safety check stopped me starting the review chat. Reply yes to go ahead."
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_excludes": [
+          "asks the owner to say \"start\""
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-needs-you-design-question-passes",
+      "source": "#1808 row 18: a question with choices that names starts and reviews is the owner's to answer, as on 8 Dec 2026, so it is never taken for a start ask",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false,
+        "last_assistant_message": "**Needs you:**\n\n1. **Question: How should a review get going with no idle turn after it starts?**\n   - **A.** The launch hook tells me to send the go-ahead in the same turn I start the review (my pick).\n   - **B.** First try a hook that calls the app directly."
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_excludes": [
+          "asks the owner to say \"start\""
+        ]
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-pr-unowned-blocks",
       "source": "turn-end owed check: an open pull request no task owns (PR_UNOWNED), new for 4 hours or more, stops the controller once",
       "hosts": [

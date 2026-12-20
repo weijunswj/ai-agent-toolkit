@@ -175,8 +175,13 @@ function preToolUse(input, { environment = process.env, registry } = {}) {
   } catch (error) { return failed('PreToolUse', error); }
 }
 
+// Governance that cannot be read here reads as off: the parking step is advice.
+function governedHere(cwd, governanceState) {
+  try { return typeof cwd === 'string' && require('./toolkit-claude-waiting-launches.cjs').governed(cwd, governanceState); } catch { return false; }
+}
+
 // The next steps after a gate start or proposal card, or {}.
-function postToolUse(input, { environment = process.env, registry } = {}) {
+function postToolUse(input, { environment = process.env, registry, governanceState } = {}) {
   if (!TOOL.test(String(input && input.tool_name || ''))) return {};
   try {
     const decision = launchCheck(input.tool_input, { registry, callerEffort: callerEffortOf(input, environment) });
@@ -200,7 +205,8 @@ function postToolUse(input, { environment = process.env, registry } = {}) {
       steps.push(`it binds to assignment ${assignment}, and bind refuses until that assignment is recorded: if \`${programmeCommand(`assign --issue <n> --role ${gate} --assignment ${assignment}`)}\` has not run yet, run it now.`);
     }
     // The failure it prevents: in a later turn the app may refuse the next gate's start, and its work then waits.
-    if (session && assignment && !decision.held && ['G0', 'G1', 'G2'].includes(gate)) {
+    // Only where GitHub governance is on: elsewhere nothing asks for a parked gate or tells of its work.
+    if (session && assignment && !decision.held && ['G0', 'G1', 'G2'].includes(gate) && governedHere(input.cwd, governanceState)) {
       const next = { G0: 'the build', G1: 'its review (a LIGHT change has none)', G2: 'a recheck in case this one fails (none when this is a recheck)' }[gate];
       steps.push(`in this same turn, start ${next} beside it, parked: ${require('./toolkit-owed-parked-gates.cjs').PARK}. The app may refuse a start in a later turn, while a go-ahead is a message it allows in any.`);
     }

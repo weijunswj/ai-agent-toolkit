@@ -24,13 +24,22 @@ const MAX_SENTENCES = 2;
 const REPLY_NOTES = Object.freeze({
   DOT_ADDED: 'Toolkit owed check: your last reply put a lone "." line after other text. The "." stands alone: a turn-end reply is only "." when no step is the owner\'s, only the **Needs you:** list when one is, or a direct answer to the owner\'s question. Now reply with only "." (or only the **Needs you:** list), without restating the rest.',
   EMPTY_NEEDS_YOU: 'Toolkit owed check: your last reply printed a **Needs you:** heading with no numbered item under it. With no owner step the reply is a bare ".", with no heading; with one, each step is a numbered item under the heading. Now reply with only "." (or only the **Needs you:** numbered list), without restating the rest.',
-  START_ASK: 'Toolkit owed check: your last reply asks the owner to say "start" or "go" for a gate. That is never their step. A parked gate gets its go-ahead from you now, as a message, in any turn; a gate nobody started is yours to start in a turn the app allows, and the owner\'s next message opens one whatever it says (this check shows them that line itself). Do what this turn allows now, then reply with the **Needs you:** list without that item, or with only "." when nothing is left.',
+  START_ASK: 'Toolkit owed check: your last reply asks the owner to say "start" or "go" for a gate. That is never their step. A parked gate gets its go-ahead from you now, as a message, in any turn; a gate nobody started is yours to start in a turn the app allows, and the owner\'s next message opens one whatever it says (this check shows them that line itself). Only a start the app\'s safety check refused needs their yes: then say in the item that the safety check refused it. Do what this turn allows now, then reply with the **Needs you:** list without that item, or with only "." when nothing is left.',
 });
-// A Needs-you item that asks the owner to say a starting word for a gate (asksToStart). An item with an approval in
-// it (a merge, a deployment, a deletion) is the owner's and is left alone.
+// A Needs-you item that asks the owner to say a starting word for a gate, and for nothing else (asksToStart): it
+// gives a starting word to say (START_WORD) about a gate (GATE_WORD), and either the words to say start a gate
+// (SAYS_START) or the item says that they do (STARTS_GATE). Checked on 1,013 real
+// items of 20 Nov to 20 Dec 2026.
 const START_WORD = /\b(?:say|reply|type|write|answer|send|give)\b[^.;\n]{0,60}?\b(?:start|begin|proceed|go)\b/i;
 const GATE_WORD = /\b(?:G[012]|gates?|reviews?|reviewers?|rechecks?|builds?|builders?)\b/i;
-const APPROVAL_WORD = /\b(?:merg|deploy|releas|publish|delet|remov)/i;
+const GATE_CHAT = '\\b(?:G[012]|gates?|(?:re-?)?reviews?|reviewers?|rechecks?|builds?|builders?|sessions?|chats?)\\b';
+const SAYS_START = new RegExp(`["'\`\u201c](?:yes,? )?start\\b[^"\`\u201d\\n]{0,120}?${GATE_CHAT}`, 'i');
+const STARTS_GATE = new RegExp(`\\b(?:start|launch|open|park|begin|run|resume)(?:s|es|ing)?\\b:?[^.:;,\\n]{0,80}?${GATE_CHAT}|${GATE_CHAT}[^.:;,\\n]{0,80}?\\b(?:waits?|waiting|starts?|begins?|ready)\\b|\\bgo[- ]ahead (?:for|with|to)\\b[^.:;,\\n]{0,40}?${GATE_CHAT}`, 'i');
+// The word also approves something else here: the item is the owner's, unless the words to say name the gate's start.
+const APPROVAL_WORD = /\b(?:merg|deploy|releas|publish|delet|remov|approv|confirm)|\bland(?:ing)?\b|\blive\b|\bserver\b/i;
+// Always the owner's: lettered choices, a question, money, a message for another chat, or a start the app's safety
+// check refused, which only their yes allows.
+const OWNERS_CALL = /\*\*[A-H]\.|\([A-H][,)]|\b[A-H](?:\/| or )[B-H]\b|\?(?=[\s*"')]|$)|\$\d|\bcosts?\b|\bpaid\b|\bspend|\bsafety check\b|\bauto[- ]mode\b[^.\n]{0,40}\b(?:refus|deni)|\bin (?:the|another|its) (?!desktop\b|app\b)[^.:;,\n]{0,60}?\b(?:chat|session)\b/i;
 // A Needs-you heading line (emptyNeedsYou): "Needs you" at the start of a line, bold or not, as a Markdown
 // heading or not, then a colon inside or after the bold; a Markdown heading may leave the colon out. The
 // groups are the heading mark, the bold mark, the colon inside the bold, and the rest of the line.
@@ -177,7 +186,8 @@ class OwnerFormat {
 
   // Whether an item of the **Needs you:** list asks the owner to say "start" or "go" for a gate (INT-TK421-1581,
   // -1790). The failure it prevents: in December 2026 ready reviews sat until the owner typed a word nobody needed.
-  // An item is its numbered line with the lines under it. Accepted gap: an ask in other words ("shall I run it?").
+  // An item is its numbered line with the lines under it. Accepted gaps: an ask in other words ("shall I run it?"),
+  // and an item that asks for a start beside something of the owner's own.
   asksToStart(message) {
     if (typeof message !== 'string') return false;
     let fence = null;
@@ -193,7 +203,7 @@ class OwnerFormat {
       if (rest !== null || NUMBERED.test(line)) items.push(rest ?? line);
       else items[items.length - 1] += ` ${line.trim()}`;
     }
-    return items.some(item => START_WORD.test(item) && GATE_WORD.test(item) && !APPROVAL_WORD.test(item));
+    return items.some(item => START_WORD.test(item) && GATE_WORD.test(item) && !OWNERS_CALL.test(item) && (SAYS_START.test(item) || (STARTS_GATE.test(item) && !APPROVAL_WORD.test(item))));
   }
 
   // The reply-format note the owed check stops a controller's turn with, or null: { outcome, note }. An empty
