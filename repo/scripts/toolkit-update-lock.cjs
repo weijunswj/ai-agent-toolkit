@@ -30,8 +30,9 @@ const CREATE_WAITS_MS = [10, 20, 50, 100, 200, 400, 800];
 // Create a file only when there is none: true, or false when there is one. While one process removes a file that
 // another still has open, Windows keeps the name and refuses a create there (EPERM), although the file reads as
 // gone; that ends by itself, so the create is tried again. Still refused after the waits, it is the plain refusal
-// acquireLock gives (`refused`), never a bare system error.
-function createExclusive(filePath, record) {
+// acquireLock gives (`refused`), never a bare system error. A caller that tries the lock again itself passes no
+// `waits` (acquireLock's `createWaits`), so a refused create never takes it past its own time limit.
+function createExclusive(filePath, record, waits = CREATE_WAITS_MS) {
   const body = `${JSON.stringify(record, null, 2)}\n`;
   for (let tries = 0; ; tries += 1) {
     try {
@@ -40,10 +41,10 @@ function createExclusive(filePath, record) {
     } catch (error) {
       if (error?.code === 'EEXIST') return false;
       if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error?.code)) throw error;
-      if (tries === CREATE_WAITS_MS.length) {
+      if (tries === waits.length) {
         throw Object.assign(new Error(`Toolkit bridge lock file ${filePath} could not be created (${error.code}): Windows refuses it while another process is still removing the last one. Run this again in a moment; if it repeats, check that your account can write in that folder`), { refused: true });
       }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, CREATE_WAITS_MS[tries]);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waits[tries]);
     }
   }
 }
@@ -254,12 +255,12 @@ function inspectDisplacedEvidence(hubRoot, liveness = lockOwnerLiveness, testHoo
 // the hash of the exact inspected bytes (one winner per generation), then
 // re-read and remove the evidence only when it is still that generation. A
 // changed generation is left untouched and this contender yields.
-function retireDisplacedEvidence(retirable, testHooks = {}) {
+function retireDisplacedEvidence(retirable, testHooks = {}, create = createExclusive) {
   for (const { fullPath, raw } of retirable) {
     if (testHooks.afterEvidenceInspect) testHooks.afterEvidenceInspect();
     const identity = lockGenerationIdentity(raw);
     const tombstonePath = `${fullPath}.retired-${identity}`;
-    if (!createExclusive(tombstonePath, { created_at: timestamp(), pid: process.pid, retired_identity: identity })) {
+    if (!create(tombstonePath, { created_at: timestamp(), pid: process.pid, retired_identity: identity })) {
       return { retired: false, message: `Toolkit bridge displaced lock evidence at ${fullPath} is being retired by another process` };
     }
     let current = null;
@@ -331,9 +332,9 @@ function inspectRecoveryMarker(markerPath, liveness = lockOwnerLiveness, overdue
 // knowledge can never reclaim that generation later. The winner then
 // re-reads the marker under its tombstone and proceeds only when the bytes
 // are still the inspected generation.
-function claimRecoveryMarker(markerPath, token, liveness = lockOwnerLiveness, testHooks = {}, overdue = () => false) {
+function claimRecoveryMarker(markerPath, token, liveness = lockOwnerLiveness, testHooks = {}, overdue = () => false, create = createExclusive) {
   const markerRecord = { created_at: timestamp(), pid: process.pid, token };
-  const tryCreateMarker = () => createExclusive(markerPath, markerRecord);
+  const tryCreateMarker = () => create(markerPath, markerRecord);
 
   if (tryCreateMarker()) return { claimed: true };
 
@@ -349,7 +350,7 @@ function claimRecoveryMarker(markerPath, token, liveness = lockOwnerLiveness, te
 
   const identity = lockGenerationIdentity(inspection.raw);
   const tombstonePath = `${markerPath}.claim-${identity}`;
-  if (!createExclusive(tombstonePath, { created_at: timestamp(), pid: process.pid, token, reclaimed_marker_identity: identity })) {
+  if (!create(tombstonePath, { created_at: timestamp(), pid: process.pid, token, reclaimed_marker_identity: identity })) {
     return { claimed: false, message: `Toolkit bridge lock recovery marker at ${markerPath} was already reclaimed by another process` };
   }
 
@@ -402,7 +403,7 @@ function releaseRecoveryMarker(markerPath, token) {
 //    A displaced generation that cannot be proved safe to discard is never
 //    renamed back over the main path: it remains evidence and this contender
 //    yields without writing, eliminating destination-clobber races.
-// A create Windows keeps refusing (createExclusive) is a refusal like step 2's: hook runs skip, manual runs fail.
+// A create Windows keeps refusing (createExclusive) is a refusal like step 2's: hook runs skip (marked `refused`), manual runs fail.
 // testHooks is a test-only seam for deterministic interleaving; production
 // call sites never pass it.
 function acquireLock(hubRoot, args, testHooks = {}) {
@@ -410,7 +411,7 @@ function acquireLock(hubRoot, args, testHooks = {}) {
     return takeLock(hubRoot, args, testHooks);
   } catch (error) {
     if (!args.hook || !error?.refused) throw error;
-    return { acquired: false, lockPath: path.join(hubRoot, 'update.lock'), skipReason: error.message };
+    return { acquired: false, refused: true, lockPath: path.join(hubRoot, 'update.lock'), skipReason: error.message };
   }
 }
 
@@ -428,7 +429,8 @@ function takeLock(hubRoot, args, testHooks) {
     throw new Error(message);
   };
 
-  const tryExclusiveCreate = () => createExclusive(lockPath, {
+  const create = (filePath, record) => createExclusive(filePath, record, args.createWaits);
+  const tryExclusiveCreate = () => create(lockPath, {
     created_at: timestamp(),
     pid: process.pid,
     token,
@@ -449,7 +451,7 @@ function takeLock(hubRoot, args, testHooks) {
     if (testHooks.afterInspect) testHooks.afterInspect();
   }
 
-  const marker = claimRecoveryMarker(markerPath, token, liveness, testHooks, overdue);
+  const marker = claimRecoveryMarker(markerPath, token, liveness, testHooks, overdue, create);
   if (!marker.claimed) return skipOrThrow(marker.message);
 
   try {
@@ -460,7 +462,7 @@ function takeLock(hubRoot, args, testHooks) {
     const evidence = inspectDisplacedEvidence(hubRoot, liveness, testHooks, 'under-marker', overdue);
     if (evidence.blocked) return skipOrThrow(evidence.message);
     if (evidence.retirable.length) {
-      const retirement = retireDisplacedEvidence(evidence.retirable, testHooks);
+      const retirement = retireDisplacedEvidence(evidence.retirable, testHooks, create);
       if (!retirement.retired) return skipOrThrow(retirement.message);
     }
 
