@@ -12,9 +12,10 @@ const test = require('node:test');
 const {
   classifyUpdateReport, cleanupUpdateReports, isUpdateReportPath, maybeWriteUpdateReport, printUpdateReportLine
 } = require('../scripts/toolkit-local-bridge.cjs');
+const { spawnSync } = require('node:child_process');
 const { InstallChecks, REPO_ERRORS } = require('../scripts/toolkit-update-report-causes.cjs');
 const {
-  createRepoAutoUpdateFixture, isolatedHomeEnv, repoRoot, run, writeFile
+  commitAll, createRepoAutoUpdateFixture, git, isolatedHomeEnv, readJson, repoRoot, run, script, writeFile
 } = require('./support/toolkit-local-bridge-fixture.cjs');
 
 const CLAUDE = 'claude-plugin';
@@ -50,8 +51,8 @@ class Computer {
       hub_version: '', update_report_retention_days: 7, repo_path: 'C:\\work\\toolkit', ...extra };
   }
 
-  start(app, context, { checksum = `${app}-files`, open = false } = {}) {
-    this.#minute += 1;
+  start(app, context, { checksum = `${app}-files`, open = false, after = 1 } = {}) {
+    this.#minute += after;
     const result = maybeWriteUpdateReport({
       args: { hook: true, repoUpdateNow: false, openUpdateReport: open, suppressUpdateReport: false, syncSource: app },
       hubPath: 'unused', state: this.state, checksum,
@@ -392,6 +393,92 @@ test('a new problem opens, leads its report, and a solved one that comes back op
   assert.equal(computer.opened.length, 3);
 });
 
+// Named failure: a check that only reached its time limit on a busy computer was reported as a check that did
+// not pass, in a window, with the owner told to act, although the next start runs it again by itself.
+const LATE = `${RAW} check ran out of time after 30 seconds (ETIMEDOUT)`;
+const lateUpdate = (to = COMMIT_B) => repoFailure('validation-out-of-time', LATE, { toCommit: to });
+const lateInstall = checked({ status: 'action-required', outOfTime: true, checks: [], actions: [LATE] });
+const LATE_CHECKS = [
+  ['the update checks', CLAUDE, lateUpdate(), repoFailure('validation-failed', `${RAW} check`, { toCommit: COMMIT_B }), /checks on its own files ran out of time/, /checks on its own files keep running out of time/, /checks on its own files did not pass/],
+  ['the install check', CLAUDE, lateInstall, checked({ status: 'action-required', checks: [], actions: [`${RAW} no result`] }), /check of its own installation ran out of time/, /check of its own installation keeps running out of time/, /could not check its own installation/],
+  ['the checks before the Codex copy is refreshed', CODEX, { ...codexCopy('refresh-out-of-time'), nativePluginCache: { status: 'refresh-out-of-time', errors: [LATE] } }, codexCopy('refresh-failed'), /copy in Codex ran out of time/, /copy in Codex keep running out of time/, /could not update its copy in Codex/],
+];
+
+for (const [name, app, late, failed, happened, keeps, didFail] of LATE_CHECKS) {
+  test(`${name} out of time: it says so, opens nothing and asks for nobody until the retries keep failing`, () => {
+    const computer = new Computer({ codex_plugin_auto_refresh_enabled: true });
+    const first = computer.start(app, late);
+    const top = topOf(first.text);
+    assert.match(field(top, 'What happened'), happened);
+    assert.doesNotMatch(top, /did not pass|could not/);
+    assert.equal(field(top, 'What to do'), 'Nothing now. Toolkit tries again at the next start.');
+    assert.doesNotMatch(top, /paste/i);
+    assert.match(first.text.slice(top.length), /ETIMEDOUT/, 'the details keep the code');
+    assert.ok(first.line.startsWith(`Toolkit: no action needed yet (this session start): ${field(top, 'What happened').replace(/\.$/, '')}`), first.line);
+    assert.ok(first.line.endsWith(`Update report: ${path.basename(first.reportPath)} in the Toolkit update-report folder.`), first.line);
+
+    // Many starts in one busy spell, and one much later start, still ask for nobody.
+    for (let i = 0; i < 4; i += 1) assert.match(computer.start(app, late).line, /no action needed yet \(\d session starts in a row since 2026-12-16\)/);
+    const twoStarts = new Computer({ codex_plugin_auto_refresh_enabled: true });
+    twoStarts.start(app, late);
+    assert.match(twoStarts.start(app, late, { after: 600 }).line, /no action needed yet/);
+    assert.deepEqual([...computer.opened, ...twoStarts.opened], []);
+
+    // An hour on it still runs out of time: now a person hears, once.
+    const spent = computer.start(app, late, { after: 60 });
+    assert.deepEqual(computer.opened, [spent.reportPath]);
+    assert.match(field(topOf(spent.text), 'What happened'), keeps);
+    assert.match(field(topOf(spent.text), 'What to do'), /^Close the programs you are not using, then start a new session\.$/);
+    assert.match(topOf(spent.text), /^If that does not help, paste this line to your AI agent:$/m);
+    assert.match(spent.line, /action needed \(6 session starts in a row since 2026-12-16\).* Tell the owner before other work\.$/);
+    assert.match(computer.start(app, late).line, /action needed \(7 session starts/);
+    assert.equal(computer.opened.length, 1);
+
+    // A retry that passes closes it, whichever it was by then.
+    const fine = { repo: { status: 'up-to-date' }, nativePluginCache: { status: 'fresh' }, installCheck: installCheck([], { looked: ['install-check', ...CHECKS] }) };
+    assert.equal(computer.start(app, fine).line, '');
+    assert.equal(computer.state.open_action_report, null);
+    assert.match(computer.start(app, late).line, /no action needed yet \(this session start\)/);
+    computer.start(app, fine);
+    assert.equal(computer.state.open_action_report, null);
+  });
+
+  test(`${name} failing is still a failure: it opens, and a later start that runs out of time does not hide it`, () => {
+    const computer = new Computer({ codex_plugin_auto_refresh_enabled: true });
+    computer.start(app, late);
+    const broken = computer.start(app, failed);
+    assert.match(field(topOf(broken.text), 'What happened'), didFail);
+    assert.match(broken.line, /action needed \(this session start\).* Tell the owner before other work\.$/);
+    assert.equal(computer.opened.length, 1);
+    const again = computer.start(app, late);
+    assert.match(again.line, /action needed \(2 session starts in a row/);
+    assert.match(again.line, didFail);
+    assert.equal(again.reportPath, '', 'it learned nothing new to write');
+    assert.equal(computer.opened.length, 1);
+  });
+}
+
+test('a check out of time beside another problem: what needs a person leads, and one that retries by itself opens nothing', () => {
+  const both = { ...lateUpdate(), nativePluginCache: { status: 'stale', errors: ['x'] } };
+  const retried = new Computer({ codex_plugin_auto_refresh_enabled: true });
+  const { text, line } = retried.start(CODEX, both);
+  assert.match(field(topOf(text), 'What happened'), /ran out of time.* There is more than one problem/);
+  assert.match(line, /no action needed yet/);
+  assert.deepEqual(retried.opened, []);
+  const asks = new Computer();
+  const told = asks.start(CODEX, both);
+  assert.match(field(topOf(told.text), 'What happened'), /Codex still uses an older Toolkit copy/);
+  assert.match(told.line, /action needed .* Tell the owner before other work\.$/);
+  assert.equal(asks.opened.length, 1);
+});
+
+test('an update whose checks ran out of time closes the steps before them and not the hub sync after them', () => {
+  for (const [at, met] of STEPS.entries()) {
+    const closes = at < STEPS.length - 2;
+    assert.equal(openings(met, lateUpdate()), closes ? 2 : 1, met.repo.status === 'skipped' ? met.repo.error : met.repo.status);
+  }
+});
+
 test('cleanup keeps the report of every open problem', () => {
   const computer = new Computer();
   const claude = computer.start(CLAUDE, checked(failingCheck('depth'))).reportPath;
@@ -428,4 +515,63 @@ test('both apps meeting one dirty folder are sent to one report', () => {
     reports.add(/Update report: (\S+) in/.exec(result.stdout)[1]);
   }
   assert.equal(reports.size, 1, 'every start names the one report');
+});
+
+// The real bridge process and a check that really hangs, as one does on a computer at full load. Only the
+// check's limit is shortened, by a module loaded before the bridge; a check that does not hang keeps its own.
+const SHORT_LIMIT = `'use strict';
+const children = require('node:child_process');
+const { spawnSync } = children;
+children.spawnSync = (program, args, options) => {
+  const check = Array.isArray(args) && args.some((arg) => /validate-toolkit\\.cjs$/.test(arg));
+  return spawnSync(program, args, check && process.env.TEST_CHECK_LIMIT ? { ...options, timeout: Number(process.env.TEST_CHECK_LIMIT) } : options);
+};
+`;
+const HANGING_CHECK = `'use strict';
+if (process.env.TEST_CHECK_OUTPUT) console.log(process.env.TEST_CHECK_OUTPUT);
+if (process.env.TEST_CHECK_LIMIT) setInterval(() => {}, 1000);
+`;
+
+test('a check that hangs on a busy computer is told as out of time, at a session start and by hand, and the next start closes it', () => {
+  for (const manual of [false, true]) {
+    const fixture = createRepoAutoUpdateFixture();
+    const hub = path.join(fixture.root, 'hub', 'current');
+    const preload = path.join(fixture.root, 'short-limit.cjs');
+    writeFile(preload, SHORT_LIMIT);
+    writeFile(path.join(fixture.upstream, 'repo', 'scripts', 'validate-toolkit.cjs'), HANGING_CHECK);
+    const publish = () => { commitAll(fixture.upstream, 'update'); git(fixture.upstream, ['push', 'origin', 'main']); };
+    publish();
+    const setup = run(['--hub', hub, '--repo-path', fixture.repo, '--repo-remote', fixture.origin, '--enable-auto-sync', '--write'], { env: isolatedHomeEnv(fixture.root, { PATH: process.env.PATH }) });
+    assert.equal(setup.status, 0, setup.stderr);
+    const bridge = (args, extra = {}) => {
+      const result = spawnSync(process.execPath, ['--require', preload, script, '--hub', hub, ...args, '--write'], { cwd: repoRoot, encoding: 'utf8', timeout: 300000,
+        env: { ...process.env, TEST_CHECK_LIMIT: '', ...isolatedHomeEnv(fixture.root, { PATH: process.env.PATH }), ...extra } });
+      assert.equal(result.error, undefined);
+      return { ...result, state: readJson(path.join(hub, 'state.json')) };
+    };
+    const start = ['--hook', '--sync-enabled'];
+    const late = bridge(manual ? ['--repo-update-now'] : start, { TEST_CHECK_LIMIT: '500' });
+    assert.equal(late.state.last_repo_update_status, 'validation-out-of-time', late.stdout + late.stderr);
+    assert.equal(late.state.last_repo_update_error, 'node repo/scripts/validate-toolkit.cjs ran out of time after 120 seconds (ETIMEDOUT)');
+    const report = fs.readFileSync(late.state.last_update_report_path, 'utf8');
+    assert.match(report, /^What happened: Toolkit's checks on its own files ran out of time/m);
+    assert.match(report, /^What to do: Nothing now\. Toolkit tries again at the next start\.$/m);
+    assert.match(report, /hook-light validation: `out of time/);
+    assert.doesNotMatch(report, /did not pass|validation failed|paste this line/);
+    assert.doesNotMatch(late.stdout + late.stderr, /did not pass|Tell the owner/);
+    if (!manual) assert.match(late.stdout, /^Toolkit: no action needed yet \(this session start\): .*ran out of time/m);
+
+    const retry = bridge(start);
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.equal(retry.state.last_repo_update_status, 'up-to-date', retry.stdout + retry.stderr);
+    assert.equal(retry.state.open_action_report, null);
+    assert.doesNotMatch(retry.stdout, /action needed/);
+
+    // A test that failed before the limit came is a failure (the next update, as an unchanged folder is not checked again).
+    writeFile(path.join(fixture.upstream, 'VERSION.txt'), 'next\n');
+    publish();
+    const failed = bridge(start, { TEST_CHECK_LIMIT: '15000', TEST_CHECK_OUTPUT: manual ? 'not ok 2 - a test' : '\u2716 a test (1ms)' });
+    assert.equal(failed.state.last_repo_update_status, 'validation-failed', failed.stdout + failed.stderr);
+    assert.match(failed.stdout, /action needed .*did not pass.* Tell the owner before other work\.$/m);
+  }
 });

@@ -419,7 +419,7 @@ node repo/scripts/validate-toolkit.cjs
 node --test repo/tests/toolkit-local-bridge-hook-light.test.cjs
 ```
 
-   `validate-toolkit.cjs` includes the instruction sync check, so it also fails when the managed checkout holds any file or link under `.agents/rules/`; a failed validation stops the update with `validation-failed` before the hub sync. A clean `main` checkout holds none.
+   `validate-toolkit.cjs` includes the instruction sync check, so it also fails when the managed checkout holds any file or link under `.agents/rules/`; a failed validation stops the update with `validation-failed` before the hub sync. A clean `main` checkout holds none. A check that reaches its time limit before any test failed stops it with `validation-out-of-time` instead, and the next start runs it again.
 
 9. Checks the running host's native plugin cache state against the configured repo source. When Codex is the running host and `codex_plugin_auto_refresh_enabled` is true, the trusted `main` hook refreshes only the Codex Toolkit plugin cache through `repo/scripts/setup-codex-toolkit-plugin.cjs --write --json --repo-root <repo_path>` after repo validation and before the delegated hub sync completes, so a stale Codex cache can still be refreshed when that later step fails safely. Claude Code hooks run the Claude Code install check instead (see Claude Code Install Check) and do not mutate Codex or Claude plugin caches from the opposite host.
 10. Delegates the hub sync to the freshly updated repo script with `--skip-repo-auto-update`, so the hub records the updated bridge version.
@@ -506,7 +506,7 @@ Meaningful work means at least one of:
 - The configured Toolkit repo fast-forwarded.
 - The configured Toolkit repo was already advanced before the hook run compared with the last recorded bridge update state. This is reported as an inference, likely from a manual pull or another local Git update, not as proof of a manual action.
 - Delegated repo sync failed.
-- Hook-light validation failed after a repo update.
+- Hook-light validation failed, or ran out of time, after a repo update.
 - Repo auto-update auto-switched a clean non-configured branch back to the configured branch.
 - Repo auto-update skipped safely because the tree was dirty, the remote did not match, branch switching failed, fetch failed, or the fetched commit was not a fast-forward. The details of a dirty-checkout report name the configured Toolkit source path and suggest finishing or stashing those changes, or rerunning `setup toolkit` to use the dedicated clean managed `main` checkout for startup updates.
 - The Codex native plugin cache is stale relative to the configured repo source, was auto-refreshed, or failed auto-refresh.
@@ -521,6 +521,12 @@ A start closes a problem only when it got to that step itself and found it passe
 - **Codex's copy:** closed once Codex runs a current copy. A start that only compared an old copy leaves a failed refresh open and still reports it.
 - **The app's own checks:** each check says that it looked (`looked` in the install check's result), so a check that was skipped, busy or threw closes nothing, and one app never closes the other's.
 
+A check that reached its time limit found nothing wrong, which is usual on a computer at full load, so it is not reported as a failure. This covers the update's checks, the checks before Codex's copy is refreshed and the install check:
+
+- **The report:** it says the check ran out of time and that there is nothing to do now, has no line to paste and does not open. The next session start runs the check again, and one that finishes closes the problem.
+- **When a person hears:** once the same check has run out of time at three session starts in a row, over at least an hour. The report then opens once and asks the user to close programs they are not using.
+- **An earlier failure stays:** while that check's own failure is open, a run that only ran out of time leaves it open.
+
 A problem that was solved and comes back opens again. When the two apps take turns, a problem already open when this behaviour arrives can open again until Codex has the new copy too, because the older copy does not read the new record.
 
 Every hook run that meets an open problem prints one line, even when it writes no new report:
@@ -529,7 +535,7 @@ Every hook run that meets an open problem prints one line, even when it writes n
 Toolkit: action needed (<n> session starts in a row since <date>): <cause>. Update report: <file name> in the Toolkit update-report folder. Tell the owner before other work.
 ```
 
-The cause is the same plain sentence, and the same next step, as the top of the report. The line names the report by its file name only, never its full path. Hub state keeps the open problems as `open_action_report` (for each: its report file, a digest of its facts, first time and count), and report cleanup never deletes those reports, whatever their age. When the bridge hook itself stops on an error, its `Toolkit local bridge hook skipped: <reason>` line adds how many session starts in a row it has stopped and says to tell the owner; the count sits in `hook-skips.json` beside the hub snapshot directory and a completed hook run removes it.
+For a check that only ran out of time the line starts with `Toolkit: no action needed yet` and does not ask to tell the owner. The cause is the same plain sentence, and the same next step, as the top of the report. The line names the report by its file name only, never its full path. Hub state keeps the open problems as `open_action_report` (for each: its report file, a digest of its facts, first time and count), and report cleanup never deletes those reports, whatever their age. When the bridge hook itself stops on an error, its `Toolkit local bridge hook skipped: <reason>` line adds how many session starts in a row it has stopped and says to tell the owner; the count sits in `hook-skips.json` beside the hub snapshot directory and a completed hook run removes it.
 
 The report starts with what happened and what to do, in plain words: no raw error, commit or internal name, and no path but the report's own. A failure gives one line to paste to their AI agent, which names the report file; where the user can settle it, that one step comes first. A success says there is nothing to do:
 
