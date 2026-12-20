@@ -34,15 +34,13 @@
 // with no assignment that went through outside this chat and its desktop session list stays listed for up to a
 // day; a new app wording is an unknown error (one note) until its opening is added here; a transcript with no turn numbers or
 // turn origins (an older Claude Code) shows no owner turns, so no fallback, no prompt context and no
-// missed-turn stop; a prompt whose opening row is not yet in the transcript when the prompt hook runs, or
-// starts more than 32 MB back (ROW_BYTES), gets no context, and the turn-end check's missed-turn stop tells the
-// controller instead; a Projects mention from a sender who is not the project's principal, whose row the app
+// missed-turn stop; a Projects mention from a sender who is not the project's principal, whose row the app
 // marked human, counts as the owner's by its row (INT-TK2069-2: the owner's decision, 14 Dec 2026, to keep it;
 // 664 mentions on the owner's computer from 5 Dec 2026 were all from the principal).
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { turnOpening } = require('./toolkit-message-sender.cjs');
+const { afterReminders, turnOpening } = require('./toolkit-message-sender.cjs');
 
 const START = /(?:^|__)start_session$/;
 const WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -94,11 +92,20 @@ function ownerOpening(row) {
   return turnOpening(row) && row.origin?.kind === 'human' && row.turnOrigin === 'human' && row.isMeta !== true;
 }
 
+// An opening the app's side-session event made: it allows session starts there when the turn before it was the
+// owner's, or another such event after one (3,172 starts in owner turns and 25 in these events, against 8 in all
+// other turns, on one computer in 14 days to 19 Dec 2026).
+const SIDE_EVENT = /^\s*<side-sessions-event>/;
+const sideEventText = text => SIDE_EVENT.test(afterReminders(text) ?? text);
+function sideEventOpening(row) {
+  return turnOpening(row) && row.turnOrigin === 'host_synthetic' && row.origin === undefined && row.isMeta !== true && sideEventText(textOf(row.message?.content));
+}
+
 // The opening row the app wrote for the prompt the hook was given: Claude Code's prompt hook input carries the
 // prompt's `prompt_id`, and every row of that prompt carries it as `promptId` (seen on 2.1.345). The newest
 // match in `rows` (oldest first), or null when the id is missing or no opening row has it (not written yet, or
-// a message queued into a running turn). The app writes the row before the hook runs (30 of 30 owner turns in
-// that chat, 0.4 to 2.5 s earlier); a host that wrote it later would only drop the advice.
+// a message queued into a running turn). Claude Code up to 2.1.345 wrote the row before the hook ran; from
+// 2.1.347 it writes it after, so there is none to read then (promptContext, `unsure`).
 function promptOpening(rows, promptId) {
   if (typeof promptId !== 'string' || !promptId || !Array.isArray(rows)) return null;
   for (let index = rows.length - 1; index >= 0; index -= 1) if (rows[index]?.promptId === promptId && turnOpening(rows[index])) return rows[index];
@@ -112,7 +119,7 @@ function briefOf(input) {
 
 // What a start is called where its title would be. A start by proposal id alone carries no title (14 of 3,815
 // starts in one computer's 30 days to 16 Dec 2026), and an empty name left the owner's line unbuildable.
-const nameOf = entry => entry.title || 'a session with no title';
+const nameOf = entry => entry.title || entry.name || 'a session with no title';
 // The same for the agent, with the proposal it starts again by.
 const toldAs = entry => `${nameOf(entry)}${!entry.title && entry.proposal ? ` (proposal_id ${entry.proposal})` : ''}`;
 
@@ -166,6 +173,7 @@ function waitingLaunches({ calls = [], results = new Map(), errors = new Set(), 
 // sessions the app shows this chat started) and `recorded` this computer's gate-session records. Waiting
 // starts are never owed work and never the owner's step: the owner's next message starts them (the prompt hook
 // says so at the top of that turn), and each turn end shows the owner one line. Only a turn the owner opened
+// (or a side-session event the app allows starts in, except over Remote Control, which refuses them there)
 // that ends with one still waiting from before it is owed (`waitmiss`): it stops that turn once, for the next
 // owner turn, never to retry in this one (a start after a stop may be refused because of the stop, RK1).
 function turnEnd({ transcript, side, recorded, nowMs }) {
@@ -173,7 +181,7 @@ function turnEnd({ transcript, side, recorded, nowMs }) {
   const startedTitles = side && !side.note ? side.started.map(entry => ({ title: entry.title, at: entry.at })) : [];
   const found = waitingLaunches({ ...transcript.starts, startedTitles, bound: boundOf(recorded), nowMs });
   const current = (transcript.turns || []).at(-1);
-  const items = !current?.owner ? [] : found.entries.filter(entry => entry.turn < transcript.turns.length).map(entry => ({ key: `waitmiss:${current.at}:${entry.id}`, section: 'waitmiss', daily: false,
+  const items = !current?.starts ? [] : found.entries.filter(entry => entry.turn < transcript.turns.length && (current.owner || entry.kind !== 'desktop')).map(entry => ({ key: `waitmiss:${current.at}:${entry.id}`, section: 'waitmiss', daily: false,
     text: `${entry.title ? `"${entry.title}"` : toldAs(entry)}, ${entry.kind === 'desktop' ? 'refused over Remote Control' : 'refused'} at ${new Date(entry.at).toISOString().slice(0, 16)}Z${entry.gate ? ` (${entry.gate}${entry.assignment ? `, assignment ${entry.assignment}` : ''})` : ''}` }));
   const notes = found.unknown ? [{ kind: 'starts', text: `${found.unknown} session start${found.unknown === 1 ? '' : 's'} in this chat failed with an error this check does not know, so ${found.unknown === 1 ? 'it is' : 'they are'} not listed as waiting for the owner` }] : [];
   return { entries: found.entries, items, notes };
@@ -209,15 +217,16 @@ const titlesOf = (entries, name = nameOf) => entries.length > LIST_LIMIT
 // The one line for the owner, or '' when nothing waits. It says what happens, never asks: the owner's next
 // message starts them. A start the app refused on the owner's own turn adds the app's own fallback. Advice
 // only the agent can act on stays out of it: keeping chained background work short reaches the controller
-// at the refusal itself (refusalContext).
-function line(entries) {
-  if (!entries.length) return '';
-  const head = entries.length === 1 ? 'Starts on your next message' : `${entries.length} sessions start on your next message`;
+// at the refusal itself (refusalContext). `untried` ({ name }) are the gates to start that nobody tried to yet.
+function line(entries, untried = []) {
+  const all = [...entries, ...untried];
+  if (!all.length) return '';
+  const head = all.length === 1 ? 'Starts on your next message' : `${all.length} sessions start on your next message`;
   const desktop = entries.filter(entry => entry.fallback === true);
   let tail = '';
-  if (desktop.length === entries.length) tail = desktop.length === 1 ? '; if it is refused again, start it in the desktop app' : '; if they are refused again, start them in the desktop app';
+  if (desktop.length === all.length) tail = desktop.length === 1 ? '; if it is refused again, start it in the desktop app' : '; if they are refused again, start them in the desktop app';
   else if (desktop.length) tail = `; if ${titlesOf(desktop)} ${desktop.length === 1 ? 'is' : 'are'} refused again, start ${desktop.length === 1 ? 'it' : 'them'} in the desktop app`;
-  return `${head}: ${titlesOf(entries)}${tail}`;
+  return `${head}: ${titlesOf(all)}${tail}`;
 }
 
 function describe(entry) {
@@ -315,11 +324,13 @@ function read(environment, { nowMs = Date.now(), localAppData, home, cwd = proce
   const given = { ...scan.starts, nowMs };
   // `controller`: this chat acted as the controller (the owed check's own test, scanTranscript).
   const controller = scan.controller === true;
+  const starts = scan.turns.at(-1)?.starts === true;
+  const assigned = scan.launchedAssignments;
   const first = waitingLaunches(given).entries;
-  if (!first.length) return { entries: [], note: null, controller };
+  if (!first.length) return { entries: [], note: null, controller, starts, assigned };
   // Only the session files written since the oldest refusal can clear one.
   const startedTitles = startedFromHere(environment, Math.min(...first.map(entry => entry.at)), { localAppData });
-  return { entries: waitingLaunches({ ...given, startedTitles, bound: boundAssignments(cwd, { home }) }).entries, note: null, controller };
+  return { entries: waitingLaunches({ ...given, startedTitles, bound: boundAssignments(cwd, { home }) }).entries, note: null, controller, starts, assigned };
 }
 
 // How much of the end of the transcript is read to tell a turn under way (turnUnderWay).
@@ -374,20 +385,55 @@ function refusalContext(input, { environment = process.env, nowMs = Date.now(), 
   } catch { return ''; }
 }
 
-// The context for the top of a turn the owner's own message opens (#1467 S1, M3 rows 4 and 5): this chat's
-// waiting launches, to start first, before any other tool call. The owner opened this turn when the opening
-// row the app wrote for this prompt (promptOpening, by the hook input's prompt_id) is the owner's
-// (ownerOpening, #2069 S1), whatever the text holds: a side-session event, another session's message, a task
-// notification, an idle notice or a host reminder never counts, and an owner message the app prefixed with
-// its own reminder does. '' when it is not or no such row is in the transcript's last 256 KB, when a turn is
-// under way (the message joins it and starts nothing, F5), outside a repository whose GitHub governance is on
-// (where the owed check runs), in a session a Toolkit launcher started, in a gate session or a chat that has
+// Who opened the turn this prompt starts: 'owner', 'event' (a side-session event), 'unsure' (the owner, as far as
+// the hook can tell) or null. Where the app wrote the prompt's opening row (promptOpening), the row decides and
+// never the text (#2069 S1). With none (Claude Code from 2.1.347 writes it after the hook), only what the app
+// itself marks in the text can be told apart, so the advice says what to do if someone else sent the message. The
+// failure it prevents: from 14 to 19 Dec 2026 no owner turn on those versions was told of its waiting starts (none
+// of 89).
+const NOT_OWNERS = /^\s*<(?:system-reminder|task-notification|cross-session-message|agent-message)\b/;
+function openedBy(opening, input) {
+  if (opening) return ownerOpening(opening) ? 'owner' : sideEventOpening(opening) ? 'event' : null;
+  if (typeof input.prompt_id !== 'string' || !input.prompt_id || typeof input.prompt !== 'string') return null;
+  if (sideEventText(input.prompt)) return 'event';
+  const { author } = require('./toolkit-claude-owner-prompt.cjs').ownerPrompt(input);
+  return author === 'other' || NOT_OWNERS.test(afterReminders(input.prompt) ?? input.prompt) ? null : 'unsure';
+}
+
+// What the app refused earlier, for the top of a turn `by` opened.
+function refusedText(entries, by) {
+  if (!entries.length) return '';
+  const desktop = entries.filter(entry => entry.fallback === true);
+  return [`Toolkit waiting session starts: the app refused ${entries.length === 1 ? 'this session start' : `these ${entries.length} session starts`} earlier, and they wait for a turn the owner's own message opens, ${by === 'event' ? 'or a side-session event right after one, as this is' : 'which this message does'}.`,
+    `Start ${entries.length === 1 ? 'it' : 'them'} first, before any other tool call, each with its same title and brief: ${titlesOf(entries, toldAs)}. Briefs: ${listCommand()}.`,
+    `If one is refused again, never retry it in this turn${desktop.length ? `; for ${titlesOf(desktop, toldAs)}, tell the owner in one plain line to start it in the desktop app (the app's own fallback)` : ''}. The owner owes no go-ahead for them.`].join(' ');
+}
+
+// The gates the last turn end named and nobody started (the owed check's memory, `starts`: { name, id }), less those
+// a start here named since.
+function untriedStarts(sessionId, assigned, home) {
+  const starts = require('./toolkit-owed-check-hook.cjs').chatMemory(sessionId, { home }).read()?.starts;
+  const used = new Set((assigned || []).map(assignmentId));
+  return (Array.isArray(starts) ? starts : []).filter(entry => typeof entry?.name === 'string' && !(entry.id && used.has(entry.id)));
+}
+function untriedText(starts) {
+  if (!starts.length) return '';
+  const parked = starts.some(entry => entry.id) ? ` Parked: ${require('./toolkit-owed-parked-gates.cjs').PARK}.` : '';
+  return `Toolkit gates to start: the last turn end named ${titlesOf(starts, entry => `${entry.name}${entry.id ? ` (parked, assignment id ${entry.id})` : ''}`)}. The app allows session starts in this turn, so start each one still needed first, before other work.${parked} If one is refused, never retry it in this turn. The owner owes no go-ahead for them.`;
+}
+
+// The context for the top of a turn the app allows session starts in (#1467 S1, M3 rows 4 and 5): this chat's
+// waiting launches and the gates its last turn end named but nobody started, to start first, before any other tool
+// call. Such a turn is the owner's, or a side-session event right after one (openedBy); over Remote Control the app
+// refuses starts in that event too, so one refused there waits for the owner's message. '' in any other turn, when
+// a turn is under way (the message joins it and starts nothing, F5), outside a repository whose GitHub governance
+// is on (where the owed check runs), in a session a Toolkit launcher started, in a gate session or a chat that has
 // not acted as the controller (the owed check's own two tests), when nothing waits, and when anything cannot
 // be read: it is advice, so a failure only drops it. Cost per message in a governed repository: one read of
-// the transcript's last 256 KB and, for an owner message when no turn is under way, one scan of the whole
-// transcript (the owed check's scanTranscript, about 0.55 s for a 39 MB transcript on the owner's computer)
-// plus, only when a refusal is found, the desktop session files written since it.
-function promptContext(input, { environment = process.env, nowMs = Date.now(), localAppData, governanceState } = {}) {
+// the transcript's last 256 KB and, when no turn is under way, one scan of the whole transcript (the owed check's
+// scanTranscript, about 0.55 s for a 39 MB transcript on the owner's computer) plus, only when a refusal is found,
+// the desktop session files written since it.
+function promptContext(input, { environment = process.env, nowMs = Date.now(), localAppData, home, governanceState } = {}) {
   try {
     const chat = governedChat(input, { environment, governanceState });
     if (!chat) return '';
@@ -406,14 +452,15 @@ function promptContext(input, { environment = process.env, nowMs = Date.now(), l
       own = ownOf(tail);
       opening = promptOpening(own, input.prompt_id);
     }
-    if (!ownerOpening(opening) || turnUnderWay(own)) return '';
-    if (gateChat(file)) return '';
-    const { entries, note, controller } = read(environment, { nowMs, localAppData, cwd: input.cwd, file, sessionId });
-    if (note || controller !== true || !entries.length) return '';
-    const desktop = entries.filter(entry => entry.fallback === true);
-    return [`Toolkit waiting session starts: the app refused ${entries.length === 1 ? 'this session start' : `these ${entries.length} session starts`} earlier, and they wait for a turn the owner's own message opens, which this message does.`,
-      `Start ${entries.length === 1 ? 'it' : 'them'} first, before any other tool call, each with its same title and brief: ${titlesOf(entries, toldAs)}. Briefs: ${listCommand()}.`,
-      `If one is refused again, never retry it in this turn${desktop.length ? `; for ${titlesOf(desktop, toldAs)}, tell the owner in one plain line to start it in the desktop app (the app's own fallback)` : ''}. The owner owes no go-ahead for them.`].join(' ');
+    const by = openedBy(opening, input);
+    if (!by || turnUnderWay(own) || gateChat(file)) return '';
+    const { entries, note, controller, starts, assigned } = read(environment, { nowMs, localAppData, home, cwd: input.cwd, file, sessionId });
+    if (note || controller !== true) return '';
+    // `starts` is the newest turn's: the one before an event whose row is not written yet, else the event's own.
+    if (by === 'event' && (!starts || entries.some(entry => entry.kind === 'desktop'))) return '';
+    const said = [refusedText(entries, by), untriedText(untriedStarts(sessionId, assigned, home))].filter(Boolean);
+    if (said.length && by === 'unsure') said.push('If another session or the app sent this message, start none of them now.');
+    return said.join(' ');
   } catch { return ''; }
 }
 
@@ -426,6 +473,6 @@ function main(argv = process.argv.slice(2), { environment = process.env, stdout 
   return 0;
 }
 
-module.exports = Object.freeze({ WINDOW_MS, boundOf, coverOf, line, listCommand, main, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, startedFromHere, turnEnd, turnUnderWay, waitingLaunches });
+module.exports = Object.freeze({ WINDOW_MS, boundOf, coverOf, line, listCommand, main, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, sideEventOpening, startedFromHere, turnEnd, turnUnderWay, waitingLaunches });
 
 if (require.main === module) process.exitCode = main();

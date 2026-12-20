@@ -29,7 +29,8 @@
 //           that restates it, so the list going from one to the other is nothing new;
 //   session the session a result is of, and `reportedAt` when that session last reported something (a return, a
 //           verdict, a question): what `wait --check` holds back, and what ends it early.
-// Entries are remembered by hash only.
+// Entries are remembered by hash only; the starts the prompt hook names at the owner's next message (`starts`, the
+// caller's part) are fixed words with task and pull request numbers.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');

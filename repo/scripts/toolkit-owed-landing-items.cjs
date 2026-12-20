@@ -38,7 +38,7 @@ function movedHeads({ repository, landing, transcript, recorded, cache, covered,
     if (launched || assigned || cover?.review(entry.number, since)) continue;
     if (entry.unread) { unread.push(entry); continue; }
     const why = entry.carried === false ? 'more than a clean main merge or a version-only bump' : 'the commits since could not be read in full';
-    items.push({ key: `moved:${entry.number}:${entry.head}`, section: 'moved', live: true, ...(task ? { fact: `PR_HEAD_MOVED:${task}` } : {}),
+    items.push({ key: `moved:${entry.number}:${entry.head}`, section: 'moved', live: true, name: `the recheck of PR #${entry.number}`, ...(task ? { fact: `PR_HEAD_MOVED:${task}` } : {}),
       text: `PR #${entry.number}${task ? ` (#${task})` : ''} moved from its G2 PASS at ${String(entry.from).slice(0, 7)} to ${String(entry.head).slice(0, 7)} (${why}), and no review of that head is assigned or running` });
   }
   const unfinished = unread.map(entry => ({ ...entry.unread, what: `whether PR #${entry.number}'s G2 PASS still stands (compare by hand: gh api repos/${repository}/compare/${entry.from}...${entry.head}; assign a delta review unless only merges of main or a version bump came since)` }));
@@ -128,7 +128,7 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover, g
   const queued = picks.filter(issue => !ahead.includes(issue));
   const governs = first.length ? `${first.map(issue => `#${issue}`).join(', ')} first, as governance waits on ${first.length === 1 ? 'it' : 'them'} (it goes before any queue pick)${queued.length ? ', then ' : ''}` : '';
   const lowest = queued.length ? `the lowest queue ${queued.length === 1 ? 'number that can start is' : 'numbers that can start are'} ${queued.map(issue => `#${issue}`).join(', ')}` : '';
-  out.items.push({ key: `slots:${picks.join(',')}:${report.count}`, section: 'slots', daily: true, live: true,
+  out.items.push({ key: `slots:${picks.join(',')}:${report.count}`, section: 'slots', daily: true, live: true, name: `the next gate of ${picks.map(issue => `#${issue}`).join(', ')}`,
     text: `${report.line}. ${plural(free, 'build slot')} free, one start each: ${governs}${lowest} (a task that waits, is at work or is a controller chore is skipped${held.size ? `, and so is one whose own ready PR waits to land` : ''})${already}${short}` });
   out.picked = true;
   return out;
