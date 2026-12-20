@@ -7978,7 +7978,7 @@
       "expect": {
         "decision": "deny",
         "reason": "toolkit-owed-check-hook",
-        "context_contains": ["so the app may refuse session starts in it (it allows one case: a side-sessions-event turn right after the owner's own turn", "call start_session once for each start named above"]
+        "context_contains": ["The app may refuse session starts in this turn (it allows them in a turn the owner's own message opened and in a side-session event right after one)", "call start_session once for each start named above"]
       },
       "note": "A turn a side-session event opened: the owed agent UAT start is asked for once, and a refused one waits for the owner's next message.",
       "status": "pass"
