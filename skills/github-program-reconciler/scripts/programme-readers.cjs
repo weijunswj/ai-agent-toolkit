@@ -33,7 +33,7 @@ const GATE_COMPUTER_READERS_SINCE = '3.316.0';
 // The first release whose readers count the finished rows that moved off a full task page (programme-child-rows.cjs movedOffLine,
 // programme-moved-rows.cjs, INT-TK421-1755); an older copy would miss them. Rows move only once the binding's min_toolkit
 // is at or above it; the merge bump sets it to the release that ships those readers.
-const MOVED_ROWS_READERS_SINCE = '3.333.0';
+const MOVED_ROWS_READERS_SINCE = '3.335.0';
 
 // The first release whose readers know a DONE WHEN row by the number its page gave it (programme-child-rows.cjs
 // doneWhenNumbers, INT-TK421-1755); an older copy counts rows by their place. A page gets its first numbers (row-write, and
