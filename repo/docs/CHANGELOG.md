@@ -1,5 +1,24 @@
 # Toolkit Changelog
 
+## 3.335.1
+
+### Fixed
+
+- **An update check that runs out of time is no longer called a failure:** on a computer at full load, a Toolkit check can reach its time limit before it finishes. The update report and the session line now say it ran out of time and that Toolkit tries again at the next start; no window opens and the owner is not asked to act. Only when the same check runs out of time at three session starts in a row, over at least an hour, does the report open once and ask. A check that failed, or that printed a failure before its limit, is still reported as a failure, and an earlier problem that is still open is still named first.
+- **An error code stays readable when a path is hidden:** a message such as `spawnSync <private-path> ETIMEDOUT` keeps its code, which the hidden path used to take with it.
+- **The Codex quick screen reads a command as the shell reader does:** with a safety check that never finishes loading, these commands ran unchecked after they spent the reader's brace limit and are now refused:
+  - a quote mark left open on the line that opens a heredoc;
+  - a `#` right after `}`;
+  - a quote mark after a backtick that closes nothing;
+  - quotes left open inside a nested `$(...)`;
+  - quoted braces in a word that also has unquoted ones, and a very long run of escaped braces.
+- **A landing whose method stands in a variable waits for the owner:** `O="-X PUT"; P=repos/o/a/pulls/; gh api $O "${P}5/merge"` passed the merge check, though the same call with the method written out, or with a slash after the variable, was refused. A GitHub API call with its options in a variable is now read like one with the method written out, in any letter case, on Claude Code and Codex. A read such as `gh api $O "${P}5/files"` still passes.
+- **A write to `{branch}` waits for the owner:** `gh api -X PATCH "repos/{owner}/{repo}/git/refs/heads/{branch}"` passed, though gh fills in the folder's own branch there, which may be the default one. Reads, deletions and names such as `feature-{branch}` still pass.
+- **More ways to start Claude or Codex are read:** a launch whose prompt mentions merge is now also refused when it is piped to a shell with options (`bash -o pipefail`, `bash -s -- x`) or to `tee >(bash)`, when it stands behind `source`, `setsid`, `stdbuf`, `ionice`, `watch`, `npm exec`, `yarn dlx` or `find -exec`, behind `start` with an option that takes a value or two slashes (`start //b`), in a quoted path with a blank in it after `cmd /c start ""`, and after a window title inside a nested shell.
+- **`cmd //c` is read as `cmd /c`:** Git Bash needs the two slashes, so the hooks now read the command behind them, whatever it is: a merge, a push or a launch. What stands in quotes behind `cmd /c` or `cmd //c` is now read whole, so `cmd /c bash -c "npx claude -p 'merge 5'"`, `cmd /c bash -c "gh issue close 7"` and a pull request edit whose quoted text closes an issue no longer pass.
+- **A broken merge check refuses more landings:** while the merge check cannot load, the hooks' short check now also refuses an API merge that `xargs` completes on a later line through `$@`, `$*` or a substitution, before a query (`"$1"?x=1`), or with its method in small letters.
+- **Bridge doc:** the list of what the merge check misses now names a launch held in a variable and programs such as `flock` and `parallel` that run the words they are given.
+
 ## 3.335.0
 
 ### Added
