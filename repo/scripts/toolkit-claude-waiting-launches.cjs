@@ -389,7 +389,7 @@ function refusalContext(input, { environment = process.env, nowMs = Date.now(), 
 // the hook can tell) or null. Where the app wrote the prompt's opening row (promptOpening), the row decides and
 // never the text (#2069 S1). With none (Claude Code from 2.1.347 writes it after the hook), only what the app
 // itself marks in the text can be told apart, so the advice says what to do if someone else sent the message. The
-// failure it prevents: from 14 to 19 Dec 2026 no owner turn on those versions was told of its waiting starts (none
+// failure it prevents: in the 14 days to 19 Dec 2026 no owner turn on those versions was told of its waiting starts (none
 // of 89).
 const NOT_OWNERS = /^\s*<(?:system-reminder|task-notification|cross-session-message|agent-message)\b/;
 function openedBy(opening, input) {
