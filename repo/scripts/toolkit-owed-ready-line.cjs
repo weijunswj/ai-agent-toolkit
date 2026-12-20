@@ -57,6 +57,24 @@ function messagePrs(text) {
   return Number.isInteger(first) ? [first] : [];
 }
 
+// Whether a planner's or builder's closing `text` hands its work over in plain words: it opens with the verdict its next
+// gate waits for and, for a builder, names a commit. All 113 such closings of the 30 days to 20 Dec 2026 read so, 56 of
+// them with an old background job still open (PR 2218 waited 2 hours as paused); a note that only promises one ("I'll
+// send READY_FOR_G2 once CI is green") does not.
+const HANDS_OVER = { G0: /^[\s*_`#>-]*PLAN_READY\b[*_`.]*(?=\s*(?:[:([`*]|$))/, G1: /^[\s*_`#>-]*READY_FOR_G2\b[*_`.]*(?=\s*(?:[:([`*]|at\b|PR\b|https:|[0-9a-f]{7,40}\b|$))/ };
+function handsOver(text, gate) {
+  const opening = String(text || '').split('\n').find(line => line.trim()) || '';
+  return Boolean(HANDS_OVER[gate]?.test(opening)) && (gate !== 'G1' || /\b[0-9a-f]{7,40}\b/.test(text));
+}
+
+// Whether a review's closing `text` gives its verdict: the machine line anywhere, or its opening line says PASS or FAIL,
+// or that the review or its pull request passes or fails (570 of 577 real closings read so).
+const VERDICT_LINE = /\bToolkit-G2:[ \t]*(?:PASS|FAIL)\b|^verdict_requested:[ \t]*(?:PASS|FAIL)\b/m;
+const REVIEW_SAYS = /\b(?:PASS|FAIL)\b|^(?![^.;]*\b(?:CI|checks?|tests?)\b[^.;]*\b(?:pass|fail))[^;]*\b(?:PRs?|pull request|(?:re-?)?review|recheck|G2|round)\b[^;]*\b(?:pass(?:es|ed)|fail(?:s|ed))\b/i;
+function givesVerdict(text) {
+  return VERDICT_LINE.test(String(text || '')) || REVIEW_SAYS.test(String(text || '').split('\n').find(line => line.trim())?.slice(0, 500) || '');
+}
+
 // The ready line (#1808 row 8). On 7-8 Dec 2026 six builders returned READY_FOR_G2 while their six
 // reviews sat parked with no go-ahead, and each showed only as a session result not acted on. A G1 whose
 // newest turn that did work (or that carried a return block) requests READY_FOR_G2 or ACCEPT at a full
@@ -106,4 +124,4 @@ function readyLine({ entry, launch, turns, quiet, transcript, own, cover, gates 
     covers: launch.gate === 'G1' ? prs.map(number => `${number}:${block.at_head}`) : [] } };
 }
 
-module.exports = Object.freeze({ NEXT_GATE, assignmentId, launchPrs, messagePrs, readyLine, taskOf });
+module.exports = Object.freeze({ NEXT_GATE, assignmentId, givesVerdict, handsOver, launchPrs, messagePrs, readyLine, taskOf });
