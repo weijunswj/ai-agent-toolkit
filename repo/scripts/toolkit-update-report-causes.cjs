@@ -92,6 +92,7 @@ const CAUSES = Object.freeze([
 const ORDER = new Map(CAUSES.map((row, index) => [row.id, index]));
 
 const MORE = 'There is more than one problem; the details list them all.';
+const NOT_CHECKED = 'This start ran out of time before it could check that again.';
 const digest = (parts) => crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16);
 
 // One key per cause. A cause that covers several errors has one key per error, so a second failure there
@@ -134,32 +135,47 @@ function copyProblem(copy = {}, app, retries, isOpen) {
   return id ? { id, key: copyKey(id, app), facts: copy.errors || [] } : null;
 }
 
-// A check that ran out of time, as the problem it is now. While the same check's failure is still open it
-// learned nothing new about that (no facts), and "nothing now" would be wrong. Once PATIENCE is spent it is
-// a problem of its own, so its report opens; `follows` is the one it takes the count of starts over from.
+// A check that ran out of time, as the problem it is now. Once PATIENCE is spent it is a problem of its own,
+// so its report opens; `follows` is the one it takes the count of starts over from.
 function outOfTimeProblem(problem, open, now) {
-  const { failure } = CAUSES[ORDER.get(problem.id)];
-  if (!failure) return problem;
-  const failed = problem.key.slice(0, -problem.id.length) + failure;
-  if (open.has(failed)) return { id: failure, key: failed, facts: null };
+  if (!CAUSES[ORDER.get(problem.id)].failure) return problem;
   const again = againKey(problem.key);
   if (open.has(again) || open.patienceSpent(problem.key, now)) return { ...problem, key: again, follows: problem.key };
   return { ...problem, waits: true };
 }
 
-// Every problem a run found, in table order: { id, key, facts, follows, waits, happened, todo, hint, quiet }.
-// `key` is the same problem at every later start, in either app; `facts` is a digest of its technical detail,
-// or null when this run has none of its own; `waits` says it only ran out of time, so nobody has to act yet.
+// The problems a start whose check ran out of time never got to look at again, so "nothing now" would be wrong:
+// every open one that needs a person, in this app, in both apps or in the update. It learned nothing new about
+// them (no facts).
+function heldProblems(found, context, app, open) {
+  if (!found.some((problem) => CAUSES[ORDER.get(problem.id)].failure)) return [];
+  const keys = new Set(found.map((problem) => problem.key));
+  const looked = lookedAt(context, app);
+  return open.keys().filter((key) => !keys.has(key) && !looked(key)).map((key) => {
+    const [, owner = '', kind, name, rest] = /^(?:([^:]+):)??(update|check|copy):([^:]+)(?::(.+))?$/.exec(key) || [];
+    const id = ORDER.has(name) ? name : 'other';
+    const again = kind && againKey('') === `:${rest}`;
+    const needsPerson = kind && (!owner || owner === app) && !CAUSES[ORDER.get(id)].quiet && (again || !CAUSES[ORDER.get(id)].failure);
+    return needsPerson ? { id, key, facts: null, again, held: true } : null;
+  }).filter(Boolean);
+}
+
+// Every problem a run found or left open behind a check that ran out of time, in table order: { id, key, facts,
+// follows, waits, held, happened, todo, hint, quiet }. `key` is the same problem at every later start, in either
+// app; `facts` is a digest of its technical detail, or null when this run has none of its own; `waits` says it
+// only ran out of time, so nobody has to act yet; `held` says this run did not look at it again.
 // `open` holds the problems already on record, `now` is the time of this run.
 function problemsIn({ repo, nativePluginCache, installCheck }, { app = '', appName = 'your AI app', retries = false, folder = '', open = new OpenProblems(), now = '' } = {}) {
   const fill = (text) => text.replaceAll('{app}', () => appName).replaceAll('{folder}', () => folder);
-  return [...checkProblems(installCheck, app), repoProblem(repo), copyProblem(nativePluginCache, app, retries, (key) => open.has(key))].filter(Boolean)
-    .map((problem) => outOfTimeProblem(problem, open, now))
+  const found = [...checkProblems(installCheck, app), repoProblem(repo), copyProblem(nativePluginCache, app, retries, (key) => open.has(key))].filter(Boolean)
+    .map((problem) => outOfTimeProblem(problem, open, now));
+  return [...found, ...heldProblems(found, { repo, nativePluginCache, installCheck }, app, open)]
     .sort((left, right) => ORDER.get(left.id) - ORDER.get(right.id))
-    .map(({ id, key, facts, follows = '', waits = false }) => {
-      const row = follows ? CAUSES[ORDER.get(id)].again : CAUSES[ORDER.get(id)];
-      return Object.freeze({ id, key, facts: facts && digest(facts), follows, waits, happened: fill(row.happened), todo: row.todo ? fill(row.todo) : '',
-        hint: row.hint ? fill(row.hint) : `check: ${repo.error}`, quiet: waits || row.quiet === true });
+    .map(({ id, key, facts, follows = '', waits = false, held = false, again = Boolean(follows) }) => {
+      const row = again ? CAUSES[ORDER.get(id)].again : CAUSES[ORDER.get(id)];
+      const hint = row.hint ? fill(row.hint) : `check: ${repo?.error}`;
+      return Object.freeze({ id, key, facts: facts && digest(facts), follows, waits, held, happened: fill(row.happened), todo: row.todo ? fill(row.todo) : '',
+        hint: held ? `${fill(row.happened)} ${NOT_CHECKED} Its details were written to ${open.reportName(key)}, in this folder` : hint, quiet: waits || row.quiet === true });
     });
 }
 
@@ -221,6 +237,8 @@ class OpenProblems {
   paths() { return [...new Set([...this.#open.values()].map((entry) => entry.path))]; }
 
   has(key) { return this.#open.has(key); }
+  keys() { return [...this.#open.keys()]; }
+  reportName(key) { return this.#open.get(key).path.split(/[\\/]/).at(-1); }
   anyUpdate() { return [...this.#open.keys()].some((key) => key.startsWith('update:')); }
 
   // The open problems a run looked at and did not find again.
@@ -270,10 +288,15 @@ class OpenProblems {
     }
   }
 
-  // What the session line says about the leading problem.
-  notice([lead, ...rest]) {
+  // What the session line says about the leading problem. One this start did not look at again comes first, so a
+  // check that ran out of time never takes its place; the line then names its own report and the others in words.
+  notice(problems) {
+    const held = problems.find((problem) => problem.held);
+    const lead = held || problems[0];
     const { path, since, sessions } = this.#open.get(lead.key);
-    const cause = [lead.happened, lead.todo, rest.length ? MORE : ''].filter(Boolean).join(' ').replace(/\.$/, '');
+    const rest = held ? [NOT_CHECKED, ...problems.filter((problem) => problem !== held && !problem.quiet).map((problem) => problem.happened)]
+      : problems.slice(1, 2).map(() => MORE);
+    const cause = [lead.happened, lead.todo, ...rest].filter(Boolean).join(' ').replace(/\.$/, '');
     return { path, since, sessions, cause, waits: lead.waits };
   }
 }

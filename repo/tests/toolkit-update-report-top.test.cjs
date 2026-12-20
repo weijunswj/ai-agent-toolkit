@@ -17,6 +17,7 @@ const { InstallChecks, REPO_ERRORS } = require('../scripts/toolkit-update-report
 const {
   commitAll, createRepoAutoUpdateFixture, git, isolatedHomeEnv, readJson, repoRoot, run, script, writeFile
 } = require('./support/toolkit-local-bridge-fixture.cjs');
+const { loadWithCommands } = require('./support/toolkit-fetch-race-fixture.cjs');
 
 const CLAUDE = 'claude-plugin';
 const CODEX = 'codex-plugin';
@@ -453,10 +454,68 @@ for (const [name, app, late, failed, happened, keeps, didFail] of LATE_CHECKS) {
     const again = computer.start(app, late);
     assert.match(again.line, /action needed \(2 session starts in a row/);
     assert.match(again.line, didFail);
-    assert.equal(again.reportPath, '', 'it learned nothing new to write');
+    assert.ok(again.line.includes(path.basename(broken.reportPath)), 'the line names the report that holds the failure');
     assert.equal(computer.opened.length, 1);
   });
 }
+
+// PR 2216 G2 M1: a check out of time looks at nothing, so a failure another check found earlier is still open, and
+// "no action needed yet" hid it. Each case: the failure, then the app's own late checks. Red before: every line said so.
+const HELD = [
+  ['an unsafe setup, then the install check late', CLAUDE, checked(failingCheck('plugin')), lateInstall, /not set up correctly in Claude Code, so its safety checks may be off/],
+  ['an unsafe setup, then the update checks late', CLAUDE, checked(failingCheck('plugin')), lateUpdate(), /not set up correctly in Claude Code, so its safety checks may be off/],
+  ['a check with no words of its own, then the update checks late', CLAUDE, checked(failingCheck('some-later-check')), lateUpdate(), /Toolkit needs a look/],
+  ['a problem both apps share, then the update checks late in the other app', CLAUDE, checked(failingCheck('antigravity-skills')), lateUpdate(), /could not refresh its skills in Antigravity/, CODEX],
+  ['a failed hub sync, then the update checks late', CLAUDE, STEPS_AT_END(), lateUpdate(), /the last step of its update did not finish/],
+  ['an error at an unknown step, then the update checks late', CLAUDE, skipped('read current branch failed: fatal: the index file is damaged'), lateUpdate(), /update did not finish/],
+];
+for (const [name, app, failure, late, happened, other = app] of HELD) {
+  test(`a failure this start did not look at again is still named: ${name}`, () => {
+    const computer = new Computer({ codex_plugin_auto_refresh_enabled: true });
+    const first = computer.start(app, failure);
+    const second = computer.start(other, late);
+    assert.match(second.line, /^Toolkit: action needed \(2 session starts in a row since 2026-12-16\): /);
+    assert.match(second.line, happened);
+    assert.match(second.line, /This start ran out of time before it could check that again\. Update report: .* Tell the owner before other work\.$/);
+    assert.ok(second.line.includes(path.basename(first.reportPath)), 'the line names the report that holds the failure');
+    // The late check's own report leads with the failure too and says where its details are.
+    const top = topOf(second.text);
+    assert.match(field(top, 'What happened'), happened);
+    assert.doesNotMatch(top, /Nothing now/);
+    assert.ok(second.text.slice(top.length).includes(`Its details were written to ${path.basename(first.reportPath)}, in this folder`));
+    assert.match(second.text.slice(top.length), /ran? out of time/);
+    assert.equal(computer.opened.length, 1, 'no second window');
+    // Nothing new: no third report, and still named.
+    const third = computer.start(other, late);
+    assert.equal(third.reportPath, '');
+    assert.match(third.line, happened);
+
+    // The late check is still counted, so one that never finishes is told as well, once, and does not take the failure's place.
+    const spent = computer.start(other, late, { after: 60 });
+    assert.equal(computer.opened.length, 2);
+    assert.match(field(topOf(spent.text), 'What happened'), /keeps? running out of time/);
+    assert.match(spent.line, happened);
+    assert.match(spent.line, /keeps? running out of time/);
+    computer.start(other, late);
+    assert.equal(computer.opened.length, 2);
+
+    // Once a start looks and finds it fixed, it is gone.
+    computer.start(app, checked(passingWith(failure)));
+    assert.equal(computer.state.open_action_report, null);
+  });
+}
+// The whole install check passing, with the check that failed among those that looked.
+function passingWith(failure) { return installCheck([], { looked: ['install-check', ...CHECKS, ...(failure.installCheck?.looked || [])] }); }
+function STEPS_AT_END() { return repoFailure('sync-delegation-failed', `${RAW} last step`, { toCommit: COMMIT_B }); }
+
+test('a late check in one app still says nothing about the other app\'s own failure', () => {
+  const computer = new Computer();
+  computer.start(CLAUDE, checked(failingCheck('plugin')));
+  const { line } = computer.start(CODEX, lateUpdate());
+  assert.match(line, /no action needed yet \(this session start\)/);
+  assert.doesNotMatch(line, /Claude Code/);
+  assert.match(computer.start(CLAUDE, lateUpdate()).line, /not set up correctly in Claude Code/);
+});
 
 test('a check out of time beside another problem: what needs a person leads, and one that retries by itself opens nothing', () => {
   const both = { ...lateUpdate(), nativePluginCache: { status: 'stale', errors: ['x'] } };
@@ -529,6 +588,7 @@ children.spawnSync = (program, args, options) => {
 `;
 const HANGING_CHECK = `'use strict';
 if (process.env.TEST_CHECK_OUTPUT) console.log(process.env.TEST_CHECK_OUTPUT);
+if (process.env.TEST_CHECK_ERROR) console.error(process.env.TEST_CHECK_ERROR);
 if (process.env.TEST_CHECK_LIMIT) setInterval(() => {}, 1000);
 `;
 
@@ -567,11 +627,30 @@ test('a check that hangs on a busy computer is told as out of time, at a session
     assert.equal(retry.state.open_action_report, null);
     assert.doesNotMatch(retry.stdout, /action needed/);
 
-    // A test that failed before the limit came is a failure (the next update, as an unchanged folder is not checked again).
+    // A check that printed a failure before the limit came did fail: a test runner's line with its colour codes (PR 2216
+    // G2 L1; not seen before), or the validator's own line, which goes to the error output. (The next update, as an unchanged folder is not checked again.)
     writeFile(path.join(fixture.upstream, 'VERSION.txt'), 'next\n');
     publish();
-    const failed = bridge(start, { TEST_CHECK_LIMIT: '15000', TEST_CHECK_OUTPUT: manual ? 'not ok 2 - a test' : '\u2716 a test (1ms)' });
+    const failed = bridge(start, { TEST_CHECK_LIMIT: '15000', ...(manual ? { TEST_CHECK_ERROR: 'FAIL: a real failure' } : { TEST_CHECK_OUTPUT: '\u001b[31m\u2716 a test \u001b[90m(0.4ms)\u001b[39m\u001b[39m' }) });
     assert.equal(failed.state.last_repo_update_status, 'validation-failed', failed.stdout + failed.stderr);
     assert.match(failed.stdout, /action needed .*did not pass.* Tell the owner before other work\.$/m);
   }
+});
+
+test('only a check with no exit code and no printed failure ran out of time', () => {
+  // Real runs with a shortened limit. The first check finishes with exit code 1, but a process it left running keeps
+  // its output open, so Node still reports ETIMEDOUT beside the code (PR 2216 G2 L1; read as out of time before).
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'toolkit-late-check-'));
+  const load = (name) => loadWithCommands('toolkit-local-bridge.cjs', [name], (program, args, options) => spawnSync(program, args, { ...options, timeout: 15000 }), root)[name];
+  writeFile(path.join(root, 'repo', 'scripts', 'validate-toolkit.cjs'), `'use strict';
+require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { cwd: require('node:path').dirname(process.execPath), detached: true, stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true }).unref();
+process.exitCode = 1;
+`);
+  let status = '';
+  try { load('runRepoValidation')(root, { hookMode: true }); } catch (error) { status = error.repoUpdateStatus; }
+  assert.equal(status, 'validation-failed');
+
+  const printedFailure = load('printedFailure');
+  for (const stdout of ['ok 1 - a\nnot ok 2 - b\n', '    not ok 1 - nested\n', '\u2714 a (1ms)\n\u2716 b (1ms)\n']) assert.equal(printedFailure({ stdout, stderr: '' }), true, stdout);
+  for (const stdout of ['', 'ok 1 - not ok is a word here\n', '\u2714 FAIL: is a word here (1ms)\n']) assert.equal(printedFailure({ stdout, stderr: 'a warning\n' }), false, stdout);
 });

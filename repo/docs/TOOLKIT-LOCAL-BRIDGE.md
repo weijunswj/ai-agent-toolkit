@@ -419,7 +419,7 @@ node repo/scripts/validate-toolkit.cjs
 node --test repo/tests/toolkit-local-bridge-hook-light.test.cjs
 ```
 
-   `validate-toolkit.cjs` includes the instruction sync check, so it also fails when the managed checkout holds any file or link under `.agents/rules/`; a failed validation stops the update with `validation-failed` before the hub sync. A clean `main` checkout holds none. A check that reaches its time limit before any test failed stops it with `validation-out-of-time` instead, and the next start runs it again.
+   `validate-toolkit.cjs` includes the instruction sync check, so it also fails when the managed checkout holds any file or link under `.agents/rules/`; a failed validation stops the update with `validation-failed` before the hub sync. A clean `main` checkout holds none. A check that reaches its time limit with no failure printed stops it with `validation-out-of-time` instead, and the next start runs it again.
 
 9. Checks the running host's native plugin cache state against the configured repo source. When Codex is the running host and `codex_plugin_auto_refresh_enabled` is true, the trusted `main` hook refreshes only the Codex Toolkit plugin cache through `repo/scripts/setup-codex-toolkit-plugin.cjs --write --json --repo-root <repo_path>` after repo validation and before the delegated hub sync completes, so a stale Codex cache can still be refreshed when that later step fails safely. Claude Code hooks run the Claude Code install check instead (see Claude Code Install Check) and do not mutate Codex or Claude plugin caches from the opposite host.
 10. Delegates the hub sync to the freshly updated repo script with `--skip-repo-auto-update`, so the hub records the updated bridge version.
@@ -525,7 +525,8 @@ A check that reached its time limit found nothing wrong, which is usual on a com
 
 - **The report:** it says the check ran out of time and that there is nothing to do now, has no line to paste and does not open. The next session start runs the check again, and one that finishes closes the problem.
 - **When a person hears:** once the same check has run out of time at three session starts in a row, over at least an hour. The report then opens once and asks the user to close programs they are not using.
-- **An earlier failure stays:** while that check's own failure is open, a run that only ran out of time leaves it open.
+- **An earlier failure is still named:** a start whose check ran out of time did not look at every problem that is still open. While one of those needs a person, the line names it first, with `action needed` and the report that holds its details, and says this start could not check it again. No second window opens for it. As everywhere, one app says nothing about the other app's own problems.
+- **What counts as out of time:** the check was stopped with no exit code and had printed no failure. One that printed a failed test or a `FAIL:` line first is a failure.
 
 A problem that was solved and comes back opens again. When the two apps take turns, a problem already open when this behaviour arrives can open again until Codex has the new copy too, because the older copy does not read the new record.
 

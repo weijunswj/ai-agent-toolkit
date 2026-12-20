@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
+const { stripVTControlCharacters } = require('node:util');
 const {
   verifyInstalledCacheFreshness
 } = require('./setup-codex-toolkit-plugin.cjs');
@@ -405,7 +406,8 @@ function runCommand(command, commandArgs, options = {}) {
       stdout: result.stdout || '',
       stderr: result.stderr || '',
       error: result.error ? result.error.message : '',
-      outOfTime: result.error?.code === 'ETIMEDOUT'
+      // With an exit code the command did finish: only something it left running kept its output open.
+      outOfTime: result.error?.code === 'ETIMEDOUT' && result.status === null
     };
   } catch (error) {
     return { ok: false, status: null, stdout: '', stderr: '', error: error.message, outOfTime: false };
@@ -526,8 +528,9 @@ function getRepoValidationLabels(options = {}) {
   return buildValidationSuite(options).map((entry) => entry.label);
 }
 
-// A check stopped at its limit ran out of time, unless a test had already failed by then.
-const FAILED_TEST = /^\s*(?:not ok\b|\u2716)/m;
+// A check stopped at its limit ran out of time, unless it had already printed a failure by then.
+const FAILURE_LINE = /^\s*(?:not ok\b|\u2716|FAIL:)/m;
+const printedFailure = ({ stdout, stderr }) => FAILURE_LINE.test(stripVTControlCharacters(`${stdout}\n${stderr}`));
 function runRepoValidation(repoPath, options = {}) {
   const validations = buildValidationSuite(options);
   const commands = [];
@@ -537,7 +540,7 @@ function runRepoValidation(repoPath, options = {}) {
       cwd: repoPath,
       timeout: validation.timeout
     });
-    if (result.outOfTime && !FAILED_TEST.test(result.stdout)) {
+    if (result.outOfTime && !printedFailure(result)) {
       const message = `${validation.label} ran out of time after ${validation.timeout / 1000} seconds (ETIMEDOUT)`;
       throw repoUpdateError('validation-out-of-time', message, { error: message, validationStatus: 'out of time', validationCommand: validation.label });
     }
