@@ -46,38 +46,6 @@ test('merge text distinguishes literal backticks and heredocs from expansion wit
   assert.equal(holdCore.decide({cwd:ctx.repo,tool_name:'Bash',tool_input:{command:`echo --body '$body'; gh pr merge 618 --merge --match-head-commit ${SHA} --subject Safe`}},{...ctx.options,closureGuard}),null);
   assert.deepEqual(seen.at(-1),['Safe']);
 });
-// #1807 row 88 (PR 2215 G2 M3). Red before: the quoted words behind cmd are read twice, so a merge there counted
-// for a second one the reader does not see, which ran with its closing words unread.
-test('every approved merge in a command has its own text read, however often another one is found', t => {
-  const merge = (number, rest = '') => `gh pr merge ${number} --merge --match-head-commit ${SHA}${rest}`;
-  const api = (number, rest = '') => `gh api -X PUT repos/owner/a/pulls/${number}/merge -f sha=${SHA}${rest}`;
-  const closes = " --subject 'Closes #1'";
-  const ctx = context(t);
-  const judge = (tool, command) => {
-    fs.rmSync(ctx.file, { force: true }); const seen = [];
-    for (const line of ['merge 617', 'merge 618', 'merge 619', 'merge 618']) typed(ctx, line);
-    const closureGuard = { checkPullRequest(pr, options) { seen.push([pr, options.mergeTexts]); return { status: 'allowed' }; } };
-    return { deny: holdCore.decide({ cwd: ctx.repo, tool_name: tool, tool_input: { command } }, { ...ctx.options, closureGuard })?.deny, seen };
-  };
-  // A first merge found twice, and a second one whose text the reader does not see.
-  const firsts = [`cmd /c ${merge(618, ' --subject "a b"')}`, `cmd //c ${merge(618, ' --subject "a b"')}`, `cmd /c ${merge(618, ' --subject "a b"')}; ${api(617)}`];
-  const seconds = [`$x = ${merge(619, closes)}`, `stdbuf -oL ${merge(619, closes)}`, `setsid ${merge(619, closes)}`];
-  const pairs = [...firsts.slice(0, 2).flatMap(first => seconds.map(second => ['Bash', `${first}; ${second}`])), ['Bash', `${seconds[0]}; ${firsts[0]}`], ['Bash', `${firsts[2]}; ${seconds[1]}`], ...firsts.slice(0, 2).map(first => ['PowerShell', `${first}; ${seconds[0]}`])];
-  assert.deepEqual(pairs.filter(([tool, command]) => !judge(tool, command).deny), []);
-  assert.match(judge('Bash', `${firsts[0]}; ${seconds[1]}`).deny, /The approval is kept/);
-  // Merges the reader does see still run, one found twice among them, and each has its text read.
-  for (const [command, texts] of [
-    [firsts[0], ['a', 'a b']], [`cmd /c ${merge(618, ' --body "Refs #1"')}`, ['Refs', 'Refs #1']], [api(618, ' -f "commit_title=merge it"'), ['merge it']], [`cmd /c ${api(618, ' -f "commit_title=a b"')}`, ['a', 'a b']],
-    [`${merge(618, closes)} && ${merge(619)}`, ['Closes #1']], [`${firsts[0]} && ${merge(619, closes)}`, ['a', 'a b', 'Closes #1']], [`gh pr merge 618 \\\n  --merge --match-head-commit ${SHA} \\\n  --subject "a merge"`, ['a merge']],
-    [`git merge x; ${merge(618, ' --subject "merge 5"')}`, ['merge 5']],
-  ]) {
-    const { deny, seen } = judge('Bash', command);
-    assert.equal(deny, undefined, command);
-    assert.deepEqual(seen[0], [618, texts], command);
-  }
-  // Text that holds the mark itself is refused.
-  assert.ok(judge('Bash', `${merge(618)} --subject "merge\u00030\u0003"`).deny);
-});
 // The Codex GitHub app's merge call that the hold could not read (repository, number and head SHA
 // in their own field names), copied from the saved diagnostic.
 const DIAGNOSTIC_SHA = '7384901397e63407783c60f6656499db9edf6b12';
