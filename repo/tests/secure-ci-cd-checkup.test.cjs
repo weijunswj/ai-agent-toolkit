@@ -395,6 +395,46 @@ test('speed.shards: a 48-minute unsharded test job is a GAP with a shard count, 
   assert.deepEqual(hits(checkup.checkup(dir, { github: false, jobTimes: new Map([['CI / Validate app', 2880]]) }).items, 'speed.jobs'), [], 'the old judgement row is gone');
 });
 
+// Red before: Toolkit's own `tests-result` job, which waits for the sharded Toolkit Tests run, was called "up to 12 min with
+// no sharding" (20 December 2026).
+test('speed.shards: a job that only waits for other jobs is never called unsharded, and a slow job beside it still is', (t) => {
+  const POLLS = "const list = () => fetch('https://api.example.test/repos/o/a/actions/workflows/tests.yml/runs');\nconst sleep = (ms) => new Promise((done) => setTimeout(done, ms));\n";
+  const shown = (steps, files = {}) => {
+    const job = `  result:\n    name: Tests result\n    runs-on: ubuntu-latest\n    steps:\n${steps.map((step) => `      - ${step}\n`).join('')}`;
+    const dir = shardRepo(t, { '.github/workflows/ci.yml': `${SHARD_JOB}${job}`, 'ci/wait.cjs': POLLS, ...files });
+    const items = hits(checkup.checkup(dir, { github: false, jobTimes: new Map([['CI / Tests result', 720], ['CI / Validate app', 720]]) }).items, 'speed.shards');
+    assert.ok(items.some((e) => e.facts.job === 'CI / Validate app'), 'the slow job beside it still shows');
+    return items.some((e) => e.facts.job === 'CI / Tests result');
+  };
+  const checkout = `uses: actions/checkout@${SHA} # v4`;
+  const waits = [
+    [[checkout, `uses: actions/setup-node@${SHA} # v4`, 'run: node ci/wait.cjs tests-result']],
+    [['run: gh run watch "$RUN_ID" --exit-status']],
+    [['run: gh pr checks 5 --required --watch']],
+    [[`uses: lewagon/wait-on-check-action@${SHA} # v1`]],
+  ];
+  for (const [steps] of waits) assert.equal(shown(steps), false, steps.join('; '));
+  const slow = [
+    [[checkout, 'run: node ci/wait.cjs', 'run: node --test']],
+    [['run: node ci/wait.cjs && npm test']],
+    [['run: gh run watch 5; python -m pytest']],
+    [['run: gh run view 5']],
+    [[checkout]],
+    [[`uses: lewagon/wait-on-check-action@${SHA} # v1`, 'run: npm test']],
+    [[`uses: example/run-tests@${SHA} # v1`, 'run: node ci/wait.cjs']],
+    // A script that reads runs and also starts programs, or that asks once and waits for nothing.
+    [['run: node ci/wait.cjs'], { 'ci/wait.cjs': `${POLLS}require('node:child_process').execFileSync('x');\n` }],
+    [['run: node ci/wait.cjs'], { 'ci/wait.cjs': `${POLLS}// then node --test\n` }],
+    [['run: node ci/wait.cjs'], { 'ci/wait.cjs': "fetch('https://api.example.test/repos/o/a/actions/runs/5');\n" }],
+    [['run: node ci/gone.cjs']],
+  ];
+  for (const [steps, files] of slow) assert.equal(shown(steps, files), true, `${steps.join('; ')} ${Object.values(files || {})}`);
+  // Toolkit's own workflow: the job that waits, and a real one that could be slow.
+  const root = path.join(__dirname, '..', '..');
+  const own = hits(checkup.checkup(root, { github: false, jobTimes: new Map([['Validate / tests-result', 720], ['Validate / tests-clock-ahead', 720]]) }).items, 'speed.shards');
+  assert.deepEqual(own.map((e) => e.facts.job), ['Validate / tests-clock-ahead']);
+});
+
 test('speed.shards: under ten minutes is quiet; a lower budget in the settings raises it; at most 8 shards', (t) => {
   const dir = shardRepo(t);
   const shards = (seconds) => hits(checkup.checkup(dir, { github: false, jobTimes: new Map([['CI / Validate app', seconds]]) }).items, 'speed.shards');

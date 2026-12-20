@@ -1347,7 +1347,7 @@ function ownerStartedChat(env, deps = {}) {
   } catch { return false; }
 }
 
-// The daily slow-CI result (toolkit-slow-ci.cjs) as an item of the controller's list, once per result. It reads this
+// The daily slow-CI findings (toolkit-slow-ci.cjs) as items of the controller's list, each once. It reads this
 // computer's record only and may start the day's check in the background. Not in a cloud session, whose computer
 // is thrown away.
 function slowCiItems(root, env, deps) {
@@ -1355,7 +1355,7 @@ function slowCiItems(root, env, deps) {
   const slowCi = require('./toolkit-slow-ci.cjs');
   const record = deps.slowCi || new slowCi.SlowCiRecord({ environment: env, ...(deps.home ? { registryOptions: { userHome: deps.home, testOnly: true } } : {}) });
   const found = record.current(root);
-  return found ? [{ key: `slowci:${found.result}`, section: 'slowci', text: slowCi.gainText(found) }] : [];
+  return found ? slowCi.turnEndEntries(found).map(({ key, text }) => ({ key: `slowci:${key}`, section: 'slowci', text })) : [];
 }
 
 // The owed check, with the permissions line added to whatever it says. Its memory is saved by `commit`, once the

@@ -645,6 +645,35 @@ function startedFiles(files, cmd, dirs) {
   return out;
 }
 
+// A command that only waits for other checks or runs: gh's own watch commands, or a script of the repository that
+// asks GitHub for runs in a loop and, by its own text, starts no program and names no test runner.
+const GH_WATCH = /^gh\s+(?:run\s+watch\b|(?:pr|run)\s+\S.*\s--watch\b|pr\s+checks\b.*\s--watch\b)/;
+const READS_RUNS = /\bactions\/(?:runs|workflows)\b|\bcheck-(?:runs|suites)\b/;
+const PAUSES = /\b(?:setTimeout|sleep)\b/;
+const STARTS_PROGRAMS = /\b(?:child_process|worker_threads|execa|subprocess|os\.system|popen|npm|npx|make)\b/i;
+function waitCommand(root, files, { cmd, dir }) {
+  if (/[|&`$<>]/.test(cmd.replace(/"\$[A-Za-z_]\w*"/g, ''))) return false;
+  if (GH_WATCH.test(cmd)) return true;
+  if (!INTERPRETER.test(unquote(cmd.split(/\s+/)[0]))) return false;
+  const started = [...startedFiles(files, cmd, [dir, ''])];
+  if (started.length !== 1) return false;
+  const text = readText(root, started[0]) || '';
+  return READS_RUNS.test(text) && PAUSES.test(text) && !STARTS_PROGRAMS.test(text) && !Object.values(RUNNERS).some((re) => re.test(text));
+}
+
+// Whether a job does nothing but wait for other jobs or runs, so its time is theirs and shards cannot shorten it.
+// Every command it runs must be a wait (or it runs none and has a wait action); one that cannot be read as a wait
+// leaves the job a job like any other, so a slow one still shows.
+const WAIT_ACTION = /(?:^|[/_-])wait[_-](?:on|for)[_-]/i;
+const SETUP_ACTION = /^actions\/(?:checkout|setup-[a-z]+|cache)@/;
+function onlyWaits(root, files, job) {
+  if (job.uses || !job.steps.length) return false;
+  const actions = job.steps.filter((step) => step.uses).map((step) => unquote(step.uses));
+  if (!actions.every((uses) => WAIT_ACTION.test(uses.split('@')[0]) || SETUP_ACTION.test(uses))) return false;
+  const commands = job.steps.filter((step) => step.run).flatMap((step) => commandLines(step.run, step['working-directory'] ? norm(unquote(step['working-directory'])) : job.dir));
+  return commands.length ? commands.every((command) => waitCommand(root, files, command)) : actions.some((uses) => WAIT_ACTION.test(uses.split('@')[0]));
+}
+
 function fileTokens(files, text, dirs) {
   const out = new Set();
   for (const token of tokens(text)) {
@@ -1125,14 +1154,14 @@ function checkSpeed(root, fileList, workflows, analysis, settings, options) {
       .map((workflow) => ({ workflow, job: find(workflow, rest.join(' / ')) || (rest.length > 1 ? find(workflow, rest[0]) : undefined) }))
       .filter((hit) => hit.job);
   };
-  // A long test job with no matrix: shards would pay. One shard per budget of time, at most
-  // MAX_SHARDS; the tracked test count is shown only, it never decides the finding.
+  // A long test job with no matrix: shards would pay, unless all it does is wait for other jobs. One shard
+  // per budget of time, at most MAX_SHARDS; the tracked test count is shown only, it never decides the finding.
   let tracked;
   const target = budgets.unsharded_test_job_seconds;
   for (const [name, seconds] of times) {
     if (seconds < target) continue;
     for (const { workflow, job } of jobOf(name)) {
-      if (job.matrix || !testJob(job)) continue;
+      if (job.matrix || !testJob(job) || onlyWaits(root, analysis.files, job)) continue;
       if (tracked === undefined) tracked = trackedTests(root, options.tools);
       const shards = Math.min(MAX_SHARDS, Math.max(2, Math.ceil(seconds / target)));
       items.push(item('GAP', 'speed.shards', workflow.rel, `${name} took up to ${minutes(seconds)} with no sharding; about ${shards} shards would bring it near ${minutes(seconds / shards)} (${testCountText(tracked)})`, `arrange shards for this job in this repository's own CI (${SHARD_PLAYBOOK}), or record why not with an ignore entry and a reason`, { job: name, seconds: Math.round(seconds), shards, tests: tracked ? tracked.count : null }));

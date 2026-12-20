@@ -40,10 +40,14 @@ function env(extra = {}) {
   return { GITHUB_EVENT_NAME: 'pull_request', GITHUB_SHA: TESTED, GITHUB_REPOSITORY: REPO, GITHUB_RUN_ID: '900', GH_TOKEN: 'token', GITHUB_API_URL: 'https://api.example.test', ...extra };
 }
 
+// A check name as GitHub reports it: one over 100 characters is cut to 97 and three dots (the Validate run
+// 50595040730 of 20 December 2026).
+const reported = (name) => (name.length > 100 ? `${name.slice(0, 97)}...` : name);
+
 // A completed full run of a workflow at the head whose every reusable job passed and whose summary
 // artifacts name the commit; the workflow's other jobs failed, which never matters to the reuse.
 function fullRun(id, { createdAt = '2026-11-13T10:00:00Z', tested = TESTED, profile = TESTS } = {}) {
-  const jobs = Object.values(profile.checkNames(MANIFEST)).flat().map((name) => ({ name, status: 'completed', conclusion: 'success' }));
+  const jobs = Object.values(profile.checkNames(MANIFEST)).flat().map((name) => ({ name: reported(name), status: 'completed', conclusion: 'success' }));
   const others = profile === TESTS ? ['route', 'tests'] : ['route', 'issue-closure', 'gate', 'validate'];
   jobs.push(...others.map((name) => ({ name, status: 'completed', conclusion: 'failure' })));
   const artifacts = profile.artifactPrefixes(MANIFEST).map((prefix) => ({ name: `${prefix}-attempt-1-${tested}`, expired: false }));
@@ -114,6 +118,8 @@ test('only a pull request title or body edit with no base change can be light', 
   }
 });
 
+// Red before, for Validate: one hook-pack job's name held every family it runs, so GitHub cut it, no earlier run had
+// a job of the full name and every title or body edit ran the whole hook pack again.
 test('an edit reuses the newest earlier run that tested exactly this code, in either workflow', async () => {
   for (const [workflow, profile] of [['tests', TESTS], ['validate', VALIDATE]]) {
     const older = fullRun(101, { createdAt: '2026-11-13T09:00:00Z', profile });
@@ -148,7 +154,7 @@ test('every way an earlier run differs from this code runs in full', async () =>
   const validateCases = [
     ['a cancelled Windows pack group', (r) => { r.jobs.find((job) => job.name === 'hook-pack-windows (fault-stall)').conclusion = 'cancelled'; }, /hook-pack-windows \(fault-stall\) finished as cancelled/],
     ['a skipped clock-ahead run (an earlier light run)', (r) => { r.jobs.find((job) => job.name === 'tests-clock-ahead').conclusion = 'skipped'; }, /tests-clock-ahead finished as skipped/],
-    ['a job still running', (r) => { Object.assign(r.jobs.find((job) => job.name === `hook-pack (${shards.HOOK_PACK_LINUX_GROUPS[0]})`), { status: 'in_progress', conclusion: null }); }, /hook-pack \([a-z+-]+\) finished as in_progress/],
+    ['a job still running', (r) => { Object.assign(r.jobs.find((job) => job.name === 'hook-pack (closure-matrix and 6 more)'), { status: 'in_progress', conclusion: null }); }, /hook-pack \(closure-matrix and 6 more\) finished as in_progress/],
     ['no clock-ahead summary', (r) => { r.artifacts = []; }, /kept no clock-ahead-summary artifact/],
     ['a Toolkit Tests run in place of a Validate run', (r) => { r.run.path = TESTS.path; }, /ran \.github\/workflows\/toolkit-tests\.yml, not \.github\/workflows\/validate\.yml/],
   ];
@@ -478,8 +484,14 @@ test('the check run and artifact names the route expects are the ones the two wo
   assert.ok(tests.includes('node repo/scripts/ci-validate-route.cjs route tests') && tests.includes('node repo/scripts/ci-validate-route.cjs legs tests'));
   // Validate: the clock-ahead run and the hook-pack groups, the clock-ahead summary naming the commit.
   assert.deepEqual(Object.keys(VALIDATE.checkNames(MANIFEST)), shards.TEST_JOBS);
-  assert.ok(validate.includes(`families: [${shards.HOOK_PACK_WINDOWS_GROUPS.join(', ')}]`));
-  assert.ok(validate.includes(`families: [${shards.HOOK_PACK_LINUX_GROUPS.join(', ')}]`));
+  // Each hook-pack job is named by its member's short name, and each member runs the families of its group.
+  const checks = VALIDATE.checkNames(MANIFEST);
+  for (const [job, groups] of [['hook-pack', shards.HOOK_PACK_LINUX_GROUPS], ['hook-pack-windows', shards.HOOK_PACK_WINDOWS_GROUPS]]) {
+    const text = validate.replace(/\r\n/g, '\n').split(`\n  ${job}:\n`)[1].split(/\n {2}[a-z-]+:\n/)[0];
+    assert.ok(text.includes(`    name: ${job} (\${{ matrix.pack.name }})\n`), job);
+    assert.deepEqual([...text.matchAll(/^ {10}- \{ name: ([^,]+), families: ([a-z+-]+) \}$/gm)].map(([, name, families]) => [`${job} (${name})`, families]), checks[job].map((name, at) => [name, groups[at]]));
+    assert.equal(new Set(checks[job]).size, groups.length, 'no two groups share a name');
+  }
   assert.ok(validate.includes('name: clock-ahead-summary-attempt-${{ github.run_attempt }}-${{ github.sha }}'));
   assert.ok(validate.includes('node repo/scripts/ci-validate-route.cjs route validate') && validate.includes('node repo/scripts/ci-validate-route.cjs legs validate'));
   assert.ok(validate.includes('node repo/scripts/ci-validate-route.cjs tests-result'));
