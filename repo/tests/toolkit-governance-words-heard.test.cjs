@@ -6,12 +6,10 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
 
 const { answers, otherChat, run, says, SLUG } = require('./support/governance-summary-fixture.cjs');
-const { askedOnce, quoted, QUESTION, repository, send, STILL } = require('./support/governance-later-words-fixture.cjs');
-const { removal, SESSION: REMOVING } = require('./support/governance-turn-off-fixture.cjs');
+const { askedOnce, quoted, QUESTION, removeChat, repository, send, STILL } = require('./support/governance-later-words-fixture.cjs');
 
 const OTHER = 'session-elsewhere';
 // Runs `work` while nothing can be added to the record of the owner's words, as with a full disk or a folder another
@@ -29,15 +27,20 @@ async function unsaved(t, work) {
 
 // ---- row 177: words said in a chat that was shown nothing ----
 
-test('red-first: in a chat shown nothing, plain words about the branch rules count', async t => {
-  for (const words of ['do not touch branch rules', 'please leave the branch protection rules alone', 'hold off on the repo settings']) {
-    const { ctx, github } = repository(t);
-    otherChat(ctx, OTHER);
-    await run(ctx, ['setup']);
+test('red-first: in a chat shown nothing, plain words about the branch rules or GitHub\'s settings count', async t => {
+  const { ctx, github } = repository(t);
+  otherChat(ctx, OTHER);
+  await run(ctx, ['setup']);
+  for (const words of ['do not touch branch rules', 'please leave the branch protection rules alone', 'hold off on the repo settings',
+    // GitHub's own settings are a tab and a page (PR 2218 G2 M1).
+    'do not change the settings tab on GitHub', 'leave the settings page alone, no changes there', 'leave my settings/menus alone', 'cancel the settings panel change',
+    'I changed my mind about the settings page', 'the settings tab is fine as it is']) {
     const context = says(ctx, '1A');
     says(ctx, words, OTHER);
     askedOnce(await send(ctx, context, '1A'), '1A', words);
     assert.deepEqual(github.writes, [], words);
+    // A no ends that answer, and the question waits for the next one.
+    await answers(ctx, 'B');
   }
 });
 
@@ -91,16 +94,7 @@ test('red-first: the same for a yes that still stands, and for an answer typed i
 
 // ---- row 182: keeping governance on answers only a turn-off ----
 
-// remove toolkit's plan for the same repository and computer, and the owner's `answer` to Turn governance off first?.
-async function removing(t, ctx, answer, names = [SLUG]) {
-  const home = path.resolve(path.dirname(ctx.registryOptions.registryPath), '..', '..');
-  const r = removal(t, names.map(name => ({ repository: name, state: 'on' })), { home, transport: { canWrite: () => false }, rulesets: {} });
-  assert.equal(r.main(['plan']), 0, r.errors.join('\n'));
-  const code = r.code(), context = says(ctx, answer, REMOVING);
-  r.lines.length = 0;
-  await r.main(['turn-off', '--confirm', code, '--answers', `${/--answers "([^:"]+): ANSWER"/.exec(context)[1]}: ${answer}`, '--ticket', /--ticket ([0-9a-f]{32})/.exec(context)[1]]);
-  return r.lines.join('\n');
-}
+const removing = (t, ctx, answer, names) => removeChat(t, ctx, names)(answer);
 
 test('red-first: Keep all on for remove toolkit leaves an agreed settings fix as it was: it is applied, and no "no" is quoted', async t => {
   for (const [answer, names] of [['C', [SLUG]], ['B example-owner/one', [SLUG, 'example-owner/one']]]) {

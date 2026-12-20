@@ -30,11 +30,24 @@ const ANY = '*';
 // The name remove toolkit's question goes by in place of a repository's id (toolkit-remove.cjs). It is about every
 // governed repository, so words about any of them count for it too.
 const REMOVE_QUESTION = 'toolkit-remove';
-// What names a governance question in a chat that was shown none (#1546 row 177). Settings and answers count by
-// themselves, but not an app's own page or file of them ("the settings page does not load"), unless it is GitHub's or
-// the repository's. A list never holds every way to say it: "stop Toolkit from changing my repository" names none of
-// these, so there it is not heard (it is in a chat shown the question, where every message counts).
-const NAMES_IT = /\b(?:governance|rulesets?|branch (?:protection|rules?)|programme file|instruction copies|(?:github|repo|repository|branch)(?:'s)? settings?|(?:settings?|answers?)(?![ ./_-]?(?:pages?|screens?|tabs?|panels?|menus?|dialogs?|buttons?|icons?|json|toml|ya?ml|[cm]?[jt]sx?|py|css|html)\b))\b/i;
+// What names a governance question in a chat that was shown none (#1546 row 177). A list never holds every way to say it:
+// "stop Toolkit from changing my repository" names none of these, so there it is not heard (it is in a chat shown the
+// question, where every message counts).
+const NAMES_IT = /\b(?:governance|rulesets?|branch (?:protection|rules?)|programme file|instruction copies|settings?|answers?)\b/i;
+// An app's own page or file of settings or answers names none where the message plainly reports it broken or builds it
+// ("the settings page does not load"), and holds no word that may tell Toolkit to leave GitHub's, which is a page and a
+// tab too ("leave the settings page alone"; PR 2218 G2 M1). Anything else counts: that costs one question, missing it writes.
+const APP_PAGE = /\b(?:settings?|answers?)[ ./_-]?(?:(?:pages?|screens?|tabs?|panels?|menus?|dialogs?|buttons?|icons?)|(json|toml|ya?ml|[cm]?[jt]sx?|py|css|html))\b/gi;
+const BROKEN = /\b(?:(?:do|does|did|is|are|was|were|will|can) ?(?:not|n't)|won't|can't) (?:load|open|work|show|render|save|fit|scroll|respond)(?:ing)?\b/gi;
+const BUILDS = /\b(?:make|add|put|move|build|create|design|style|rename|typo|bug|blank|crash(?:es|ed)?)\b/i;
+const MAY_STOP = /\b(?:no|not|never|none|nothing|leave|stop|cancel|keep|hold|wait|undo|revert|skip|without|alone|off|back|toolkit|github|repo|repository|branch)\b|n't\b/i;
+function namesIt(text) {
+  if (!NAMES_IT.test(text)) return false;
+  if (NAMES_IT.test(text.replace(APP_PAGE, ' '))) return true;
+  const rest = text.replace(BROKEN, ' '), file = [...text.matchAll(APP_PAGE)].every(match => match[1]);
+  return MAY_STOP.test(rest) || !(file || rest !== text || BUILDS.test(text));
+}
+
 const MAX_WORDS = 200;
 // A record past this starts afresh, so it never grows without end; an answer given before that is asked about once.
 const MAX_RECORD = 64 * 1024;
@@ -133,7 +146,7 @@ class OwnerWords {
 
   // Adds one message to the record of each of `keys`. `said` is { by, sender, answer, to, off }: the chat it was said in
   // (null for a terminal), what its words are read from, the reference of the question that chat had open, and whether
-  // it only kept governance on (keptOn). Throws where neither the words nor that they were said can be saved.
+  // it kept governance on and says nothing more (keptOn). Throws where neither the words nor that they were said can be saved.
   #save(keys, said) {
     const entry = this.#entry(said);
     try { fs.mkdirSync(this.#folder, { recursive: true }); } catch { /* the writes below say so */ }
@@ -154,9 +167,9 @@ class OwnerWords {
   since(repositoryId, mark, sessionId = null) {
     const entries = this.#after(repositoryId, mark);
     if (!entries || entries.length > MAX_READ) return null;
-    // The message that kept governance on is also on the record as it was heard: it is the one message.
-    const kept = entries.filter(({ off, sender }) => off && sender);
-    return entries.filter(entry => entry.off || !kept.some(({ sender }) => util.isDeepStrictEqual(sender, entry.sender)))
+    // A message that kept governance on is also on the record as it was heard: it is the one message.
+    const one = ({ sender }) => { const same = entries.filter(entry => util.isDeepStrictEqual(sender, entry.sender)); return same.find(({ off }) => off) || same[0]; };
+    return entries.filter(entry => !entry.sender || one(entry) === entry)
       .map(entry => ({ ...entry, here: Boolean(sessionId) && entry.by === short(sessionId), text: this.#read(entry.sender, entry.answer) })).filter(({ text }) => text !== undefined);
   }
 
@@ -166,6 +179,20 @@ class OwnerWords {
     const record = sender ? recordSoon(sender, this.#now().getTime()) : null;
     if (!record?.own) return answer;
     return record.name === 'other' ? undefined : plainWords(afterReminders(record.text) ?? record.text);
+  }
+
+  // The whole text of the owner's message `sender` points to, or null where it cannot be read back.
+  whole(sender) {
+    const record = sender ? recordSoon(sender, this.#now().getTime()) : null;
+    return record?.own && record.name !== 'other' ? afterReminders(record.text) ?? record.text : null;
+  }
+
+  // The plain answer chat `sessionId` gave last, where its last message was nothing more: for an app that gives no pointer.
+  #plainBy(sessionId) {
+    try {
+      const said = [REMOVE_QUESTION, ANY].flatMap(key => this.#record(key).split('\n').filter(Boolean).map(line => JSON.parse(line)));
+      return said.filter(({ by }) => sessionId && by === short(sessionId)).sort((a, b) => a.at - b.at).at(-1)?.answer ?? null;
+    } catch { return null; }
   }
 
   #after(repositoryId, mark) {
@@ -213,16 +240,20 @@ class OwnerWords {
   // question open there. Throws where it cannot be saved.
   heard({ text, sender = null, sessionId = null, repositories = [], asked = false, to = null }) {
     const ids = [...new Set([...repositories, ...(sessionId ? this.#shownTo(sessionId) : [])])];
-    const keys = asked || ids.includes(ANY) || NAMES_IT.test(text) ? [ANY] : ids.length ? [...new Set([...ids, REMOVE_QUESTION])] : ids;
+    const keys = asked || ids.includes(ANY) || namesIt(text) ? [ANY] : ids.length ? [...new Set([...ids, REMOVE_QUESTION])] : ids;
     if (!keys.length) return;
     this.#save(keys, { by: sessionId ? short(sessionId) : null, sender, answer: answerIn(text), to });
     if (sessionId) this.shown(sessionId, repositories);
   }
 
-  // The owner's message `said` ({ sender, answer }) kept governance on for `repositories` (remove toolkit): words of theirs
-  // about each, which end a turn-off of it and nothing else.
-  keptOn({ sender = null, answer = null }, repositories) {
-    if (repositories.length) this.#save(repositories, { by: null, sender, answer: answerIn(answer ?? ''), to: REMOVE_QUESTION, off: true });
+  // The owner's message `sender` points to, in chat `sessionId`, kept governance on for `repositories` (remove toolkit).
+  // Where `only(text)` says it is nothing but that answer, it ends a turn-off of each and nothing else. With more in it, or
+  // where it cannot be read back, it stays the owner's newer words about each: a C that also said no to the settings fix
+  // once hid that no (PR 2218 G2 H1).
+  keptOn({ sender = null, sessionId = null }, repositories, only) {
+    if (!repositories.length) return;
+    const text = sender ? this.whole(sender) : this.#plainBy(sessionId), off = text !== null && only(text);
+    this.#save(repositories, { by: null, sender, answer: off ? answerIn(text) : null, to: REMOVE_QUESTION, ...(off ? { off } : {}) });
   }
 }
 
@@ -289,4 +320,4 @@ class KeptAnswers {
   }
 }
 
-module.exports = Object.freeze({ KeptAnswers, OwnerWords, REMOVE_QUESTION, answerIn });
+module.exports = Object.freeze({ KeptAnswers, OwnerWords, REMOVE_QUESTION, answerIn, plainWords });

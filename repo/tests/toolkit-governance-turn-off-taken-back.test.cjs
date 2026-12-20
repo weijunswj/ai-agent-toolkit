@@ -134,6 +134,28 @@ test('control: an A with nothing newer, or only said again, turns each repositor
   }
 });
 
+// PR 2218 G2 H1's siblings: one message that is an answer and says more, where the agent sends the answer alone.
+test('red-first: an A or a B for remove toolkit with more words around it turns nothing off before the owner says yes to it', async t => {
+  for (const [message, sent] of [['A, but leave example-owner/two alone', 'A'], ['not example-owner/two, otherwise A', 'A'], ['B example-owner/one, and wait with the rest', 'B example-owner/one'], ['1A? not sure yet', 'A']]) {
+    const { w, says, send } = removing(t);
+    const { out } = await send(says(message), sent);
+    assert.deepEqual(w.events(), [], message);
+    assert.ok(out.includes(`You said "${message}". Nothing was written.`), out);
+    assert.ok(askedOnce(out), out);
+    assert.deepEqual((await send(says('A, but not the second one'), 'A'), w.events()), [], 'nor a yes to that with more words');
+    await send(says('A'), 'A');
+    assert.deepEqual(touched(w), sent === 'A' ? NAMES : [NAMES[0]], message);
+  }
+});
+
+test('control: an answer for remove toolkit politely put is used at once', async t => {
+  for (const [message, sent, off] of [['A please', 'A', NAMES], ['ok, turn off all', 'A', NAMES], ['B one, thanks', 'B example-owner/one', [NAMES[0]]]]) {
+    const { w, says, send } = removing(t);
+    assert.doesNotMatch((await send(says(message), sent)).out, STILL, message);
+    assert.deepEqual(touched(w), off, message);
+  }
+});
+
 // One repository both `toolkit governance` (in two chats) and `remove toolkit` (removingIt) reach, with one set of records.
 function shared(t) {
   const ctx = governed(t), w = world();
@@ -238,6 +260,16 @@ test('red-first: with no Toolkit ruleset to take off, words said during the last
   await publish();
   assert.equal(reads, 2);
   assert.deepEqual(w.events, []);
+});
+
+test('red-first: the turn-off card\'s A with more words around it takes no ruleset off before a plain yes', async t => {
+  const { ctx, w, send } = shared(t);
+  await cli(ctx, w, ['off']);
+  const { out } = await send(heard(ctx, 'A, but keep the rulesets on', SESSION), 'A');
+  assert.deepEqual(w.events, []);
+  assert.ok(out.includes('You said "A, but keep the rulesets on". Nothing was written.'), out);
+  await send(heard(ctx, 'A', SESSION), 'A');
+  assert.ok(w.events.length > 0);
 });
 
 test('control: with nothing said since, the printed publish command still turns governance off', async t => {

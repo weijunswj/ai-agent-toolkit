@@ -47,6 +47,7 @@
 const crypto = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
+const util = require('node:util');
 const parts = require('./toolkit-remove-parts.cjs');
 const { HOST_LABELS } = require('./agent-host-markers.cjs');
 const { SECRET_SHAPES } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
@@ -549,12 +550,13 @@ async function turnOffChosen(removal, args, governed, { log, deps, turnoff, envi
     if (names === null) throw new AnswerError('The answer is not A (turn off all), B with repositories from the list, or C (keep all on)');
     return { turnOff: names.length ? [...names].sort().join(' ') : 'keep' };
   };
-  // A repository the owner's message (`said`, its ticket or its entry on the record of their words) kept on: an earlier
-  // answer that turned it off ends as after any words about it, and no other answer does.
-  const keep = (names, said) => replies.keptOn(said, names.map(turnoff.repositoryIdOf));
-  let { entry, answers, instead } = check.replied(question, ticket, args.answers);
+  // The repositories the owner's message (`sender`) kept on. Where `only(text)` says it is nothing but that answer, an
+  // earlier answer that turned one off ends and no other does; with more in it, it counts as any words about them.
+  const keep = (names, sender, only) => replies.keptOn(sender ?? null, names.map(turnoff.repositoryIdOf), only);
+  const chooses = names => text => util.isDeepStrictEqual(chosenRepositories(text, listed)?.sort(), [...names].sort());
+  let { entry, answers, instead, only } = check.replied(question, ticket, args.answers);
   const answer = (text = answers) => text.replace(REFERENCE_PREFIX, '').trim();
-  if (entry === false) { keep(listed, { sender: ticket.sender, answer: answer(args.answers) }); show([...bareLines(), '', ...keepLines()]); return 0; }
+  if (entry === false) { keep(listed, ticket.sender, only); show([...bareLines(), '', ...keepLines()]); return 0; }
   // No new answer in the reply, or a yes to Still go ahead? that other words came before: the earlier answer is asked
   // about again, with those words.
   if (!entry || (instead && chosenRepositories(answer(), listed) === null)) {
@@ -568,14 +570,14 @@ async function turnOffChosen(removal, args, governed, { log, deps, turnoff, envi
     throw new RemovalError('The answer is not A (turn off all), B with repositories from the list, or C (keep all on), so nothing was turned off. Ask the owner again in one line; their next own reply comes with a new ticket.');
   }
   if (!chosen.length) {
-    keep(listed, { sender: entry.sender, answer: answer() });
+    keep(listed, entry.sender, chooses([]));
     show(['**Turn governance off first**', `Kept on: ${listOf(listed)}. ${off.size ? 'Nothing more' : 'Nothing'} was turned off.`, ...bareLines(), '', ...keepLines()]);
     return 0;
   }
   const transport = deps.transport || new (require('./toolkit-governance-proposal.cjs').GitHubProposalTransport)();
   const records = deps.records || new turnoff.TurnOffRecords({ registryOptions });
   const lines = ['**Turn governance off first**'], opened = [], stopped = [];
-  const under = { mark: entry.words ?? null, chosen: parse(answer()), parse, first: answer(), to: [reference, entry.question], asked: Boolean(entry.question) };
+  const under = { mark: entry.words ?? null, chosen: parse(answer()), parse, first: answer(), to: [reference, entry.question], asked: Boolean(entry.question), sender: entry.sender };
   const bare = [], done = [];
   let more = null;
   for (const name of chosen) {
@@ -600,12 +602,12 @@ async function turnOffChosen(removal, args, governed, { log, deps, turnoff, envi
     // The owner said more since: no further repository is turned off, and what was already done is said.
     const left = { ...more, part: done.length > 0 };
     show([...(lines.length > 1 ? lines : []), ...bareLines([...off].filter(name => !bare.includes(name))), ...(more.no ? [noLine(left)] : [])]);
-    if (more.no) keep(chosen.filter(name => !done.includes(name)), more.from);
+    if (more.no) keep(chosen.filter(name => !done.includes(name)), more.from.sender, () => true);
     else check.ask(left, { entry: { ...entry, bank_reference: reference, part: left.part }, answer: answer() }, {}, 'Say remove toolkit to be asked again.');
     show(['', ...(more.no ? keepLines() : [AGENT_LINE, ...(check.asking ? ['- Put the line and the question above in your closing message as printed and end your turn. The owner\'s own reply comes with a one-use ticket and the exact turn-off command: send it as that says. Never answer for them.'] : ['- Show the owner the line above and end your turn.']), ...startedLines()])]);
     return 0;
   }
-  keep(listed.filter(name => !chosen.includes(name)), { sender: entry.sender, answer: answer() });
+  keep(listed.filter(name => !chosen.includes(name)), entry.sender, chooses(chosen));
   lines.push(...bareLines([...off].filter(name => !chosen.includes(name))));
   lines.push('', AGENT_LINE);
   if (opened.length) {

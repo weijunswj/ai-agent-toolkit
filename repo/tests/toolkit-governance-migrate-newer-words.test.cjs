@@ -13,6 +13,7 @@ const test = require('node:test');
 
 const { makeGoverned } = require('./toolkit-governed-fixture-support.cjs');
 const { says } = require('./support/governance-summary-fixture.cjs');
+const { removal, SESSION: REMOVING } = require('./support/governance-turn-off-fixture.cjs');
 const scripts = path.join(__dirname, '..', 'scripts');
 const { ToolkitGovernanceCli } = require(path.join(scripts, 'toolkit-governance.cjs'));
 const ruleset = require(path.join(scripts, 'toolkit-governance-ruleset.cjs'));
@@ -44,7 +45,7 @@ function projects(t) {
     const code = await cli.main(['migrate', '--root', folder]);
     return { code, out, asked };
   };
-  return { ctx, migrate, written, secured };
+  return { ctx, home, migrate, written, secured };
 }
 
 test('red-first: a no typed in a chat while migrate writes the first repository stops the others, after one question', async t => {
@@ -80,4 +81,23 @@ test('control: words said before the owner pressed Enter, and about other work, 
   assert.deepEqual(secured, SLUGS);
   assert.equal(asked.length, 1);
   assert.doesNotMatch(out, /Nothing (?:more )?was written/);
+});
+
+// PR 2218 G2 H1: the message is an answer to another question and says no to this too.
+test('red-first: a Keep all on for remove toolkit that also says no to the settings stops the rest; a plain one does not', async t => {
+  for (const [message, writes] of [['C, and do not touch my GitHub settings either', 1], ['leave them all as they are now, C', 1], ['C', 3]]) {
+    const { ctx, home, migrate, written } = projects(t);
+    const r = removal(t, SLUGS.map(repository => ({ repository, state: 'on' })), { home, transport: {}, rulesets: {} });
+    assert.equal(r.main(['plan']), 0, r.errors.join('\n'));
+    const code = r.code();
+    const during = slug => {
+      if (slug !== SLUGS[0]) return;
+      const context = says(ctx, message, REMOVING);
+      r.main(['turn-off', '--confirm', code, '--answers', `${/--answers "([^:"]+): ANSWER"/.exec(context)[1]}: C`, '--ticket', /--ticket ([0-9a-f]{32})/.exec(context)[1]]);
+      assert.match(r.lines.join('\n'), /^Kept on: /m, r.errors.join('\n'));
+    };
+    const { out } = await migrate([true, false], { during });
+    assert.deepEqual(written, SLUGS.slice(0, writes), message);
+    if (writes === 1) assert.equal(MORE.exec(out)?.[1], message, out);
+  }
 });

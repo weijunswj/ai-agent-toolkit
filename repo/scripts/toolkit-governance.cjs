@@ -731,7 +731,7 @@ class ToolkitGovernanceCli {
     let code = null, more = null;
     this.#replies.drop();
     try {
-      ({ result: code = null, more = null } = await this.#later.under(state, { mark: entry.words ?? null, chosen, parse: view.parse, first: saidIn({ answer }), to: [reference, entry.bank_reference, entry.question], asked: Boolean(entry.question) }, () => {
+      ({ result: code = null, more = null } = await this.#later.under(state, { mark: entry.words ?? null, chosen, parse: view.parse, first: saidIn({ answer }), to: [reference, entry.bank_reference, entry.question], asked: Boolean(entry.question), sender: entry.sender }, () => {
         if (lead) this.#print(false, {}, lead);
         return this.#applyView(view, state, chosen, found);
       }));
