@@ -388,52 +388,200 @@ function braceGroup(text) {
 // for twice (built and scanned). Quoted and backslash-escaped braces are not expanded, as in bash, but a
 // `$(...)` or backtick span is a command of its own, also inside double quotes (`"$(echo {a,b})"`), and
 // the word around it goes on after it. A `#` at a word's start opens a comment, whose quote marks and
-// brackets mean nothing, but cmd.exe has no comments. The shell reader takes a heredoc's body, and a
-// PowerShell here-string's, out of the command before it reads words (toolkit-shell-call.cjs readScript),
-// so a quote mark in a body opens nothing there. The checks read a command with its spans as text and
-// with them as commands, so the cost is the highest over those readings, with comments read and skipped,
-// and with heredoc bodies read and skipped.
+// brackets mean nothing, but cmd.exe has no comments. So the cost is the highest over the readings with
+// spans as text and as commands, with comments read and skipped, with the bodies of heredocs and PowerShell
+// here-strings read and taken out, and the reading the shell reader itself makes (readerTexts, readerCost).
 // A command whose words may spend more than half the reader's brace budget floor (braceBudget's 65,536,
 // with the rest of the budget left for the words without groups) may be refused by the merge hold or
 // the closure check as unreadable, whatever its words, so it is flagged (BRACE_COST_LIMIT).
 const BRACE_COST_LIMIT = 65536 / 2;
 const SEQUENCE_ITEMS = 64;
 function braceCost(text) {
+  const { source } = withoutDocuments(text);
   const spanReadings = /`|\$\(/.test(text) ? [false, true] : [false];
   const commentReadings = text.includes('#') ? [false, true] : [false];
-  const documentReadings = /<<|@['"]/.test(text) ? [null, documentLines(text)] : [null];
-  return Math.max(...spanReadings.flatMap((spans) => commentReadings.flatMap((comments) => documentReadings.map((documents) => braceReadingCost(text, spans, comments, documents)))));
+  const readings = [...new Set([text, source])].flatMap((one) => spanReadings.flatMap((spans) => commentReadings.map((comments) => braceReadingCost(one, spans, comments))));
+  return Math.max(...readings, readerCost(text));
 }
-// The text's lines as the shell reader splits them (on LF or CRLF), with where each starts, and the last
-// line each text stands on, as written and with leading tabs taken off (for `<<-`).
-function documentLines(text) {
-  const lines = text.split(/\r?\n/);
-  const starts = [0];
-  for (let at = text.indexOf('\n'); at !== -1; at = text.indexOf('\n', at + 1)) starts.push(at + 1);
-  const last = new Map(); const lastTabbed = new Map();
-  lines.forEach((line, index) => { last.set(line, index); lastTabbed.set(line.replace(/^\t+/, ''), index); });
-  const lineAt = (at) => { let low = 0; let high = starts.length - 1; while (low < high) { const middle = (low + high + 1) >> 1; if (starts[middle] <= at) low = middle; else high = middle - 1; } return low; };
-  return { lines, starts, last, lastTabbed, lineAt };
-}
-// A heredoc opener as the shell reader reads one (documentOpening), and the rest of a here-string's line.
+// The shell reader's own steps (toolkit-shell-call.cjs), written out because that module may be what stalls.
+// Each stays linear in the text, and a test compares the screen with what the real checks refuse.
 const HEREDOC_OPENER = /<<(-?)[^\S\n]*(?:(['"])([^'"\n]+)\2|(\\?)([A-Za-z_][\w.-]*))/y;
-const LINE_REST_BLANK = /[^\S\n]*(?:\n|$)/y;
-// The cost of one reading: `spans` reads each `$(...)` and backtick span as commands, `comments` skips
-// each comment, to its line's end or the backtick that ends the span it stands in, and `documents` (the
-// text's documentLines) skips each heredoc or here-string body, as the shell reader does: from the line
-// after the first opener on a line to the first later line that ends it, when one does.
-function braceReadingCost(text, spans, comments, documents) {
+const LINE_REST_BLANK = /\s*$/y;
+// The first heredoc or here-string a line opens (documentOpening), or null. `state` holds the quote and the
+// $(...) frames the lines before it left open. The rest of the line after an opener is never read, so a quote
+// mark there opens nothing for the lines below.
+function documentOpening(line, state) {
+  for (let i = 0; i < line.length; i += 1) {
+    const char = line[i];
+    if (state.quote !== "'" && (char === '\\' || char === '`')) { i += 1; continue; }
+    if (state.quote !== "'" && char === '$' && line[i + 1] === '(') { state.frames.push({ quote: state.quote, depth: 1 }); state.quote = ''; i += 1; continue; }
+    if (state.quote) { if (char === state.quote) state.quote = ''; continue; }
+    if (char === '#' && (i === 0 || /[\s;&|{}()]/.test(line[i - 1]))) return null;
+    if (char === '@' && (line[i + 1] === "'" || line[i + 1] === '"')) {
+      LINE_REST_BLANK.lastIndex = i + 2;
+      if (LINE_REST_BLANK.test(line)) return { index: i, length: 2, marker: `${line[i + 1]}@`, tabbed: false, stand: "'d'" };
+    }
+    if (char === '<' && line[i + 1] === '<' && line[i - 1] !== '<' && line[i + 2] !== '<') {
+      HEREDOC_OPENER.lastIndex = i;
+      const doc = HEREDOC_OPENER.exec(line);
+      if (doc) return { index: i, length: doc[0].length, marker: doc[3] ?? doc[5], tabbed: Boolean(doc[1]), stand: ' d ' };
+    }
+    if (char === "'" || char === '"') { state.quote = char; continue; }
+    const frame = state.frames.at(-1);
+    if (frame && char === '(') frame.depth += 1;
+    if (frame && char === ')') { frame.depth -= 1; if (!frame.depth) state.quote = state.frames.pop().quote; }
+  }
+  return null;
+}
+// The text with each document that a later line ends taken out, with the lines that opened those and their bodies.
+function withoutDocuments(text) {
+  if (!/<<|@['"]/.test(text)) return { source: text, openers: [], bodies: [] };
+  const lines = text.split(/\r?\n/);
+  const untabbed = (line) => line.replace(/^\t+/, '');
+  const last = new Map(); const lastUntabbed = new Map();
+  lines.forEach((line, index) => { last.set(line, index); lastUntabbed.set(untabbed(line), index); });
+  const state = { quote: '', frames: [] };
+  const kept = []; const openers = []; const bodies = [];
+  for (let n = 0; n < lines.length; n += 1) {
+    const line = lines[n];
+    const opened = documentOpening(line, state);
+    if (!opened || ((opened.tabbed ? lastUntabbed : last).get(opened.marker) ?? -1) <= n) { kept.push(line); continue; }
+    let end = n + 1;
+    while ((opened.tabbed ? untabbed(lines[end]) : lines[end]) !== opened.marker) end += 1;
+    openers.push(line.slice(0, opened.index) + opened.stand + line.slice(opened.index + opened.length));
+    kept.push(openers.at(-1));
+    bodies.push(lines.slice(n + 1, end).join('\n'));
+    n = end;
+  }
+  return { source: kept.join('\n'), openers, bodies };
+}
+// The texts the reader splits into words (readScript): the command without its documents, comments, $(...) and
+// backtick spans, each line that opens a document, then each span and document body as a text of its own, as
+// deep as the reader goes.
+const READER_DEPTH = 5;
+function readerTexts(text) {
+  const read = [];
+  let level = [text];
+  for (let depth = 0; level.length && depth < READER_DEPTH; depth += 1) {
+    const inner = [];
+    for (const one of level) {
+      const { source, openers, bodies } = withoutDocuments(one);
+      for (const body of bodies) inner.push(body);
+      for (const line of openers) read.push(line);
+      read.push(withoutSpans(source, inner));
+    }
+    level = inner.filter((one) => one.includes('{'));
+  }
+  return read;
+}
+const commentEnd = (text, at) => { const end = text.indexOf('\n', at); return end < 0 ? text.length : end; };
+function withoutSpans(source, inner) {
+  const kept = []; let from = 0; let quote = ''; let backticks = true;
+  const replace = (at, to, by) => { kept.push(source.slice(from, at), by); from = to; };
+  for (let at = 0; at < source.length; at += 1) {
+    const char = source[at];
+    if (quote === "'") { if (char === "'") quote = ''; continue; }
+    if (char === '$' && source[at + 1] === '(') {
+      const end = spanEnd(source, at + 2);
+      if (end < 0) break;
+      inner.push(source.slice(at + 2, end)); replace(at, end + 1, 'span'); at = end; continue;
+    }
+    if (char === '`' && backticks) {
+      let end = at + 1;
+      while (end < source.length && source[end] !== '`') end += source[end] === '\\' ? 2 : 1;
+      if (end < source.length) { inner.push(source.slice(at + 1, end)); replace(at, end + 1, 'span'); at = end; continue; }
+      backticks = false;
+    }
+    // A backtick that opens no span is an escape to the reader, as a backslash is.
+    if (char === '\\' || char === '`') { at += 1; continue; }
+    if (quote) { if (char === quote) quote = ''; continue; }
+    if (char === "'" || char === '"') quote = char;
+    else if (char === '#' && (at === 0 || /[\s;&|{}]/.test(source[at - 1]))) { const end = commentEnd(source, at); replace(at, end, ''); at = end - 1; }
+  }
+  kept.push(source.slice(from));
+  return kept.join('');
+}
+// Where the `)` that ends a $(...) span stands, or -1. A `$(` inside quotes there opens nothing of its own.
+function spanEnd(source, from) {
+  let depth = 1; let quote = '';
+  for (let at = from; at < source.length; at += 1) {
+    const char = source[at];
+    if (quote !== "'" && (char === '\\' || char === '`')) { at += 1; continue; }
+    if (quote) { if (char === quote) quote = ''; continue; }
+    if (char === "'" || char === '"') quote = char;
+    else if (char === '#' && /[\s;&|{}()]/.test(source[at - 1])) at = commentEnd(source, at) - 1;
+    else if (char === '(') depth += 1;
+    else if (char === ')') { depth -= 1; if (!depth) return at; }
+  }
+  return -1;
+}
+// No cost when the reader's own words spend less than half its budget (braceBudget), else a cost past any limit.
+function readerCost(text) {
+  const braces = { left: 4 * text.length + BRACE_COST_LIMIT };
+  try { for (const one of readerTexts(text)) spendBraces(one, braces); } catch { return Infinity; }
+  return braces.left > 0 ? 0 : Infinity;
+}
+// Expands the braced words of one such text as the reader splits them (shellCommands): a word with one unquoted
+// `{` has all its groups expanded, the quoted ones too, since its quote marks are gone by then, and `<` and `>`
+// end no word.
+function spendBraces(text, braces) {
+  if (!text.includes('{')) return;
+  let quote = ''; let began = false; let braced = false; let word = '';
+  const endWord = () => { if (braced) braceWords(word, braces); word = ''; braced = false; began = false; };
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text[at]; const next = text[at + 1];
+    if (quote !== "'" && next && (char === '`' || (char === '\\' && (quote ? '"\\$`\n' : ' \t\r\n"\'\\;&|()<>').includes(next)))) {
+      if (next !== '\n') { word += next; began = true; }
+      at += 1; continue;
+    }
+    if (quote) { if (char === quote) quote = ''; else word += char; continue; }
+    if (char === "'" || char === '"') { quote = char; began = true; continue; }
+    if (char === '#' && !began) { at = commentEnd(text, at) - 1; continue; }
+    if (/[\s;|()]/.test(char) || (char === '&' && !/[<>]/.test(text[at - 1] || ''))) { endWord(); continue; }
+    if (char === '{') braced = true;
+    word += char; began = true;
+  }
+  endWord();
+}
+// Copies of the reader's brace expansion, which a test keeps the same.
+const MAX_BRACE_WORDS = 64;
+const braceLimit = () => new RangeError('The brace budget is spent.');
+function firstBraceGroup(word) {
+  const open = []; let first = null;
+  for (let index = 0; index < word.length; index += 1) {
+    const char = word[index];
+    if (char === '{') open.push({ at: index, commas: [] });
+    else if (char === ',' && open.length) open[open.length - 1].commas.push(index);
+    else if (char === '}' && open.length) {
+      const group = open.pop();
+      const items = group.commas.length || index - group.at > 32 ? null : braceSequence(word.slice(group.at + 1, index));
+      if ((group.commas.length || items) && (!first || group.at < first.at)) first = { at: group.at, close: index, commas: group.commas, items };
+    }
+  }
+  return first;
+}
+function braceWords(word, braces) {
+  const pending = [word]; const done = [];
+  while (pending.length && done.length < MAX_BRACE_WORDS) {
+    if (braces.left <= 0) throw braceLimit();
+    const top = pending[pending.length - 1];
+    if (typeof top !== 'string') {
+      if (top.next >= top.count) { pending.pop(); continue; }
+      const current = top.before + top.item(top.next) + top.after;
+      top.next += 1; braces.left -= current.length + 1; pending.push(current); continue;
+    }
+    pending.pop(); braces.left -= top.length + 1;
+    const group = firstBraceGroup(top);
+    if (!group) { if (top) done.push(top); continue; }
+    const cuts = [group.at, ...group.commas, group.close];
+    pending.push({ before: top.slice(0, group.at), after: top.slice(group.close + 1), next: 0, count: group.items ? group.items.length : cuts.length - 1, item: (k) => (group.items ? group.items[k] : top.slice(cuts[k] + 1, cuts[k + 1])) });
+  }
+  return done.length ? done : [word];
+}
+// The cost of one reading: `spans` reads each `$(...)` and backtick span as commands, and `comments` skips
+// each comment, to its line's end or the backtick that ends the span it stands in.
+function braceReadingCost(text, spans, comments) {
   let total = 0; let start = 0; let groups = 0; let product = 1; let quote = ''; let open = [];
-  let skipFrom = -1; let skipTo = -1; let openedLine = -1;
-  // The body of the document an opener at `at` opens, on the lines after `line`, ending at `marker`.
-  const openDocument = (line, marker, tabbed) => {
-    if (((tabbed ? documents.lastTabbed : documents.last).get(marker) ?? -1) <= line) return false;
-    let end = line + 1;
-    while ((tabbed ? documents.lines[end].replace(/^\t+/, '') : documents.lines[end]) !== marker) end += 1;
-    skipFrom = documents.starts[line + 1];
-    skipTo = end + 1 < documents.starts.length ? documents.starts[end + 1] : text.length;
-    return true;
-  };
   const endWord = (at) => {
     if (groups) total += 2 * (groups + 1) * product * (at - start + 1);
     groups = 0; product = 1; open = []; start = at + 1;
@@ -443,8 +591,6 @@ function braceReadingCost(text, spans, comments, documents) {
   const enter = (end, at) => { inside.push({ end, parens: 0, start, groups, product, quote, open }); groups = 0; product = 1; quote = ''; open = []; start = at + 1; };
   const leave = (at) => { endWord(at); ({ start, groups, product, quote, open } = inside.pop()); };
   for (let at = 0; at < text.length; at += 1) {
-    // A document's body, and the line that ends it, are not read.
-    if (skipFrom !== -1 && at >= skipFrom) { at = skipTo - 1; skipFrom = -1; continue; }
     const char = text[at];
     if (quote === "'") { if (char === "'") quote = ''; continue; }
     if (comments && char === '#' && !quote && at === start) {
@@ -467,25 +613,6 @@ function braceReadingCost(text, spans, comments, documents) {
       // `\n` ends the word, which leaves the same state.)
       if (comments && text[at + 1] === '\n' && at === start) { at += 1; start = at + 1; continue; }
       at += 1; continue;
-    }
-    if (documents && (char === '<' || char === '@')) {
-      const line = documents.lineAt(at);
-      if (line !== openedLine) {
-        if (char === '<' && text[at + 1] === '<' && text[at - 1] !== '<' && text[at + 2] !== '<') {
-          HEREDOC_OPENER.lastIndex = at;
-          const opener = HEREDOC_OPENER.exec(text);
-          if (opener) {
-            openedLine = line;
-            if (openDocument(line, opener[3] ?? opener[5], Boolean(opener[1]))) { endWord(at); at += opener[0].length - 1; start = at + 1; continue; }
-          }
-        } else if (char === '@' && (text[at + 1] === "'" || text[at + 1] === '"')) {
-          LINE_REST_BLANK.lastIndex = at + 2;
-          if (LINE_REST_BLANK.test(text)) {
-            openedLine = line;
-            if (openDocument(line, `${text[at + 1]}@`, false)) { at += 1; continue; }
-          }
-        }
-      }
     }
     if (char === "'" || char === '"') { quote = char; continue; }
     if (char === '$' && text[at + 1] === "'") { quote = '$'; at += 1; continue; }
