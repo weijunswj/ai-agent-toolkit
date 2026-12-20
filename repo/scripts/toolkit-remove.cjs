@@ -577,7 +577,7 @@ async function turnOffChosen(removal, args, governed, { log, deps, turnoff, envi
   const transport = deps.transport || new (require('./toolkit-governance-proposal.cjs').GitHubProposalTransport)();
   const records = deps.records || new turnoff.TurnOffRecords({ registryOptions });
   const lines = ['**Turn governance off first**'], opened = [], stopped = [];
-  const under = { mark: entry.words ?? null, chosen: parse(answer()), parse, first: answer(), to: [reference, entry.question], asked: Boolean(entry.question), sender: entry.sender };
+  const under = { mark: entry.words ?? null, chosen: parse(answer()), parse, first: answer(), to: [reference, entry.question], asked: entry.question, confirmed: entry.confirmed, sender: entry.sender };
   const bare = [], done = [];
   let more = null;
   for (const name of chosen) {
