@@ -415,6 +415,25 @@ test('red-first (row 143): on a task with more than 20 PRs a reviewed PR never r
   assert.equal(line(unknown), 'none at this head');
 });
 
+// PR 2207 G2 L5 (#1808 row 150): a G2 return the controller had not consumed counted as no review, so after a push the
+// line read `none yet`. Red on 3.331.8.
+test('red-first (row 150): a G2 return not recorded as a verdict yet counts as a review of its head', () => {
+  const [SHA_B, SHA_C] = ['b'.repeat(40), 'c'.repeat(40)];
+  const start = childDoc({ lifecycle: 'ACTIVE', fence: { writer: 'fixture', epoch: 1 }, pr: { number: 901, state: 'OPEN', head: SHA_B } });
+  const gate = (doc, assignment, role, atHead) => state.recordReturn(state.assignGate(doc, { assignment, role }), { returnId: `r-${assignment}`, assignment, atHead });
+  const at = (doc, sha) => state.notePrHeads({ ...doc, pr: { ...doc.pr, head: sha } }, [{ pr: 901, head: sha }]);
+  const line = doc => /Review (.*?) · UAT/.exec(state.renderPrStatusBlockBody(901, doc.pr.head, [{ issue: 806, child: doc }]))[1];
+  const built = at(gate(start, 'g1-a', 'G1', SHA_B), SHA_B);
+  assert.equal(line(built), 'none yet', 'a builder return is no review');
+  const returned = gate(state.interruptGate(built, { reason: 'reviewed next' }), 'g2-a', 'G2', SHA_B);
+  assert.equal(line(returned), 'returned at bbbbbbb, no verdict recorded');
+  assert.equal(line(at(returned, SHA_C)), 'none at this head (an earlier head was reviewed)');
+  // Its head is kept past the limit as a recorded verdict's is.
+  const many = Array.from({ length: 30 }, (_, push) => (push + 1).toString(16).padStart(40, 'd')).reduce(at, returned);
+  assert.ok(many.private.pr_heads.some(entry => entry.head === SHA_B));
+  assert.equal(line(many), 'none at this head (an earlier head was reviewed)');
+});
+
 test('a PR page puts STATUS and AGENT CONTEXT under the description, and moves them back there when text is added below', () => {
   const nav = state.renderBlock(state.renderPrNavBlockBody([[421, 806]], 900), VERSION, state.NAV_BLOCK_NAME);
   const status = state.renderBlock(state.renderPrStatusBlockBody(900, SHA_A, [{ issue: 806, child: null }]), VERSION);
