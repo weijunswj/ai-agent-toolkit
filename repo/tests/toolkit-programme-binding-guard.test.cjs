@@ -97,7 +97,7 @@ test('programme-state.cjs keeps exactly these top-level requires, each light eno
     [26, "const { OTHER_COMMENTS } = require('./decision-tags.cjs');"],
     [27, "const { ProgrammeError, resolveExecutable } = require('./resolve-executable.cjs');"],
     [28, "const queueNumbers = require('./programme-queue-numbers.cjs');"],
-    [29, "const { MAIN, TaskJobs, jobsProblems, sliceText, taskPrHeads } = require('./programme-jobs.cjs');"],
+    [29, "const { MAIN, TaskJobs, jobsProblems, sliceText, taskPrHeads, withHeads } = require('./programme-jobs.cjs');"],
   ]);
   // The queue numbers load with it because the record shapes name their retired fields; they load nothing in turn.
   const loaded = require('node:child_process').spawnSync(process.execPath, ['-e', `const before = Object.keys(require.cache).length; require(${JSON.stringify(path.join(path.dirname(STATE_FILE), 'programme-queue-numbers.cjs'))}); console.log(Object.keys(require.cache).length - before)`], { encoding: 'utf8' });

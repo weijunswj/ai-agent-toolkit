@@ -26,7 +26,7 @@ const { DEFAULT_THRESHOLD, INDEX_COMMENT_MARKER, DIRECTORY_COMMENT_MARKER, MAX_I
 const { OTHER_COMMENTS } = require('./decision-tags.cjs');
 const { ProgrammeError, resolveExecutable } = require('./resolve-executable.cjs');
 const queueNumbers = require('./programme-queue-numbers.cjs');
-const { MAIN, TaskJobs, jobsProblems, sliceText, taskPrHeads } = require('./programme-jobs.cjs');
+const { MAIN, TaskJobs, jobsProblems, sliceText, taskPrHeads, withHeads } = require('./programme-jobs.cjs');
 const SAFE_LIMIT = 55000;
 // The hold on a programme page that only the cloud sweep may archive (Reconciler.archiveReadOnly), when
 // the rows waiting for it would take the page to the size limit.
@@ -1959,6 +1959,9 @@ function notePrHeads(child, seen = []) {
   return child;
 }
 
+// The heads a command read live (`seen`) kept on a task with named jobs, so each job keeps the pull request it named.
+const keepHeads = (next, seen = []) => (next && seen.length && jobsOf(next).named ? notePrHeads(withHeads(next, seen)) : next);
+
 // A merged task the controller keeps open on purpose: why, since when, and the merged or closed PRs
 // it was set over (the write stamps both). It lives in the child's private part, which every Toolkit
 // reader accepts, so no reader refuses a document that carries it; this Toolkit shows it on the task
@@ -2473,10 +2476,10 @@ function isLaneHolder(child, writer, outcome) {
 }
 
 // A recorded head nothing is bound to yet: no gate return, review or UAT names it, in the job that holds the
-// tracked pull request (TaskJobs final).
+// tracked pull request (TaskJobs forPr).
 function headUnbound(child) {
   if (!child) return true;
-  const { gate, uat, review } = jobsOf(child).final();
+  const { gate, uat, review } = jobsOf(child).forPr(child.pr?.number);
   return !(gate?.returns || []).length && !uat?.state && !review?.state && !(review?.verdicts || []).length;
 }
 
@@ -2535,9 +2538,9 @@ function assignmentUsed(doc, id) {
 }
 
 // Two jobs of a task never share an assignment or a pull request: an assignment ID another job used, or a
-// `forPr` another job holds, is refused before job `name` takes it.
-function refuseShared(doc, name, { assignment, forPr = null }) {
-  const jobs = jobsOf(doc);
+// `forPr` another job holds, is refused before job `name` takes it. `seen`: the heads read live (programme-job-heads.cjs).
+function refuseShared(doc, name, { assignment, forPr = null, seen = [] }) {
+  const jobs = jobsOf(withHeads(doc, seen));
   const used = jobs.ofAssignment(assignment);
   if (used !== null && used !== name) throw new ProgrammeError('USAGE', `Assignment ${assignment} was used before, on ${sliceText(used)} of #${doc.issue}; every assignment needs a new id.`);
   const holder = forPr === null ? null : jobs.holderOf(forPr, name);
@@ -2552,7 +2555,7 @@ function assignGate(doc, { slice = null, ...start }) {
   if (!GATE_ROLES.includes(start.role)) throw new ProgrammeError('USAGE', '--role must be G0, G1 or G2.');
   const name = assignedJob(doc, { slice, supersede: start.supersede });
   refuseShared(doc, name, start);
-  return changeJob(doc, name, view => assignJob(view, { slice, ...start }));
+  return keepHeads(changeJob(doc, name, view => assignJob(view, { slice, ...start })), start.seen);
 }
 // The job an assign acts on: the one `slice` names, new or not; a --supersede that names none replaces the only
 // live one, never one of two; anything else is the task's own.
@@ -2592,7 +2595,7 @@ function reopenGate(doc, { slice = null, ...again }) {
   needsReason(again.reason, 'reopen');
   const name = reopenedJob(doc, { slice, assignment: again.assignment });
   if (again.assignment) refuseShared(doc, name, again);
-  return changeJob(doc, name, view => reopenJob(view, again));
+  return keepHeads(changeJob(doc, name, view => reopenJob(view, again)), again.seen);
 }
 
 function reopenJob(doc, { reason, assignment = null, role = null, now = null, forPr = null }) {
@@ -2655,7 +2658,7 @@ function interruptJob(doc, { reason }) {
 function gateReturns() {
   const { GateReturns } = require('./programme-gate-returns.cjs');
   return new GateReturns({ LIVE_GATE_STATES, ASSIGNMENT_ID, RETURN_ID, SESSION_HASH, VERDICTS, isDecisionHolder, jobsOf, shortSha,
-    changeJob, assignmentRole, logGate, needsReason, clone, optional, isInt, isObject, isSha, isText });
+    changeJob, keepHeads, assignmentRole, logGate, needsReason, clone, optional, isInt, isObject, isSha, isText });
 }
 const recordReturn = (...args) => gateReturns().recordReturn(...args);
 const consumeReturn = (...args) => gateReturns().consumeReturn(...args);
@@ -3220,13 +3223,17 @@ function gatesWorking(parent, docs, board) {
 // Lanes in use: one per gate chat working now (gatesWorking). Every reader of the lane setting counts here.
 function lanesInUse(parent, docs, board) { return gatesWorking(parent, docs, board).length; }
 
-// The tasks whose finished build waits for a review nobody has started (reviewDueOf), lowest issue first: a
-// free lane goes to one of these before a new plan or build (INT-TK421-1738). A reviewer assigned and not yet at
-// work (`unbound`) already holds its lane, so it is not listed.
-function reviewsDue(parent, docs, now) {
-  return parent.outcomes.filter(outcome => { const doc = docs.get(outcome.issue); return doc && !isFinished(outcome, doc) && reviewsDueOf(doc, now).some(({ due }) => !due.unbound); })
-    .map(outcome => outcome.issue).sort((a, b) => a - b);
+// The finished builds that wait for a review nobody has started (reviewDueOf): [{ issue, slice }], one per job,
+// lowest issue first, `slice` null on a task with one job. A free lane goes to one of these before a new plan or
+// build (INT-TK421-1738). A reviewer assigned and not yet at work (`unbound`) already holds its lane, so it is not listed.
+function reviewsWaiting(parent, docs, now) {
+  return parent.outcomes.flatMap(outcome => {
+    const doc = docs.get(outcome.issue);
+    return doc && !isFinished(outcome, doc) ? reviewsDueOf(doc, now).filter(({ due }) => !due.unbound).map(({ name }) => ({ issue: outcome.issue, slice: jobsOf(doc).named ? name : null })) : [];
+  }).sort((a, b) => a.issue - b.issue);
 }
+// Their task numbers: a task with two waiting reviews is there twice, as it needs two lanes.
+const reviewsDue = (...args) => reviewsWaiting(...args).map(({ issue }) => issue);
 
 // The task to start next, or null (INT-TK421-1526): the lowest queue number that can start (pickOrder, nextPick).
 // A task that is finished, has a live gate, is in `skip` (named elsewhere) or has a native blocked-by still open
@@ -7023,11 +7030,16 @@ class ProgrammeGraphReader {
   // every other failed read throws.
   // `open`: only the open ones.
   commitPullRequests(sha, { open = false } = {}) {
+    return [...new Set(this.commitPulls(sha).filter(pr => !open || pr?.state === 'open').map(pr => pr?.number).filter(number => Number.isSafeInteger(number) && number > 0))];
+  }
+
+  // The same pull requests as GitHub lists them, each with its head, base and body.
+  commitPulls(sha) {
     if (!/^[0-9a-f]{40}$/.test(String(sha || ''))) throw new ProgrammeError('GH_FAILED', 'A commit\'s pull requests are read only for a full commit SHA.');
     const response = this.transport.request('GET', `repos/${this.repository}/commits/${sha}/pulls?per_page=100`);
     if (response.status === 422 && response.json?.message === `No commit found for SHA: ${sha}`) return [];
     if (response.status !== 200 || !Array.isArray(response.json)) throw ghFailure(response, `Reading the pull requests of commit ${sha.slice(0, 7)}`);
-    return [...new Set(response.json.filter(pr => !open || pr?.state === 'open').map(pr => pr?.number).filter(number => Number.isSafeInteger(number) && number > 0))];
+    return response.json;
   }
 
   // Open pull requests with their bodies, for PRs that reference an outcome the state does not track.
@@ -7917,8 +7929,8 @@ function readyHeadOpen(doc, head, openHeads = null) {
 // (returned as `unbound`: { assignment, at }). Once it binds (ACTIVE) or ends, it counts again.
 // Before those gate-order rules, the head must still be open work (readyHeadOpen); `openHeads` is the
 // set of every open pull request's head in the repository, where the caller read it. `doc` is one job's document;
-// reviewsDueOf reads every job of a task: [{ doc, due }], each with the document of the job that owes it.
-const reviewsDueOf = (doc, ...facts) => jobsOf(doc).views().map(({ doc: view }) => ({ doc: view, due: reviewDueOf(view, ...facts) })).filter(entry => entry.due);
+// reviewsDueOf reads every job of a task: [{ name, doc, due }], each with the name and document of the job that owes it.
+const reviewsDueOf = (doc, ...facts) => jobsOf(doc).views().map(({ name, doc: view }) => ({ name, doc: view, due: reviewDueOf(view, ...facts) })).filter(entry => entry.due);
 function reviewDueOf(doc, now = new Date().toISOString(), { openHeads = null } = {}) {
   const sessions = Array.isArray(doc?.private?.gate_sessions) ? doc.private.gate_sessions : [];
   const roleOf = assignment => sessions.find(entry => entry.assignment === assignment)?.role || (doc.gate?.assignment?.id === assignment ? doc.gate.assignment.role : null);
@@ -8013,7 +8025,8 @@ function pageOwedTests(body) {
 // { assignment, host, session } }, where
 // `at` is when the verdict was written (a fix message must come after it). Whether that builder is idle
 // with no fix message since is read where the session facts are (the turn-end check).
-function fixDueOf(doc, verdicts = []) {
+function fixDueOf(task, verdicts = []) {
+  const doc = task && { ...jobsOf(task).forPr(task.pr?.number), pr: task.pr };
   const head = doc?.pr?.head;
   if (!isSha(head) || !isInt(doc?.pr?.number, 1) || doc.pr.state !== 'OPEN') return null;
   const comment = verdicts.find(entry => entry.number === doc.pr.number && entry.head === head) || null;
@@ -9895,9 +9908,12 @@ class Reconciler {
     for (const outcome of parent.outcomes) {
       const doc = docs.get(outcome.issue);
       if (!doc || observed.issues.get(outcome.issue)?.state === 'closed' || ['COMPLETED', 'RETIRED'].includes(statusText(outcome, doc))) continue;
-      for (const { doc: view, due } of reviewsDueOf(doc, this.now(), { openHeads })) {
-        if (commented.has(`${view.pr?.number}:${due.head}`)) continue;
-        const pr = view.pr?.number ? ` (PR #${view.pr.number})` : '';
+      for (const { name, doc: view, due } of reviewsDueOf(doc, this.now(), { openHeads })) {
+        // A slice may have built more than one pull request, so its return is matched by its own head.
+        const { named } = jobsOf(doc);
+        const number = (named ? taskPrHeads(doc).headPr.get(due.head) : null) ?? view.pr?.number;
+        if (commented.has(`${number}:${due.head}`)) continue;
+        const pr = number ? ` (PR #${number}${named ? `, ${sliceText(name)}` : ''})` : '';
         findings.push({ code: 'REVIEW_DUE', issue: outcome.issue, head: due.head,
           detail: due.unbound
             ? `builder ${due.assignment} returned READY at ${shortSha(due.head)}${pr}, and its review ${due.unbound.assignment}, assigned at ${due.unbound.at}, has not bound: send the reviewer its go-ahead, or start it`
@@ -12705,7 +12721,7 @@ module.exports = Object.freeze({
   REFRESH_MARK,
   SETUP_HOLDER, isSetupSession, newParent, newOutcome, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, assignedJob, reopenGate, reopenedJob, interruptGate,
   quietGate,
-  recordReturn, consumeReturn, readyTasks, blockedTask, blockedTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, noteOpenRows, refuseNewLegacy, legacyMigrationPatch, pickOrder, gatesWorking, lanesInUse, reviewsDue, freeLanePick, heldTasks, laneHeld, laneHome, laneVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_SIGN_OFF, NOW_ON_HOLD, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalsNeeded, jobsOf, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
+  recordReturn, consumeReturn, reviewsWaiting, readyTasks, blockedTask, blockedTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, noteOpenRows, refuseNewLegacy, legacyMigrationPatch, pickOrder, gatesWorking, lanesInUse, reviewsDue, freeLanePick, heldTasks, laneHeld, laneHome, laneVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_SIGN_OFF, NOW_ON_HOLD, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalsNeeded, jobsOf, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
   graphRow, queueCell, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,

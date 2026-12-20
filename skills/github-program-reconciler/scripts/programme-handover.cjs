@@ -256,9 +256,13 @@ class ParentHandover {
     // A finished task's leftover gate is not in flight (it never counts as live work or a lane).
     const gates = tasks.filter(({ outcome, doc }) => !state.isFinished(outcome, doc)).flatMap(({ outcome, doc }) => state.jobsOf(doc).live()
       .map(({ name, doc: { gate } }) => `- #${outcome.issue}${state.jobsOf(doc).named ? ` slice ${name}` : ''} ${gate.role || '-'} ${gate.state}${gate.assignment?.id ? ` (${gate.assignment.id})` : ''}`));
-    // A plan with no build: the task's G0 return is accepted and no later gate was assigned, on any slice.
-    const plans = tasks.filter(({ doc }) => doc.gate?.role === 'G0' && state.currentGateAccepted(doc) && !state.jobsOf(doc).views().some(({ doc: view }) => view.gate?.role === 'G1') && !state.TERMINAL_LIFECYCLES.includes(doc.lifecycle))
-      .map(({ outcome }) => `- #${outcome.issue}: G0 accepted; no G1 assigned yet`);
+    // A plan with no build: a job's G0 return is accepted and it has no later gate. The task's own plan is also built by
+    // any slice's G1; a slice's only by its own.
+    const plans = tasks.filter(({ doc }) => !state.TERMINAL_LIFECYCLES.includes(doc.lifecycle)).flatMap(({ outcome, doc }) => {
+      const jobs = state.jobsOf(doc).views();
+      return jobs.filter(({ name, doc: view }) => view.gate?.role === 'G0' && state.currentGateAccepted(view) && (name !== MAIN || !jobs.some(job => job.doc.gate?.role === 'G1')))
+        .map(({ name }) => `- #${outcome.issue}${jobs.length > 1 ? ` slice ${name}` : ''}: G0 accepted; no G1 assigned yet`);
+    });
     const decisions = recentDecisions(state, this.history, this.binding, this.issue, list);
     const text = [
       `# HANDOVER #${this.issue}: ${this.safe(this.line(title || `Issue ${this.issue}`, TITLE_LIMIT), 'title withheld')}`, '',

@@ -52,7 +52,7 @@ test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, fo
 
 // Tasks #424-#426 under parent #421, in a repository whose every Toolkit copy reads named jobs, unless
 // `minToolkit` says otherwise.
-function fixture({ minToolkit = readers.PARALLEL_JOBS_READERS_SINCE || '3.336.0' } = {}) {
+function fixture({ minToolkit = readers.PARALLEL_JOBS_READERS_SINCE || '3.337.0' } = {}) {
   const github = new FakeGitHub({ repository: REPOSITORY, store: 'acme/state-store' });
   const outcomes = [TASK, OTHER, THIRD].map((issue, i) => ({ issue, class: 'COMMITTED', parent: 421, order: i + 1 }));
   const binding = state.validateBinding({ schema: state.SCHEMA.bindingV2, repository: REPOSITORY, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
@@ -473,4 +473,225 @@ test('a task keeps a bounded list of slices: the oldest wholly over makes room, 
   fx.ok(assign('g0-x', 'G0', 'extra'));
   const names = fx.child().private.jobs.map(job => job.name);
   assert.deepEqual([names.length, names.includes('s3'), names.at(-1)], [JOBS_LIMIT, false, 'extra']);
+});
+
+// The first review of slices: whose pull request is whose, and one review owed per job. `sweep` is a real refresh.
+const sweep = fx => new state.Reconciler({ store: fx.store, reader: new state.ProgrammeGraphReader({ transport: fx.github, repository: REPOSITORY }), mutator: new state.GitHubMutator({ transport: fx.github, repository: REPOSITORY }),
+  binding: fx.binding, writer: state.refreshWriter(fx.parent()), toolkitVersion: '9.9.9', refreshFacts: true, now: () => new Date(fx.github.clock).toISOString() }).run({ apply: true });
+const run = (fx, command, ...extra) => { fx.github.clock += 60000; return fx.run([...command.split(' '), ...extra]); };
+const said = ({ error }) => (error ? `${error.code}: ${error.message}` : 'ran');
+const docsOf = fx => new Map([TASK, OTHER, THIRD].map(issue => [issue, fx.child(issue)]));
+const twoBuilders = fx => { fx.ok(assign('g1-a1')); fx.ok(assign('g1-b1', 'G1', 'docs')); fx.ok(launched('g1-a1', 'chat-a')); fx.ok(launched('g1-b1', 'chat-b')); };
+const journal = (assignment, head) => { const hash = 'a'.repeat(64); return { name: `${assignment}--${hash}.json`, assignment, session_hash: hash, sha: '1', error: null,
+  doc: { issue: TASK, assignment, session_hash: hash, route: null, last_error: null, returns: [{ return_id: `${assignment}-r`, verdict_requested: 'READY_FOR_G2', at_head: head }] } }; };
+
+test('H1 control: the task\'s own pull request opens first, and the slice returns on its own', () => {
+  const fx = fixture(); twoBuilders(fx);
+  fx.pr(TASK_PR, TASK_HEAD); sweep(fx); fx.pr(SECOND_PR, SECOND_HEAD); sweep(fx);
+  assert.equal(said(run(fx, `return --issue ${TASK} --record rb --assignment g1-b1 --at-head ${SECOND_HEAD}`)), 'ran');
+});
+
+test('H1 proof: the slice\'s pull request opens first, and the slice still returns on its own', () => {
+  const fx = fixture(); twoBuilders(fx);
+  fx.pr(SECOND_PR, SECOND_HEAD); sweep(fx);
+  assert.equal(said(run(fx, `return --issue ${TASK} --record rb --assignment g1-b1 --at-head ${SECOND_HEAD}`)), 'ran');
+});
+
+test('H1 proof: nor does it stay refused once the task\'s own job returned on another pull request', () => {
+  const fx = fixture(); twoBuilders(fx);
+  fx.pr(SECOND_PR, SECOND_HEAD); sweep(fx); fx.pr(TASK_PR, TASK_HEAD); sweep(fx);
+  fx.ok(`return --issue ${TASK} --record ra --assignment g1-a1 --at-head ${TASK_HEAD}`);
+  assert.equal(said(run(fx, `return --issue ${TASK} --record rb --assignment g1-b1 --at-head ${SECOND_HEAD}`)), 'ran');
+});
+
+test('H1 proof: the slice\'s own checkpoint return is captured', () => {
+  const fx = fixture(); twoBuilders(fx);
+  fx.pr(SECOND_PR, SECOND_HEAD); sweep(fx);
+  const { findings } = state.foldJournals(fx.child(), { files: [journal('g1-b1', SECOND_HEAD)] });
+  assert.deepEqual(findings.filter(finding => finding.code === 'JOURNAL_INVALID').map(finding => finding.detail), []);
+});
+
+// One finished build whose review nobody started, at a cap of two with the other lane at work.
+function reviewWaits() {
+  const fx = fixture(); fx.lanes(2);
+  fx.pr(TASK_PR, TASK_HEAD); fx.tracks(TASK_PR);
+  fx.ok(assign('g1-a1'), '--for-pr', String(TASK_PR)); fx.ok(launched('g1-a1', 'chat-a'));
+  fx.ok(`assign --issue ${OTHER} --role G0 --assignment g0-o1`);
+  fx.ok(`return --issue ${TASK} --record r1 --assignment g1-a1 --at-head ${TASK_HEAD}`);
+  return fx;
+}
+test('M1 control: a new plan on another task leaves the waiting review its lane', () => {
+  assert.equal(run(reviewWaits(), `assign --issue ${THIRD} --role G0 --assignment g0-n1`).error?.code, 'LANE_CAP');
+});
+test('M1 proof: a new slice of the same task leaves it too', () => {
+  assert.equal(run(reviewWaits(), assign('g0-n1', 'G0', 'gamma')).error?.code, 'LANE_CAP');
+});
+
+test('M1 proof: two finished builds of one task hold two lanes for their reviews, as on two tasks', () => {
+  const start = same => {
+    const fx = fixture(); const other = same ? TASK : OTHER;
+    fx.pr(TASK_PR, TASK_HEAD); fx.pr(SECOND_PR, SECOND_HEAD, same ? {} : { body: `Refs #${OTHER}` });
+    fx.tracks(TASK_PR, same ? [SECOND_PR] : []); if (!same) fx.tracks(SECOND_PR, [], OTHER);
+    fx.ok(assign('g1-a1'), '--for-pr', String(TASK_PR));
+    fx.ok(same ? assign('g1-b1', 'G1', 'docs') : `assign --issue ${OTHER} --role G1 --assignment g1-b1`, '--for-pr', String(SECOND_PR));
+    fx.ok(`return --issue ${TASK} --record ra --assignment g1-a1 --at-head ${TASK_HEAD}`);
+    fx.ok(`return --issue ${other} --record rb --assignment g1-b1 --at-head ${SECOND_HEAD}`);
+    fx.lanes(2);
+    return run(fx, `assign --issue ${THIRD} --role G0 --assignment g0-n1`).error?.code ?? 'started';
+  };
+  assert.deepEqual({ twoTasks: start(false), oneTask: start(true) }, { twoTasks: 'LANE_CAP', oneTask: 'LANE_CAP' });
+});
+
+// A train review on its own slice whose verdict is FAIL, returned with no --at-head, beside the task's own job.
+function trainReturn(mainReturnHead) {
+  const fx = fixture();
+  fx.pr(TASK_PR, TASK_HEAD, { verdict: 'PASS' }); fx.tracks(TASK_PR);
+  fx.ok(assign('g1-a1'));
+  fx.ok(`return --issue ${TASK} --record r1 --assignment g1-a1${mainReturnHead ? ` --at-head ${mainReturnHead}` : ''}`);
+  fx.ok(assign('g2-a1', 'G2', 'main'), '--supersede', '--reason', 'review');
+  fx.pr(TRAIN, TRAIN_HEAD, { body: trainBody([[TASK_PR, TASK_HEAD]]), verdict: 'FAIL' });
+  fx.ok(assign('g2-train-1872', 'G2', 'train-1872'));
+  fx.ok(`return --issue ${TASK} --record t1 --assignment g2-train-1872`);
+  const refused = run(fx, `return --issue ${TASK} --consume t1 --verdict ACCEPT`).error?.code ?? null;
+  return { refused, review: fx.child().private.jobs[0].review };
+}
+test('M2 control: with the task\'s own return at a head the sweep saw, the slice is not accepted', () => {
+  assert.notEqual(trainReturn(TASK_HEAD).refused, null);
+});
+test('M2 proof: nor at a head no sweep saw yet: one job\'s PASS never accepts another job\'s failed review', () => {
+  const { refused, review } = trainReturn(sha('abcdef1'));
+  assert.notEqual(refused, null, `the slice was accepted, its review now ${JSON.stringify(review).slice(0, 200)}`);
+});
+
+test('L1 proof: a slice never takes the pull request the task\'s own job returned on, swept or not', () => {
+  const fx = fixture(); const head = sha('abcdef1');
+  fx.pr(TASK_PR, TASK_HEAD); fx.tracks(TASK_PR); fx.ok(assign('g1-a1'));
+  Object.assign(fx.github.prs.get(TASK_PR), { head, rollupOid: head }); fx.github.commitPulls.set(head, [TASK_PR]);
+  fx.ok(`return --issue ${TASK} --record r1 --assignment g1-a1 --at-head ${head}`);
+  fx.ok(assign('g2-a1', 'G2', 'main'), '--supersede', '--reason', 'review');
+  assert.equal(run(fx, assign('g1-b1', 'G1', 'beta'), '--for-pr', String(TASK_PR)).error?.code, 'PR_HELD');
+});
+
+test('L3 proof: a slice\'s pull request is never given to the task\'s own builder before the slice returns', () => {
+  const fx = fixture(); twoBuilders(fx);
+  fx.pr(TASK_PR, TASK_HEAD); sweep(fx); fx.pr(SECOND_PR, SECOND_HEAD); sweep(fx);
+  const entry = state.prBuilders(fx.parent(), docsOf(fx)).find(item => item.pr === SECOND_PR);
+  assert.notEqual(entry?.session, 'session-chat-a');
+});
+
+test('a slice\'s pull request opened first: --for-pr on it is taken, and it is nobody\'s until a job names one', () => {
+  const fx = fixture(); twoBuilders(fx);
+  fx.pr(SECOND_PR, SECOND_HEAD); sweep(fx);
+  const builders = () => state.prBuilders(fx.parent(), docsOf(fx)).map(entry => [entry.pr, entry.session]);
+  const status = number => state.renderPrStatusBlockBody(number, fx.github.prs.get(number).head, [{ issue: TASK, child: fx.child() }]).split('\n')[3];
+  assert.deepEqual(builders(), [], 'either builder may have opened it');
+  assert.match(status(SECOND_PR), /Gate - · Review none yet/);
+  fx.pr(TASK_PR, TASK_HEAD); sweep(fx);
+  fx.ok(`return --issue ${TASK} --record ra --assignment g1-a1 --at-head ${TASK_HEAD}`);
+  // The task's own builder named its pull request, so the one left is the only other builder's.
+  assert.deepEqual(builders(), [[TASK_PR, 'session-chat-a'], [SECOND_PR, 'session-chat-b']]);
+  assert.match(status(SECOND_PR), /Gate G1 ASSIGNED · Review none yet/);
+  fx.ok(assign('g1-b2', 'G1', 'docs'), '--supersede', '--reason', 'fix', '--for-pr', String(SECOND_PR));
+  fx.ok(launched('g1-b2', 'chat-b2'));
+  assert.deepEqual(builders(), [[TASK_PR, 'session-chat-a'], [SECOND_PR, 'session-chat-b2']]);
+  assert.deepEqual(state.validateChild(fx.child()), []);
+});
+
+test('a review slice on the pull request a builder is still at never locks that builder out of its own return', () => {
+  const fx = fixture();
+  fx.ok(assign('g1-a1')); fx.ok(launched('g1-a1', 'chat-a'));
+  fx.pr(TASK_PR, TASK_HEAD, { verdict: 'PASS' }); sweep(fx);
+  fx.ok(assign('g2-r1', 'G2', 'review'));
+  fx.ok(`return --issue ${TASK} --record r1 --assignment g2-r1 --at-head ${TASK_HEAD}`);
+  fx.ok(assign('g2-r2', 'G2', 'second'));
+  fx.refuses('PR_HELD', `return --issue ${TASK} --record r2 --assignment g2-r2 --at-head ${TASK_HEAD}`);
+  fx.ok(`return --issue ${TASK} --record ra --assignment g1-a1 --at-head ${TASK_HEAD}`);
+  fx.ok(`return --issue ${TASK} --consume r1 --verdict ACCEPT`);
+  assert.deepEqual([fx.child().gate.state, fx.child().review.verdicts], ['SUBMITTED', []], 'the builder\'s own review is still its own');
+});
+
+// The task's own builder returned at a head no sweep has seen, as any return does until the next pass.
+function unseenReturn(head = sha('abcdef1')) {
+  const fx = fixture();
+  fx.pr(TASK_PR, TASK_HEAD); fx.tracks(TASK_PR); fx.ok(assign('g1-a1'));
+  Object.assign(fx.github.prs.get(TASK_PR), { head, rollupOid: head }); fx.github.commitPulls.set(head, [TASK_PR]);
+  fx.ok(`return --issue ${TASK} --record r1 --assignment g1-a1 --at-head ${head}`);
+  return fx;
+}
+
+test('whose pull request is whose is read live: a pushed-over head, a stacked one, a train\'s and a failed read', () => {
+  const head = sha('abcdef1');
+  const start = (change, ...extra) => { const fx = unseenReturn(head); change(fx); return { fx, ran: run(fx, assign('g1-b1', 'G1', 'beta'), ...(extra.length ? extra : ['--for-pr', String(TASK_PR)])) }; };
+  // The pull request moved on after the return: the commit is still its own.
+  const moved = start(fx => Object.assign(fx.github.prs.get(TASK_PR), { head: sha('abcdef2') }));
+  assert.equal(moved.ran.error?.code, 'PR_HELD');
+  // One stacked on it holds the commit too, and is free for the slice.
+  const stacked = start(fx => {
+    Object.assign(fx.github.prs.get(TASK_PR), { head: sha('abcdef2') });
+    fx.pr(SECOND_PR, SECOND_HEAD); fx.github.prs.get(SECOND_PR).base = `task/${TASK_PR}`;
+    fx.github.commitPulls.set(head, [SECOND_PR, TASK_PR]);
+  }, '--for-pr', String(SECOND_PR));
+  assert.equal(stacked.ran.error, null, stacked.ran.error?.message);
+  assert.deepEqual(stacked.fx.child().private.pr_heads, [{ pr: TASK_PR, head }, { pr: TASK_PR, head: TASK_HEAD }], 'what was read is kept, an older head before the newest');
+  // A return at another job's pull request is refused there too.
+  const { fx } = start(() => {}, '--reason', 'unused');
+  assert.equal(fx.child().private.jobs, undefined);
+  fx.ok(assign('g1-b1', 'G1', 'beta'));
+  const next = sha('abcdef3');
+  Object.assign(fx.github.prs.get(TASK_PR), { head: next }); fx.github.commitPulls.set(next, [TASK_PR]);
+  fx.refuses('PR_HELD', `return --issue ${TASK} --record rb --assignment g1-b1 --at-head ${next}`);
+  // Unreadable: nothing is written, and the same command runs once GitHub answers.
+  const request = fx.github.request.bind(fx.github);
+  fx.github.request = (method, url, ...rest) => (/\/commits\/[0-9a-f]{40}\/pulls/.test(url) ? { status: 503, json: null, error: 'HTTP 503' } : request(method, url, ...rest));
+  fx.refuses('GH_FAILED', `return --issue ${TASK} --record rb --assignment g1-b1 --at-head ${next}`);
+  fx.github.request = request;
+  // A train is nobody's own pull request: two slices may each review a shared file of it.
+  fx.pr(TRAIN, TRAIN_HEAD, { body: trainBody([[TASK_PR, TASK_HEAD]]) });
+  for (const name of ['train-a', 'train-b']) {
+    fx.ok(assign(`g2-${name}`, 'G2', name));
+    fx.ok(`return --issue ${TASK} --record ${name}-r1 --assignment g2-${name} --at-head ${TRAIN_HEAD}`);
+  }
+});
+
+test('a return that names no head is judged by its own job\'s pull request, and one with none is only sent back', () => {
+  const fx = fixture();
+  fx.pr(TASK_PR, TASK_HEAD, { verdict: 'PASS' }); fx.pr(SECOND_PR, SECOND_HEAD, { verdict: 'PASS' }); fx.tracks(TASK_PR, [SECOND_PR]);
+  fx.ok(assign('g1-a1'));
+  fx.ok(assign('g2-b1', 'G2', 'beta'));
+  fx.ok(`return --issue ${TASK} --record rb --assignment g2-b1`);
+  assert.match(fx.refuses('PR_AMBIGUOUS', `return --issue ${TASK} --consume rb --verdict ACCEPT`), /slice beta of #424 holds no pull request of its own.*--at-head/);
+  fx.ok(`return --issue ${TASK} --consume rb --verdict REOPEN`);
+  assert.deepEqual([fx.child().private.jobs[0].gate.state, fx.child().private.jobs[0].review.verdicts], ['ACTIVE', []]);
+  // The task's own job is held to the same rule; once its builder named its pull request, its review is judged by that.
+  fx.ok(`return --issue ${TASK} --record ra --assignment g1-a1`);
+  fx.refuses('PR_AMBIGUOUS', `return --issue ${TASK} --consume ra --verdict ACCEPT`);
+  fx.ok(`return --issue ${TASK} --consume ra --verdict REOPEN`);
+  fx.ok(`return --issue ${TASK} --record ra2 --assignment g1-a1 --at-head ${TASK_HEAD}`);
+  fx.ok(assign('g2-a1', 'G2', 'main'), '--supersede', '--reason', 'review');
+  fx.ok(`return --issue ${TASK} --record sa --assignment g2-a1`);
+  fx.ok(`return --issue ${TASK} --consume sa --verdict ACCEPT`);
+  assert.deepEqual(fx.child().review.verdicts.map(entry => entry.head), [TASK_HEAD]);
+});
+
+test('the queue page, the takeover\'s free lanes and the attention cache count the same reviews due, one per slice', () => {
+  const fx = fixture();
+  fx.pr(TASK_PR, TASK_HEAD); fx.pr(SECOND_PR, SECOND_HEAD); fx.tracks(TASK_PR, [SECOND_PR]);
+  fx.ok(assign('g1-a1'), '--for-pr', String(TASK_PR)); fx.ok(assign('g1-b1', 'G1', 'docs'), '--for-pr', String(SECOND_PR));
+  fx.ok(`return --issue ${TASK} --record ra --assignment g1-a1 --at-head ${TASK_HEAD}`);
+  fx.ok(`return --issue ${TASK} --record rb --assignment g1-b1 --at-head ${SECOND_HEAD}`);
+  fx.lanes(3);
+  const now = new Date(fx.github.clock).toISOString();
+  assert.deepEqual(state.reviewsDue(fx.parent(), docsOf(fx), now), [TASK, TASK]);
+  fx.output = '';
+  cli.main(['show', '--queue'], fx.deps());
+  assert.match(fx.output, /Reviews that go first: #424 slice main, #424 slice docs \(a finished build waits\)/);
+  assert.equal(fx.run(['attention'], []).error, null);
+  assert.deepEqual(cache.readCache(REPOSITORY, { attentionDir: fx.attentionDir }).lanes.reviews, [TASK, TASK]);
+  // One lane is left for a new plan; a fix round of one of the two takes the place of its own review, not the other's.
+  fx.ok(`assign --issue ${OTHER} --role G0 --assignment g0-o1`);
+  const { error } = run(fx, `assign --issue ${THIRD} --role G0 --assignment g0-n1`);
+  assert.match(error?.message || '', /The review of #424 slice main, #424 slice docs goes before/);
+  // The review findings name each slice with its own pull request.
+  const due = sweep(fx).findings.filter(entry => entry.code === 'REVIEW_DUE').map(entry => entry.detail);
+  assert.ok(due.some(text => text.includes(`PR #${TASK_PR}, slice main`)) && due.some(text => text.includes(`PR #${SECOND_PR}, slice docs`)), due.join(' | ') || 'no REVIEW_DUE');
 });

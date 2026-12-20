@@ -50,7 +50,7 @@ const BLOCKER_PARTS_READERS_SINCE = '3.334.0';
 // The first release whose readers know a task with named jobs (programme-jobs.cjs: `jobs` in a task's private part and
 // the `job` of a gate session); an older copy refuses the task's document. assign --slice starts one only once the
 // binding's min_toolkit is at or above it; the merge bump sets it to the release that ships those readers.
-const PARALLEL_JOBS_READERS_SINCE = '3.336.0';
+const PARALLEL_JOBS_READERS_SINCE = '3.337.0';
 
 // True when every Toolkit copy the binding lets run here reads what `since` added: the binding's
 // min_toolkit is at or above it.

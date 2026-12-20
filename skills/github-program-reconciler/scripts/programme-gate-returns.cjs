@@ -7,7 +7,7 @@
 // first of them runs and passes in what it shares with the other gate commands, so it is not required back.
 
 const { ProgrammeError } = require('./resolve-executable.cjs');
-const { MAIN, sliceText } = require('./programme-jobs.cjs');
+const { MAIN, sliceText, withHeads } = require('./programme-jobs.cjs');
 
 class GateReturns {
   #parts;
@@ -18,25 +18,26 @@ class GateReturns {
 
   // The controller records an executor's return from its report, for a session without the turn-end
   // hook (cloud and Projects threads): completion mode toolkit_assisted. Returns are kept by return ID, in the
-  // job its assignment belongs to; one at another job's pull request is refused (returnProblem).
-  recordReturn(doc, { returnId, assignment, atHead = null, mode = 'toolkit_assisted' }) {
-    const { ASSIGNMENT_ID, RETURN_ID, jobsOf, changeJob, optional, isSha } = this.#parts;
+  // job its assignment belongs to; one at another job's pull request is refused (returnProblem). `seen` is what the
+  // caller read live of the heads no sweep has seen (programme-job-heads.cjs).
+  recordReturn(doc, { returnId, assignment, atHead = null, mode = 'toolkit_assisted', seen = [] }) {
+    const { ASSIGNMENT_ID, RETURN_ID, jobsOf, changeJob, keepHeads, optional, isSha } = this.#parts;
     if (!RETURN_ID.test(String(returnId || ''))) throw new ProgrammeError('USAGE', 'return --record needs a return ID (letters, digits, dot, dash or underscore; up to 80).');
     if (!ASSIGNMENT_ID.test(String(assignment || ''))) throw new ProgrammeError('USAGE', 'return --record needs --assignment <id>.');
     if (!optional(atHead, isSha)) throw new ProgrammeError('USAGE', '--at-head must be a full 40-character SHA.');
     const name = jobsOf(doc).ofAssignment(assignment) ?? MAIN;
-    const problem = this.#returnProblem(doc, name, { returnId, atHead });
+    const problem = this.#returnProblem(withHeads(doc, seen), name, { returnId, assignment, atHead });
     if (problem) throw new ProgrammeError(problem.code, `${problem.text}. Nothing was written.`);
-    return changeJob(doc, name, view => this.#recordJobReturn(view, { returnId, assignment, atHead, mode }));
+    return keepHeads(changeJob(doc, name, view => this.#recordJobReturn(view, { returnId, assignment, atHead, mode })), seen);
   }
 
   // Why a return cannot be job `name`'s: another job holds its ID, or the pull request it was made on. Null when it can.
-  #returnProblem(doc, name, { returnId, atHead }) {
+  #returnProblem(doc, name, { returnId, assignment, atHead }) {
     const { jobsOf, shortSha, isSha } = this.#parts;
     const jobs = jobsOf(doc);
     const used = jobs.ofReturn(returnId);
     if (used !== null && used !== name) return { code: 'RETURN_CONFLICT', text: `Return ${returnId} is already on ${sliceText(used)} of #${doc.issue}; a new submission needs a new return ID` };
-    const holder = isSha(atHead) ? jobs.headHolder(atHead, name) : null;
+    const holder = isSha(atHead) ? jobs.returnHolder(name, { assignment, head: atHead }) : null;
     return holder === null ? null : { code: 'PR_HELD', text: `Head ${shortSha(atHead)} is on the pull request of ${sliceText(holder)} of #${doc.issue}, and two jobs never return on one pull request` };
   }
 
@@ -74,12 +75,12 @@ class GateReturns {
   // A G2 ACCEPT closes every older assignment's unconsumed return in the same write: a G1 return at the
   // passed head as ACCEPT, any other as REOPEN. Every consume is logged in the gate trail with `now`. All of it
   // happens inside the job that holds the return: another job's gate, returns and verdicts are never read.
-  consumeReturn(doc, { verdict, writer = null, parentDoc = null, ...judged }) {
-    const { VERDICTS, isDecisionHolder, jobsOf, changeJob } = this.#parts;
+  consumeReturn(doc, { verdict, writer = null, parentDoc = null, seen = [], ...judged }) {
+    const { VERDICTS, isDecisionHolder, jobsOf, changeJob, keepHeads } = this.#parts;
     if (!VERDICTS.includes(verdict)) throw new ProgrammeError('USAGE', '--verdict must be ACCEPT, REOPEN or WAITING_OWNER.');
     if (!isDecisionHolder(parentDoc, writer)) throw new ProgrammeError('ROLE_REFUSED', 'Only the holder of the parent document (the controller) consumes a gate return.');
     const name = jobsOf(doc).ofReturn(judged.returnId) ?? MAIN;
-    return changeJob(doc, name, view => this.#consumeJobReturn(view, { slice: jobsOf(doc).named ? name : null, verdict, ...judged }));
+    return keepHeads(changeJob(doc, name, view => this.#consumeJobReturn(view, { slice: jobsOf(doc).named ? name : null, verdict, ...judged })), seen);
   }
 
   #consumeJobReturn(doc, { slice, returnId, verdict, liveHead = undefined, review = undefined, reason = null, now = null }) {
@@ -189,7 +190,7 @@ class GateReturns {
     let next = clone(doc);
     for (const { name, doc: { gate } } of jobs.live().filter(job => job.doc.gate.assignment?.id)) {
       const own = files.filter(file => file.assignment === gate.assignment.id);
-      const problem = entry => this.#returnProblem(next, name, { returnId: entry.return_id, atHead: entry.at_head });
+      const problem = entry => this.#returnProblem(next, name, { returnId: entry.return_id, assignment: gate.assignment.id, atHead: entry.at_head });
       next = changeJob(next, name, view => this.#foldJob(clone(view), own, { fresh, findings, holds, problem }));
     }
     // Every file read is seen; one that is gone is forgotten.

@@ -43,8 +43,19 @@ function taskPrHeads(doc) {
   return { prs, headPr };
 }
 
+// The heads a task keeps (private.pr_heads) with those read live (programme-job-heads.cjs: [{ pr, head, now }]) among
+// them, oldest first: one its pull request has moved on from goes before every kept one, so the newest stays last.
+function withHeads(doc, seen) {
+  if (!seen.length) return doc;
+  const kept = listOf(doc.private?.pr_heads);
+  const fresh = seen.filter(entry => !kept.some(item => item.head === entry.head));
+  const plain = now => fresh.filter(entry => entry.now === now).map(({ pr, head }) => ({ pr, head }));
+  return { ...doc, private: { ...doc.private, pr_heads: [...plain(false), ...kept, ...plain(true)] } };
+}
+
 const newJob = name => ({ name, gate: { role: null, state: null, session_id: null, route: null, returns: [] }, review: { state: null, verdicts: [] },
   next_action: 'Controller: assign its first gate', history: [] });
+const noCandidate = () => ({ branch: null, head: null, tree: null, base: null });
 const noPullRequest = () => ({ number: null, state: null, head: null, checks: { state: 'UNKNOWN', required_total: 0, required_passed: 0, at_head: null } });
 
 // What is wrong with a task's named jobs, in words ([] for nothing). Each job's gate and review are checked by
@@ -78,7 +89,7 @@ function jobsProblems(doc, liveStates) {
 class TaskJobs {
   #doc;
   #live;
-  #claims = null;
+  #held = null;
   constructor(doc, live) {
     this.#doc = doc;
     this.#live = live;
@@ -92,35 +103,76 @@ class TaskJobs {
   has(name) { return this.names.includes(name); }
 
   #gateOf(name) { return name === MAIN ? this.#doc?.gate : this.#jobs.find(job => job.name === name)?.gate; }
-  #isLive(name) { return this.#live.includes(this.#gateOf(name)?.state); }
 
-  // The pull requests each job holds: the one its fix round works on and those its returns were made on. While
-  // the task's own build is at work with nothing to tell its pull request by, the tracked one is taken as its
-  // own, unless a named job returned on it.
-  #held() {
-    if (this.#claims) return this.#claims;
+  // The role an assignment of job `name` had, or null when nothing kept says.
+  #roleOf(name, id) {
+    const gate = this.#gateOf(name);
+    if (gate?.assignment?.id === id) return gate.assignment.role;
+    return listOf(this.#doc?.private?.gate_sessions).find(entry => jobName(entry) === name && entry.assignment === id)?.role
+      ?? this.#trail(name).findLast(entry => entry?.assignment === id && entry.role)?.role ?? null;
+  }
+  #trail(name) { return listOf(name === MAIN ? this.#doc?.private?.gate_history : this.#jobs.find(job => job.name === name)?.history); }
+  #fixOf(name) { return name === MAIN ? this.#doc?.private?.fix_round : this.#jobs.find(job => job.name === name)?.fix_round; }
+
+  // The pull requests each job says are its own, never a guess: `built`, the one its fix round works on and those
+  // its builders returned on; `judged`, those only its reviewers or planners returned on.
+  #claims() {
+    if (this.#held) return this.#held;
     const { headPr } = taskPrHeads(this.#doc);
     const claims = new Map(this.names.map(name => {
-      const fix = name === MAIN ? this.#doc?.private?.fix_round : this.#jobs.find(job => job.name === name).fix_round;
-      return [name, new Set([fix?.pr, ...listOf(this.#gateOf(name)?.returns).map(entry => headPr.get(entry.at_head))].filter(isNumber))];
+      const on = listOf(this.#gateOf(name)?.returns).map(entry => ({ pr: headPr.get(entry.at_head), built: [null, 'G1'].includes(this.#roleOf(name, entry.assignment)) })).filter(entry => isNumber(entry.pr));
+      const built = new Set([this.#fixOf(name)?.pr, ...on.filter(entry => entry.built).map(entry => entry.pr)].filter(isNumber));
+      return [name, { built, judged: new Set(on.filter(entry => !entry.built && !built.has(entry.pr)).map(entry => entry.pr)) }];
     }));
-    const tracked = this.#doc?.pr?.number;
-    const own = this.#doc?.private?.fix_round;
-    if (isNumber(tracked) && this.#gateOf(MAIN)?.role === 'G1' && this.#isLive(MAIN) && own?.assignment !== this.#gateOf(MAIN).assignment?.id
-      && ![...claims].some(([name, prs]) => name !== MAIN && prs.has(tracked))) claims.get(MAIN).add(tracked);
-    this.#claims = claims;
+    this.#held = claims;
     return claims;
   }
+  // Every pull request job `name` says is its own.
+  #own(name) { const { built, judged } = this.#claims().get(name); return new Set([...built, ...judged]); }
 
-  // The job that holds pull request `number`, or null; and the one other than `name` that does, null when job
-  // `name` holds it itself.
-  holder(number) { return [...this.#held()].find(([, prs]) => prs.has(number))?.[0] ?? null; }
-  holderOf(number, name) { return this.#held().get(name)?.has(number) ? null : this.holder(number); }
-  // The other job that holds the pull request at `head`, or null.
-  headHolder(head, name) { return this.holderOf(taskPrHeads(this.#doc).headPr.get(head), name); }
+  // The jobs with a builder whose pull request is not known: its newest build names none, by its fix round or by a
+  // return at a head the task knows, and the job has none still open.
+  #searching() {
+    const { prs, headPr } = taskPrHeads(this.#doc);
+    return this.names.filter(name => {
+      const gate = this.#gateOf(name);
+      const id = listOf(this.#doc?.private?.gate_sessions).findLast(entry => jobName(entry) === name && entry.role === 'G1')?.assignment
+        ?? this.#trail(name).findLast(entry => entry?.role === 'G1')?.assignment ?? (gate?.assignment?.role === 'G1' ? gate.assignment.id : null);
+      return id !== null && this.#fixOf(name)?.assignment !== id && !listOf(gate?.returns).some(entry => entry.assignment === id && headPr.has(entry.at_head))
+        && ![...this.#claims().get(name).built].some(number => ['OPEN', 'DRAFT'].includes(prs.get(number)?.state));
+    });
+  }
+
+  // The job that says pull request `number` is its own, a builder before a reviewer, or null. Refusals read only this.
+  #claimant(number) {
+    for (const kind of ['built', 'judged']) for (const [name, held] of this.#claims()) if (held[kind].has(number)) return name;
+    return null;
+  }
+  // The job pull request `number` is shown with: the one that says so, else, while it is open, the only job whose
+  // builder's pull request is not known. With two of those it is nobody's until one of them names it. The failure this
+  // prevents: a slice's pull request opened first was taken as the task's own builder's, so the slice could not return.
+  #holder(number) {
+    const said = this.#claimant(number);
+    if (said !== null || !['OPEN', 'DRAFT'].includes(taskPrHeads(this.#doc).prs.get(number)?.state)) return said;
+    const searching = this.#searching();
+    return searching.length === 1 ? searching[0] : null;
+  }
+  // The job other than `name` that says `number` is its own, null when job `name` says so itself.
+  holderOf(number, name) { return this.has(name) && this.#own(name).has(number) ? null : this.#claimant(number); }
+  // The other job a return of job `name` at `head` cannot be beside: one that built the pull request there, or, for a
+  // return that is not a builder's, one that reviewed it. Null when there is none, or job `name` already has it.
+  returnHolder(name, { assignment, head }) {
+    const number = taskPrHeads(this.#doc).headPr.get(head);
+    if (!this.named || !isNumber(number)) return null;
+    const claims = this.#claims();
+    const builds = [null, 'G1'].includes(this.#roleOf(name, assignment));
+    const own = claims.get(name);
+    if (own.built.has(number) || (!builds && own.judged.has(number))) return null;
+    return [...claims].find(([other, held]) => other !== name && (held.built.has(number) || (!builds && held.judged.has(number))))?.[0] ?? null;
+  }
 
   // The parts of the document that are job `name`'s own; the rest of `private` is the task's.
-  #own(name) {
+  #parts(name) {
     const doc = this.#doc;
     const { jobs, gate_history: history, fix_round: fix, ...shared } = doc.private;
     const job = name === MAIN ? { gate: doc.gate, review: doc.review, next_action: doc.next_action, history, fix_round: fix } : jobs.find(entry => entry.name === name);
@@ -131,13 +183,30 @@ class TaskJobs {
 
   // The whole task with job `name`'s gate as its gate, for the board: every pull request of the task, and the
   // review of the one it tracks.
-  whole(name) { return this.named ? { ...this.#doc, ...this.#own(name), review: this.final().review } : this.#doc; }
+  whole(name) { return this.named ? { ...this.#doc, ...this.#parts(name), review: this.final().review } : this.#doc; }
 
-  // The view of the job that holds the tracked pull request, whose gate and review the task's completion rests
-  // on; with none, the task's own job, or its newest named one when its own never had a gate.
-  final() { return this.named ? this.view(this.holder(this.#doc.pr?.number) ?? (this.#doc.gate?.state ? MAIN : this.names.at(-1))) : this.#doc; }
-  // The view of the job a pull request of the task belongs to; one no job holds reads as the tracked one's.
-  forPr(number) { return this.named && this.holder(number) !== null ? this.view(this.holder(number)) : this.final(); }
+  // The job that holds the tracked pull request, with that pull request, whose gate and review the task's completion
+  // rests on; with none, the task's own job, or its newest named one when its own never had a gate.
+  final() {
+    const { pr, candidate, gate } = this.#doc || {};
+    if (!this.named) return this.#doc;
+    const view = this.view(this.#holder(pr?.number) ?? (gate?.state ? MAIN : this.names.at(-1)));
+    return isNumber(pr?.number) ? { ...view, pr, candidate } : view;
+  }
+  // The view of the job a pull request of the task belongs to. One no job holds reads as no job's while a builder's
+  // pull request is not known, as it may be that builder's; else as the tracked one's.
+  forPr(number) {
+    if (!this.named) return this.#doc;
+    const holder = this.#holder(number);
+    if (holder !== null) return this.view(holder);
+    return isNumber(number) && this.#searching().length ? this.#nobody() : this.final();
+  }
+  // The task with no job's gate, review or chats.
+  #nobody() {
+    const { jobs, gate_history: history, fix_round: fix, gate_sessions: sessions, ...shared } = this.#doc.private;
+    const { gate, review } = newJob(MAIN);
+    return { ...this.#doc, gate, review, private: shared };
+  }
 
   // Every job but the task's own ended, and the task's own accepted or never assigned: no gate holds the close.
   over() { return this.views().every(({ name, doc }) => !doc.gate?.role || doc.gate.state === 'RETIRED' || (name !== MAIN && doc.gate.state === 'INTERRUPTED')); }
@@ -156,27 +225,40 @@ class TaskJobs {
     throw new ProgrammeError('SLICE_UNNAMED', `#${issue} has several jobs, and ${able.length ? `${able.length} of them (${able.join(', ')}) could take this ${command}` : `none can take this ${command}`}. Nothing was written: name one with --slice <name> ("${MAIN}" is the task's own job).`);
   }
 
-  // The task's document as job `name` alone sees it. A named job's tracked pull request is the newest it holds:
-  // the one the task tracks when that is its own, else known by its number, state and head only.
+  // The task's document as job `name` alone sees it. Its tracked pull request is the one the task tracks when that is
+  // its own, else the newest it holds, known by its number, state and head only. The task's own job also keeps the
+  // tracked one while nothing says whose it is.
   view(name) {
     const doc = this.#doc;
     if (!this.named) return doc;
-    const own = this.#own(name);
-    const others = number => this.holderOf(number, name) !== null;
-    const { prs, headPr } = taskPrHeads(doc);
-    const listed = [...prs.values()].filter(pr => !others(pr.number)).map(pr => (pr === doc.pr ? { number: pr.number, state: pr.state === 'DRAFT' ? 'OPEN' : pr.state, merge_sha: null } : pr))
-      .filter(pr => ['OPEN', 'MERGED', 'CLOSED'].includes(pr.state));
-    const held = [...(this.#held().get(name) || [])];
-    let pr = doc.pr;
-    if (name === MAIN ? others(doc.pr?.number) : !held.includes(doc.pr?.number)) {
-      const newest = held.filter(number => prs.has(number)).sort((a, b) => b - a)[0];
-      const head = [...headPr].filter(([, number]) => number === newest).at(-1)?.[0] ?? null;
-      pr = newest === undefined ? noPullRequest() : { ...noPullRequest(), number: newest, state: prs.get(newest).state, head };
-    }
-    return { ...doc, ...own, pr, prs: listed,
+    const own = this.#parts(name);
+    const held = this.#own(name);
+    const others = number => !held.has(number) && ![null, name].includes(this.#holder(number));
+    const { prs } = taskPrHeads(doc);
+    const tracked = doc.pr?.number;
+    const mine = held.has(tracked) || (isNumber(tracked) && this.#holder(tracked) === name);
+    const unsaid = name === MAIN && !others(tracked) && (!isNumber(tracked) || !this.#searching().length);
+    const pr = mine || unsaid ? doc.pr : this.#known([...held].filter(number => prs.has(number)).sort((a, b) => b - a)[0]);
+    return { ...doc, ...own, pr, prs: this.#listed(number => !others(number)),
       // The candidate branch is the tracked pull request's, so it goes with it.
-      candidate: pr === doc.pr ? doc.candidate : { branch: null, head: null, tree: null, base: null },
+      candidate: pr === doc.pr ? doc.candidate : noCandidate(),
       private: { ...own.private, ...(doc.private.pr_heads === undefined ? {} : { pr_heads: listOf(doc.private.pr_heads).filter(entry => !others(entry.pr)) }) } };
+  }
+  #listed(keep) {
+    return [...taskPrHeads(this.#doc).prs.values()].filter(pr => keep(pr.number)).map(pr => (pr === this.#doc.pr ? { number: pr.number, state: pr.state === 'DRAFT' ? 'OPEN' : pr.state, merge_sha: null } : pr))
+      .filter(pr => ['OPEN', 'MERGED', 'CLOSED'].includes(pr.state));
+  }
+  #known(number) {
+    const { prs, headPr } = taskPrHeads(this.#doc);
+    return number === undefined ? noPullRequest() : { ...noPullRequest(), number, state: prs.get(number).state, head: [...headPr].filter(([, pr]) => pr === number).at(-1)?.[0] ?? null };
+  }
+  // Job `name`'s view with only the pull requests it says are its own, the ones its return may be judged by: another
+  // job's, or one nobody has named yet, never lends it a verdict.
+  judged(name) {
+    if (!this.named) return this.#doc;
+    const held = this.#own(name);
+    const view = this.view(name);
+    return { ...view, prs: this.#listed(number => held.has(number)), ...(held.has(view.pr?.number) ? {} : { pr: noPullRequest(), candidate: noCandidate() }) };
   }
 
   // Every job: [{ name, doc }], the task's own first; `gated` leaves out the task's own while it never had a
@@ -225,7 +307,7 @@ class TaskJobs {
     if (jobs.length >= JOBS_LIMIT) {
       const { prs } = taskPrHeads(doc);
       const over = jobs.find(job => ENDED.includes(job.gate.state) && listOf(doc.private.gate_sessions).every(entry => entry.job !== job.name || entry.closed_at)
-        && [...this.#held().get(job.name)].every(number => ['MERGED', 'CLOSED'].includes(prs.get(number)?.state)));
+        && [...this.#own(job.name)].every(number => ['MERGED', 'CLOSED'].includes(prs.get(number)?.state)));
       if (!over) throw new ProgrammeError('GATE_STATE', `#${doc.issue} already has ${JOBS_LIMIT} slices and none is wholly over (ended, its chats closed, its pull requests merged or closed), so no new one starts. Finish or interrupt one and close its chats first.`);
       jobs = jobs.filter(job => job !== over);
       doc.private.gate_sessions = doc.private.gate_sessions.filter(entry => entry.job !== over.name);
@@ -255,4 +337,4 @@ function boundSessions(list, live, limit) {
   return kept;
 }
 
-module.exports = Object.freeze({ MAIN, JOBS_LIMIT, TaskJobs, jobsProblems, sliceText, taskPrHeads });
+module.exports = Object.freeze({ MAIN, JOBS_LIMIT, TaskJobs, jobsProblems, sliceText, taskPrHeads, withHeads });

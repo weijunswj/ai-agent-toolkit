@@ -115,7 +115,7 @@ const state = require('./programme-state.cjs');
 const rowWrite = require('./programme-row-write.cjs');
 const laneHome = require('./programme-lane-home.cjs');
 const gateStart = require('./programme-gate-start.cjs');
-const { MAIN } = require('./programme-jobs.cjs');
+const { MAIN, withHeads } = require('./programme-jobs.cjs');
 const { GateChatClose } = require('./gate-chat-close.cjs');
 const { RowPainter } = require('./programme-row-paint.cjs');
 const { formatAttention, formatBodyDiagnostics } = require('./programme-attention-text.cjs');
@@ -619,8 +619,9 @@ function refuseUnstartedAgentUat(context, parentDoc, role) {
 // adds a lane. One refusal names the layer that stopped the start. `next` turns the task's document into the
 // one the start would write, so the count is the real one; nothing is written here.
 // It returns what the start does to the task's borrow record (programme-lane-home.cjs startDecision).
-function refuseStart(context, parentDoc, { issue, role, forPr = null, successor = false, again, next }, deps) {
-  const lanes = laneCapRefusal(context, parentDoc, { issue, role, newWork: role === 'G0' || (role === 'G1' && forPr === null && !successor), next }, deps);
+// `slice` is the job it starts: a review that waits on another job of the same task keeps its lane.
+function refuseStart(context, parentDoc, { issue, slice, role, forPr = null, successor = false, again, next }, deps) {
+  const lanes = laneCapRefusal(context, parentDoc, { issue, slice, role, newWork: role === 'G0' || (role === 'G1' && forPr === null && !successor), next }, deps);
   if (lanes?.code) throw new ProgrammeError(lanes.code, lanes.message);
   gateStart.refuseNewBuild({ role, forPr, successor, again }, {
     fixRoundPr: number => buildCapReader(context, deps).fixRoundPr({ issue, doc: context.store.read('child', issue).doc, number }),
@@ -632,7 +633,7 @@ function refuseStart(context, parentDoc, { issue, role, forPr = null, successor 
   return lanes?.decision || null;
 }
 
-function laneCapRefusal(context, parentDoc, { issue, role, newWork, next }, deps) {
+function laneCapRefusal(context, parentDoc, { issue, slice, role, newWork, next }, deps) {
   const live = laneCapOf(context);
   if (live === null) return { code: 'LANE_CAP', message: `${role} not assigned: this computer's controller settings file cannot be used, so how many gate chats may work at once is not known. See what is wrong with toolkit-controller-settings.cjs show --here, and fix or remove the file on the owner's word. Nothing was written.` };
   // With no lane cap every start has its own lane, so a start never borrows and drops any borrow record.
@@ -651,9 +652,9 @@ function laneCapRefusal(context, parentDoc, { issue, role, newWork, next }, deps
   const decision = laneHome.startDecision({ cap: live, before, after: total, issue, lanes: board.lanes, recorded: laneHome.borrowHome(docs.get(issue)) !== null });
   if (total <= before) return { decision };
   const full = total > live;
-  const due = newWork ? state.reviewsDue(parentDoc, docs, nowText(deps)).filter(number => number !== issue) : [];
+  const due = newWork ? state.reviewsWaiting(parentDoc, docs, nowText(deps)).filter(entry => entry.issue !== issue || (entry.slice ?? MAIN) !== slice) : [];
   if (!full && total + due.length <= live) return { decision };
-  const refs = list => list.map(number => `#${number}`).join(', ');
+  const refs = list => list.map(entry => `#${entry.issue}${entry.slice === null ? '' : ` slice ${entry.slice}`}`).join(', ');
   const working = state.gatesWorking(parentDoc, docs, board);
   const said = `${before} of ${live}${working.length ? `: ${working.map(gate => `#${gate.issue} ${gate.role}${gate.quiet ? ' (quiet for a day, so counted until you confirm or close it)' : ''}`).join(', ')}` : ''}`;
   const reviews = due.length ? ` The review of ${refs(due)} goes before a new plan or build.` : '';
@@ -1254,11 +1255,28 @@ function reviewedPr(context, reader, child, atHead, what) {
   return open.length === 1 ? { ...open[0], checked } : { number: null, live: null, checked };
 }
 
+// A return of one of several jobs (`slice`, null on a task with one) that names no head can be judged only by a pull
+// request its own job holds (`child`, TaskJobs judged). With none it is refused: any other is another job's, and one
+// job's PASS would accept another's failed review.
+function refuseHeadless(child, atHead, slice) {
+  if (slice === null || FULL_SHA.test(String(atHead || '')) || child.pr.number || child.prs.length) return;
+  throw new ProgrammeError('PR_AMBIGUOUS', `This return names no head and slice ${slice} of #${child.issue} holds no pull request of its own, so the one it was made on is unknown. Nothing was written. Controller: consume this return as REOPEN, record the executor's next return with a new ID and --at-head <the head it was made at>, then consume that one.`);
+}
+
+// The pull requests a task's jobs returned on, read live where no pass has seen the head (programme-job-heads.cjs), and
+// what a start needs of them: nothing, unless it takes a pull request (`forPr`) on a task with, or about to have, a slice.
+function jobHeads(context) {
+  const { JobHeads } = require('./programme-job-heads.cjs');
+  return new JobHeads({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), jobsOf: state.jobsOf, trainRows: require('./issue-closure.cjs').mergeTrainRows });
+}
+const forPrHeads = (heads, doc, { slice, forPr }) => (forPr !== null && (state.jobsOf(doc).named || ![null, MAIN].includes(slice)) ? heads.seen(doc) : []);
+
 // The live head of the PR a G1 return was made on, for a G1 acceptance check ({ number, head }); head is
 // null when no PR is found.
-function liveHead(context, child, returnId) {
+function liveHead(context, child, returnId, slice) {
   const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
   const named = child.gate.returns.find(entry => entry.return_id === returnId)?.at_head;
+  refuseHeadless(child, named, slice);
   const pr = reviewedPr(context, reader, child, named, 'a G1 return');
   return { number: pr.number, head: pr.number ? (pr.live || reader.pullRequest(pr.number))?.head || null : null };
 }
@@ -1270,10 +1288,11 @@ function liveHead(context, child, returnId) {
 // one of the task's PRs (trainReview). { verdict, head, link, pr } when found, else { checked: [PR
 // numbers looked at] } so the refusal names them. `child` is the document as the return's job sees it, and
 // `task` the whole one: a train carries any PR of the task, whichever job holds it.
-function g2Review(context, child, returnId, task) {
+function g2Review(context, child, returnId, task, slice) {
   const finder = verdictFinder('a G2 return');
   const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
   const named = child.gate.returns.find(entry => entry.return_id === returnId)?.at_head;
+  refuseHeadless(child, named, slice);
   const pr = reviewedPr(context, reader, child, named, 'a G2 return');
   const full = FULL_SHA.test(String(named || '')) ? named : null;
   const head = full || (pr.number ? (pr.live || reader.pullRequest(pr.number))?.head || null : null);
@@ -1789,15 +1808,16 @@ const commands = {
     if (gate?.assignment?.id !== args.assignment) {
       refuseUnstartedAgentUat(context, parentDoc, args.role);
       const successor = start.supersede && gate?.role === 'G1' && gateStart.SUCCESSOR_STATES.includes(gate.state) && !state.isFinished(outcome, current);
-      lane = refuseStart(context, parentDoc, { issue: args.issue, role: args.role, forPr: start.forPr, successor, again: gateStart.assignCommand({ issue: args.issue, role: args.role, assignment: args.assignment, supersede: start.supersede, slice: start.slice }),
+      lane = refuseStart(context, parentDoc, { issue: args.issue, slice: current ? state.assignedJob(current, start) : start.slice ?? MAIN, role: args.role, forPr: start.forPr, successor, again: gateStart.assignCommand({ issue: args.issue, role: args.role, assignment: args.assignment, supersede: start.supersede, slice: start.slice }),
         next: doc => state.assignGate(doc || state.newChild({ repository: context.repository, outcome }), start) }, deps);
     }
     const files = context.store.listJournals(args.issue);
     let sessionsDropped = [];
+    const heads = jobHeads(context);
     const result = context.store.mutate('child', args.issue, {
       writer, parentDoc, create: () => state.newChild({ repository: context.repository, outcome }),
       change: doc => {
-        const next = state.assignGate(doc, start);
+        const next = state.assignGate(doc, { ...start, seen: forPrHeads(heads, doc, start) });
         sessionsDropped = gateSessionDrops(doc, next);
         return next && markJournalsSeen(laneHome.applyStart(next, lane, nowText(deps)), files);
       },
@@ -1814,18 +1834,20 @@ const commands = {
     // return back does not. The agent UAT hold and the open-PR cap read the role the new assignment will have.
     const again = { slice: args.slice ?? null, reason: args.reason, assignment: args.assignment || null, role: args.role || null, now: nowText(deps), forPr: args['for-pr'] ?? null };
     const child = context.store.read('child', args.issue).doc;
-    const gate = child ? state.jobsOf(child).view(state.reopenedJob(child, again)).gate : null;
+    const job = child ? state.reopenedJob(child, again) : MAIN;
+    const gate = child ? state.jobsOf(child).view(job).gate : null;
     let lane = null;
     if (gate?.state === 'RETIRED') {
       refuseUnstartedAgentUat(context, parentDoc, args.role || gate.role);
-      lane = refuseStart(context, parentDoc, { issue: args.issue, role: args.role || gate.role, forPr: again.forPr,
+      lane = refuseStart(context, parentDoc, { issue: args.issue, slice: job, role: args.role || gate.role, forPr: again.forPr,
         again: gateStart.reopenCommand({ issue: args.issue, role: args.role || gate.role, assignment: args.assignment, slice: again.slice }),
         next: doc => doc && state.reopenGate(doc, again) }, deps);
     }
     const files = context.store.listJournals(args.issue);
     let sessionsDropped = [];
+    const heads = jobHeads(context);
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => {
-      const next = state.reopenGate(doc, again);
+      const next = state.reopenGate(doc, { ...again, seen: forPrHeads(heads, doc, again) });
       sessionsDropped = gateSessionDrops(doc, next);
       return markJournalsSeen(laneHome.applyStart(next, lane, nowText(deps)), files);
     } });
@@ -1985,20 +2007,27 @@ const commands = {
     const writer = requireParentHolder(context, parentDoc);
     const attention = args.consume ? showAttention(parentDoc, args, deps) : null;
     let change;
+    const heads = jobHeads(context);
     if (args.record) {
-      change = doc => state.recordReturn(doc, { returnId: args.record, assignment: args.assignment, atHead: args['at-head'] || null });
+      const atHead = args['at-head'] || null;
+      change = doc => state.recordReturn(doc, { returnId: args.record, assignment: args.assignment, atHead, seen: atHead && state.jobsOf(doc).named ? heads.seen(doc, atHead) : [] });
     } else {
-      const task = context.store.read('child', args.issue).doc;
-      // The return is judged inside the job that holds it, by that job's own gate, review and pull requests.
-      const holder = state.jobsOf(task).ofReturn(args.consume);
-      const child = holder === null ? task : state.jobsOf(task).view(holder);
+      const stored = context.store.read('child', args.issue).doc;
+      // The return is judged inside the job that holds it, by that job's own gate, review and pull requests. With several
+      // jobs, whose pull request is whose is read live first, where a return's head is one no pass has seen.
+      const holder = state.jobsOf(stored).ofReturn(args.consume);
+      const judges = args.verdict === 'ACCEPT' || (args.verdict === 'REOPEN' && holder !== null && state.jobsOf(stored).view(holder).gate.role === 'G2');
+      const seen = judges && holder !== null && state.jobsOf(stored).named ? heads.seen(stored) : [];
+      const task = withHeads(stored, seen);
+      const child = holder === null ? task : state.jobsOf(task).judged(holder);
       // An unknown return reads nothing (consumeReturn refuses it). A REOPEN whose PR is ambiguous still
       // sends the gate back; it only records no verdict.
       const known = holder !== null;
-      const built = known && args.verdict === 'ACCEPT' && child.gate.role === 'G1' ? liveHead(context, child, args.consume) : null;
+      const sliced = known && state.jobsOf(task).named ? holder : null;
+      const built = known && args.verdict === 'ACCEPT' && child.gate.role === 'G1' ? liveHead(context, child, args.consume, sliced) : null;
       const head = built ? built.head : undefined;
       const g2 = () => {
-        try { return g2Review(context, child, args.consume, task); } catch (error) { if (error.code === 'PR_AMBIGUOUS' && args.verdict === 'REOPEN') return null; throw error; }
+        try { return g2Review(context, child, args.consume, task, sliced); } catch (error) { if (error.code === 'PR_AMBIGUOUS' && args.verdict === 'REOPEN') return null; throw error; }
       };
       const review = known && child.gate.role === 'G2' && ['ACCEPT', 'REOPEN'].includes(args.verdict) ? g2()
         : head && !child.review.verdicts.some(item => item.verdict === 'PASSED' && item.head === head) ? g1Carry(context, built.number, head) : undefined;
@@ -2009,7 +2038,7 @@ const commands = {
         if (!known && state.jobsOf(doc).ofReturn(args.consume) !== null) {
           throw new ProgrammeError('STATE_CONFLICT', `Return ${args.consume} was recorded on #${args.issue} while this consume ran. Nothing was written. Consume it again.`);
         }
-        return state.consumeReturn(doc, { returnId: args.consume, verdict: args.verdict, writer, parentDoc, liveHead: head, review, reason: args.reason ?? null, now });
+        return state.consumeReturn(doc, { seen, returnId: args.consume, verdict: args.verdict, writer, parentDoc, liveHead: head, review, reason: args.reason ?? null, now });
       };
     }
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change });

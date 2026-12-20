@@ -236,11 +236,12 @@ function lanesOf(value) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !CHORE_KINDS.includes(entry.kind) || items.some(other => other.issue === entry.issue)) return null;
     items.push({ issue: entry.issue, kind: entry.kind });
   }
-  // Each list of task numbers, lowest first: undefined when malformed, null when not known.
+  // Each list of task numbers, lowest first: undefined when malformed, null when not known. `reviews` holds a task
+  // once for each of its slices whose review waits.
   const tasks = key => {
     const list = Object.hasOwn(value, key) ? value[key] : null;
     if (list === null) return null;
-    return Array.isArray(list) && list.length <= LANES_HELD_LIMIT && list.every((issue, index) => positive(issue) && (index === 0 || issue > list[index - 1])) ? [...list] : undefined;
+    return Array.isArray(list) && list.length <= LANES_HELD_LIMIT && list.every((issue, index) => positive(issue) && (index === 0 || issue > list[index - 1] || (key === 'reviews' && issue === list[index - 1]))) ? [...list] : undefined;
   };
   const [held, reviews, returning] = ['held', 'reviews', 'returning'].map(tasks);
   if ([held, reviews, returning].includes(undefined)) return null;
