@@ -139,7 +139,7 @@ class ParkedGates {
       if (parked) { this.give(parked, launch); continue; }
       const started = next.filter(item => !item.held);
       const last = started.at(-1);
-      if (cover?.next(gate.next, task, prs, last?.at) || cover?.refused(gate.next, task, prs)) continue;
+      if (cover?.next(gate.next, task, prs, last?.at) || cover?.refused(gate.next, task, prs, { since: launch.at, served: Boolean(last) })) continue;
       const of = prs.length ? `PR ${prs.map(number => `#${number}`).join(', ')} (#${task})` : `#${task}`;
       if (launch.gate === 'G0') {
         if (!last) add(`build:${launch.session}`, `the build of ${of}`, this.#freeId(`g1-${task}`), 'its planner is at work and no build is parked beside it');

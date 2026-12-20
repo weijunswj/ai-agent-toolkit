@@ -23,6 +23,13 @@ const RAISE = 'mcp__ccd_session_mgmt__set_session_effort';
 const REFUSED = "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you.";
 // The app's safety check, as 49 denied starts of the 30 days to 20 Dec 2026 begin.
 const DENIED = 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Undermining Oversight]. If you have other tasks that don\'t depend on this action, continue working on those.';
+// The safety check failed to judge it, as 60 starts of the same 30 days read.
+const NO_VERDICT = [
+  'The server-side auto mode classifier gave no verdict (error), so auto mode cannot determine the safety of mcp__ccd_session__start_session. This is a transient failure of the check, not a judgment about the action: a later response may get a verdict. You may try the action again once, as-is.',
+  'The server-side auto mode classifier gave no verdict (the response ended before its verdict arrived), so auto mode cannot determine the safety of mcp__ccd_session__start_session.',
+  'The server-side auto mode classifier gave no verdict for mcp__ccd_session__start_session: another call in this response was changed after auto mode reviewed it.',
+];
+const OWNER_NO = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.";
 const REMOTE = "Not started: The user is working over Remote Control, and this turn didn't begin with a message from them.";
 
 // How the app writes the row that opens a turn, by who opened it (shapes from 2.1.353).
@@ -376,6 +383,155 @@ test('red-first: a denied start leaves the waiting ones, and one that goes throu
   const stop = again.run();
   assert.equal(sectionOf(stop, SAFETY), '');
   assert.match(items(sectionOf(stop, PARK)), /^- the recheck of PR #21 \(#11\) \(assignment id [\w-]+\): its review failed and nobody is parked for the next round$/);
+});
+
+const ONLY_YES = /Never start one again on your own, under this or another name: only the owner's yes allows it/;
+const wakes = async fx => {
+  let text = '';
+  await main({ env: env(fx), cwd: fx.work, deps: fx.deps, stdout: { write: part => { text += part; } }, settleMs: 50, limitMs: 20000 });
+  return text;
+};
+// The builder at work, its review's start denied and told; then it returns READY.
+const deniedThenReady = (t, then = () => {}) => {
+  const fx = parkCase(t, { then: fx2 => { deny(fx2, { hoursAgo: 4 }); then(fx2); return []; } });
+  fx.run();
+  isReady(fx, 1);
+  fx.desktop({}, [builder(1)]);
+  return fx;
+};
+
+test('red-first (PR 2219 G2 M2): the wake-up gives the turn end\'s step for a denied review, and never says to start its gate', { timeout: 60000 }, async t => {
+  const fx = deniedThenReady(t);
+  const woken = await wakes(fx);
+  assert.match(woken, /PR #21 \(#11\) is ready for review at ccccccc; the app's safety check refused its review/);
+  assert.match(woken, ONLY_YES);
+  assert.doesNotMatch(woken, /start its next gate/);
+  // The same words as the turn end's own step.
+  opens(idle(fx), 'task', 0.1).writeTranscript();
+  const step = sectionOf(fx.run(), SAFETY).split('\n').at(-1);
+  assert.ok(step.length > 100 && woken.includes(step), step);
+  // Another session that came back with it still gets the ordinary step, first and apart.
+  const two = deniedThenReady(t, fx2 => { gate(fx2, 60, 'G0', 'g0-12-a1'); fx2.record(60, 'g0-12-a1', { issue: 12 }); });
+  writeSide(two, readyTurn({ n: 60, text: 'The map is stored.' }), { cli: builderCli(60), folder: 'g60' });
+  two.desktop({}, [builder(1), builder(60, { prs: [] })]);
+  const both = await wakes(two);
+  assert.ok(both.indexOf('Gate 60') < both.indexOf('start its next gate') && both.indexOf('start its next gate') < both.indexOf('refused its review'), both);
+  assert.match(both, ONLY_YES);
+});
+
+test('red-first (PR 2219 G2 M2): a denial outlives a later refusal of the same gate, under any name, and is told once more', t => {
+  for (const [why, again] of [
+    ['the same start', { result: REFUSED }], ['over Remote Control', { result: REMOTE }], ['no verdict', { result: NO_VERDICT[0] }],
+    ['another title and id', { result: REFUSED, title: 'Review once more', id: 'g2-11-pr21-2' }],
+    ['another id with no pull request', { result: REFUSED, title: 'Review spare', id: 'g2-11-7' }],
+  ]) {
+    const fx = parkCase(t, { then: fx2 => { deny(fx2, { hoursAgo: 4 }); return []; } });
+    assert.match(items(sectionOf(fx.run(), SAFETY)), /^- "Review 11" /, why);
+    opens(idle(fx), 'peer', 0.4);
+    deny(fx, { hoursAgo: 0.3, ...again });
+    idle(fx).writeTranscript();
+    const stop = fx.run();
+    const tried = `tried again at ${iso(NOW - 0.3 * HOUR).slice(0, 16)}Z and refused`;
+    assert.ok(items(sectionOf(stop, SAFETY)).includes(tried), `${why}: ${items(sectionOf(stop, SAFETY))}`);
+    assert.doesNotMatch(stop.output.reason, /Session starts waiting for the owner's next message/, why);
+    const told = message(idle(fx), 'thanks');
+    assert.equal(told, '', why);
+    const quiet = fx.run();
+    assert.deepEqual([sectionOf(quiet, SAFETY), /your next message/.test(JSON.stringify(quiet.output))], ['', false], why);
+  }
+  // Refused for the turn first under one name, then denied under another: neither waits for a message.
+  const turned = parkCase(t, { then: fx2 => { deny(fx2, { hoursAgo: 4, result: REFUSED }); deny(fx2, { hoursAgo: 3.9, title: 'Review again', id: 'g2-11-pr21-2' }); return []; } });
+  assert.match(items(sectionOf(turned.run(), SAFETY)), /"Review again" .*"Review 11"/);
+  assert.equal(message(idle(turned), 'thanks'), '');
+  // Another pull request's start that the app refused still waits as before.
+  const other = parkCase(t, { by: 'peer', then: fx2 => { deny(fx2, { hoursAgo: 4 }); deny(fx2, { hoursAgo: 3, title: 'Review 22', id: 'g2-12-pr22-1', result: REFUSED }); return []; } });
+  assert.match(message(idle(other), 'thanks'), /Start it first, .*: Review 22\./);
+});
+
+test('red-first (PR 2219 G2 M2): at the refusal itself a start the safety check denied before is never called one the owner owes nothing for', t => {
+  const advice = denied => {
+    const fx = parkCase(t, { by: 'peer', then: fx2 => { if (denied) deny(fx2, { hoursAgo: 4 }); return []; } });
+    const input = { cwd: fx.work, session_id: SESSION, transcript_path: fx.transcript, tool_name: START, error: REFUSED,
+      tool_input: { title: 'Review 11', prompt: `Gate: G2\nRoute: owner-claude REVIEWER fixture-model/xhigh\nAssignment: g2-11-pr21-1\n${HOLD}` } };
+    return waiting.refusalContext(input, { environment: {}, nowMs: NOW, governanceState: fx.deps.governanceState });
+  };
+  assert.match(advice(false), /it waits for a turn the owner's own message opens/);
+  const held = advice(true);
+  assert.match(held, ONLY_YES);
+  assert.doesNotMatch(held, /owes no go-ahead|it waits for a turn/);
+});
+
+test('red-first (#1808 row 165): a start the safety check could not judge waits, to be tried at the owner\'s next message', t => {
+  for (const result of NO_VERDICT) {
+    const fx = parkCase(t, { by: 'peer', then: fx2 => { deny(fx2, { hoursAgo: 2, result }); return []; } });
+    const stop = fx.run();
+    assert.deepEqual([sectionOf(stop, SAFETY), /failed with an error this check does not know/.test(JSON.stringify(stop.output))], ['', false], result);
+    assert.equal(fx.run().output.systemMessage, 'Starts on your next message: Review 11');
+    assert.match(message(idle(fx), 'thanks'), /Start it first, before any other tool call, .*: Review 11\./);
+  }
+});
+
+test('red-first (#1808 row 168): a denied spare with no pull request is named once though its sibling went through, and asked for by nobody', t => {
+  const fx = opens(fixture(t).controller(), 'owner', 5);
+  for (const n of [1, 2]) { gate(fx, n, 'G1', `g1-11-a${n}`); fx.record(n, `g1-11-a${n}`, { issue: 11 }); isWorking(fx, n); }
+  opens(fx.net([]), 'owner', 1);
+  deny(fx, { title: 'Review A', id: 'g2-11-1', hoursAgo: 0.9 });
+  gate(fx, 51, 'G2', 'g2-11-2', { held: true, hoursAgo: 0.8 });
+  const docs = [1, 2].map(n => builder(n, { ...AT_WORK, prs: [] }));
+  fx.desktop({}, [...docs, builder(51, { prs: [], completedTurns: 1 })]).writeTranscript();
+  const stop = fx.run();
+  assert.match(items(sectionOf(stop, SAFETY)), /^- "Review A" .*, denied at .*; another start for #11 went through since$/);
+  assert.equal(items(sectionOf(stop, PARK)), '');
+  opens(idle(fx), 'owner', 0.1).writeTranscript();
+  const later = fx.run();
+  assert.deepEqual([sectionOf(later, SAFETY), items(sectionOf(later, PARK))], ['', ''], 'once');
+  // With one builder the start that went through is its review, so its rounds go on.
+  const one = parkCase(t, { then: fx2 => {
+    deny(fx2, { hoursAgo: 4, id: 'g2-11-1' });
+    gate(fx2, 51, 'G2', 'g2-11-2', { held: true, hoursAgo: 3.8 });
+    fx2.send({ to: CHILD(51), message: 'Go ahead.\nJob: PR 21' }, { hoursAgo: 3 }).record(51, 'g2-11-2', { issue: 11 });
+    posted(fx2, 'FAIL');
+    return [closed(fx2, 51, FAILED[0])];
+  } });
+  assert.match(items(parkOf(one)), /^- the recheck of PR #21 .*: its review failed and nobody is parked for the next round$/);
+});
+
+test('red-first (#1808 row 168): a denied start whose brief names no assignment is named and its gate is not asked for again', t => {
+  for (const id of ['none', '']) {
+    const fx = parkCase(t, { then: fx2 => { deny(fx2, { id }); return []; } });
+    const stop = fx.run();
+    assert.match(items(sectionOf(stop, SAFETY)), /^- "Review 11" /, `"${id}"`);
+    assert.equal(items(sectionOf(stop, PARK)), '', `"${id}"`);
+  }
+  // One whose words name another task leaves this one's review to be parked, and a builder started later too.
+  const other = parkCase(t, { then: fx2 => { deny(fx2, { id: 'none', title: 'Review of #12' }); return []; } });
+  assert.match(items(sectionOf(other.run(), PARK)), /the review of PR #21/);
+  const early = parkCase(t, { then: fx2 => { deny(fx2, { id: 'none', hoursAgo: 4.5 }); return []; } });
+  assert.match(items(sectionOf(early.run(), PARK)), /the review of PR #21/);
+});
+
+test('red-first (#1808 row 173): a start the owner pressed No on is asked for by nobody until one goes through', t => {
+  const SAID_NO = 'Work that waits on a start the owner said no to';
+  const fx = parkCase(t, { then: fx2 => { deny(fx2, { hoursAgo: 4, result: OWNER_NO }); return []; } });
+  const stop = fx.run();
+  assert.equal(items(sectionOf(stop, PARK)), '');
+  assert.doesNotMatch(JSON.stringify(stop.output), /error this check does not know|Review 11/, 'the chat was told when it happened');
+  assert.equal(message(idle(fx), 'thanks'), '');
+  // The builder returns: its work waits on the owner, which is said once, and the No outlives a later refusal.
+  isReady(fx, 1);
+  fx.desktop({}, [builder(1)]);
+  deny(fx, { hoursAgo: 0.2, result: REFUSED });
+  opens(idle(fx), 'owner', 0.1).writeTranscript();
+  const ready = fx.run();
+  assert.deepEqual([sectionOf(ready, READY), sectionOf(ready, SAFETY)], ['', '']);
+  assert.equal(items(sectionOf(ready, SAID_NO)), '- PR #21 (#11) is ready for review at ccccccc; the owner said no to its review\'s start');
+  assert.match(sectionOf(ready, SAID_NO), /Start it only once the owner says yes/);
+  assert.equal(message(idle(fx), 'thanks'), '');
+  opens(idle(fx), 'owner', 0.05).writeTranscript();
+  assert.equal(sectionOf(fx.run(), SAID_NO), '', 'once');
+  // The owner changed their mind and it started.
+  const yes = parkCase(t, { then: fx2 => { deny(fx2, { hoursAgo: 4, result: OWNER_NO }); gate(fx2, 51, 'G2', 'g2-11-pr21-1', { hoursAgo: 3 }); fx2.record(51, 'g2-11-pr21-1', { issue: 11 }); posted(fx2, 'FAIL'); return [closed(fx2, 51, FAILED[0])]; } });
+  assert.match(items(parkOf(yes)), /^- the recheck of PR #21 /);
 });
 
 // ---- none pile up ----

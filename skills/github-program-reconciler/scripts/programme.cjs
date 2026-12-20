@@ -1173,7 +1173,7 @@ function refuseWaitingLaunch(issue, deps) {
   }
   const denied = (found.denied || []).find(item => item.agentUat?.issue === issue);
   if (denied) {
-    throw new ProgrammeError('WAITING_LAUNCH', `The agent UAT start for #${issue}, "${denied.title}", was refused by the app's safety check and has not started since. Nothing was written. Only the owner's yes allows it: ask for it on the Needs you list, start it in the turn their yes opens, then record STARTED.`);
+    throw new ProgrammeError('WAITING_LAUNCH', `The agent UAT start for #${issue}, "${denied.title}", ${denied.kind === 'declined' ? 'was refused by the owner' : 'was refused by the app\'s safety check'} and has not started since. Nothing was written. Only the owner's yes allows it: ${denied.kind === 'declined' ? 'wait for it' : 'ask for it on the Needs you list'}, start it in the turn their yes opens, then record STARTED.`);
   }
   return null;
 }

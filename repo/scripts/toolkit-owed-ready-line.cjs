@@ -94,16 +94,20 @@ function readyLine({ entry, launch, turns, quiet, transcript, own, cover, gates 
   // A launch still held waits for its go-ahead whenever it was made (a review parked beside its builder).
   const parked = next.filter(item => item.held).at(-1);
   // One the app's safety check refused is never asked for again: the work that now waits on it is said once.
-  const refused = parked ? null : cover?.refused(gate.next, task, prs);
+  const refused = parked ? null : cover?.refused(gate.next, task, prs, { since: launch.at, served: next.length > 0 });
   if (parked) gates.give(parked, launch);
   const state = parked ? `its ${launch.gate === 'G1' ? 'review' : 'build'} ${parked.title || '(no title)'} (session_id ${parked.session}) is parked with no go-ahead`
     : `its ${launch.gate === 'G1' ? 'review' : 'build'} has not started`;
   const what = launch.gate === 'G1'
     ? `${prs.length ? `PR ${prs.map(number => `#${number}`).join(', ')} (#${task})` : `#${task}`} is ready for review at ${block.at_head.slice(0, 7)}`
     : `#${task}'s plan is ready (${block.return_id})`;
-  if (refused) return { item: refused.at > since ? null : { key: `denied:${entry.session}:${block.return_id}:${block.at_head || ''}`, section: 'denied', daily: false, text: `${what}; the app's safety check refused its ${launch.gate === 'G1' ? 'review' : 'build'}` }, started: false };
+  if (refused) {
+    const name = launch.gate === 'G1' ? 'review' : 'build';
+    const item = { key: `${refused.kind}:${entry.session}:${block.return_id}:${block.at_head || ''}`, section: refused.kind, daily: false, text: `${what}; ${refused.kind === 'declined' ? `the owner said no to its ${name}'s start` : `the app's safety check refused its ${name}`}` };
+    return { item: refused.kind === 'denied' && refused.at > since ? null : item, started: false };
+  }
   return { item: { key: `ready:${entry.session}:${block.return_id}:${block.at_head || ''}:${parked ? parked.session : ''}`, section: 'ready', parked: Boolean(parked), name: parked ? null : `the ${launch.gate === 'G1' ? 'review' : 'build'} of ${prs.length ? `PR ${prs.map(number => `#${number}`).join(', ')} (#${task})` : `#${task}`}`, text: `${what}; ${state}`,
     covers: launch.gate === 'G1' ? prs.map(number => `${number}:${block.at_head}`) : [] } };
 }
 
-module.exports = Object.freeze({ NEXT_GATE, assignmentId, launchPrs, messagePrs, readyLine, taskOf });
+module.exports = Object.freeze({ NEXT_GATE, assignmentId, launchPrs, messagePrs, plainPrs, readyLine, taskOf });
