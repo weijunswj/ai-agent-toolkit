@@ -1082,7 +1082,7 @@ function executableCommands(text, depth = 0, context = {}) {
     if (/^(?:export|unset)$/i.test(words[0]) && words.slice(1).some(word => /^GH_REPO(?:=|$)/.test(word))) movesTarget = true;
     if (MOVES_TARGET.test(words[0] + ' ') || /^\$env:GH_REPO$/i.test(words[0])) movesTarget = true;
     const program = programName(words[0]);
-    let script = null; let outerExpansion = Boolean(context.outerExpansion); let handed = ''; let doubled = false;
+    let script = null; let outerExpansion = Boolean(context.outerExpansion); const alsoRuns = []; let doubled = false;
     if (/^(?:start-process|saps|start)$/i.test(program)) {
       const start = startProcess(words, expanding, masked, command.offsets.slice(command.words.length - words.length));
       movesTarget ||= start.movesTarget;
@@ -1099,12 +1099,14 @@ function executableCommands(text, depth = 0, context = {}) {
       const expression = /^(?:eval|iex|invoke-expression)$/.test(program);
       script = expression ? words.slice(1).join(' ') : index >= 0 ? (kind === 'posix' ? words[scriptAt] : [attachedScript, ...words.slice(index + 1)].filter(Boolean).join(' ')) : here >= 0 ? words[here].slice(3) || words[here + 1] : program === 'powershell' ? words.slice(1).join(' ') : null;
       // cmd hands a quoted word on whole, or drops its line's first and last quote: `script` is its words with no quotes,
-      // `handed` the same words with theirs, and both are read (`cmd /c bash -c "npx claude"`, `cmd /c "cd x &" claude`).
+      // cmdWords the same words with theirs, and both are read (`cmd /c bash -c "npx claude"`, `cmd /c "cd x &" claude`).
       if (kind === 'cmd' && index >= 0) {
-        handed = cmdWords([attachedScript, ...words.slice(index + 1)].filter((word, at) => at || word).map(word => documentScript(word, docs).text));
-        // Behind Git Bash's `//c` the words are also read where they stand, as any program's are below, so a guarded gh write
-        // or a shell among them is found however the call is quoted.
+        alsoRuns.push(cmdWords([attachedScript, ...words.slice(index + 1)].filter((word, at) => at || word).map(word => documentScript(word, docs).text)));
+        // Behind Git Bash's `//c` the words are also read where they stand, as any program's are below, and after a later
+        // `/c`, so a guarded gh write or a shell among them is found however the call is quoted.
         doubled = words[index].startsWith('//');
+        const later = doubled ? words.findIndex((word, i) => i > index && /^\/[ck]/i.test(word)) : -1;
+        if (later > 0) alsoRuns.push([words[later].slice(2), ...words.slice(later + 1)].filter(Boolean).join(' '));
       }
       // Words after a POSIX -c script are its $0, $1 ...; "$0" "$@" runs them as a command.
       if (kind === 'posix' && index >= 0) {
@@ -1151,7 +1153,7 @@ function executableCommands(text, depth = 0, context = {}) {
     if (script) {
       const knownShell = POSIX_SHELL.test(program) || POWERSHELL.test(program) || program === 'cmd';
       const fromDocument = documentScript(script, docs); script = fromDocument.text; outerExpansion ||= fromDocument.expands;
-      const inner = [script, ...(handed ? [handed] : [])].flatMap((one, at) => executableCommands(one, depth + 1, { ...nextContext, cmd: program === 'cmd' && at === 0, powershell: POWERSHELL.test(program) ? true : knownShell ? false : context.powershell, uncertainShell: knownShell ? false : context.uncertainShell, codexBash: knownShell ? false : context.codexBash, outerExpansion, movesTarget }));
+      const inner = [script, ...alsoRuns.filter(Boolean)].flatMap((one, at) => executableCommands(one, depth + 1, { ...nextContext, cmd: program === 'cmd' && at === 0, powershell: POWERSHELL.test(program) ? true : knownShell ? false : context.powershell, uncertainShell: knownShell ? false : context.uncertainShell, codexBash: knownShell ? false : context.codexBash, outerExpansion, movesTarget }));
       result.push(...inner);
       // PowerShell hands cmd.exe a script with legacy quoting, so embedded quotes may not quote there.
       if (program === 'cmd' && powershellLike(context) && script.includes('"') && /\bgh\b/i.test(script)) result.push(...executableCommands(script.replace(/"/g, ' '), depth + 1, { ...nextContext, cmd: true, powershell: false, uncertainShell: false, codexBash: false, outerExpansion, movesTarget, hidden: true }));
