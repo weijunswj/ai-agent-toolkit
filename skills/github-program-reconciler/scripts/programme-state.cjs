@@ -26,7 +26,6 @@ const { DEFAULT_THRESHOLD, INDEX_COMMENT_MARKER, DIRECTORY_COMMENT_MARKER, MAX_I
 const { OTHER_COMMENTS } = require('./decision-tags.cjs');
 const { ProgrammeError, resolveExecutable } = require('./resolve-executable.cjs');
 const queueNumbers = require('./programme-queue-numbers.cjs');
-const { isBot, noticeTasks, reviewNotice } = require('./programme-review-notices.cjs');
 const SAFE_LIMIT = 55000;
 // The hold on a programme page that only the cloud sweep may archive (Reconciler.archiveReadOnly), when
 // the rows waiting for it would take the page to the size limit.
@@ -8172,7 +8171,7 @@ function buildLoad({ open, builds, blocked, repository, account }) {
   const claims = referencedIssues(mine, { repository });
   const tasksOf = number => [...new Set([...[...claims].filter(([, prs]) => prs.includes(number)).map(([issue]) => issue), ...[...builds, ...blocked].filter(entry => entry.pr === number).map(entry => entry.issue)])].sort((a, b) => a - b);
   return openPrLoad({ open: open.map(pr => ({ ...pr, tasks: tasksOf(pr.number) })), blocked, builds: builds.map(build => ({ issue: build.issue, prs: ownPrs(build, mine.filter(pr => pr.number === build.pr || claims.get(build.issue)?.includes(pr.number))) })),
-    repository, isBot: author => isBot({ author }), account });
+    repository, isBot: author => reviewNotices().isBot({ author }), account });
 }
 
 // The tasks each ready pull request belongs to, for the open-PR cap (INT-TK1467-1: a ready PR holds only its
@@ -8254,8 +8253,11 @@ const DEPENDENCY_BOTS = new Set(['dependabot[bot]', 'app/dependabot', 'renovate[
 // after is waiting for the owner.
 const DEPENDENCY_ARM_HOURS = 1;
 function dependencyUpdate(pr) { return DEPENDENCY_BOTS.has(String(pr?.author || '').toLowerCase()); }
-// Which open task tracks each open review notice (programme-review-notices.cjs).
-const trackedNotices = ({ open, parent, docs, issues }) => noticeTasks({ open, outcomes: parent.outcomes, issues, finished: outcome => isFinished(outcome, docs.get(outcome.issue) || null), rowsOf: body => rowsReader().closureRows.open(body) });
+// A bot's pull requests and review notices, and which open task tracks each notice.
+function reviewNotices() {
+  return require('./programme-review-notices.cjs');
+}
+const trackedNotices = ({ open, parent, docs, issues }) => reviewNotices().noticeTasks({ open, outcomes: parent.outcomes, issues, finished: outcome => isFinished(outcome, docs.get(outcome.issue) || null), rowsOf: body => rowsReader().closureRows.open(body) });
 // What the merged programme file says about dependency updates, for openPrRows: anything but
 // patch-minor is off, as the dependency workflow reads it.
 function dependencyPolicy(binding) {
@@ -8274,7 +8276,7 @@ function openPrRows({ open = [], storeOpen = [], parent, docs, checks = new Map(
     const scope = where === 'repo' && account ? account.claims(pr) : 'all';
     if (scope === 'none') return require('./own-account.cjs').unclaimedRow(where, pr, account, scope);
     const tasks = where === 'store' ? [] : parent.outcomes.filter(outcome => docs.get(outcome.issue)?.pr?.number === pr.number || claims.get(outcome.issue)?.includes(pr.number));
-    const notice = where === 'repo' && reviewNotice(pr);
+    const notice = where === 'repo' && reviewNotices().reviewNotice(pr);
     const task = tasks.find(outcome => statusText(outcome, docs.get(outcome.issue)) === 'IN PROGRESS')
       || tasks.find(outcome => !docs.get(outcome.issue) && !isFinished(outcome, null))
       || (notice && notices.get(pr.number) ? parent.outcomes.find(outcome => outcome.issue === notices.get(pr.number)) : null) || null;
@@ -8286,7 +8288,7 @@ function openPrRows({ open = [], storeOpen = [], parent, docs, checks = new Map(
     const red = where === 'repo' && !task && !notice && (known ? facts.state === 'RED' : findings.has(idOf('PR_RED_UNOWNED')));
     const opened = Date.parse(pr.created_at || '');
     const old = !Number.isFinite(opened) || time - opened >= PR_UNOWNED_HOURS * HOUR_MS;
-    const bot = where === 'repo' && isBot(pr) && !dependencyUpdate(pr);
+    const bot = where === 'repo' && reviewNotices().isBot(pr) && !dependencyUpdate(pr);
     const waits = where === 'repo' && dependency?.ready === true && dependencyUpdate(pr) && pr.auto_merge === false
       && (dependency.auto_merge !== 'patch-minor' || !Number.isFinite(opened) || time - opened >= DEPENDENCY_ARM_HOURS * HOUR_MS);
     const unread = notice && !task && !notices.has(pr.number) && !findings.has(idOf('BOT_PR_OPEN'));
