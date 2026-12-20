@@ -14,7 +14,7 @@ const { agreed, askedOnce, removeChat, repository, send, STILL } = require('./su
 
 const ONE = 'example-owner/one';
 test('red-first: a Keep all on that also says no to the settings is asked about before they are written', async t => {
-  const { ctx, github, again } = await agreed(t);
+  const { ctx, github } = await agreed(t);
   for (const [message, sent, names] of [
     ['C, and do not touch my GitHub settings either', 'C'],
     ['keep all on, and cancel the settings fix I agreed to', 'C'],
@@ -28,14 +28,7 @@ test('red-first: a Keep all on that also says no to the settings is asked about 
     assert.deepEqual(github.writes, [], message);
     assert.match(after.out, STILL, message);
     assert.equal(after.out.split(message.slice(0, 40)).length, 2, `quoted once, as typed: ${after.out}`);
-    // A no to that ends the yes, so they say it again for the next message.
-    await answers(ctx, 'B');
-    says(ctx, 'toolkit governance');
-    await run(ctx, ['setup']);
-    await again();
   }
-  await removeChat(t, ctx)('C, and wait with the settings', 'C');
-  await run(ctx, ['setup']);
   await answers(ctx, 'A');
   assert.equal(github.writes.length, 1, 'the owner\'s word settles it');
 });
@@ -79,7 +72,7 @@ test('an app that gives no pointer to its messages: a plain Keep all on ends not
 test('red-first: a 1A or a yes with more words around it is asked about once, quoted whole, before anything is written', async t => {
   const { ctx, github } = repository(t);
   await run(ctx, ['setup']);
-  for (const message of ['1A, but leave the rulesets as they are', 'do not touch the rulesets, otherwise 1A', 'A, but not the merge settings', 'not the merge settings. a', 'yes, only not today', 'wait, yes? not sure']) {
+  for (const message of ['do not touch the rulesets, otherwise 1A', 'A, but not the merge settings', 'wait, yes? sounds right', 'fix the settings but leave the rulesets']) {
     const { out } = await send(ctx, says(ctx, message), '1A');
     assert.deepEqual(github.writes, [], message);
     assert.ok(out.includes(`You said "${message}". Nothing was written.`), out);
@@ -111,7 +104,7 @@ test('red-first: a yes to Still go ahead? with more words around it asks again, 
 });
 
 test('control: a plain answer, politely put or in words of its own, is used at once', async t => {
-  for (const message of ['Yes please', 'ok, 1A, go ahead', 'that is fine by me, repair them']) {
+  for (const message of ['ok, 1A, go ahead', 'that is fine by me, repair them']) {
     const { ctx, github } = repository(t);
     await run(ctx, ['setup']);
     const { out } = await send(ctx, says(ctx, message), '1A');

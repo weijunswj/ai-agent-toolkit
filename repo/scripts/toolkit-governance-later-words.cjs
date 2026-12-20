@@ -20,7 +20,7 @@ const { ownerFormat } = require('./toolkit-owner-format.cjs');
 const { AnswerError } = require('./toolkit-governance-journey.cjs');
 const { REFERENCE_PREFIX } = require('./toolkit-governance-replies.cjs');
 const { STANDS, YESES, yesIn } = require('./toolkit-governance-standing.cjs');
-const { answerIn, plainWords } = require('./toolkit-governance-words.cjs');
+const { HOLDS, answerIn, plainWords } = require('./toolkit-governance-words.cjs');
 
 // What a parsed answer (toolkit-governance-summary.cjs parseChange, toolkit-governance-journey.cjs parseStep) says
 // where it says no.
@@ -46,13 +46,14 @@ function quoted(said) {
   return listed(more > 0 ? [...quotes.slice(0, 2), `${more} more ${more === 1 ? 'message' : 'messages'}`, `last ${quotes.at(-1)}`] : quotes);
 }
 
-// Whether the owner's message `text` holds a plain answer (1A, A, yes) and more than `reads` takes as that answer. Words
-// with no plain answer in them are the agent's to read, and the few polite ones here change nothing; any other word asks.
+// Whether the owner's message `text` says more than `reads` takes as the answer: a plain answer (1A, A, yes) with other
+// words, or words that may hold something back. Anything else in their own words ("repair them") is the agent's to read, and
+// the few polite ones here change nothing.
 const POLITE = /\b(?:please|thanks|thank you|ok(?:ay)?|sure|go ahead)\b/gi;
 const HOLDS_ANSWER = /(?:^|[\s"'(,.;:])(?:\d{1,2}(?:\.\d{1,2})?[ .:]*[A-Ea-e]|[A-E]|yes|no|Yes|No|YES|NO)(?=$|[\s"'),.;:!?])|^[a-e]\b|\b[a-e][.!?]*$/;
 function saysMore(text, reads) {
   const bare = text.replace(POLITE, ' ').replace(/[,;:]+/g, ' ').replace(/\s+/g, ' ').replace(/^[ .!]+|[ .!]+$/g, '');
-  return !reads(text) && !reads(bare) && HOLDS_ANSWER.test(text.trim());
+  return !reads(text) && !reads(bare) && (HOLDS_ANSWER.test(text.trim()) || HOLDS.test(text));
 }
 
 // Thrown where the owner said more: { no, first, said, from, alone }, `first` the answer as it is quoted and `said` the words

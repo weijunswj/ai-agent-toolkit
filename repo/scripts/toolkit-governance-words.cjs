@@ -40,12 +40,14 @@ const NAMES_IT = /\b(?:governance|rulesets?|branch (?:protection|rules?)|program
 const APP_PAGE = /\b(?:settings?|answers?)[ ./_-]?(?:(?:pages?|screens?|tabs?|panels?|menus?|dialogs?|buttons?|icons?)|(json|toml|ya?ml|[cm]?[jt]sx?|py|css|html))\b/gi;
 const BROKEN = /\b(?:(?:do|does|did|is|are|was|were|will|can) ?(?:not|n't)|won't|can't) (?:load|open|work|show|render|save|fit|scroll|respond)(?:ing)?\b/gi;
 const BUILDS = /\b(?:make|add|put|move|build|create|design|style|rename|typo|bug|blank|crash(?:es|ed)?)\b/i;
-const MAY_STOP = /\b(?:no|not|never|none|nothing|leave|stop|cancel|keep|hold|wait|undo|revert|skip|without|alone|off|back|toolkit|github|repo|repository|branch)\b|n't\b/i;
+const GITHUBS = /\b(?:off|back|toolkit|github|repo|repository|branch)\b/i;
+// Words that may hold something back.
+const HOLDS = /\b(?:no|not|never|none|nothing|leave|stop|cancel|keep|hold|wait|undo|revert|skip|without|alone|but|except|only|unless)\b|n't\b/i;
 function namesIt(text) {
   if (!NAMES_IT.test(text)) return false;
   if (NAMES_IT.test(text.replace(APP_PAGE, ' '))) return true;
   const rest = text.replace(BROKEN, ' '), file = [...text.matchAll(APP_PAGE)].every(match => match[1]);
-  return MAY_STOP.test(rest) || !(file || rest !== text || BUILDS.test(text));
+  return HOLDS.test(rest) || GITHUBS.test(rest) || !(file || rest !== text || BUILDS.test(text));
 }
 
 const MAX_WORDS = 200;
@@ -320,4 +322,4 @@ class KeptAnswers {
   }
 }
 
-module.exports = Object.freeze({ KeptAnswers, OwnerWords, REMOVE_QUESTION, answerIn, plainWords });
+module.exports = Object.freeze({ HOLDS, KeptAnswers, OwnerWords, REMOVE_QUESTION, answerIn, plainWords });

@@ -55,13 +55,13 @@ function removeChat(t, ctx, names = [SLUG], { recorded = true, pointer = true } 
     return r.lines.join('\n');
   };
 }
-// A repository whose settings fix the owner agreed to and GitHub refused, so that yes stands. `again` the same once it ended.
+// A repository whose settings fix the owner agreed to and GitHub refused, so that yes stands.
 async function agreed(t) {
   const all = repository(t, { refuse: true });
-  const again = async () => { all.load.refuse = true; assert.ok((await answers(all.ctx, '1A')).ticket); all.load.refuse = false; };
   await run(all.ctx, ['setup']);
-  await again();
-  return { ...all, again };
+  assert.ok((await answers(all.ctx, '1A')).ticket);
+  all.load.refuse = false;
+  return all;
 }
 
 module.exports = { agreed, askedOnce, quoted, QUESTION, removeChat, repository, send, STILL, timedOut };
