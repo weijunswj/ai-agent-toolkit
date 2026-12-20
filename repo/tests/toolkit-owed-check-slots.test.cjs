@@ -16,6 +16,7 @@ const { NOW, HOUR, iso, fixture, GREEN_RUN, sectionOf } = require('./support/owe
 const ROOT = path.resolve(__dirname, '..', '..');
 const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
 const state = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs'));
+const hook = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-owed-check-hook.cjs'));
 const { OPEN_PR_CAP } = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'landing-route.cjs'));
 
 // The reviewer's route stamp, its model read from the stack registry's owner-claude stack rather than copied here.
@@ -258,4 +259,68 @@ test('red-first: S-gov-2 with every lane in use, the lane with the highest queue
   uncapped.lanes.working = fx.lanes.working;
   governanceOwes(uncapped);
   assert.equal(sectionOf(uncapped.run(), 'Governance work waits for a lane'), '');
+});
+
+// PR 2186 G2 L6: the task is closed, but the last governance table still names it.
+test('red-first: S-gov-3 a task closed since the last governance table is no longer named first; one that cannot be read stays named', t => {
+  const fx = slotsCase(t, { prs: [21, 22, 23, 24, 25, 26], builds: [] });
+  fx.lanes.working = [];
+  governanceOwes(fx, 'your controller, tasks #41 and #42');
+  fx.github.addIssue(41, { state: 'closed' });
+  fx.github.addIssue(42);
+  assert.match(slotsOf(fx.run()), /one start each: #42 first, as governance waits on it \(it goes before any queue pick\), then /);
+  // No lane pauses for a closed task either.
+  const full = slotsCase(t, { prs: [21, 22], builds: [] });
+  full.deps.liveLanes = () => 1;
+  full.lanes.working = [{ issue: 6, session: cache.gateSessionHash('a'), queue: 3 }];
+  governanceOwes(full);
+  full.github.addIssue(41, { state: 'closed' });
+  assert.equal(sectionOf(full.run(), 'Governance work waits for a lane'), '');
+  const unread = slotsCase(t, { prs: [21, 22, 23, 24, 25, 26], builds: [] });
+  unread.lanes.working = [];
+  governanceOwes(unread);
+  unread.github.addIssue(41, { state: 'closed' });
+  unread.github.prerequisitesRefused = true;
+  const result = unread.run();
+  assert.match(slotsOf(result), /#41 first, as governance waits on it/, 'not read is never read as closed');
+  assert.match(result.output.reason, /Not checked live: whether the tasks governance waits on are closed \(GitHub answered HTTP 502\)/);
+});
+
+// PR 2186 G2 L3: a paused lane was remembered nowhere, so nothing said to start it again.
+test('red-first: S-gov-4 a paused lane is kept with its reason and named at turn end until it is resumed, and no second lane is paused for the same task', t => {
+  const fx = slotsCase(t, { prs: [21, 22], builds: [] });
+  fx.deps.liveLanes = () => 2;
+  fx.lanes.working = [{ issue: 6, session: cache.gateSessionHash('a'), queue: 3 }, { issue: 9, session: cache.gateSessionHash('b'), queue: 7 }];
+  governanceOwes(fx);
+  fx.github.addIssue(41);
+  const said = { out: '', err: '' };
+  const run = (name, args, deps = {}) => {
+    said.out = ''; said.err = '';
+    return hook.pauseMain(name)(args, { cwd: fx.work, home: fx.home, nowMs: NOW - HOUR, pausedState: () => ({ state: 'ENABLED', repository_id: 'repo-id-owed', repository: fx.repository }),
+      stdout: { write: text => { said.out += text; } }, stderr: { write: text => { said.err += text; } }, ...deps });
+  };
+  assert.match(sectionOf(fx.run(), 'Governance work waits for a lane'), /record the pause so each turn end names it until it is resumed \(node "[^"]+toolkit-owed-check-hook\.cjs" pause <issue> --for <governance task> --because "<reason>"\)/);
+  // Nothing is saved without both tasks and a reason, or where governance is not on.
+  for (const args of [[], ['9'], ['9', '--for', '41'], ['9', '--for', '9', '--because', 'x'], ['9', '--for', '41', '--because', ''], ['x', '--for', '41', '--because', 'y']]) {
+    assert.equal(run('pause', args), 1, JSON.stringify(args));
+    assert.match(said.err, /^Usage: toolkit-owed-check-hook\.cjs pause/);
+  }
+  assert.equal(run('pause', ['9', '--for', '41', '--because', 'governance goes first'], { pausedState: () => ({ state: 'DISABLED' }) }), 1);
+  assert.match(said.err, /^Not saved: run this in a checkout of the governed repository/);
+  assert.equal(run('pause', ['#9', '--for', '#41', '--because', 'governance goes first']), 0, said.err);
+  assert.match(said.out, /^Saved: #9 is paused for #41 \(governance goes first\)\./);
+  const named = fx.run();
+  assert.equal(named.outcome, 'BLOCK');
+  assert.match(sectionOf(named, 'Lanes paused for governance work'), /^Lanes paused for governance work \(1\):\n- #9 has been paused since 2026-11-23T11:00Z for #41 \(governance goes first\)\n/);
+  assert.match(sectionOf(named, 'Lanes paused for governance work'), /send each paused chat a message to carry on[^\n]* resume <issue>/);
+  assert.equal(sectionOf(named, 'Governance work waits for a lane'), '', 'one lane is paused for it already');
+  // Its governance task is done: a new stop says to resume it, and it stays until the resume is recorded.
+  fx.github.issues.get(41).state = 'closed';
+  const due = fx.run();
+  assert.equal(due.outcome, 'BLOCK');
+  assert.match(sectionOf(due, 'Lanes paused for governance work'), /: governance no longer waits on #41, so resume #9 now\n/);
+  assert.equal(run('resume', ['7']), 1);
+  assert.match(said.err, /no pause of #7 is on record here/);
+  assert.equal(run('resume', ['9']), 0, said.err);
+  assert.doesNotMatch(JSON.stringify(fx.run()), /Lanes paused for governance work/);
 });

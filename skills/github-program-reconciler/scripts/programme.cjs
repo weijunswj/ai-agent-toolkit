@@ -115,6 +115,7 @@ const laneHome = require('./programme-lane-home.cjs');
 const gateStart = require('./programme-gate-start.cjs');
 const { GateChatClose } = require('./gate-chat-close.cjs');
 const { RowPainter } = require('./programme-row-paint.cjs');
+const { formatAttention, formatBodyDiagnostics } = require('./programme-attention-text.cjs');
 const checkpoint = require('./programme-checkpoint.cjs');
 const attentionCache = require('./programme-attention-cache.cjs');
 const ownerStepsReader = require('./programme-owner-steps.cjs');
@@ -798,22 +799,22 @@ function cloudLayoutFindings(context, deps = {}) {
 }
 
 // The backfill's plan, and with apply its writes, as one result. The caller decides who may apply.
-function runDoneWhenBackfill(context, { issue = null, apply = false, pause } = {}) {
+function runDoneWhenBackfill(context, { issue = null, apply = false, pause, beforeWrite } = {}) {
   const { DoneWhenBackfill, planLines } = require('./programme-done-when-backfill.cjs');
   const backfill = new DoneWhenBackfill({ transport: context.transport, repository: context.repository, parents: state.registeredParents(context.binding), store: context.store, pause });
   const plan = backfill.plan({ issue });
   const result = { mode: apply ? 'apply' : 'dry-run', read: plan.read, pages: plan.pages.map(page => ({ issue: page.issue, title: page.title, rows: page.rows })),
     missing: plan.missing, lines: planLines(plan) };
   if (!apply) return { ...result, next_action: plan.pages.length ? 'The parent holder runs it again with --apply --controller --session <id>; the pages with no rows get DONE_WHEN_ROWS_MISSING for their controller.' : 'Nothing to convert.' };
-  return { ...result, ...backfill.apply(plan) };
+  return { ...result, ...backfill.apply(plan, beforeWrite) };
 }
 
 // The backfill on the owner's own answer in the governance summary: the governed checkout at root,
 // opened as any programme command opens it, and an apply is held like any programme write while
 // setup is not complete. No parent holder is needed, because the owner's answer decides; the page
-// checks are the same.
-function ownerDoneWhenBackfill(root, { apply = false } = {}, deps = {}) {
-  return runDoneWhenBackfill(openContext({ command: 'done-when-rows', 'repo-root': root, ...(apply ? { apply: true } : {}) }, deps), { apply });
+// checks are the same. `beforeWrite` is called between reading the pages and the first change: it throws where the owner said more.
+function ownerDoneWhenBackfill(root, { apply = false, beforeWrite } = {}, deps = {}) {
+  return runDoneWhenBackfill(openContext({ command: 'done-when-rows', 'repo-root': root, ...(apply ? { apply: true } : {}) }, deps), { apply, beforeWrite });
 }
 
 // The parent document, for governance setup, the summary's Controller row and memory tidy: { holder (the holding session's
@@ -987,6 +988,13 @@ function cacheGateEnds(context, issue, doc, deps = {}) {
 
 const TERMINAL = ['DONE', 'RETIRED'];
 
+// The owner records a dispose may name (programme-blockers.cjs ownerSince), read from GitHub only when one is.
+function ownerFacts(context) {
+  const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
+  return new (require('./programme-blockers.cjs').BlockerFacts)({ request: (...args) => context.transport.request(...args), repository: context.repository,
+    prefix: context.binding.record_prefix, history: require('./decision-history.cjs'), readComments: n => reader.comments(n) });
+}
+
 // ack and dispose: only the session holding the parent document answers a finding. A dispose reason
 // goes to the private part only.
 function answer(args, context, deps, answerState) {
@@ -995,9 +1003,10 @@ function answer(args, context, deps, answerState) {
   if (!state.isHolder(parentDoc, writer)) {
     throw new ProgrammeError('ROLE_REFUSED', `Only the session holding the parent document of #${context.binding.parent_issue} answers an attention finding; ${state.parentRefusal(parentDoc)}`);
   }
+  const facts = ownerFacts(context);
   const result = context.store.mutate('parent', context.binding.parent_issue, { writer,
     change: doc => state.answerFinding(doc, { id: args.finding, state: answerState, reason: args.reason || null, next: args.next || null, due: args.due || null, owner: Boolean(args.owner), now: nowText(deps),
-      readChild: issue => context.store.read('child', issue).doc }) });
+      readChild: issue => context.store.read('child', issue).doc, ownerSince: (...named) => facts.ownerSince(...named) }) });
   if (!deps.rehearsal) cacheAttention(context, result.doc, true, deps);
   const entry = (result.doc?.attention || []).find(item => item.id === args.finding);
   const drawn = result.doc ? paint(context, deps, painter => painter.paintAttention({ parentDoc: result.doc, finding: entry })) : null;
@@ -1443,6 +1452,7 @@ const commands = {
       // A FREEZE_HELD with stored reasons names them; without, its fixed next action stands. A landing
       // finding names an open MAIN_RED first.
       next_action: entry.code === 'FREEZE_HELD' && entry.diagnostics ? require('./programme-freeze.cjs').heldText(entry.diagnostics) : state.findingNextAction(entry, parentDoc.attention) ?? state.findingText(entry),
+      ...(entry.code === 'READY_TO_CLOSE' ? { fix_items: require('./programme-fix-items.cjs').pageFixItems((...call) => context.transport.request(...call), context.repository, entry.issue, require('./programme-page-layout.cjs')) } : {}),
       ...(entry.due ? { due: entry.due, overdue: state.ackOverdue(entry, Date.parse(nowText(deps))) } : {}),
       ...(entry.due && parentDoc.private?.attention_notes?.[entry.id] ? { promised: parentDoc.private.attention_notes[entry.id] } : {}),
       ...(entry.diagnostics ? { diagnostics: entry.diagnostics } : {}) }));
@@ -1932,7 +1942,14 @@ const commands = {
     const patch = args.patchValue !== undefined ? args.patchValue : readJsonFile(args.patch, 'patch');
     const note = patch?.private?.agent_uat?.state === 'STARTED' ? refuseWaitingLaunch(Number(args.issue), deps) : null;
     const attention = TERMINAL.includes(patch?.lifecycle) ? showAttention(parentDoc, args, deps) : null;
-    const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => state.applyPatch('child', doc, patch, { writer, parentDoc }) });
+    // The blockers the patch adds are checked against the pages they name; the rows it holds are counted open from now.
+    const blockers = Array.isArray(patch?.blockers) ? new (require('./programme-blocker-write.cjs').BlockerWrite)({ ProgrammeError, binding: context.binding, repository: context.repository,
+      request: (...call) => context.transport.request(...call) }) : null;
+    const page = blockers?.check({ issue: Number(args.issue), previous: context.store.read('child', args.issue).doc?.blockers, next: patch.blockers });
+    const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => {
+      const next = state.applyPatch('child', doc, patch, { writer, parentDoc });
+      return blockers ? state.noteOpenRows(next, page) : next;
+    } });
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);
     return { ...writeResult('child', args.issue, result, writer), ...(attention ? { attention } : {}), ...(note ? { note } : {}), ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
   },
@@ -2017,19 +2034,6 @@ const localCommands = {
     return { session_hash: hash, binding: binding ? { ...binding, repo_root: args['include-private'] ? binding.repo_root : '(redacted)' } : null, errors };
   },
 };
-
-function formatBodyDiagnostics(d) {
-  if (!d) return [];
-  if (d.cause) return [`  ${d.cause}: stopped at ${d.phase.replace(/_/g, ' ')} (${d.done} of ${d.total} done); started ${d.started_at}. Run refresh again.`];
-  if (d.reason) return [`  Archive comment: ${d.reason.replace(/_/g, ' ')}.`];
-  // Only body-size data is printed as such: other diagnostics (FREEZE_HELD reasons, already in the
-  // finding's text, or SETUP_TASK_FILED waits) add no line here, never a failed list.
-  if (!Array.isArray(d.largest_sections)) return [];
-  const labels = { CURRENT: 'Generated CURRENT', STATE: 'Generated status or graph', CONTEXT: 'Generated agent context', TRACE: 'Generated DECISIONS or AGENT CONTEXT block', NAV: 'Generated navigation' };
-  return [`  UTF-16 units: projected ${d.projected_total}; threshold ${d.threshold}; reduce by ${d.required_reduction}.`,
-    ...d.largest_sections.map(part => `  ${part.kind === 'hand_written' ? `Hand-written section ${part.section}` : labels[part.kind]}: ${part.size}`),
-    `  Other sections and formatting remainder: ${d.remainder}`];
-}
 
 function formatReport(report) {
   const lines = [
@@ -2143,55 +2147,6 @@ function attentionCommand(args, deps, out) {
       : `Attention: unknown (${reason})\n`);
     return 1;
   }
-}
-
-// Outside text (a title, a job name, a stored next step) as one plain line of at most `limit` characters.
-function plainLine(text, limit) {
-  const line = String(text ?? '').replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
-  return line.length > limit ? `${line.slice(0, limit - 3)}...` : line;
-}
-
-function formatOpenPrs(result) {
-  if (!result.open_prs) return result.open_prs_unknown ? [`Open PRs: unknown (${result.open_prs_unknown})`, ''] : [];
-  const now = Date.parse(result.read_at);
-  const lines = result.open_prs.map(row => {
-    const hours = Math.floor((now - Date.parse(row.opened_at)) / (60 * 60 * 1000));
-    const age = !Number.isFinite(hours) ? 'open time unread' : `open ${hours < 48 ? `${Math.max(0, hours)} h` : `${Math.floor(hours / 24)} d`}`;
-    return `- ${[`${row.where === 'store' ? `store PR ${row.number}` : `PR #${row.number}`} "${plainLine(row.title, 60)}"`, row.draft ? 'draft' : null, age,
-      `owner ${row.owner}${row.due ? ` until ${row.due}` : ''}`, row.owner === 'none' ? row.next : `next: ${plainLine(row.next || 'not recorded', 120)}`,
-      row.failing.length ? `failing: ${row.failing.map(name => plainLine(name, 60)).join(', ')}` : null].filter(Boolean).join(', ')}`;
-  });
-  return [`Open PRs (${result.open_prs.length})`, ...lines,
-    ...(result.open_prs_store_unread ? [`store pull requests not read (${result.open_prs_store_unread})`] : []),
-    ...(result.open_prs_checks_unread ? [`check results not read (${result.open_prs_checks_unread})`] : []), ''];
-}
-
-function formatAttention(result) {
-  const lines = [result.text];
-  if (result.refreshed?.outcome === 'QUEUED') lines.push(`Refresh queued: ${result.refreshed.reason}.`);
-  if (result.refreshed?.inventory_complete === false) lines.push('The inventory could not read every open issue this time (INVENTORY_INCOMPLETE).');
-  if (result.refreshed?.holds?.length) lines.push('', 'The refresh pass held', ...result.refreshed.holds.map(hold => `- ${hold.code} ${hold.target}: ${hold.detail}`), '');
-  // Stale-work net findings nobody answered past their callout time lead (4 hours, 24 for a catch-all code,
-  // at once for some, or past an acknowledgement's due time): answer each this turn.
-  if (result.callout?.count) lines.push('', `Unanswered past their callout time (${result.callout.count}): answer each this turn`,
-    ...result.callout.entries.map(entry => `- ${entry.id} ${entry.code} ${entry.ref}: ${entry.state === 'overdue' ? `promise overdue ${entry.hours} h` : `new for ${entry.hours} h`}`), '');
-  // Work-queue findings first: each is a task on the graph that needs the controller's next step now.
-  const queue = result.findings.filter(entry => state.WORK_QUEUE_CODES.has(entry.code));
-  if (queue.length) lines.push('', 'Work queue (act on each now: a lane, a state change or a close; never ack)', ...queue.map(entry => `- ${entry.id}${entry.state === 'acknowledged' ? ' acknowledged' : ''} ${entry.code} #${entry.issue}: ${entry.next_action}`), '');
-  // Each task whose board cell asks something of the owner; the coordinator keeps each one in front of the owner until done.
-  if (result.owner_waits) lines.push(...(queue.length ? [] : ['']), `Owner waits (${result.owner_waits.length})`, ...result.owner_waits.map(wait => `- ${[`#${wait.issue} ${wait.ask}${wait.after ? ` after ${wait.after}` : ''}`,
-    wait.pr ? `PR #${wait.pr}` : null, wait.head ? wait.head.slice(0, 7) : null].filter(Boolean).join(' · ')}`), '');
-  else if (result.owner_waits_unknown) lines.push(...(queue.length ? [] : ['']), `Owner waits: unknown (${result.owner_waits_unknown})`, '');
-  lines.push(...formatOpenPrs(result));
-  for (const entry of result.findings.filter(item => !state.WORK_QUEUE_CODES.has(item.code))) {
-    lines.push(`- ${entry.id} ${entry.state} ${entry.code}${state.refText(entry)}${entry.head ? ` at ${entry.head.slice(0, 7)}` : ''}: ${entry.next_action}`);
-    if (entry.code === 'CLOSE_DUE') lines.push(`  Session: ${entry.session ? `${entry.host} ${entry.session}` : `${entry.host || 'host not recorded'}, no session ID recorded: find it by the assignment ID or title`}`);
-    if (entry.due) lines.push(`  ${entry.overdue ? 'OVERDUE: the step promised by' : 'Promised by'} ${entry.due}${entry.promised ? `: ${entry.promised}` : ''}`);
-    lines.push(...formatBodyDiagnostics(entry.diagnostics));
-  }
-  if (result.kept?.count) lines.push('', `Kept answers: ${result.kept.count} (${result.kept.disposed} disposed, ${result.kept.acknowledged} acknowledged), off the list; a finding raised again takes its answer back.`);
-  if (result.findings.length) lines.push('', 'The controller answers each new finding in this turn: fix it, or ack --finding <id> --next <step> [--due <time>], or dispose --finding <id> --reason <text>. An overdue promise goes to the owner once, with the exact step.');
-  return `${lines.join('\n')}\n`;
 }
 
 function formatInventory(result) {

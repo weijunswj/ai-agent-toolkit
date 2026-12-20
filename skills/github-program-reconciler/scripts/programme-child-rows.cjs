@@ -221,6 +221,8 @@ function doneWhenNumbers(body) {
 const movedOff = body => (anyMoved(body) ? doneWhenNumbers(body).off : []);
 const movedRow = ({ number, url }) => ({ id: number, number, ticked: true, text: `finished, and kept in full at ${url}`, line: null, sure: true, top: true, copy: url });
 const doneWhenChecks = body => { const { rows, off } = doneWhenNumbers(body); return [...rows, ...off.map(movedRow)]; };
+// A row that says its work went to another task: the task's number.
+const MOVED = /\bmoved to #([1-9][0-9]{0,8})\b/i;
 
 // Why a page's rows cannot be read for certain, in plain words, or null.
 const unreadable = body => (anyMoved(body) ? walkRows(body, () => {}) : pageOf(body)).doubtFrom();
@@ -396,4 +398,4 @@ function limitsText(open) {
   return `${open.length} accepted known limit${open.length === 1 ? '' : 's'} not holding: ${open.map(entry => `line ${entry.line}: ${entry.problem}`).join('; ')}`;
 }
 
-module.exports = Object.freeze({ POLISH_CAP, DONE_WHEN, LIMITS_TITLE, sectionOf, polishRows, uncheckedRows, rowTicks, ROW_NUMBER, ROW_NUMBER_MAX, numbersLine, movedOffLine, doneWhenNumbers, doneWhenChecks, unreadable, doneWhenRows, knownLimits, openLimits, limitsNote, limitsText });
+module.exports = Object.freeze({ POLISH_CAP, DONE_WHEN, MOVED, LIMITS_TITLE, sectionOf, polishRows, uncheckedRows, rowTicks, ROW_NUMBER, ROW_NUMBER_MAX, numbersLine, movedOffLine, doneWhenNumbers, doneWhenChecks, unreadable, doneWhenRows, knownLimits, openLimits, limitsNote, limitsText });

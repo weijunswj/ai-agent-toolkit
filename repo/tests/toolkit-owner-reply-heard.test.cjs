@@ -10,8 +10,10 @@
 // opened the turn, whose row is already there, and its own record is a `queued_command` attachment that
 // comes after the hook. The record fields are those of 14 days of the desktop app's own transcripts.
 
+const childProcess = require('node:child_process');
 const { assert, fs, path, test, scripts, gate, governance, scratch, gitRepo, claudeHook, answerFixture, REAL_THREAD_WAKE } = require('./toolkit-governance-gate-support.cjs');
 const bank = require(path.join(scripts, 'toolkit-governance-bank.cjs'));
+const { KeptAnswers, OwnerWords } = require(path.join(scripts, 'toolkit-governance-words.cjs'));
 const merges = require(path.join(scripts, 'toolkit-merge-hold.cjs'));
 const ownerPrompt = require(path.join(scripts, 'toolkit-claude-owner-prompt.cjs'));
 
@@ -120,7 +122,7 @@ function chat(t, { environment = {}, earlier = true, shown = true, decided = tru
     if (pointer) ownerPrompt.main(['command', pointer], { environment: shell, stdout: { write: text => { printed += text; } }, nowMs: clock - 10 * SECOND });
     return printed;
   };
-  return { ctx, repo, sessionId, transcript, opens, joins, hook, row, write, reply, show, start, tickets, epochs, epoch, use, merge, check, repositoryId, tick: ms => { clock += ms; },
+  return { ctx, repo, now, folder: path.dirname(ctx.options.registryPath), sessionId, transcript, opens, joins, hook, row, write, reply, show, start, tickets, epochs, epoch, use, merge, check, repositoryId, tick: ms => { clock += ms; },
     waits: () => tickets.pendingFor(sessionId, epoch()) !== null };
 }
 
@@ -688,4 +690,137 @@ test('on the session-start question, an answer behind a paste is told why even a
 test('the session-start question tells the agent what a reply with no Toolkit line means', t => {
   const fixture = answerFixture(t);
   assert.match(fixture.say('first message').context, /comes with no Toolkit line, Toolkit's check did not run for it: tell them in one line that it was not recorded/);
+});
+
+// INT-TK421-1775 and PR 2205 G2 H1: an answer kept while a read ran out of time is used later by itself, so whatever
+// the owner says meanwhile is on the record it is checked against (toolkit-governance-words.cjs). And #1546: typing
+// toolkit governance is noted even where this chat was shown nothing yet, so the table another chat showed is still shown.
+test('after a kept answer, every other own message is on the record and nothing else is; toolkit governance typed in a new chat is noted', t => {
+  const own = chat(t);
+  const kept = new KeptAnswers({ folder: own.folder, now: own.now }), words = new OwnerWords({ folder: own.folder, now: own.now });
+  const of = () => kept.of(own.sessionId, own.epoch(), own.repositoryId);
+  const said = () => words.since(own.repositoryId, of().words).map(({ text }) => text);
+  const keep = () => {
+    own.show();
+    kept.keep(own.sessionId, own.tickets.take(ticketIn(own.opens('1A')), own.sessionId, own.epoch()), '1A');
+    assert.deepEqual(said(), [], 'the answer itself is not newer than itself');
+  };
+  keep();
+  own.opens('toolkit governance');
+  own.opens('Another Claude session sent a message:\n<cross-session-message from="local_1">\n1B\n</cross-session-message>', PEER);
+  assert.deepEqual(said(), [], 'asking to see the table and another session\'s message change nothing');
+  own.opens('carry on with the build');
+  // The ticket went to the message above, so this answer gets none.
+  assert.equal(ticketIn(own.opens('1B')), undefined);
+  assert.deepEqual(said(), ['carry on with the build', '1B']);
+  keep();
+  assert.equal(kept.of('another-chat', own.epoch(), own.repositoryId), null);
+  own.start('resume');
+  assert.equal(of(), null, 'a resumed chat asks again');
+
+  const fresh = chat(t, { shown: false, earlier: false });
+  assert.equal(fresh.tickets.askedFor(fresh.sessionId), false);
+  fresh.opens('toolkit governance', PEER);
+  fresh.opens('toolkit governance');
+  assert.equal(fresh.tickets.askedFor(fresh.sessionId), true);
+});
+
+// The same question can be asked by the session-start hook in another chat: the reply there is the owner's newest word too.
+test('a reply to the session-start question is on the record of its repository; a mark that cannot be placed is never taken as nothing said', t => {
+  const own = chat(t, { shown: false, decided: false });
+  const words = new OwnerWords({ folder: own.folder });
+  own.opens('first message');
+  const given = words.mark(own.repositoryId);
+  assert.deepEqual(words.since(own.repositoryId, given), []);
+  own.opens('later');
+  assert.deepEqual(words.since(own.repositoryId, given).map(({ text }) => text), ['later']);
+  for (const mark of [null, '', '99:abcdef01/', '5:/']) assert.equal(words.since(own.repositoryId, mark), null, String(mark));
+  // The record starts afresh once it is long: what was said before that is not known, never nothing.
+  const records = path.join(own.folder, 'governance-owner-words');
+  const others = fs.readdirSync(records);
+  words.heard({ text: 'before', repositories: ['R_long'] });
+  const added = fs.readdirSync(records).filter(name => !others.includes(name));
+  assert.equal(added.length, 1, 'one record for the repository');
+  const size = () => fs.statSync(path.join(records, added[0])).size;
+  const early = words.mark('R_long');
+  let full = 0;
+  do { full = size(); words.heard({ text: 'more words', repositories: ['R_long'] }); } while (size() > full && full < 200 * 1024);
+  assert.ok(full < 100 * 1024, 'the record stays short');
+  assert.equal(words.since('R_long', early), null);
+});
+
+test('words said in two chats at the same moment both count: neither is lost under the other', t => {
+  const own = chat(t, { shown: false });
+  const second = new OwnerWords({ folder: own.folder });
+  // The second chat speaks while the first is still noting its own words.
+  let speaks = () => { speaks = () => {}; second.heard({ text: '1B', sessionId: 'chat-2', repositories: ['R_1', 'R_2'] }); };
+  const first = new OwnerWords({ folder: own.folder, now: () => { speaks(); return new Date(); } });
+  second.heard({ text: 'hello', sessionId: 'chat-1', repositories: ['R_1'] });
+  const given = { one: second.mark('R_1'), two: second.mark('R_2') };
+  first.heard({ text: '2B', sessionId: 'chat-1', repositories: ['R_1'] });
+  assert.deepEqual(second.since('R_1', given.one).map(({ text }) => text).sort(), ['1B', '2B']);
+  assert.deepEqual(second.since('R_2', given.two).map(({ text }) => text), ['1B']);
+});
+
+test('what the owner said is read back from the chat\'s own transcript and never stored; another sender\'s message is not theirs', t => {
+  const own = chat(t);
+  const words = new OwnerWords({ folder: own.folder, now: own.now });
+  const given = words.mark(own.repositoryId);
+  own.opens('leave the merger rules as they are');
+  own.opens([NOTE, 'and the wombat file']);
+  own.joins('1B');
+  // Their record says what the hook could not: the app sent this one.
+  own.joins('look at the pelican task', NOT_THE_OWNER['a background task']);
+  // No record of it came, so it is known to have been said, not what.
+  own.opens('never mind the ocelot', null);
+  assert.deepEqual(words.since(own.repositoryId, given).map(({ text }) => text), ['leave the merger rules as they are', 'and the wombat file', '1B', null]);
+  for (const name of fs.readdirSync(own.folder, { recursive: true }).map(String)) {
+    const file = path.join(own.folder, name);
+    if (fs.statSync(file).isFile()) assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /merger|wombat|pelican|ocelot/, name);
+  }
+});
+
+// PR 2205 G2 L2: on Windows two renames of one file can both succeed, so two runs each took the one kept answer.
+test('red-first: of two runs that take a kept answer at the same moment, only one gets it', t => {
+  const folder = path.join(chat(t).folder, 'race');
+  const first = new KeptAnswers({ folder }), second = new KeptAnswers({ folder });
+  const take = kept => kept.claim('chat-1', 'e'.repeat(32), 'R_1');
+  const real = { renameSync: fs.renameSync, openSync: fs.openSync, rmSync: fs.rmSync };
+  for (const at of Object.keys(real)) {
+    first.keep('chat-1', { epoch: 'e'.repeat(32), repository_id: 'R_1', words: '/' }, '1A');
+    const got = [];
+    let racing = false;
+    // The second run takes it while the first is inside this very call; a rename succeeds for both.
+    const mock = t.mock.method(fs, at, (...args) => {
+      if (!racing) { racing = true; got.push(take(second)); }
+      if (at === 'renameSync') { fs.copyFileSync(...args); return undefined; }
+      return real[at](...args);
+    });
+    got.push(take(first));
+    mock.mock.restore();
+    assert.equal(got.filter(Boolean).length, 1, at);
+    assert.equal(take(first), null, `${at}: used once`);
+    first.drop('chat-1');
+  }
+});
+
+// The same with two real processes that start together, many times over.
+test('of two processes that race for one kept answer, exactly one gets it, every time', async t => {
+  const root = path.join(chat(t).folder, 'two');
+  const code = `const { KeptAnswers } = require(${JSON.stringify(path.join(scripts, 'toolkit-governance-words.cjs'))});
+    process.on('message', ({ folder, at }) => {
+      const kept = new KeptAnswers({ folder });
+      while (Date.now() < at) { /* both start together */ }
+      process.send(Boolean(kept.claim('chat-1', 'e'.repeat(32), 'R_1')));
+    });`;
+  const racers = [0, 1].map(() => childProcess.spawn(process.execPath, ['-e', code], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], windowsHide: true }));
+  t.after(() => racers.forEach(racer => racer.kill()));
+  for (let round = 0; round < 60; round += 1) {
+    const folder = path.join(root, String(round));
+    new KeptAnswers({ folder }).keep('chat-1', { epoch: 'e'.repeat(32), repository_id: 'R_1', words: '/' }, '1A');
+    const at = Date.now() + 30;
+    const got = await Promise.all(racers.map(racer => new Promise((resolve, reject) => { racer.once('message', resolve); racer.once('exit', () => reject(new Error('a racer stopped'))); racer.send({ folder, at }); })));
+    racers.forEach(racer => racer.removeAllListeners('exit'));
+    assert.equal(got.filter(Boolean).length, 1, `round ${round}`);
+  }
 });

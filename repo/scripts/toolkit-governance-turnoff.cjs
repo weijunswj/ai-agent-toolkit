@@ -64,19 +64,24 @@ const ghRulesets = Object.freeze({
 });
 
 // Removes Toolkit's own rulesets and reads them back gone: { ok: true, removed: [names] } or
-// { ok: false, reason, removed }. A ruleset with another name is never touched.
-function removeRulesets(slug, rulesets = ghRulesets) {
+// { ok: false, reason, removed }. A ruleset with another name is never touched. `beforeWrite` is called once they
+// are listed, just before the first is removed, and what it throws ends the turn-off
+// (toolkit-governance-later-words.cjs).
+function removeRulesets(slug, rulesets = ghRulesets, beforeWrite = () => {}) {
   const names = rulesetNames();
-  const before = rulesets.list(slug);
+  const list = () => { try { return rulesets.list(slug); } catch { return { ok: false, reason: 'unread' }; } };
+  const before = list();
   if (!before.ok) return { ok: false, reason: before.reason || 'unread', removed: [] };
   const ours = before.rulesets.filter(entry => names.includes(entry.name));
   const removed = [];
+  if (ours.length) beforeWrite();
   for (const entry of ours) {
-    const done = rulesets.remove(slug, entry.id);
+    let done;
+    try { done = rulesets.remove(slug, entry.id); } catch { done = { ok: false, reason: 'unread' }; }
     if (!done.ok) return { ok: false, reason: done.reason || 'refused', removed };
     removed.push(entry.name);
   }
-  const after = rulesets.list(slug);
+  const after = list();
   if (!after.ok) return { ok: false, reason: after.reason || 'unread', removed };
   if (after.rulesets.some(entry => names.includes(entry.name))) return { ok: false, reason: 'still-there', removed };
   return { ok: true, removed };
@@ -284,7 +289,8 @@ function governedRepositories({ registryOptions = {}, run = ghRun, known = null,
 // (TurnOffRecords), rulesets that came off with no pull request after them are noted `unprotected`, and
 // an opened one `pr`, so `toolkit governance` in a clone carries on from there. { ok, pr: { number, url },
 // kept, reused } or { ok: false, reason, unprotected }: `unprotected` when Toolkit's rulesets are off.
-function turnOffByName(slug, { transport, rulesets = ghRulesets, records = null } = {}) {
+// `beforeWrite` is called just before the first change on GitHub, as in removeRulesets.
+function turnOffByName(slug, { transport, rulesets = ghRulesets, records = null, beforeWrite = () => {} } = {}) {
   if (!SLUG.test(String(slug))) return { ok: false, reason: 'not a repository name' };
   const id = records ? repositoryIdOf(slug) : null;
   const note = value => { if (records) { try { records.set(id, value); } catch { /* the result still says it */ } } };
@@ -295,13 +301,14 @@ function turnOffByName(slug, { transport, rulesets = ghRulesets, records = null 
     open = transport.list(slug);
   } catch (error) { return { ok: false, unprotected: before(), reason: `GitHub could not be read (${error.code || 'unavailable'})` }; }
   if (!Array.isArray(open) || open.length > 1 || open.some(item => item.answer !== 'no')) return { ok: false, unprotected: before(), reason: 'another governance pull request is open on it' };
-  const removed = removeRulesets(slug, rulesets);
+  const removed = removeRulesets(slug, rulesets, beforeWrite);
   if (removed.removed?.length) note({ stage: 'unprotected' });
   const unprotected = Boolean(removed.removed?.length) || before();
   if (!removed.ok && removed.reason !== 'plan-has-no-rulesets') return { ok: false, unprotected, reason: `Toolkit's rulesets could not be removed (${removed.reason})` };
   // A turn-off pull request a run before opened is the one, never a second.
   let published = open[0] ? { number: open[0].number, head: open[0].head, kept: [] } : null;
   if (!published) {
+    beforeWrite();
     try { published = transport.publishOff(slug); } catch (error) { return { ok: false, unprotected, reason: `the turn-off pull request could not be opened (${error.code || 'unavailable'})` }; }
   }
   let read;
