@@ -190,31 +190,55 @@ function fromRest({ checkRuns = [], workflowRuns = [], statuses = [] } = {}) {
   ];
 }
 
+// Every item of a REST list, up to ten pages of 100, read through the caller's `get(endpoint)`: { items, complete },
+// `complete` false when the list runs past ten pages or its total cannot be read.
+function restPages(get, endpoint, key) {
+  const items = [];
+  let total = null;
+  for (let page = 1; page <= 10; page += 1) {
+    const read = get(`${endpoint}${endpoint.includes('?') ? '&' : '?'}per_page=100&page=${page}`) || {};
+    const list = Array.isArray(read[key]) ? read[key] : [];
+    items.push(...list);
+    total = Number(read.total_count);
+    if (list.length < 100 || items.length >= total) break;
+  }
+  return { items, complete: Number.isSafeInteger(total) && items.length === total };
+}
+
+// The workflow runs of one REST list (restPages). A refused read throws the permission stop, any other failure
+// as `get` threw.
+function runPages(get, endpoint) {
+  try { return restPages(get, endpoint, 'workflow_runs'); } catch (error) { throw runsReadError(error); }
+}
+
 // One commit's contexts read through the caller's REST GET, `get(endpoint)` (parsed JSON; it throws when
-// GitHub cannot be read, keeping GitHub's answer on `error.answer`): up to ten pages of 100 of its check
-// runs and of the workflow runs at it, and its combined status. { contexts, complete }: `complete` is
-// false when a list runs past ten pages or its total cannot be read. A refused workflow-runs read, or one
-// that hid the runs (runsHidden), throws the permission stop; any other failure throws as `get` threw.
+// GitHub cannot be read, keeping GitHub's answer on `error.answer`): its check runs, the workflow runs at it
+// (restPages), and its combined status. { contexts, complete }. A refused workflow-runs read, or one that hid
+// the runs (runsHidden), throws the permission stop; any other failure throws as `get` threw.
 function readRest(get, repository, sha) {
-  const pages = (endpoint, key) => {
-    const items = [];
-    let total = null;
-    for (let page = 1; page <= 10; page += 1) {
-      const read = get(`${endpoint}${endpoint.includes('?') ? '&' : '?'}per_page=100&page=${page}`) || {};
-      const list = Array.isArray(read[key]) ? read[key] : [];
-      items.push(...list);
-      total = Number(read.total_count);
-      if (list.length < 100 || items.length >= total) break;
-    }
-    return { items, complete: Number.isSafeInteger(total) && items.length === total };
-  };
-  const checks = pages(`repos/${repository}/commits/${sha}/check-runs`, 'check_runs');
-  let runs;
-  try { runs = pages(`repos/${repository}/actions/runs?head_sha=${sha}`, 'workflow_runs'); } catch (error) { throw runsReadError(error); }
+  const checks = restPages(get, `repos/${repository}/commits/${sha}/check-runs`, 'check_runs');
+  const runs = runPages(get, `repos/${repository}/actions/runs?head_sha=${sha}`);
   const status = get(`repos/${repository}/commits/${sha}/status`) || {};
   const statuses = Array.isArray(status.statuses) ? status.statuses : [];
   return { contexts: stopIfRunsHidden(fromRest({ checkRuns: checks.items, workflowRuns: runs.items, statuses }), runs.items),
     complete: checks.complete && runs.complete && Number(status.total_count || 0) === statuses.length };
+}
+
+// `contexts` (a statusCheckRollup at `sha`, commit-checks.cjs says what it leaves out) with every run of the
+// checks `names` there that it does not hold, read by name: { contexts, complete }, throwing as readRest. For the
+// default branch's head, which gathers a check suite for every issue and comment event since the last merge: 236
+// of them took three pages and 6 seconds, one name under a second (read live on 20 December 2026), and the
+// turn-end read has 8 seconds in all.
+function readNamed(get, repository, sha, names, contexts) {
+  const seen = new Set(contexts.map(context => context.id).filter(Boolean));
+  const lists = names.map(name => restPages(get, `repos/${repository}/commits/${sha}/check-runs?check_name=${encodeURIComponent(name)}`, 'check_runs'));
+  const hidden = [...new Map(lists.flatMap(list => list.items).filter(run => names.includes(run?.name) && !seen.has(id(run.id))).map(run => [run.id, run])).values()];
+  const suites = [...new Set(hidden.filter(run => run.app?.id === ACTIONS_APP).map(run => id(run.check_suite?.id)))];
+  // Their workflow runs, a suite at a time; past three, the whole list of the runs at the head costs less.
+  const runs = (suites.length > 3 || suites.includes(null) ? [''] : suites.map(suite => `&check_suite_id=${suite}`))
+    .map(only => (suites.length ? runPages(get, `repos/${repository}/actions/runs?head_sha=${sha}${only}`) : { items: [], complete: true }));
+  return { contexts: [...contexts, ...fromRest({ checkRuns: hidden, workflowRuns: runs.flatMap(list => list.items) })],
+    complete: [...lists, ...runs].every(list => list.complete) };
 }
 
 function runResult(run) {
@@ -305,5 +329,26 @@ function evaluate({ head, rollupOid, contexts = [], complete = true, required = 
   return { state, required_total: names.length, required_passed: named('passed').length, at_head: head, missing, failing, pending, unknown, reason: null };
 }
 
-module.exports = Object.freeze({ ACTIONS_APP, ROLLUP_CHECK_RUN, RUNS_PERMISSION, RUNS_REFUSED, RUNS_REFUSED_CODE, checkResult, checkResults, contextName, evaluate, fromRest, fromRollup, rateLimited, readRest, REQUIRED_WORKFLOW,
+// The names whose deciding result at the head failed, each once. A failed run a newer run of the same
+// producer replaced is not a failing job, and a name only skipped or neutral runs failed (a matrix
+// placeholder, a job its workflow skipped) is one only when it is required.
+function failingJobs(contexts, configured = []) {
+  const required = new Set([...configured, ...contexts.filter(context => context.required).map(context => context.name)]);
+  return [...checkResults(contexts)].filter(([name, check]) => check.result === 'failed' && (!check.skipped || required.has(name))).map(([name]) => name).sort();
+}
+
+// Main red at its head, from the boarding read's default-branch facts: { head, failing, jobs } when a
+// required check (every check there when none is required) failed, else null. `failing` names the
+// required checks that failed, `jobs` every failing job (failingJobs: the job that broke, such as `gate`,
+// beside the `validate` that reports it). With no required list, a name whose runs were all skipped or
+// neutral is no failure (failingJobs's rule). A read cut short or missing decides nothing: { unread: true },
+// which holds MAIN_RED as it stands. Pure.
+function mainRedOf(main, required) {
+  if (!main || !SHA.test(String(main.head || '')) || main.complete !== true || !Array.isArray(main.contexts)) return { unread: true };
+  const failing = [...checkResults(main.contexts, required.length ? required : null)]
+    .filter(([, check]) => check.result === 'failed' && (required.length > 0 || !check.skipped)).map(([name]) => name).sort();
+  return failing.length ? { head: main.head, failing, jobs: failingJobs(main.contexts, required) } : null;
+}
+
+module.exports = Object.freeze({ ACTIONS_APP, ROLLUP_CHECK_RUN, RUNS_PERMISSION, RUNS_REFUSED, RUNS_REFUSED_CODE, checkResult, checkResults, contextName, evaluate, failingJobs, fromRest, fromRollup, mainRedOf, rateLimited, readNamed, readRest, REQUIRED_WORKFLOW,
   runsHidden, runsReadError, runsReadFailure, runsRefused, stopIfRunsHidden });
