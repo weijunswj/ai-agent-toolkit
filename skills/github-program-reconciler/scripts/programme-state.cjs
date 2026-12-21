@@ -1552,13 +1552,14 @@ function findingText(entry) {
 }
 
 // A finding's next step as the attention list shows it (`attention`: the parent's findings): its code's
-// step, except that a landing finding (LAND_DUE, TRAIN_BOARD_DUE) says first, while MAIN_RED is open, that
-// main is red and nothing lands on it until it is green, naming that finding. Null for an unknown code.
+// step, except that a landing finding (LAND_DUE, TRAIN_BOARD_DUE) has this one while MAIN_RED is open: main is red,
+// naming that finding, nothing lands on it until it is green, then land or board it as `find` says. It stands in
+// place of the code's step, as both together ran past the work queue's limit. Null for an unknown code.
 function findingNextAction(entry, attention) {
   if (entry.code === 'QUEUE_NUMBER_DUE') return queueDueText(entry.diagnostics);
   const step = FINDING_CODES[entry.code]?.next_action ?? null;
   const red = LANDING_CODES.has(entry.code) ? (attention || []).find(row => row?.code === 'MAIN_RED' && ['new', 'acknowledged'].includes(row.state)) : null;
-  return red ? `Controller: main is red${red.head ? ` at ${shortSha(red.head)}` : ''} (${red.id} MAIN_RED): fix main first and land nothing on it until it is green; then ${step.replace(/^Controller: /, '')}` : step;
+  return red ? `Controller: main is red${red.head ? ` at ${shortSha(red.head)}` : ''} (${red.id} MAIN_RED): fix main first and land nothing on it until it is green; then land or board it as the train finder says (\`node <Toolkit>/repo/scripts/toolkit-merge-train.cjs find --pr <n> --out <file>\`). If not, dispose it with that reason` : step;
 }
 
 // A digest of the open findings and their states, to tell when the set changed.
@@ -2896,6 +2897,10 @@ function runReleaseUpdates({ docs, scope, records = {}, running, now, registry =
 // Loaded on first use (a check read or a check query built), as every require below the top-level ones is.
 function requiredChecks() {
   return require('./required-checks.cjs');
+}
+// The two lists of a commit's checks GitHub gives, loaded on first use too.
+function commitChecks() {
+  return require('./commit-checks.cjs');
 }
 
 // A read GitHub refused for the workflow runs at a head: it stops, naming the permission it needs, and
@@ -6602,12 +6607,6 @@ function openStore({ transport, binding, now, toolkitVersion = null, localCheckp
   return new STORE_BACKENDS[binding.store.kind]({ transport, store: binding.store, now, toolkitVersion, installationWrite, cloudSession, readers: newReadersReady(binding) });
 }
 
-// One rollup node as a check context: a check run carries its id, the app that set it and its
-// workflow file and event (required-checks.cjs).
-const rollupContext = node => requiredChecks().fromRollup(node);
-
-
-
 // Built on use, so the check reader loads only when a pull request is read. `workflows` is the reader's
 // default-branch workflows field while it has not read them (ProgrammeGraphReader).
 const prQuery = (workflows = '') => `query($owner: String!, $name: String!, $number: Int!) {
@@ -6615,13 +6614,7 @@ const prQuery = (workflows = '') => `query($owner: String!, $name: String!, $num
     defaultBranchRef { name } ${workflows}
     pullRequest(number: $number) {
       number title body state isDraft merged mergedAt mergeCommit { oid } headRefOid baseRefName mergeable
-      commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) {
-        pageInfo { hasNextPage }
-        nodes {
-          __typename
-          ... on CheckRun { ${requiredChecks().ROLLUP_CHECK_RUN} isRequired(pullRequestNumber: $number) }
-          ... on StatusContext { context state isRequired(pullRequestNumber: $number) }
-        } } } } } }
+      commits(last: 1) { nodes { commit { oid ${commitChecks().rollup('isRequired(pullRequestNumber: $number)')} } } }
     }
   }
 }`;
@@ -6645,7 +6638,7 @@ class ProgrammeGraphReader {
     for (let start = 0; start < unique.length; start += 20) {
       const batch = unique.slice(start, start + 20);
       if (!batch.every(number => Number.isSafeInteger(number) && number > 0)) throw new ProgrammeError('USAGE', 'Pull request numbers must be positive integers.');
-      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number title body state isDraft merged mergedAt mergeCommit { oid } headRefOid baseRefName mergeable commits(last:1) { nodes { commit { oid statusCheckRollup { contexts(first:100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { ${requiredChecks().ROLLUP_CHECK_RUN} isRequired(pullRequestNumber:${number}) } ... on StatusContext { context state isRequired(pullRequestNumber:${number}) } } } } } } } }`).join('\n');
+      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number title body state isDraft merged mergedAt mergeCommit { oid } headRefOid baseRefName mergeable commits(last:1) { nodes { commit { oid ${commitChecks().rollup(`isRequired(pullRequestNumber:${number})`)} } } } }`).join('\n');
       const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name} ${this.#workflowsField()} ${selection}}}`, variables: { owner, name } });
       if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
       const repo = response.json?.data?.repository;
@@ -6655,20 +6648,40 @@ class ProgrammeGraphReader {
         continue;
       }
       if (!rest && !batch.every(number => repo[`p${number}`]?.number === number)) continue;
-      const workflows = this.#keepWorkflows(repo);
+      const workflows = this.#keepWorkflows(repo), read = new Map();
       for (const number of batch) {
         const pr = repo[`p${number}`];
         if (!pr || pr.number !== number) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'A batched pull request was not returned.');
         const commit = pr.commits?.nodes?.[0]?.commit;
-        const rollup = commit?.statusCheckRollup;
-        result.set(number, { number, title: pr.title, state: pr.merged ? 'MERGED' : pr.state === 'CLOSED' ? 'CLOSED' : pr.isDraft ? 'DRAFT' : 'OPEN',
+        read.set(number, { number, title: pr.title, state: pr.merged ? 'MERGED' : pr.state === 'CLOSED' ? 'CLOSED' : pr.isDraft ? 'DRAFT' : 'OPEN',
           train: trainRows(pr.body), merged_at: pr.mergedAt || null, merge_sha: pr.mergeCommit?.oid || null, head: pr.headRefOid, base: pr.baseRefName,
-          default_branch: repo.defaultBranchRef?.name || null, mergeable: pr.mergeable, rollupOid: commit?.oid || null,
-          complete: !rollup?.contexts?.pageInfo?.hasNextPage,
-          contexts: checkContexts((rollup?.contexts?.nodes || []).map(rollupContext)), workflows });
+          default_branch: repo.defaultBranchRef?.name || null, mergeable: pr.mergeable, rollupOid: commit?.oid || null, ...commitChecks().shortList(commit), workflows });
       }
+      // One that may be green needs its whole list of checks: read here in one more request a batch, or
+      // singly when it is needed (`rest: false`, whose cost is known before it starts).
+      const { refused } = rest ? this.#commitChecks().confirm(read) : { refused: [...read].filter(([, pr]) => commitChecks().mayBeGreen(pr)).map(([number]) => number) };
+      for (const [number, facts] of read) if (!refused.includes(number)) result.set(number, facts); else if (rest) result.set(number, this.restPullRequest(number));
     }
     return result;
+  }
+
+  // The whole list of checks at a commit (commit-checks.cjs), read with this reader's transport.
+  #commitChecks() {
+    const [owner, name] = this.repository.split('/');
+    const answer = (method, endpoint, body) => {
+      const response = this.transport.request(method, endpoint, body);
+      if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
+      stopIfRunsRefused(response);
+      return response;
+    };
+    return new (commitChecks().CommitChecks)({ repository: this.repository, ask: selection => {
+      const { status, json } = answer('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){${selection}}}`, variables: { owner, name } });
+      return status === 200 && !json?.errors?.length && json?.data?.repository || null;
+    }, get: endpoint => {
+      const response = answer('GET', endpoint);
+      if (response.status === 200) return response.json;
+      throw Object.assign(ghFailure(response, 'Reading the checks at a commit'), { answer: { status: response.status, message: response.json?.message, headers: response.headers } });
+    } });
   }
 
   // What boarding needs (boardingOf), twenty pull requests to a request: the default branch's head, when
@@ -6682,18 +6695,20 @@ class ProgrammeGraphReader {
   // Where the signed-in account is not read yet, its login rides the first request, so ownAccount needs no
   // call of its own (#1808: the turn-end live read ran out of its 8 seconds on a slow computer); an answer
   // that names no user login leaves ownAccount its own read.
-  boardingFacts(numbers) {
+  // The rollups are GitHub's short list, so the whole one is read next (wholeChecks), unless `whole` is false
+  // (landingDue, whose time is short).
+  boardingFacts(numbers, { required = null, whole = true } = {}) {
     const unique = [...new Set(numbers)];
     if (!unique.every(number => Number.isSafeInteger(number) && number > 0)) throw new ProgrammeError('USAGE', 'Pull request numbers must be positive integers.');
     const [owner, name] = this.repository.split('/');
-    const rollup = required => `statusCheckRollup { contexts(first:100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { ${requiredChecks().ROLLUP_CHECK_RUN} ${required} } ... on StatusContext { context state ${required} } } } }`;
+    const { rollup, shortList } = commitChecks();
     const out = { main: null, toolkit: false, pulls: new Map() };
     const batches = [];
     for (let start = 0; start < unique.length; start += 20) batches.push(unique.slice(start, start + 20));
     if (!batches.length) batches.push([]);
     for (const batch of batches) {
       const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number isDraft headRefOid headRefName baseRefName body files(first:100) { pageInfo { hasNextPage } nodes { path } } comments(last:100) { nodes { body author { login } authorAssociation createdAt updatedAt } } commits(last:1) { nodes { commit { oid ${rollup(`isRequired(pullRequestNumber:${number})`)} } } } }`).join('\n');
-      const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){${this.account || this.cloudOwner !== null ? '' : 'viewer{login} '}repository(owner:$owner,name:$name){defaultBranchRef{name target{... on Commit{oid committedDate ${rollup('')}}}} toolkitMarker: object(expression:"HEAD:repo/contracts/agent-rules/global-rules.md") { oid } riskTiers: object(expression:"HEAD:.github/toolkit-risk-tiers.json") { ... on Blob { text } } ${this.#workflowsField()} ${selection}}}`, variables: { owner, name } });
+      const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){${this.account || this.cloudOwner !== null ? '' : 'viewer{login} '}repository(owner:$owner,name:$name){defaultBranchRef{name target{... on Commit{oid committedDate ${rollup()}}}} toolkitMarker: object(expression:"HEAD:repo/contracts/agent-rules/global-rules.md") { oid } riskTiers: object(expression:"HEAD:.github/toolkit-risk-tiers.json") { ... on Blob { text } } ${this.#workflowsField()} ${selection}}}`, variables: { owner, name } });
       if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
       const repo = response.json?.data?.repository;
       stopIfRunsRefused(response);
@@ -6709,19 +6724,30 @@ class ProgrammeGraphReader {
       // The default branch's workflows (evaluateChecks): main's and each pull request's checks pass only
       // from the workflow file the default branch places for them.
       const workflows = this.#keepWorkflows(repo);
-      out.main = { branch: repo.defaultBranchRef.name, head: target.oid, committed_at: target.committedDate, complete: !target.statusCheckRollup?.contexts?.pageInfo?.hasNextPage, contexts: checkContexts((target.statusCheckRollup?.contexts?.nodes || []).map(rollupContext)), workflows };
+      out.main = { branch: repo.defaultBranchRef.name, head: target.oid, committed_at: target.committedDate, ...shortList(target), workflows };
       for (const number of batch) {
         const pr = repo[`p${number}`];
         if (!pr || pr.number !== number || !isSha(pr.headRefOid)) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'A batched pull request was not returned.');
         const commit = pr.commits?.nodes?.[0]?.commit;
         out.pulls.set(number, { head: pr.headRefOid, branch: typeof pr.headRefName === 'string' ? pr.headRefName : null, base: pr.baseRefName, draft: pr.isDraft === true, rollupOid: commit?.oid || null,
           body: typeof pr.body === 'string' ? pr.body : '', files: (pr.files?.nodes || []).map(node => node?.path).filter(isText),
-          complete: !commit?.statusCheckRollup?.contexts?.pageInfo?.hasNextPage, contexts: checkContexts((commit?.statusCheckRollup?.contexts?.nodes || []).map(rollupContext)), workflows,
+          ...shortList(commit), workflows,
           comments: (pr.comments?.nodes || []).map(node => ({ body: node.body, user: { login: node.author?.login ?? null }, author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt })) });
       }
     }
+    if (whole) this.wholeChecks(out, required);
     Object.assign(out, this.boardingTasks(out.pulls));
     return out;
+  }
+
+  // Every check (commit-checks.cjs) at main's head and at each pull request of a boarding read that may be green and
+  // `wanted` names, in place of GitHub's short list. A refused read throws, so boarding stays unread and holds.
+  wholeChecks(read, required, wanted = () => true) {
+    const checks = this.#commitChecks();
+    const { refused } = checks.confirm(new Map([...read.pulls].filter(([number]) => wanted(number))), required);
+    const main = refused.length ? null : checks.main(read.main, required);
+    if (!main) throw new ProgrammeError('BOARDING_UNREAD', 'The boarding read was refused.');
+    read.main = main;
   }
 
   // The task pages the round cap needs for the pulls a boarding read found (boardingFacts): { issues,
@@ -7040,17 +7066,14 @@ class ProgrammeGraphReader {
     const pr = repo?.pullRequest;
     if (!pr) return null;
     const commit = pr.commits?.nodes?.[0]?.commit;
-    const rollup = commit?.statusCheckRollup;
-    return {
+    const facts = {
       number: pr.number, title: pr.title,
       state: pr.merged ? 'MERGED' : pr.state === 'CLOSED' ? 'CLOSED' : pr.isDraft ? 'DRAFT' : 'OPEN',
       train: trainRows(pr.body), merged_at: pr.mergedAt || null, merge_sha: pr.mergeCommit?.oid || null,
       head: pr.headRefOid, base: pr.baseRefName, default_branch: repo.defaultBranchRef?.name || null, mergeable: pr.mergeable,
-      rollupOid: commit?.oid || null,
-      complete: !rollup?.contexts?.pageInfo?.hasNextPage,
-      contexts: checkContexts((rollup?.contexts?.nodes || []).map(rollupContext)),
-      workflows: this.#keepWorkflows(repo),
+      rollupOid: commit?.oid || null, ...commitChecks().shortList(commit), workflows: this.#keepWorkflows(repo),
     };
+    return this.#commitChecks().confirm(new Map([[number, facts]])).refused.length ? this.restPullRequest(number) : facts;
   }
 
   // The default branch's workflows folder (protection workflowsFromTree), which names the one workflow
@@ -7716,14 +7739,6 @@ function withoutCarriers(items) {
 const excludedGraphPr = pr => Boolean(pr && (GRAPH_BOTS.has(pr.author) || pr.branch?.startsWith(GRAPH_GENERATED_BRANCH_PREFIX)
   || require('./landing-route.cjs').AUTOMATION_BRANCHES.some(pattern => pattern.test(String(pr.branch || '')))));
 
-// The names whose deciding result at the head failed, each once. A failed run a newer run of the same
-// producer replaced is not a failing job, and a name only skipped or neutral runs failed (a matrix
-// placeholder, a job its workflow skipped) is one only when it is required (required-checks.cjs).
-function failingJobs(contexts, configured = []) {
-  const required = new Set([...configured, ...contexts.filter(context => context.required).map(context => context.name)]);
-  return [...requiredChecks().checkResults(contexts)].filter(([name, check]) => check.result === 'failed' && (!check.skipped || required.has(name))).map(([name]) => name).sort();
-}
-
 // What openPrRows needs beyond the open list, read once for a refresh pass or for `attention`: the
 // evidence store's open pull requests (none when the binding names no separate GitHub store) and the
 // check facts of the pull requests no task owns, twenty to a request. A read that fails leaves its
@@ -7733,7 +7748,7 @@ function failingJobs(contexts, configured = []) {
 function readBoarding(reader, binding, open, now) {
   const account = reader.ownAccount();
   if (!account.known) throw new ProgrammeError('ACCOUNT_UNREAD', `Your GitHub login could not be read (${account.reason}), so no pull request's landing or review was judged.`);
-  return boardingOf(reader.boardingFacts(open.filter(pr => !pr.draft).map(pr => pr.number)), open, binding.required_checks || [], now,
+  return boardingOf(reader.boardingFacts(open.filter(pr => !pr.draft).map(pr => pr.number), { required: binding.required_checks || [] }), open, binding.required_checks || [], now,
     { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, account });
 }
 
@@ -7783,7 +7798,7 @@ function readOpenPrFacts({ reader, binding, parent, docs, open, now }) {
     attempt(() => {
       for (const [number, pr] of reader.pullRequests(unowned)) {
         const { state, at_head } = evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: binding.required_checks });
-        facts.checks.set(number, { state, head: at_head, failing: state === 'RED' ? failingJobs(pr.contexts, binding.required_checks || []) : [] });
+        facts.checks.set(number, { state, head: at_head, failing: state === 'RED' ? requiredChecks().failingJobs(pr.contexts, binding.required_checks || []) : [] });
       }
     }, code => { facts.checks_unread = code; });
   }
@@ -7914,7 +7929,7 @@ function boardingOf(read, open, required, now, options = {}) {
     const waiting = lone.length ? Math.min(...lone) : null;
     return { inflight: waiting ? `#${waiting} landing alone` : null, main: waiting ? 'lone' : running ? 'running' : 'free', route: waiting ? 'WAIT_FOR' : ready.length ? 'LAND_ALONE' : 'NONE',
       ready: waiting ? [] : ready.map(({ tier, ...entry }) => ({ ...entry, code: 'LAND_DUE', detail: `ready at ${shortSha(entry.head)} ${basis} with merge trains off here: it merges alone` })),
-      owner_wait: ownerMergeWaits(read, [], ready, required, options), verdicts, reviewed, posted, moved, main_red: mainRedOf(read.main, required), ...accounts };
+      owner_wait: ownerMergeWaits(read, [], ready, required, options), verdicts, reviewed, posted, moved, main_red: requiredChecks().mainRedOf(read.main, required), ...accounts };
   }
   const trains = trainPrs.map(pr => ({ pr: pr.number, branch: read.pulls.get(pr.number)?.branch || pr.branch || null, base: read.pulls.get(pr.number)?.base || branch,
     head: pr.head, aboard: pr.train.length, closed: failed.get(pr.number).length > 0 }));
@@ -7929,20 +7944,7 @@ function boardingOf(read, open, required, now, options = {}) {
     return { ...entry, code: 'TRAIN_BOARD_DUE', detail: `${at} while ${inflight} ${inflight.startsWith('train') ? 'is open' : 'run'}, and no train holds it` };
   });
   return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), ejected, owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts, reviewed, posted,
-    moved, main_red: mainRedOf(read.main, required), ...accounts };
-}
-
-// Main red at its head, from the boarding read's default-branch facts: { head, failing, jobs } when a
-// required check (every check there when none is required) failed, else null. `failing` names the
-// required checks that failed, `jobs` every failing job (failingJobs: the job that broke, such as `gate`,
-// beside the `validate` that reports it). With no required list, a name whose runs were all skipped or
-// neutral is no failure (failingJobs's rule). A read cut short or missing decides nothing: { unread: true },
-// which holds MAIN_RED as it stands. Pure.
-function mainRedOf(main, required) {
-  if (!main || !isSha(main.head) || main.complete !== true || !Array.isArray(main.contexts)) return { unread: true };
-  const failing = [...requiredChecks().checkResults(main.contexts, required.length ? required : null)]
-    .filter(([, check]) => check.result === 'failed' && (required.length > 0 || !check.skipped)).map(([name]) => name).sort();
-  return failing.length ? { head: main.head, failing, jobs: failingJobs(main.contexts, required) } : null;
+    moved, main_red: requiredChecks().mainRedOf(read.main, required), ...accounts };
 }
 
 // Whether a pull request body owes its Agent UAT line before it lands: `UAT: OWNER_TEST_NEEDED` with no
@@ -8155,7 +8157,17 @@ function landingDue({ reader, binding, now, open = null, carries = null }) {
   const listed = (open || reader.graphPullRequests('open', () => {})).filter(pr => pr.state === 'OPEN');
   const live = listed.filter(pr => !pr.draft).map(pr => pr.number);
   if (!live.length) return { inflight: null, main: 'free', route: 'NONE', ready: [], ...(carries ? { moved: [] } : {}) };
-  return boardingOf(reader.boardingFacts(live), listed, binding.required_checks || [], now, { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, carries, account: reader.ownAccount() });
+  const required = binding.required_checks || [], read = reader.boardingFacts(live, { required, whole: false });
+  const judge = how => boardingOf(read, listed, required, now, { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, account: reader.ownAccount(), ...how });
+  const due = judge({ carries });
+  const green = new Set([...due.ready, ...(due.ejected || []), ...(due.owner_wait || [])].map(entry => entry.number));
+  if (!green.size) return due;
+  // Only now is every check read, in what is left of the caller's time: at the heads called green, at a lone landing's and at
+  // main's. Where that fails the step says so, as the train finder it names reads them all before anything lands.
+  let late = false;
+  try { reader.wholeChecks(read, required, number => green.has(number) || read.pulls.get(number).files.includes(VERSION_FILE)); } catch (error) { if (!error.code) throw error; late = true; }
+  const whole = judge();
+  return { ...whole, moved: due.moved, late, ready: whole.ready.map(entry => (late ? { ...entry, detail: `${entry.detail}; checks started by hand could not be read, so the train finder decides` } : entry)) };
 }
 
 // The ready pull requests held on purpose: each LAND_DUE or TRAIN_BOARD_DUE the controller disposed with

@@ -179,7 +179,7 @@ const CACHE_OLD_MS = 3 * 60 * 60 * 1000;
 
 const { freeSlots, movedHeads, oneLine, reviewCapItems } = require('./toolkit-owed-landing-items.cjs');
 const { LiveGate, closedRead, landingRead, parentRecheck, unblockRead, unblockedStep } = require('./toolkit-owed-live-reads.cjs');
-const { NEXT_GATE, assignmentId, handsOver, launchPrs, messagePrs, readyLine, taskOf } = require('./toolkit-owed-ready-line.cjs');
+const { NEXT_GATE, assignmentId, firstClosing, launchPrs, messagePrs, readyLine, reports, taskOf } = require('./toolkit-owed-ready-line.cjs');
 const { GO_AHEAD, PARK, ParkedGates } = require('./toolkit-owed-parked-gates.cjs');
 const { ChatMemory, RESTATED, TurnEnd, hashOf, refOf, waitable } = require('./toolkit-owed-turn-end.cjs');
 const { UnreadReads, heldWhy, unsavedWhy } = require('./toolkit-owed-unread.cjs');
@@ -512,6 +512,8 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
       continue;
     }
     turn.lastAt = Math.max(turn.lastAt, Date.parse(row.timestamp));
+    // A background call the app refused never started, so nothing of it runs (PR 2218's builder, #1030 row 136).
+    if (row.type === 'user' && Array.isArray(content)) for (const part of content) if (part?.type === 'tool_result' && part.is_error === true) { turn.waits.delete(part.tool_use_id); running.delete(part.tool_use_id); }
     // A background wait whose result came back within the turn is no longer running. Claude Code records a
     // result that lands mid-turn as a `queued_command` attachment whose prompt holds the notification.
     if (row.type === 'attachment' && row.attachment?.type === 'queued_command') for (const id of ended(row.attachment.prompt)) { turn.waits.delete(id); running.delete(id); }
@@ -545,9 +547,6 @@ const onlyAnswers = (turn, self) => turn.from === 'message' && Boolean(self) && 
 // stops on parked sessions that edited local drafts and waited on CI). A local file edit alone is no
 // result while a wait runs.
 const onlyWaits = turn => turn.waits.size > 0 && turn.delivers === 0;
-// A turn whose end is a result whatever still runs: it carries a return block or hands its work over in plain words
-// (handsOver), it is a review's verdict, or it asked the owner something.
-const reports = (turn, launch) => turn.asks || turn.text.includes('```toolkit-return') || handsOver(turn.text, launch?.gate) || /\bToolkit-G2:/.test(turn.text) || (launch?.gate === 'G2' && /\b(?:PASS|FAIL)\b/.test(turn.text));
 // A session paused, and has nothing to act on, while a background job it started in any turn is not back or it
 // is already on a newer turn. In 7 days of December 2026, 406 of 844 listed results were such pauses: a
 // builder that pushed and then waits for CI did deliver something, so onlyWaits alone listed it.
@@ -816,7 +815,7 @@ function resultsOwed({ repository, transcript, side, nowMs, self, cover, recorde
     if (since > entry.endedAt) continue;
     const turns = read ? read.turns.filter(turn => turn.lastAt > since) : null;
     // A pause is no result either (pausedNow); one that goes on for PAUSE_MS may be a job that ended in silence.
-    const idle = turn => quiet(turn) || (pausedNow(read) && !reports(turn, launch));
+    const idle = turn => !firstClosing(turn, read.turns, launch) && (quiet(turn) || (pausedNow(read) && !reports(turn, launch)));
     if (turns && turns.every(idle)) {
       const pausing = pausedNow(read) ? turns.filter(turn => !noWork(turn) && !onlyAnswers(turn, self)).at(-1) : null;
       if (pausing && nowMs - pausing.lastAt >= PAUSE_MS) {

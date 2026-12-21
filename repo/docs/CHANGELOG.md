@@ -1,5 +1,29 @@
 # Toolkit Changelog
 
+## 3.337.6
+
+### Changed
+
+- **Hook pack: the deleted plugin folder rows now match the real hosts:** a check on the real apps showed that an open Codex chat moves its hooks to the new version folder at its next turn, so Codex never runs a hook from a deleted folder, and that row is gone. On Claude Code a read is refused, like a push, when the plugin folder is gone, because no Toolkit code can run to tell them apart; that row now expects the refusal. No hook pack row is known-bad any more.
+
+### Fixed
+
+- **Every check counts before a pull request reads green:** the programme's pull request and boarding reads took GitHub's short list of checks, which leaves out runs started by hand or on a schedule, so a required check that failed there beside a pass read as ready to land. They now read the same whole list as the landing check, from one shared module. A controller's turn end that cannot read that list in its few seconds says so beside the landing step, which the train finder then decides.
+- **A finished builder is reported at once:** a planner, builder or review that ends its turn with its closing word in plain words is a result whatever background work it left running, and a background call the app refused no longer counts as running. A review's progress line ("Head tests pass; the run goes on") and a builder's `READY_FOR_G2` that still waits on CI stay at work. One finished builder had read as paused for two hours.
+- **Issue numbers with leading zeros close too:** the closing check reads a closing word before a zero-padded issue number (`GH-` form included) as that issue, as GitHub does.
+- **A wait that met another session stays busy:** when its last try then fails for any reason, the cause reads as another session reading the file, not as a cache that cannot be written, so the owner's governance answer is kept.
+- **Short landing steps while main is red:** the work-queue steps to land or board a pull request stay within 300 characters then too.
+- **The board painter waits for GitHub's edit list:** GitHub can show a page edit before its edit list does. The painter's read-back now reads the list again a few times, 1.5 seconds apart, so it still sees when its edit dropped another writer's change. A page whose list never shows the edit is marked for the next pass, never reported drawn.
+- **The board painter stops before GitHub's hourly content limit:** programme commands on a computer now count each content write they send in the last hour. From 400 (GitHub allows 500) the painter sends no page edit and marks its pages for the next pass, so the store writes every command must make still go through. The cloud sweep keeps no such count: it writes with the governance App's tokens.
+- **The painter's rate-limit checks have tests:** a test now fails if the painter reads pages back after GitHub refused an edit, or if a GraphQL answer naming the rate limit only in its error message, or only through a spent-limit header, stops being read as a rate limit.
+
+## 3.337.5
+
+### Fixed
+
+- Joining a merge train that waits behind another train works when that train was built without `--out`: `join` and `verify` now read the train below from the manifest's `onto` whenever the train still holds it, instead of reading the stacked train against main and refusing it for foreign commits and a missing bump.
+- `verify` judges a stacked train from the train below it, as `join` does, and names that train in its result; a stacked train still lands only after `catchup`.
+
 ## 3.337.4
 
 ### Fixed

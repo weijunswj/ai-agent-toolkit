@@ -517,7 +517,7 @@ function takeRefreshLock(folder, { lock, waitUntil, sleep, clock }) {
   for (;;) {
     let held;
     try { held = lock(folder); } catch (error) {
-      if (process.platform !== 'win32' || !WINDOWS_SHARING_REFUSALS.includes(error?.code)) return { acquired: false, error: 'cache-unwritable' };
+      if (process.platform !== 'win32' || !WINDOWS_SHARING_REFUSALS.includes(error?.code)) return { acquired: false, error: met ? 'refresh-busy' : 'cache-unwritable' };
       held = { acquired: false, refused: true };
     }
     if (held && held.acquired) return { acquired: true, waited, release: held.release };

@@ -15,6 +15,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { HEADS_A_CALL, checkSuites, commitChecks, headPart, suiteContexts } = require('../../skills/github-program-reconciler/scripts/commit-checks.cjs');
 const requiredChecks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
 const reviewCap = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
 
@@ -22,20 +23,10 @@ const SHA = /^[0-9a-f]{40}$/;
 // GitHub stops a query that reads too much (RESOURCE_LIMITS_EXCEEDED): twenty busy pull requests and their
 // checks are past that in one call, and well inside it in two.
 const PULLS_A_PAGE = 20;
-const HEADS_A_CALL = 20;
 const TASKS_A_CALL = 50;
 // The heads whose checks fit beside a full page of pull requests in one call: eight did and twelve were past
 // GitHub's limit, read live on 19 December 2026.
 const HEADS_BESIDE_PULLS = 6;
-// A commit's checks: the runs in its check suites and its commit statuses. Its statusCheckRollup is a shorter
-// list: GitHub leaves out of it the runs started by hand, on a schedule, or by an issue, a comment or another
-// workflow, so a failed or running required check could go unseen. LATEST is what REST lists: a rerun job's
-// earlier attempts are left out.
-const checkSuites = (first, after = '') => `checkSuites(first:${first}${after}) { pageInfo { hasNextPage endCursor } nodes {
-  app { databaseId } workflowRun { event file { path repositoryName } workflow { resourcePath } }
-  checkRuns(first:100,filterBy:{checkType:LATEST}) { pageInfo { hasNextPage } nodes { databaseId name status conclusion } } } }`;
-const commitChecks = suites => `status { contexts { context state } } ${checkSuites(suites)}`;
-const headPart = (sha, index, selection) => `c${index}: object(oid:"${sha}") { ... on Commit { ${selection} } }`;
 const taskPart = number => `t${number}: issueOrPullRequest(number:${number}) { __typename ... on Issue { body } }`;
 const pullsQuery = (after, { heads = [], tasks = [] } = {}) => `query($owner:String!,$name:String!) { viewer { login } repository(owner:$owner,name:$name) { nameWithOwner
   defaultBranchRef { name target { ... on Commit { oid committedDate ${commitChecks(100)} } } }
@@ -47,27 +38,6 @@ const pullsQuery = (after, { heads = [], tasks = [] } = {}) => `query($owner:Str
 
 // Who wrote something, as REST names them: an App's login ends in `[bot]` there.
 const userOf = author => (author ? { login: author.__typename === 'Bot' ? `${author.login.replace(/\[bot\]$/, '')}[bot]` : author.login, type: author.__typename } : null);
-
-// The workflow file REST names for a check suite's workflow run: a file in `repository`, or the `dynamic/...`
-// name of a workflow GitHub manages itself, which has no file here. Null when the answer names neither, as for
-// an organisation's required workflow, whose file is another repository's.
-function workflowPath(run, repository) {
-  if (run.file) return run.file.repositoryName === repository && !requiredChecks.REQUIRED_WORKFLOW.test(run.workflow?.resourcePath || '') ? run.file.path : null;
-  const managed = run.event === 'dynamic' && /^\/[^/]+\/[^/]+\/actions\/workflows\/([\w.-]+(?:\/[\w.-]+)+)$/.exec(run.workflow?.resourcePath || '');
-  return managed ? `dynamic/${managed[1]}` : null;
-}
-
-// One check suite's runs as contexts (required-checks.cjs fromRollup), or null when this answer does not hold
-// what REST does: over a hundred runs, or a GitHub Actions run whose workflow file it does not name.
-function suiteContexts(suite, repository) {
-  const { app, workflowRun: run, checkRuns } = suite || {};
-  if (!checkRuns || checkRuns.pageInfo.hasNextPage || !checkRuns.nodes.every(Boolean)) return null;
-  if (!checkRuns.nodes.length) return [];
-  const file = run ? workflowPath(run, repository) : null;
-  if (!app || (!file && (run || app.databaseId === requiredChecks.ACTIONS_APP))) return null;
-  const checkSuite = { app, workflowRun: run ? { event: run.event, file: { path: file } } : null };
-  return checkRuns.nodes.map(node => requiredChecks.fromRollup({ __typename: 'CheckRun', ...node, checkSuite }));
-}
 
 // What a few calls read about `repository`'s open pull requests, in REST's shapes. `run(args)` runs gh and
 // gives its result; one that did not finish (result.error) throws, since asking again in more calls takes
@@ -194,7 +164,7 @@ class OpenPullsRead {
       if (!suites || suites.includes(null)) return null;
       contexts.push(...suites.flat());
       if (!page.pageInfo.hasNextPage) return contexts;
-      page = this.#commitsAt([sha], checkSuites(100, `,after:${JSON.stringify(page.pageInfo.endCursor)}`))[0]?.checkSuites;
+      page = this.#commitsAt([sha], checkSuites(100, page.pageInfo.endCursor))[0]?.checkSuites;
     }
   }
 
