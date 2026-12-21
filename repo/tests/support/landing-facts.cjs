@@ -48,7 +48,7 @@ function facts(f, { repository = 'example/repo', ready = [], lone = [], trains =
 // workflow's page. A commit's check suites hold every run. Its statusCheckRollup does not: it leaves out the
 // runs of the events UNROLLED names, and is null when nothing else is there. Both are answered, so a reader
 // that takes the rollup for the whole list fails here as it would live.
-const UNROLLED = new Set(['workflow_dispatch', 'schedule', 'issues', 'issue_comment', 'workflow_run']);
+const { UNROLLED } = checkFacts;
 function graphqlAnswer(given, repository, query, at) {
   const author = user => (user ? { __typename: user.type === 'Bot' || /\[bot\]$/.test(user.login) ? 'Bot' : 'User', login: user.login.replace(/\[bot\]$/, '') } : null);
   const upper = value => (value ? value.toUpperCase() : null);
@@ -220,8 +220,14 @@ function packGh(root, { repo, ready_pulls: ready, misplaced_class: misplaced = [
     issues: { [`${repository}#1`]: { state: 'open', children: [`${repository}#2`] }, [`${repository}#2`]: { state: closing.child } } } } };
 }
 
-// gh's result for one call under packGh's `landing`, or null for a call those reads do not make.
-function packAnswer({ live, repository, ready, slowMs, closing }, args, options) {
+// gh's result for one call under packGh's `landing`, or null for a call those reads do not make. `whole`: every check
+// at each commit the live landing read finds ({ sha: rollup nodes }), or nothing where GitHub gives no whole list.
+function packAnswer({ live, repository, ready, slowMs, closing, whole }, args, options) {
+  if (whole && args[1] === '-i') {
+    const nodesAt = commit => whole[commit] || null;
+    const json = args[4] === 'graphql' ? checkFacts.wholeAnswer(JSON.parse(options.input).query, nodesAt, repository) : checkFacts.namedAnswer(args[4], nodesAt);
+    if (json) return { status: 0, stdout: `HTTP/2.0 200 OK\n\n${JSON.stringify(json)}`, stderr: '' };
+  }
   if (closing && args[1] === '-i') {
     const late = slowRead(closing.ms, options);
     const json = late ? null : args[4] === 'graphql' ? closingFacts.graphql(repository, closing.facts, JSON.parse(options.input).query) : closingFacts.rest(repository, closing.facts, args[4]);
@@ -232,4 +238,4 @@ function packAnswer({ live, repository, ready, slowMs, closing }, args, options)
   return stdout === null ? null : slowRead(slowMs, options) || { status: 0, stdout, stderr: '' };
 }
 
-module.exports = Object.freeze({ facts, pagedGh, packAnswer, packErrors, packGh, ghPreload, holdClock, slowRead, green, running, sha, VERSION_FILE });
+module.exports = Object.freeze({ G2_STAMP, facts, pagedGh, packAnswer, packErrors, packGh, ghPreload, holdClock, slowRead, green, running, sha, VERSION_FILE });

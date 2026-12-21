@@ -448,6 +448,19 @@ test('a wait that met another session reads as busy, though Windows refuses the 
   assert.deepEqual([result.refreshed, result.error, at, tries], [false, 'refresh-busy', 2000, 41]);
 });
 
+// Task 1030 row 134. Red before: only Windows refusing the new file was read as the other session's doing, so any other
+// error on the last try (here a marker file of the lock that cannot be removed) read as a cache that cannot be written.
+// Not on Windows, where this error is a refusal tried again until the limit (WINDOWS_SHARING_REFUSALS): here the try ends.
+test('a wait that met another session reads as busy, whatever error its last try ends on', (t) => {
+  const repo = governed(t, 'lock-held-then-error');
+  onPlatform(t, 'linux');
+  let at = 0;
+  const result = refresh(repo, { deadline: 2000, clock: () => at, sleep: ms => { at += ms; },
+    refreshLock: () => { if (at >= 1950) throw Object.assign(new Error('EBUSY: resource busy or locked, unlink'), { code: 'EBUSY' }); return { acquired: false, refused: false }; } });
+  assert.deepEqual([result.refreshed, result.error, at], [false, 'refresh-busy', 1950]);
+  assert.equal(entryOf(repo).refresh_error, undefined);
+});
+
 test('a lock another session still holds at the limit is refresh-busy', (t) => {
   const repo = governed(t, 'lock-held');
   let at = 0;
