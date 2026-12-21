@@ -14,6 +14,12 @@ const test = require('node:test');
 const { spawn, spawnSync } = require('node:child_process');
 const { acquireLock, releaseLock } = require('../scripts/toolkit-update-lock.cjs');
 
+// TEMPORARY trace for a Linux CI hang: written straight into the job log, past the test runner's buffering.
+const TRACE = process.platform === 'linux' && process.env.GITHUB_ACTIONS ? `/proc/${process.ppid}/fd/1` : '';
+const trace = message => { if (TRACE) try { fs.appendFileSync(TRACE, `lock-held ${process.pid}: ${message}\n`); } catch { /* trace only */ } };
+test.beforeEach(t => trace(`start ${t.name}`));
+test.afterEach(t => trace(`end ${t.name}`));
+
 const BRIDGE = path.join(__dirname, '..', 'scripts', 'toolkit-local-bridge.cjs');
 const ONLY = { skip: process.platform === 'win32' ? false : 'only Windows keeps the name of a file being removed' };
 
@@ -265,16 +271,21 @@ if (always || once) {
   };
 }
 const { acquireLock, releaseLock } = require(lockModule);
+const trace = message => { if (process.env.LOCK_TRACE) try { fs.appendFileSync(process.env.LOCK_TRACE, 'lock-held session ' + process.pid + ': ' + message + '\\n'); } catch { /* trace only */ } };
+// A session never outlives a test that stopped waiting for it.
+setTimeout(() => { trace('gave up'); process.exit(3); }, 60000).unref();
+trace('taking');
 let lock = acquireLock(hub, { hook: true, syncSource: 'test' });
 for (let n = 1; lock.refused && n < Number(tries); n += 1) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
   lock = acquireLock(hub, { hook: true, syncSource: 'test' });
 }
+trace('took ' + JSON.stringify(lock));
 process.stdout.write(JSON.stringify(lock) + '\\n');
-process.stdin.on('end', () => releaseLock(lock)).resume();
+process.stdin.on('end', () => { releaseLock(lock); trace('released'); }).resume();
 `;
 function session(t, hub, { always = '', once = '', tries = 1 } = {}) {
-  const child = spawn(process.execPath, ['-e', SESSION, LOCK, hub, always, once, String(tries)], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+  const child = spawn(process.execPath, ['-e', SESSION, LOCK, hub, always, once, String(tries)], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true, env: { ...process.env, LOCK_TRACE: TRACE } });
   const ended = new Promise(resolve => child.on('exit', resolve));
   const took = new Promise((resolve, reject) => {
     let out = '';
@@ -286,7 +297,7 @@ function session(t, hub, { always = '', once = '', tries = 1 } = {}) {
   return { took, end };
 }
 
-test('a reclaim record Windows would not let go of is removed when its session ends', async t => {
+test('a reclaim record Windows would not let go of is removed when its session ends', { timeout: 120000 }, async t => {
   const hub = emptyHub(t);
   markerFrom(hub);
   const refused = session(t, hub, { always: '^update\\.lock\\.recovery$', once: '\\.claim-[0-9a-f]{16}$' });
@@ -297,7 +308,7 @@ test('a reclaim record Windows would not let go of is removed when its session e
   assert.deepEqual(claims(hub), [], 'its exit removed it');
 });
 
-test('a session Windows refuses every removal for its whole life leaves no wedge: of two later sessions one takes the lock, and the other yields while it holds it', async t => {
+test('a session Windows refuses every removal for its whole life leaves no wedge: of two later sessions one takes the lock, and the other yields while it holds it', { timeout: 120000 }, async t => {
   const hub = emptyHub(t);
   markerFrom(hub);
   const refused = session(t, hub, { always: '^update\\.lock\\.recovery(\\.claim-[0-9a-f]{16})?$' });
