@@ -145,12 +145,10 @@ test('nothing in the repository still uses the old label, its workflow or its st
   // Node's own modules and the one reader of what GitHub draws of a page, which every reader of rows and UAT lines
   // shares, plus reads inside a try: the readiness hold read by the full check only, the
   // release and read limit a min_toolkit raise is checked against (the managed checkout's release
-  // found through the user-state module), the hook load graph, and the binding reader's held-package
-  // name pattern. A copy without those modules still runs; it holds nothing for readiness, a raise
-  // keeps the card, without the user-state module the ceiling is this copy's own release, without the
-  // graph reader a Toolkit pull request waits, and without the binding reader every dependency file does.
-  assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'../../skills/github-program-reconciler/scripts/github-page.cjs'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-hook-graph.cjs'", "'../../skills/github-program-reconciler/scripts/programme-state.cjs'", "'./toolkit-governance-ready.cjs'"], 'it needs nothing but Node\'s own modules, the page reader and the optional reads');
-  assert.match(source, /\(\{ HELD_PACKAGE: HELD_NAME \} = require\('\.\.\/\.\.\/skills\/github-program-reconciler\/scripts\/programme-state\.cjs'\)\);\s*\} catch \{ return \{ unreadable: true \}; \}/, 'a missing binding reader holds every dependency file');
+  // found through the user-state module), and the hook load graph. A copy without those modules still
+  // runs; it holds nothing for readiness, a raise keeps the card, without the user-state module the
+  // ceiling is this copy's own release, and without the graph reader a Toolkit pull request waits.
+  assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'../../skills/github-program-reconciler/scripts/github-page.cjs'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-hook-graph.cjs'", "'./toolkit-governance-ready.cjs'"], 'it needs nothing but Node\'s own modules, the page reader and the optional reads');
   assert.match(source, /try \{ graphs = require\('\.\/toolkit-hook-graph\.cjs'\); \} catch \{ return \{ eligible: false, reasons: \[\{ path: HOOK_GRAPH, why: 'the hook load graph reader could not load' \}\] \}; \}/, 'a missing graph reader makes the pull request wait');
   assert.match(source, /try \{ managed = version\.readToolkitVersion\(require\('\.\/toolkit-user-state\.cjs'\)\.managedToolkitFile\(.*\); \} catch \{ managed = null; \}/, 'the managed checkout read is optional');
   assert.match(source, /try \{ ready = require\('\.\/toolkit-governance-ready\.cjs'\); \} catch \{ return null; \}/, 'the readiness read is optional');
@@ -1145,6 +1143,12 @@ test('an update of a package the programme binding holds waits for the owner; an
     const free = repo.commit({ [BINDING]: held(hold) }, 'no hold');
     assert.deepEqual(scope(npm({ acorn: '8.19.2' }), free), { eligible: true, reasons: [] }, JSON.stringify(hold));
   }
+});
+
+test('the held-package name pattern is the binding reader\'s own', () => {
+  const { HELD_PACKAGE } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+  assert.equal(eligible.HELD_NAME.source, HELD_PACKAGE.source);
+  assert.equal(eligible.HELD_NAME.flags, HELD_PACKAGE.flags);
 });
 
 test('a hold the base branch added after the pull request started still counts, and an unreadable hold list holds every dependency file', t => {

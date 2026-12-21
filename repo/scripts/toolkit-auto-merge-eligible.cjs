@@ -404,20 +404,17 @@ function eligibilityOf(cwd, base, head, { userHome, deadline = Infinity } = {}) 
 // Dependency manifests and lock files, by name, of the ecosystems Dependabot updates in governed
 // repositories (npm, pip, Go, Cargo, Bundler, Composer, Docker). GitHub Actions updates change CI
 // workflows, which wait already. Accepted gap: other ecosystems' files are not read for held packages.
+// A held package name: the binding reader's own pattern (programme-state.cjs HELD_PACKAGE, which a test
+// holds equal), kept here so this check loads nothing beyond its read-only modules.
+const HELD_NAME = /^[A-Za-z0-9@][A-Za-z0-9@\/._~:-]{0,213}$/;
 const DEPENDENCY_FILE = /(?:^|\/)(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lock|requirements[^/]*\.(?:txt|in)|Pipfile|Pipfile\.lock|pyproject\.toml|poetry\.lock|uv\.lock|setup\.py|setup\.cfg|go\.mod|go\.sum|Cargo\.toml|Cargo\.lock|Gemfile|Gemfile\.lock|[^/]+\.gemspec|composer\.json|composer\.lock|Dockerfile(?:\.[^/]*)?|[^/]+\.dockerfile)$/;
 // The held packages of one programme binding text, read as the dependency auto-merge workflow reads
 // them: { names } in lower case (none when there is no binding, no dependency_updates or no hold), or
-// { unreadable: true } when the binding or its list does not read, which holds every update. Names
-// are checked with the binding reader's own pattern (programme-state.cjs HELD_PACKAGE).
+// { unreadable: true } when the binding or its list does not read, which holds every update.
 function heldList(text) {
   if (typeof text !== 'string') return { names: [] };
   let binding;
-  let HELD_NAME;
-  try {
-    binding = JSON.parse(text.replace(/^\uFEFF/, ''));
-    ({ HELD_PACKAGE: HELD_NAME } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs'));
-  } catch { return { unreadable: true }; }
-  if (!(HELD_NAME instanceof RegExp)) return { unreadable: true };
+  try { binding = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { return { unreadable: true }; }
   if (!binding || typeof binding !== 'object' || Array.isArray(binding)) return { unreadable: true };
   const updates = binding.dependency_updates;
   if (updates === undefined || updates === null) return { names: [] };
@@ -470,9 +467,10 @@ function entryOwners(lines) {
 const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
 // The changed line numbers (from 0) of `file` between two commits, [before, after], from git's own
-// line diff with no context; null when git cannot give it or it shows no changed line.
+// line diff with no context; null when git cannot give it or it shows no changed line. The path is a
+// literal pathspec, so a name holding a wildcard means only itself.
 function changedLines(cwd, from, head, file) {
-  const out = git(cwd, ['--literal-pathspecs', '-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--no-relative', '-U0', '--inter-hunk-context=0', from, head, '--', file]);
+  const out = git(cwd, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--no-relative', '-U0', '--inter-hunk-context=0', from, head, '--', `:(literal)${file}`]);
   if (out === null) return null;
   const sides = [[], []];
   for (const line of out.split('\n')) {
@@ -897,6 +895,6 @@ function setupHeld(cwd) {
 }
 
 // Exports first: the readiness read can reach this file again through a require cycle.
-module.exports = Object.freeze({ GENERAL, SECTIONS, TOOLKIT, UAT_STATES, agentUatVerdict, commitOf, eligibility, eligibilityOf, main, minToolkitRaise, sectionOf, uatVerdict, withoutStamps });
+module.exports = Object.freeze({ GENERAL, HELD_NAME, SECTIONS, TOOLKIT, UAT_STATES, agentUatVerdict, commitOf, eligibility, eligibilityOf, main, minToolkitRaise, sectionOf, uatVerdict, withoutStamps });
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
