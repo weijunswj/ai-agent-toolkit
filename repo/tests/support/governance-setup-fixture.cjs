@@ -107,8 +107,9 @@ async function run(ctx, argv, github, { answers = [], interactive = false, plain
   return { code, out, err, published, plainText, cloud };
 }
 
-// A governed repository whose setup pull request merged, with the answers to steps 1 to 3 kept.
-function merged(t, { requiredChecks = [] } = {}) {
+// A governed repository whose setup pull request merged, with the answers to steps 1 to 3 kept. `files`
+// ({ path: text }) are committed with it.
+function merged(t, { requiredChecks = [], files = {} } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-governance-steps-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const repo = path.join(root, 'example-repo');
@@ -119,6 +120,10 @@ function merged(t, { requiredChecks = [] } = {}) {
     schema: 'toolkit.programme-binding.v2', repository: 'example-owner/example-repo', governance: 'enabled', parents: [{ issue: 3, record_prefix: 'INT-A-' }],
     store: { kind: 'github', repository: 'example-owner/example-store', branch: 'main', path: 'state/' }, required_checks: requiredChecks,
   }));
+  for (const [name, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(repo, name)), { recursive: true });
+    fs.writeFileSync(path.join(repo, name), text);
+  }
   const registryOptions = { registryPath: path.join(root, 'state', 'repository-governance.v1.json'), testOnly: true };
   const commit = commitFixture(repo);
   recordMerged(repo, { registryPath: registryOptions.registryPath, commit });

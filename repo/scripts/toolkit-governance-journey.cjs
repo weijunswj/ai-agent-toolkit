@@ -336,43 +336,60 @@ function drawnBlock(body) { return /<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN 
 
 // Whether a page whose status block did not change is up to date all the same, once this setup's sweep
 // finished with success: it shows no newer parent revision than the stored record (`stored`, programme.cjs
-// ownerParentHolder), and the sweep did not hold the page as too long to draw.
-function pageSettled(body, parent, stored) {
+// ownerParentHolder), no open finding says the sweep held the page (damaged markers, a held layout or its size),
+// and it lists every task setup filed (`tasks`). The sweep keeps its other holds (a page a newer Toolkit
+// drew, archive moves that wait) in its run report only, and a held page leaves setup's new tasks out.
+function pageSettled(body, parent, stored, tasks = []) {
   const shown = require('../../skills/github-program-reconciler/scripts/programme-state.cjs').shownRevisions(body).parent;
-  return Boolean(shown && stored && shown.issue === parent && shown.revision <= stored.revision && stored.too_long === false);
+  return Boolean(shown && stored && shown.issue === parent && shown.revision <= stored.revision && stored.page_held === false
+    && (tasks || []).every(task => shown.children.has(task.issue)));
 }
 
-// Step 7 stopped at the parent's programme state: [the failing thing, the fix], from the programme
-// command's code and error text. Only what can pass on its own later says to try again. The text is
-// never shown, since it can name the evidence store or a folder on this computer: only a refused
-// record's failing check is, and only when it is made of plain words and numbers.
-const PARENT_LATER = Object.freeze({
+// Why a programme command stopped: [why, fix], from its code and error text, where `again` is what the
+// owner says to run it again (say toolkit governance). Only what can pass on its own later says to try
+// again. The text is never shown, since it can name the evidence store or a folder on this computer:
+// only a refused record's failing check is, and only when it is made of plain words and numbers.
+// Setup's step 7 and the DONE WHEN conversion say their stops with it.
+const LATER = Object.freeze({
   PASS_RUNNING: 'another programme pass is running on this computer',
   STATE_CONFLICT: 'another run changed it at the same time',
   STATE_READBACK_MISMATCH: 'GitHub did not show it back as written',
   GH_FAILED: 'a GitHub request failed',
 });
-const PARENT_ACCESS = Object.freeze({
-  GH_AUTH: ['GitHub did not accept the sign-in on this computer', 'sign in to GitHub\'s command line tool again, then say toolkit governance'],
-  STATE_STORE_UNVERIFIED: ['the evidence store could not be used from this computer', 'check that the store is private and that this account can write to it, then say toolkit governance'],
-  GOVERNANCE_NOT_READY: ['a part of the governance setup is missing', 'start a new chat in this repository, do the step Toolkit names there, then say toolkit governance'],
-  STORE_NOT_PRIVATE: ['the evidence store is not private', 'make the store private again, then say toolkit governance'],
+const ACCESS = Object.freeze({
+  GH_AUTH: ['GitHub did not accept the sign-in on this computer', 'sign in to GitHub\'s command line tool again'],
+  STATE_STORE_UNVERIFIED: ['the evidence store could not be used from this computer', 'check that the store is private and that this account can write to it'],
+  GOVERNANCE_NOT_READY: ['a part of the governance setup is missing', 'start a new chat in this repository, do the step Toolkit names there'],
+  STORE_NOT_PRIVATE: ['the evidence store is not private', 'make the store private again'],
+  STORE_ARCHIVED: ['the evidence store is archived, so GitHub keeps it read-only', 'unarchive the store on GitHub (its Settings page, at the bottom)'],
+  STORE_MISSING: ['the evidence store or its branch was not found, or this account cannot see it', 'check on GitHub that the store named in the programme file exists and that this account can write to it'],
+  STORE_BRANCH_RULE: ['a branch rule on the evidence store refuses direct writes', 'let this account write to the store\'s branch directly (the store\'s Settings, then Rules or Branches)'],
+  STORE_WRITE_REFUSED: ['GitHub refused this account\'s write to the evidence store', 'check that this account can write to the store'],
 });
-function parentStopped(action, { code = null, message = '' } = {}) {
-  if (action === 'read' && (!code || code === 'GH_FAILED')) return ['GitHub could not be read just now, so the parent state was not checked', 'say toolkit governance again in a moment'];
+function commandStopped({ code = null, message = '' } = {}, again, { unanswered = 'the programme command gave no answer' } = {}) {
   const known = typeof code === 'string' && /^[A-Z][A-Z_]{2,40}$/.test(code) ? code : null;
-  const thing = why => `the parent's programme state could not be ${action === 'read' ? 'read' : 'written'}: ${why}${known ? ` (${known})` : ''}`;
-  if (!known) return [thing('the programme command gave no answer'), 'say toolkit governance again in a moment'];
-  if (Object.hasOwn(PARENT_LATER, known)) return [thing(PARENT_LATER[known]), 'say toolkit governance again in a moment'];
-  if (Object.hasOwn(PARENT_ACCESS, known)) return [thing(PARENT_ACCESS[known][0]), PARENT_ACCESS[known][1]];
+  const coded = why => `${why}${known ? ` (${known})` : ''}`;
+  if (!known) return [unanswered, `${again} again in a moment`];
+  if (Object.hasOwn(LATER, known)) return [coded(LATER[known]), `${again} again in a moment`];
+  if (Object.hasOwn(ACCESS, known)) return [coded(ACCESS[known][0]), `${ACCESS[known][1]}, then ${again}`];
   const check = known === 'STATE_INVALID' ? failingCheck(message) : null;
   const why = known !== 'STATE_INVALID' ? 'Toolkit refused it' : `Toolkit's own check refused the record${check ? `, because ${check}` : ''}`;
-  return [thing(why), 'say setup toolkit to update Toolkit, then say toolkit governance; if it stops here again, report this line as a Toolkit fault, since trying again will not help'];
+  return [coded(why), `say setup toolkit to update Toolkit, then ${again}; if it stops here again, report this line as a Toolkit fault, since trying again will not help`];
 }
 
-// The failing check of a refused parent record, with its list positions said as tasks, or null.
+// Whether commandStopped has its own words for this code (a retry that can pass, or the owner's access).
+const knownStop = code => Object.hasOwn(LATER, code) || Object.hasOwn(ACCESS, code);
+
+// Step 7 stopped at the parent's programme state: [the failing thing, the fix].
+function parentStopped(action, answer = {}) {
+  if (action === 'read' && (!answer.code || answer.code === 'GH_FAILED')) return ['GitHub could not be read just now, so the parent state was not checked', 'say toolkit governance again in a moment'];
+  const [why, fix] = commandStopped(answer, 'say toolkit governance');
+  return [`the parent's programme state could not be ${action === 'read' ? 'read' : 'written'}: ${why}`, fix];
+}
+
+// The failing check of a refused record, with its list positions said as tasks, or null.
 function failingCheck(message) {
-  const found = /The parent state document(?: for #\d+)? is invalid: (.{1,200}?)\. If a newer Toolkit wrote it/.exec(String(message || ''))?.[1];
+  const found = /The (?:parent|child) state document(?: for #\d+)? is invalid: (.{1,200}?)\. If a newer Toolkit wrote it/.exec(String(message || ''))?.[1];
   if (!found || !/^[A-Za-z0-9 ,:;#'()_.[\]-]+$/.test(found)) return null;
   return found.replace(/^outcomes\[(\d+)\](\.?)/, (_, at, field) => `task ${Number(at) + 1} in its list${field ? ': ' : ''}`).replace(/^outcome (\d+): /, 'task #$1: ');
 }
@@ -526,5 +543,5 @@ function ownerTextProblems(text) {
 
 module.exports = Object.freeze({
   STEPS, STEP, TOTAL, STORE_NAME, AnswerError, JourneyRecords, RECORDS_BASENAME,
-  SWEEP_WAIT_MINUTES, appLines, cardLines, cardParts, choices, currentStep, doneLine, drawnBlock, drawnLine, heading, mergedLines, parentOutcomes, parentStopped, permissionsLines, ownerTextProblems, pageSettled, parseStep, protectionFacts, protectionLines, pullRequestLines, refusedLines, runningLine, stepReference, stoppedLine, sweepLines, unreadAccessLines,
+  SWEEP_WAIT_MINUTES, appLines, cardLines, cardParts, choices, commandStopped, currentStep, knownStop, doneLine, drawnBlock, drawnLine, heading, mergedLines, parentOutcomes, parentStopped, permissionsLines, ownerTextProblems, pageSettled, parseStep, protectionFacts, protectionLines, pullRequestLines, refusedLines, runningLine, stepReference, stoppedLine, sweepLines, unreadAccessLines,
 });

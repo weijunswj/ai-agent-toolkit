@@ -805,19 +805,20 @@ test('without its parser installed, the module loads and only the check against 
   assert.match(out.based[0], /^the readers-first check needs its JavaScript parser, the acorn dev dependency, which cannot be loaded here \(MODULE_NOT_FOUND\); run npm ci$/);
 });
 
-// The parser is the vetted release only (evidence store: evidence/vet-acorn/REPORT.md): an exact pin
+// The parser is the vetted release only (evidence store: evidence/vet-acorn/8.19.2/REPORT.md, checklist in
+// evidence/vet-acorn/REPORT.md): an exact pin
 // with the vetted integrity, and the programme binding holds acorn, so Dependabot shows each new
 // version in a pull request of its own that never auto-merges; it lands through the owner's merge
 // after its own vet. Moving the pin means a new vet and this test's values with it.
 test('acorn is pinned to its vetted release and held from auto-merge', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
-  assert.equal(manifest.devDependencies.acorn, '8.19.0', 'an exact version, never a range');
+  assert.equal(manifest.devDependencies.acorn, '8.19.2', 'an exact version, never a range');
   assert.equal(manifest.dependencies?.acorn, undefined, 'a dev dependency only');
   const locked = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package-lock.json'), 'utf8')).packages['node_modules/acorn'];
-  assert.equal(locked.version, '8.19.0');
+  assert.equal(locked.version, '8.19.2');
   assert.equal(locked.dev, true);
-  assert.equal(locked.resolved, 'https://registry.npmjs.org/acorn/-/acorn-8.19.0.tgz');
-  assert.equal(locked.integrity, 'sha512-oJlA3XiRm7Cyk6qFD2Jn8ak9B7jSy0qy00ADO3+8dpT0LSjFihQYv4C02LFCSYJV3Q37xYwwRy5m+IpIiUzqWw==');
+  assert.equal(locked.resolved, 'https://registry.npmjs.org/acorn/-/acorn-8.19.2.tgz');
+  assert.equal(locked.integrity, 'sha512-UlXz1bm+5jr58+6wbIbp2doUeFW8j+aQzLQjdP5o3jymYJ4GzQcYgqEKrMXG+4GSaQ3UB6pF6TmtxQwLmLq6gA==');
   // The programme binding holds acorn, read by the same reader every Toolkit copy uses, so the
   // dependency auto-merge workflow comments on an acorn update as held and never arms it.
   const state = require(path.join(repoRoot, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs'));
