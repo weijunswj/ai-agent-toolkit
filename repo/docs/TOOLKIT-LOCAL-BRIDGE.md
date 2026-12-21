@@ -507,6 +507,7 @@ Meaningful work means at least one of:
 - The configured Toolkit repo was already advanced before the hook run compared with the last recorded bridge update state. This is reported as an inference, likely from a manual pull or another local Git update, not as proof of a manual action.
 - Delegated repo sync failed.
 - Hook-light validation failed, or ran out of time, after a repo update.
+- A git step of the repo update, or the delegated hub sync, ran out of time.
 - Repo auto-update auto-switched a clean non-configured branch back to the configured branch.
 - Repo auto-update skipped safely because the tree was dirty, the remote did not match, branch switching failed, fetch failed, or the fetched commit was not a fast-forward. The details of a dirty-checkout report name the configured Toolkit source path and suggest finishing or stashing those changes, or rerunning `setup toolkit` to use the dedicated clean managed `main` checkout for startup updates.
 - The Codex native plugin cache is stale relative to the configured repo source, was auto-refreshed, or failed auto-refresh.
@@ -517,16 +518,17 @@ A problem is the same problem at every later session start, in whichever app mee
 
 A start closes a problem only when it got to that step itself and found it passed; a step it skipped, or one that was offline, busy or stopped on an error, proves nothing. One rule (`lookedAt` in `repo/scripts/toolkit-update-report-causes.cjs`) decides it:
 
-- **The update:** one that finished closes every update problem. One that stopped closes only the steps before the one it stopped at, and none when it stopped on an unexpected error or because another session was reading Toolkit's files. While an update problem is open, a start never skips the update as already current.
+- **The update:** one that finished closes every update problem. One that stopped closes only the steps before the one it stopped at, and none when it stopped on an unexpected error, on a git step that ran out of time (it may be any of them) or because another session was reading Toolkit's files. While an update problem is open, a start never skips the update as already current.
 - **Codex's copy:** closed once Codex runs a current copy. A start that only compared an old copy leaves a failed refresh open and still reports it.
 - **The app's own checks:** each check says that it looked (`looked` in the install check's result), so a check that was skipped, busy or threw closes nothing, and one app never closes the other's.
 
-A check that reached its time limit found nothing wrong, which is usual on a computer at full load, so it is not reported as a failure. This covers the update's checks, the checks before Codex's copy is refreshed and the install check:
+A check or step that reached its time limit found nothing wrong, which is usual on a computer at full load, so it is not reported as a failure. This covers the update's git steps, its checks and its hub sync, the checks before Codex's copy is refreshed and Codex's setup helper, and the install check:
 
 - **The report:** it says the check ran out of time and that there is nothing to do now, has no line to paste and does not open. The next session start runs the check again, and one that finishes closes the problem.
-- **When a person hears:** once the same check has run out of time at three session starts in a row, over at least an hour. The report then opens once and asks the user to close programs they are not using.
+- **When a person hears:** once the same check has run out of time at three session starts in a row, over at least an hour. The report then opens once and asks the user to close programs they are not using (for a git step, also to check the internet connection).
 - **An earlier failure is still named:** a start whose check ran out of time did not look at every problem that is still open. While one of those needs a person, the line names it first, with `action needed` and the report that holds its details, and says this start could not check it again. No second window opens for it. As everywhere, one app says nothing about the other app's own problems.
 - **What counts as out of time:** the check was stopped with no exit code and had printed no failure. One that printed a failed test or a `FAIL:` line first is a failure.
+- **A deleted report:** a problem that a start did not look at again keeps the report that holds its details, also when that file was deleted, so the next start that checks it writes the details again. Until then the session line names the report the start wrote, and that report says the details are gone.
 
 A problem that was solved and comes back opens again. When the two apps take turns, a problem already open when this behaviour arrives can open again until Codex has the new copy too, because the older copy does not read the new record.
 

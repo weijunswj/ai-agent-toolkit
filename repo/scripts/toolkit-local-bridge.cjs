@@ -50,6 +50,9 @@ const HOOK_LIGHT_VALIDATION_TEST = path.join('repo', 'tests', 'toolkit-local-bri
 const VALIDATE_TOOLKIT_TIMEOUT_MS = 120000;
 const HOOK_LIGHT_VALIDATION_TIMEOUT_MS = 30000;
 const INSTALL_CHECK_TIMEOUT_MS = 60000;
+const DELEGATED_SYNC_TIMEOUT_MS = 120000;
+const FETCH_TIMEOUT_MS = 120000;
+const PLUGIN_SETUP_HELPER_TIMEOUT_MS = 180000;
 const NATIVE_PLUGIN_CACHE_REPORT_ERROR_LIMIT = 5;
 const GIT_CREDENTIAL_HELPERS = ['manager', 'manager-core'];
 // Per host, the instruction files whose Toolkit markers make a repository Toolkit-managed. Toolkit
@@ -426,7 +429,8 @@ function isCredentialError(message = '') {
 
 function fetchWithCredentialFallback(repoPath, branch, fetchRef) {
   const refspec = `${branch}:${fetchRef}`;
-  const defaultFetch = gitCommand(repoPath, ['fetch', '--no-tags', 'origin', refspec], { timeout: 120000 });
+  // A fetch that ran out of time keeps its outOfTime: the update reads it as out of time, never as offline.
+  const defaultFetch = gitCommand(repoPath, ['fetch', '--no-tags', 'origin', refspec], { timeout: FETCH_TIMEOUT_MS });
   if (defaultFetch.ok) return defaultFetch;
 
   let lastError = commandOutput(defaultFetch);
@@ -436,7 +440,7 @@ function fetchWithCredentialFallback(repoPath, branch, fetchRef) {
     const fallback = gitCommand(
       repoPath,
       ['-c', `credential.helper=${helper}`, 'fetch', '--no-tags', 'origin', refspec],
-      { timeout: 120000 }
+      { timeout: FETCH_TIMEOUT_MS }
     );
     if (fallback.ok) return fallback;
     const fallbackOutput = commandOutput(fallback);
@@ -456,8 +460,20 @@ function gitCommand(repoPath, args, options = {}) {
   return runCommand(resolvePathExecutable('git'), args, { cwd: repoPath, timeout: options.timeout || 30000 });
 }
 
+// A git step of the update stopped at its limit ran out of time, as on a busy computer or a slow connection: the
+// update stops there as out of time, never as that step's failure, and the next start runs it again.
+function gitStepInTime(result, args, timeout, details = {}) {
+  if (!result.outOfTime) return result;
+  const message = `git ${args[0]} ran out of time after ${timeout / 1000} seconds (ETIMEDOUT)`;
+  throw repoUpdateError('git-out-of-time', message, { ...details, error: message });
+}
+
+function updateGit(repoPath, args, { timeout = 30000, details } = {}) {
+  return gitStepInTime(gitCommand(repoPath, args, { timeout }), args, timeout, details);
+}
+
 function requireGit(repoPath, args, label) {
-  const result = gitCommand(repoPath, args);
+  const result = updateGit(repoPath, args);
   if (!result.ok) {
     throw new Error(`${label || `git ${args.join(' ')}`} failed: ${commandOutput(result)}`);
   }
@@ -637,14 +653,14 @@ function validateAndUpdateRepo(state, args = {}) {
       error: REPO_ERRORS.PATH_MISSING
     });
   }
-  const inside = gitCommand(repoPath, ['rev-parse', '--is-inside-work-tree']);
+  const inside = updateGit(repoPath, ['rev-parse', '--is-inside-work-tree']);
   if (!inside.ok || inside.stdout.trim() !== 'true') {
     throw repoUpdateError('skipped', `configured repo_path is not a git worktree: ${repoPath}`, {
       error: REPO_ERRORS.NOT_GIT
     });
   }
   const currentBranch = requireGit(repoPath, ['rev-parse', '--abbrev-ref', 'HEAD'], 'read current branch');
-  const remoteResult = gitCommand(repoPath, ['remote', 'get-url', '--all', 'origin']);
+  const remoteResult = updateGit(repoPath, ['remote', 'get-url', '--all', 'origin']);
   if (!remoteResult.ok) {
     throw repoUpdateError('skipped', `could not read origin remote: ${commandOutput(remoteResult)}`, {
       error: REPO_ERRORS.REMOTE_MISSING
@@ -665,7 +681,7 @@ function validateAndUpdateRepo(state, args = {}) {
   }
   let branchSwitchedFrom = '';
   if (currentBranch !== branch) {
-    const switchResult = throwIfReadersBusy(whileTreeMoves(controlRootOf(args), () => gitCommand(repoPath, ['switch', branch], { timeout: 120000 })), {});
+    const switchResult = throwIfReadersBusy(whileTreeMoves(controlRootOf(args), () => updateGit(repoPath, ['switch', branch], { timeout: 120000 })), {});
     if (!switchResult.ok) {
       throw repoUpdateError('skipped', `git switch ${branch} failed: ${commandOutput(switchResult)}`, {
         error: REPO_ERRORS.SWITCH_FAILED
@@ -677,7 +693,7 @@ function validateAndUpdateRepo(state, args = {}) {
   // FETCH_HEAD is overwritten by any other fetch in this worktree.
   const fetchRef = `refs/toolkit/fetch/${process.pid}-${crypto.randomBytes(12).toString('hex')}`;
   try {
-    const fetchResult = fetchWithCredentialFallback(repoPath, branch, fetchRef);
+    const fetchResult = gitStepInTime(fetchWithCredentialFallback(repoPath, branch, fetchRef), ['fetch'], FETCH_TIMEOUT_MS, { fromCommit, branchSwitchedFrom });
     if (!fetchResult.ok) {
       const fetchError = commandOutput(fetchResult) || 'fetch failed';
       const credentialHint = isCredentialError(fetchError)
@@ -690,7 +706,7 @@ function validateAndUpdateRepo(state, args = {}) {
       });
     }
     const fetchedCommit = requireGit(repoPath, ['rev-parse', `${fetchRef}^{commit}`], 'read fetched commit');
-    const ancestor = gitCommand(repoPath, ['merge-base', '--is-ancestor', fromCommit, fetchedCommit]);
+    const ancestor = updateGit(repoPath, ['merge-base', '--is-ancestor', fromCommit, fetchedCommit], { details: { fromCommit, toCommit: fetchedCommit, branchSwitchedFrom } });
     if (!ancestor.ok) {
       throw repoUpdateError('skipped', 'fetched update is not a fast-forward from the current repo commit', {
         fromCommit,
@@ -700,7 +716,8 @@ function validateAndUpdateRepo(state, args = {}) {
       });
     }
     if (fromCommit !== fetchedCommit) {
-      const merge = throwIfReadersBusy(whileTreeMoves(controlRootOf(args), () => gitCommand(repoPath, ['merge', '--ff-only', fetchedCommit], { timeout: 120000 })), { fromCommit, toCommit: fetchedCommit, branchSwitchedFrom });
+      const merged = { fromCommit, toCommit: fetchedCommit, branchSwitchedFrom };
+      const merge = throwIfReadersBusy(whileTreeMoves(controlRootOf(args), () => updateGit(repoPath, ['merge', '--ff-only', fetchedCommit], { timeout: 120000, details: merged })), merged);
       if (!merge.ok) {
         throw repoUpdateError('skipped', `git merge --ff-only ${fetchedCommit} failed: ${commandOutput(merge)}`, {
           fromCommit,
@@ -1698,8 +1715,10 @@ function repoTldr(repo, previousCommit, commit, error) {
   if (repo.branchSwitchedFrom && repo.status === 'updated') return `auto-switched to ${inlineCode(repo.branch || 'configured branch')}; updated from ${shortCommit(previousCommit)} to ${shortCommit(commit)}`;
   if (repo.status === 'updated') return `updated from ${shortCommit(previousCommit)} to ${shortCommit(commit)}`;
   if (repo.externalAdvanceDetected) return 'already updated before this hook run';
+  if (repo.status === 'git-out-of-time') return `stopped: ${error || 'a git step ran out of time'}`;
   if (repo.status === 'validation-out-of-time') return `updated to ${shortCommit(commit)}, but its checks ran out of time`;
   if (repo.status === 'validation-failed') return `updated to ${shortCommit(commit)}, but validation failed`;
+  if (repo.status === 'sync-out-of-time') return 'updated, but the hub sync from the updated checkout ran out of time';
   if (repo.status === 'sync-delegation-failed') return 'updated, but the hub sync from the updated checkout failed';
   if (repo.status === 'skipped' && error === REPO_ERRORS.DIRTY) return 'skipped (configured Toolkit source checkout is dirty)';
   if (repo.status === 'skipped') return error ? `skipped (${error})` : 'skipped safely';
@@ -1717,7 +1736,7 @@ function triggeredFromTldr(syncSource) {
 
 function runProblems(args, state, context, open, now) {
   return problemsIn(context, { app: args.syncSource, appName: APP_NAMES[args.syncSource], retries: state.codex_plugin_auto_refresh_enabled === true,
-    open, now, folder: state.repo_path ? ` (${inlineCode(state.repo_path)})` : '' });
+    open, now, folder: state.repo_path ? ` (${inlineCode(state.repo_path)})` : '', exists: fs.existsSync });
 }
 
 const PLUGIN_VERSION_LABELS = Object.freeze({ 'codex-plugin': 'Recorded Codex plugin version', 'claude-plugin': 'Recorded Claude plugin version' });
@@ -1804,7 +1823,7 @@ function buildUpdateReport({ args, state, checksum, context, problems, reportPat
   } else if (nativePluginCache.status === 'refresh-failed') {
     lines.push('- Codex native plugin cache auto-refresh failed. Run `setup toolkit` to refresh Codex plugin skills, hooks, and metadata manually.');
   } else if (nativePluginCache.status === 'refresh-out-of-time') {
-    lines.push('- The plugin copy in this app was not refreshed: the checks before it ran out of time. The next start runs them again.');
+    lines.push('- The plugin copy in this app was not refreshed: a check before it, or the setup helper, ran out of time. The next start runs them again.');
   } else if (nativePluginCache.status === 'stale') {
     if (state.codex_plugin_auto_refresh_enabled) {
       lines.push('- Codex native plugin cache is stale even though auto-refresh is enabled. The hook will retry automatic refresh on the next run; use `setup toolkit` only if this persists.');
@@ -1934,7 +1953,7 @@ function maybeWriteUpdateReport({ args, hubPath, state, checksum, context, nextR
   // Every session start that meets a problem hears about it, also when its report is already written.
   open.meet(problems, { now: reportContext.timestamp, written: unwritten, path: reportPath });
   state.open_action_report = open.value();
-  return { state, reportPath, actionRequired: open.notice(problems), stateChanged: true };
+  return { state, reportPath, actionRequired: open.notice(problems, { written: reportPath, exists: fs.existsSync }), stateChanged: true };
 }
 
 const OUTPUT_PATH_PLACEHOLDER = '<private-path>';
@@ -2606,8 +2625,12 @@ function refreshCodexNativePluginCacheFromRepo({ args, state, repoPath, validate
     resolvedRepoPath
   ], {
     cwd: resolvedRepoPath,
-    timeout: 180000
+    timeout: PLUGIN_SETUP_HELPER_TIMEOUT_MS
   });
+  // Stopped at its limit, as on a busy computer: the copy is still stale, so the next start runs the helper again.
+  if (result.outOfTime) {
+    return { ...before, status: 'refresh-out-of-time', errors: [`The plugin setup helper ran out of time after ${PLUGIN_SETUP_HELPER_TIMEOUT_MS / 1000} seconds (ETIMEDOUT)`] };
+  }
   if (!result.ok) {
     return {
       ...before,
@@ -2688,10 +2711,13 @@ function runDelegatedRepoSync({ args, hubPath, repoPath }) {
   ];
   const result = runCommand(process.execPath, delegateArgs, {
     cwd: repoPath,
-    timeout: 120000
+    timeout: DELEGATED_SYNC_TIMEOUT_MS
   });
   if (result.stdout.trim() && !args.hook) console.log(result.stdout.trim());
   if (result.stderr.trim()) console.error(result.stderr.trim());
+  if (result.outOfTime) {
+    throw repoUpdateError('sync-out-of-time', `delegated repo sync ran out of time after ${DELEGATED_SYNC_TIMEOUT_MS / 1000} seconds (ETIMEDOUT)`);
+  }
   if (!result.ok) {
     throw new Error(`delegated repo sync failed: ${commandOutput(result)}`);
   }
@@ -2809,13 +2835,14 @@ class RepositoryAutoUpdateOperation {
       runDelegatedRepoSync({ args, hubPath, repoPath: updateResult.repoPath });
       return null;
     } catch (error) {
+      const status = error.repoUpdateStatus === 'sync-out-of-time' ? 'sync-out-of-time' : 'sync-delegation-failed';
       const relock = acquireLock(path.dirname(hubPath), args);
       let report = { state: this.#statusState, reportPath: '' };
       try {
         if (relock.acquired) {
           const latestState = this.#hubState(this.#statusState);
           assertSourceDowngradeAllowed(latestState, args);
-          let failedState = applyRepoUpdateStatus(latestState, 'sync-delegation-failed', {
+          let failedState = applyRepoUpdateStatus(latestState, status, {
             fromCommit: updateResult.fromCommit, toCommit: updateResult.toCommit, error: error.message });
           let failedSnapshot = this.#snapshotFor(failedState);
           failedState = failedSnapshot.state;
@@ -2823,7 +2850,7 @@ class RepositoryAutoUpdateOperation {
           report = maybeWriteUpdateReport({ args, hubPath, state: failedState, checksum: failedSnapshot.checksum,
             context: {
               repo: {
-                status: 'sync-delegation-failed',
+                status,
                 repoPath: updateResult.repoPath || this.#state.repo_path || '',
                 fromCommit: updateResult.fromCommit,
                 toCommit: updateResult.toCommit,
