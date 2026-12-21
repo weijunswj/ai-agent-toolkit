@@ -54,7 +54,9 @@ function fixture({ quiet = 0 } = {}) {
   store.write('child', LANE, state.newChild({ repository, outcome: catalogue[2] }), { sha: null, previous: null });
   for (const outcome of catalogue.slice(3)) store.write('child', outcome.issue, state.newChild({ repository, outcome }), { sha: null, previous: null });
   // Gate starts on several tasks: this computer has 9 lanes, Toolkit's default.
-  const fx = { github, store, binding, output: '', errors: '', lanesHome: laneSettingsHome({ repository, directory: tmp() }) };
+  // `pauses` holds every wait the painter asked for (no test sleeps); `writesFile`, when a test sets it, is this
+  // computer's hourly count of content writes (programme-row-paint.cjs ContentWrites).
+  const fx = { github, store, binding, output: '', errors: '', lanesHome: laneSettingsHome({ repository, directory: tmp() }), pauses: [], writesFile: null };
   fx.parent = () => store.read('parent', PARENT).doc;
   fx.child = n => store.read('child', n).doc;
   fx.page = n => github.issues.get(n).body;
@@ -62,7 +64,7 @@ function fixture({ quiet = 0 } = {}) {
   fx.run = (argv, as = controller) => {
     fx.output = '';
     const deps = { transport: github, binding, originUrl: 'https://github.com/acme/app.git', settingsHome: fx.lanesHome, repoRoot: tmp(), toolkitVersion: VERSION, lockFile: path.join(tmp(), 'pass.lock'),
-      environment: {}, localAppData: tmp(), now: () => new Date(github.clock).toISOString(), stdout: { write: text => { fx.output += text; } }, stderr: { write: text => { fx.errors += text; } } };
+      environment: {}, localAppData: tmp(), now: () => new Date(github.clock).toISOString(), pause: ms => { fx.pauses.push(ms); }, ...(fx.writesFile ? { contentWritesFile: fx.writesFile } : {}), stdout: { write: text => { fx.output += text; } }, stderr: { write: text => { fx.errors += text; } } };
     const session = as ? ['--session', as.session, ...(as.prefix !== controller.prefix ? ['--prefix', as.prefix] : []), '--controller'] : [];
     cli.main([...argv, ...session, '--json'], deps);
     return JSON.parse(fx.output.split(/\n(?=\{)/).at(-1));
@@ -377,6 +379,9 @@ const LIMITED_READS = {
   '403 asking to retry later': () => withHeaders({ status: 403, json: { message: 'Forbidden' } }, { 'retry-after': '60' }),
   '403 with the limit spent': () => withHeaders({ status: 403, json: { message: 'Forbidden' } }, { 'x-ratelimit-remaining': '0' }),
   'GraphQL 200 that names the limit': () => ({ status: 200, json: { data: null, errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded for user ID 1.' }] } }),
+  // Each of the two below is read by one branch of rateLimited alone: its error message, or the spent limit.
+  'GraphQL 200 whose error message alone names the limit': () => ({ status: 200, json: { data: null, errors: [{ message: 'API rate limit exceeded for user ID 1.' }] } }),
+  'GraphQL 200 with errors and the limit spent': () => withHeaders({ status: 200, json: { data: null, errors: [{ type: 'INTERNAL', message: 'Something went wrong.' }] } }, { 'x-ratelimit-remaining': '0' }),
 };
 const pageReads = (calls, issue) => calls.filter(call => call.method === 'GET' && call.path === `repos/acme/app/issues/${issue}`);
 const paintReads = calls => calls.filter(call => call.path === 'graphql' && String(call.body?.query || '').includes('paintPages'));
@@ -456,6 +461,160 @@ test('another writer\'s edit landing between the painter\'s read and its edit is
   assert.match(result.paint.parent.detail || '', /another writer/);
   assert.ok(fx.page(PARENT).includes(note.trim()), 'the other writer\'s text is on the page');
   assert.equal(shownRow(fx.page(PARENT), TASK), fx.child(TASK).revision, 'and so is the newer row');
+});
+
+// An edit GitHub refuses after another page was written stops every later request of the drawing, the read-back
+// included (readPages' stop guard): the page written before the refusal is marked, not read back into the limit.
+test('an edit GitHub refuses after another page was written reads nothing back and marks the written page too', () => {
+  const fx = fixture();
+  fx.github.intercept(call => (call.method === 'PATCH' && call.path === `repos/acme/app/issues/${PARENT}` ? { status: 429, json: { message: 'You have exceeded a secondary rate limit.' } } : undefined));
+  const before = fx.github.calls.length;
+  const result = fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ lifecycle: 'ACTIVE', next_action: 'Controller: assign G0' })]);
+  const calls = afterWrite(fx, before, TASK);
+  assert.deepEqual([edits(calls, TASK).length, edits(calls, PARENT).length], [1, 1], 'the task page was written, then the programme page edit was refused');
+  assert.equal(paintReads(calls).length, 1, 'the page read only: no read-back after the refusal');
+  assert.deepEqual([...pageReads(calls, TASK), ...pageReads(calls, PARENT)], [], 'no REST page reads into the limit');
+  assert.deepEqual([result.paint?.task?.outcome, result.paint?.parent?.outcome], ['NOT_DONE', 'NOT_DONE'], JSON.stringify(result.paint));
+  assert.deepEqual([result.paint.task.marked, result.paint.parent.marked], [true, true], 'both pages are marked for the next pass');
+  assert.match(result.paint.task.detail, /refused the edit \(429\)/);
+});
+
+// GitHub may list a page's edits late: for the next `reads` read-backs, each page's edit list leaves out its newest
+// edit (the painter's own), as a list that does not show that edit yet would.
+function lateEditList(fx, reads) {
+  let left = reads;
+  fx.github.intercept((call, github) => {
+    if (left <= 0 || call.path !== 'graphql' || !String(call.body?.query || '').includes('paintPages') || !call.body.query.includes('userContentEdits')) return undefined;
+    left -= 1;
+    const answer = github.route(call.method, call.path, { ...call.body, query: call.body.query.replace(/userContentEdits\(first:(\d+)\)/g, (_, n) => `userContentEdits(first:${Number(n) + 1})`) });
+    for (const node of Object.values(answer.json.data.repository)) if (node?.userContentEdits) node.userContentEdits.nodes = node.userContentEdits.nodes.slice(1);
+    return answer;
+  });
+}
+
+test('an edit list GitHub shows late is read again after a wait, so another writer\'s dropped edit is still drawn again', () => {
+  const fx = fixture();
+  const note = '\nA line a pass drew.\n';
+  let landed = false;
+  fx.github.intercept((call, github) => {
+    if (landed || call.method !== 'PATCH' || call.path !== `repos/acme/app/issues/${PARENT}`) return undefined;
+    landed = true;
+    const issue = github.issues.get(PARENT);
+    github.pageEdits(issue);
+    issue.body = `${issue.body}${note}`;
+    github.pageEdits(issue);
+    return undefined;
+  });
+  lateEditList(fx, 1);
+  const before = fx.github.calls.length;
+  const result = fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ lifecycle: 'ACTIVE', next_action: 'Controller: assign G0' })]);
+  assert.ok(landed, 'the other writer\'s edit landed');
+  assert.ok(fx.pauses.length >= 1, 'the painter waited for the edit list');
+  const calls = afterWrite(fx, before, TASK);
+  assert.equal(edits(calls, PARENT).length, 2, 'drawn, then drawn once more over the other writer\'s text');
+  assert.equal(result.paint.parent.outcome, 'DONE', JSON.stringify(result.paint));
+  assert.match(result.paint.parent.detail || '', /another writer/);
+  assert.ok(fx.page(PARENT).includes(note.trim()), 'the other writer\'s text is on the page');
+  assert.equal(shownRow(fx.page(PARENT), TASK), fx.child(TASK).revision, 'and so is the newer row');
+});
+
+// The own-edit check: a read-back whose edit list never shows the painter's edit proves nothing about what that edit
+// replaced, so the page is neither reported done nor drawn again from an older edit; it is marked for the next pass.
+test('an edit list that never shows the painter\'s own edit is not reported done: both pages are marked, no edit is sent again', () => {
+  const fx = fixture();
+  lateEditList(fx, Infinity);
+  const before = fx.github.calls.length;
+  const result = fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ lifecycle: 'ACTIVE', next_action: 'Controller: assign G0' })]);
+  const calls = afterWrite(fx, before, TASK);
+  assert.deepEqual([edits(calls, TASK).length, edits(calls, PARENT).length], [1, 1], 'each page is edited once');
+  assert.ok(fx.pauses.length >= 1 && fx.pauses.length <= 5, `a few waits, not a loop: ${fx.pauses.length}`);
+  assert.deepEqual([result.paint?.task?.outcome, result.paint?.parent?.outcome], ['NOT_DONE', 'NOT_DONE'], JSON.stringify(result.paint));
+  assert.deepEqual([result.paint.task.marked, result.paint.parent.marked], [true, true]);
+  assert.match(result.paint.task.detail, /edit list/);
+  // The next pass reads the marked pages, finds them drawn and clears the marks.
+  const pass = fx.pass('sweep');
+  assert.equal(pass.holds.length, 0, JSON.stringify(pass.holds));
+  assert.deepEqual(fx.child(TASK).pending_effects, []);
+  assert.equal(shownRow(fx.page(PARENT), TASK), fx.child(TASK).revision);
+});
+
+// A re-read after the wait that GraphQL does not answer is read over REST, which carries no edit list: that page
+// proves nothing, so the late page stands and is marked, never reported done with another writer's change dropped.
+test('a late edit list whose re-reads GitHub fails is not replaced by a REST page: the page is marked, not reported done', () => {
+  const fx = fixture();
+  const note = '\nA line a pass drew.\n';
+  let landed = false;
+  fx.github.intercept((call, github) => {
+    if (landed || call.method !== 'PATCH' || call.path !== `repos/acme/app/issues/${PARENT}`) return undefined;
+    landed = true;
+    const issue = github.issues.get(PARENT);
+    github.pageEdits(issue);
+    issue.body = `${issue.body}${note}`;
+    github.pageEdits(issue);
+    return undefined;
+  });
+  // The first read-back lists the edits late; every re-read after it fails (a 502), so the pages come over REST.
+  let reads = 0;
+  fx.github.intercept((call, github) => {
+    if (call.path !== 'graphql' || !String(call.body?.query || '').includes('paintPages') || !call.body.query.includes('userContentEdits')) return undefined;
+    reads += 1;
+    if (reads > 1) return { status: 502, json: { message: 'Bad Gateway' } };
+    const answer = github.route(call.method, call.path, { ...call.body, query: call.body.query.replace(/userContentEdits\(first:(\d+)\)/g, (_, n) => `userContentEdits(first:${Number(n) + 1})`) });
+    for (const node of Object.values(answer.json.data.repository)) if (node?.userContentEdits) node.userContentEdits.nodes = node.userContentEdits.nodes.slice(1);
+    return answer;
+  });
+  const before = fx.github.calls.length;
+  const result = fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ lifecycle: 'ACTIVE', next_action: 'Controller: assign G0' })]);
+  assert.ok(landed && reads > 1, 'the other writer\'s edit landed and the re-read failed');
+  const calls = afterWrite(fx, before, TASK);
+  assert.ok(pageReads(calls, PARENT).length >= 1, 'the failed re-read went to REST');
+  assert.equal(edits(calls, PARENT).length, 1, 'nothing is drawn from a page that proves nothing');
+  assert.equal(result.paint.parent.outcome, 'NOT_DONE', JSON.stringify(result.paint));
+  assert.equal(result.paint.parent.marked, true, 'the page is marked for the next pass');
+  assert.match(result.paint.parent.detail, /edit list/);
+});
+
+// GitHub's content limit is 500 writes an hour; the painter holds its pages from 400 (HOLD_AT) on, so the store writes
+// every command must make still go through. The count is this computer's: one line per content write, its time in ms.
+const HOLD_AT = 400;
+const fillWrites = (fx, { fresh, old = 0 }) => {
+  fx.writesFile = path.join(tmp(), 'content-writes.log');
+  const at = fx.github.clock;
+  fs.writeFileSync(fx.writesFile, [...Array.from({ length: old }, () => at - 2 * 3600 * 1000), ...Array.from({ length: fresh }, () => at - 60 * 1000)].map(ms => `${ms}\n`).join(''));
+};
+const writesIn = file => fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).length;
+// A content write as GitHub counts it: any request but a read (a GraphQL query is a read, a mutation is not).
+const contentWrites = calls => calls.filter(call => call.method !== 'GET' && !(call.path === 'graphql' && !/^\s*mutation\b/.test(String(call.body?.query || '')))).length;
+
+test(`at ${HOLD_AT} content writes from this computer in the last hour the painter sends no edit and marks both pages for the next pass`, () => {
+  const fx = fixture();
+  fillWrites(fx, { fresh: HOLD_AT });
+  const drawn = [fx.page(TASK), fx.page(PARENT)];
+  const before = fx.github.calls.length;
+  const result = fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ lifecycle: 'ACTIVE', next_action: 'Controller: assign G0' })]);
+  assert.equal(fx.child(TASK).lifecycle, 'ACTIVE', 'the command\'s own write went through');
+  const calls = fx.github.calls.slice(before);
+  assert.equal(edits(calls, TASK).length + edits(calls, PARENT).length, 0, 'no page edit past the hold point');
+  assert.deepEqual([result.paint?.task?.outcome, result.paint?.parent?.outcome], ['NOT_DONE', 'NOT_DONE'], JSON.stringify(result.paint));
+  assert.deepEqual([result.paint.task.marked, result.paint.parent.marked], [true, true]);
+  assert.match(result.paint.task.detail, /content writes .* in the last hour/);
+  assert.deepEqual([fx.page(TASK), fx.page(PARENT)], drawn);
+  const pass = fx.pass('sweep');
+  assert.equal(pass.holds.length, 0, JSON.stringify(pass.holds));
+  assert.equal(shownRow(fx.page(PARENT), TASK), fx.child(TASK).revision);
+  assert.deepEqual(fx.child(TASK).pending_effects, []);
+});
+
+test('below the hold point the painter draws, every content write the command sends is counted and writes older than an hour are not', () => {
+  const fx = fixture();
+  fillWrites(fx, { fresh: HOLD_AT - 50, old: 600 });
+  const counted = writesIn(fx.writesFile);
+  const before = fx.github.calls.length;
+  const result = fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ lifecycle: 'ACTIVE', next_action: 'Controller: assign G0' })]);
+  assert.deepEqual([result.paint?.task?.outcome, result.paint?.parent?.outcome], ['DONE', 'DONE'], JSON.stringify(result.paint));
+  const sent = contentWrites(fx.github.calls.slice(before));
+  assert.ok(sent >= 3, `the store write and both edits: ${sent}`);
+  assert.equal(writesIn(fx.writesFile) - counted, sent, 'one line for each content write sent');
 });
 
 test('a frozen task page is never drawn by the painter', () => {

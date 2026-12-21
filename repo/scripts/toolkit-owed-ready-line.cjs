@@ -68,11 +68,51 @@ function messagePrs(text, gate) {
 // Whether a planner's or builder's closing `text` hands its work over in plain words: it opens with the verdict its next
 // gate waits for and, for a builder, names a commit. All 113 such closings of the 30 days to 20 Dec 2026 read so, 56 of
 // them with an old background job still open (PR 2218 waited 2 hours as paused); a note that only promises one ("I'll
-// send READY_FOR_G2 once CI is green") does not.
+// send READY_FOR_G2 once CI is green") does not, nor does one whose verdict word is followed by a wait ("READY_FOR_G2:
+// waiting on CI at abc1234", PR 2229 G2 M1). No real hand-over of those 30 days opens its words after the verdict so.
 const HANDS_OVER = { G0: /^[\s*_`#>-]*PLAN_READY\b[*_`.]*(?=\s*(?:[:([`*]|$))/, G1: /^[\s*_`#>-]*READY_FOR_G2\b[*_`.]*(?=\s*(?:[:([`*]|at\b|PR\b|https:|[0-9a-f]{7,40}\b|$))/ };
+const STILL_WAITS = /^[\s*_`#>-]*(?:PLAN_READY|READY_FOR_G2)\b[\s*_`.:]*(?:not|wait(?:s|ing)?|pending|once|when|after|until|as soon as|still|soon|blocked|hold(?:s|ing)?|held)\b/i;
 function handsOver(text, gate) {
   const opening = String(text || '').split('\n').find(line => line.trim()) || '';
-  return Boolean(HANDS_OVER[gate]?.test(opening)) && (gate !== 'G1' || /\b[0-9a-f]{7,40}\b/.test(text));
+  return Boolean(HANDS_OVER[gate]?.test(opening)) && !STILL_WAITS.test(opening) && (gate !== 'G1' || /\b[0-9a-f]{7,40}\b/.test(text));
+}
+
+// Whether a review's closing `text` gives its verdict: the machine line anywhere, or its opening line says PASS or FAIL
+// in capitals, or says in words that reviews or pull requests pass or fail. The bare word is read in capitals only (PR
+// 2229 G2 M1): progress lines say "Head tests pass" or "33 of 270 fail" in lower case. In words, the first pass or fail
+// of the opening clause is a verdict when the words before it name a review or pull request and no CI, checks or tests
+// ("All four PRs pass their round 3 recheck", not "Still on the checks: all five rows pass"). Of 2,179 closings of
+// reviews on this computer in the 30 days to 21 Dec 2026, this reads every verdict the plain words gave and none of
+// 30 progress lines with "pass" or "fail" in them.
+const VERDICT_LINE = /\bToolkit-G2:[ \t]*(?:PASS|FAIL)\b|^verdict_requested:[ \t]*(?:PASS|FAIL)\b/m;
+const VERDICT_WORD = /\b(?:PASS|FAIL)\b/;
+const VERDICT_VERB = /\b(?:pass(?:es|ed)?|fail(?:s|ed)?)\b/i;
+const REVIEWED = /\b(?:PRs?|pull requests?|(?:re-?)?reviews?|rechecks?|G2s?|rounds?)\b/i;
+const RUN_WORD = /\b(?:CI|checks?|tests?)\b/i;
+function reviewSays(opening) {
+  const clause = opening.split(';')[0];
+  const verb = VERDICT_VERB.exec(clause);
+  const before = verb ? clause.slice(0, verb.index) : '';
+  return REVIEWED.test(before) && !RUN_WORD.test(before);
+}
+function givesVerdict(text) {
+  const opening = String(text || '').split('\n').find(line => line.trim())?.slice(0, 500) || '';
+  return VERDICT_LINE.test(String(text || '')) || VERDICT_WORD.test(opening) || reviewSays(opening);
+}
+
+// A turn whose end is a result whatever still runs: it carries a return block or hands its work over in plain words
+// (handsOver), it is a review's verdict, or it asked the owner something.
+const reports = (turn, launch) => turn.asks || turn.text.includes('```toolkit-return') || handsOver(turn.text, launch?.gate) || /\bToolkit-G2:/.test(turn.text) || (launch?.gate === 'G2' && (/\b(?:PASS|FAIL)\b/.test(turn.text) || givesVerdict(turn.text)));
+// Whether `turn` of `turns` ends in its gate's closing word (a hand-over or a verdict) for the first time, or at
+// another commit than before. That is a result however little the turn itself did: a builder that pushed earlier often
+// only reads its green checks and closes (#1030 row 136). The same closing said again is none.
+const closesGate = (turn, launch) => handsOver(turn.text, launch?.gate) || (launch?.gate === 'G2' && givesVerdict(turn.text));
+const commitIn = text => /\b[0-9a-f]{7,40}\b/.exec(text)?.[0].slice(0, 7);
+function firstClosing(turn, turns, launch) {
+  if (!closesGate(turn, launch)) return false;
+  const before = turns.slice(0, turns.indexOf(turn)).filter(item => closesGate(item, launch));
+  const commit = commitIn(turn.text);
+  return !before.length || Boolean(commit && before.every(item => commitIn(item.text) !== commit));
 }
 
 // The ready line (#1808 row 8). On 7-8 Dec 2026 six builders returned READY_FOR_G2 while their six
@@ -128,4 +168,4 @@ function readyLine({ entry, launch, turns, quiet, transcript, own, cover, gates 
     covers: launch.gate === 'G1' ? prs.map(number => `${number}:${block.at_head}`) : [], builder: entry.session, since } };
 }
 
-module.exports = Object.freeze({ NEXT_GATE, assignmentId, handsOver, launchPrs, messagePrs, plainPrs, readyLine, taskOf });
+module.exports = Object.freeze({ NEXT_GATE, assignmentId, firstClosing, launchPrs, messagePrs, plainPrs, readyLine, reports, taskOf });

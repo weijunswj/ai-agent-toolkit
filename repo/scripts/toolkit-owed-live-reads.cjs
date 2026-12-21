@@ -151,6 +151,8 @@ function landingRead({ root, repository, env, deps, gate = new LiveGate() }) {
     const open = reader.graphPullRequests('open', () => {}).filter(pr => pr.state === 'OPEN');
     // First, so its boarding read also names our login: ownAccount then needs no call of its own.
     const due = state.landingDue({ reader, binding, now: new Date(deps.nowMs ?? Date.now()).toISOString(), open, carries });
+    // The ready items say what was not read; a read that ran out of time also starts no later one.
+    if (due.late) gate.failed(live.failure());
     // Only our own account's pull requests are judged (own-account.cjs). With our login unread this is a
     // failed read, as the sweep's ACCOUNT_UNREAD is: the cache's landing findings still stop the turn.
     const account = reader.ownAccount();

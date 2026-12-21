@@ -19,18 +19,25 @@
 // writer changed after this edit, or before it (the edit under this one is not the page the painter read,
 // so this edit dropped that writer's change), is drawn once more from that writer's text, and if it still
 // does not read back, a redraw-due mark goes into the task's (or, for CURRENT, the parent's) pending
-// effects, which makes the next pass read and redraw it. The painter never fails the command: the state
-// write already stands.
+// effects, which makes the next pass read and redraw it. GitHub may list an edit a little after the page shows
+// it: a read-back whose edit list does not show this edit yet is read again after a wait (LIST_WAITS), and one
+// that still does not show it proves nothing about what the edit replaced, so the page is marked too, never
+// reported done. The painter never fails the command: the state write already stands.
 //
 // GitHub's limits: its REST and GraphQL rate-limit docs allow about 80 content-generating requests a
 // minute and 500 an hour, web actions included, and do not say which requests are content-generating.
-// The painter takes every issue edit and every store write as one, so on a busy hour (162 controller
-// writes in one, each with its store writes and up to two edits) the hour can pass 500. Then GitHub
-// refuses with a 403 or 429: from the first refused edit or page read under a rate limit the command sends
-// no more edits or page reads and marks the pages for the next pass, which the cloud sweep runs with the
-// governance App's tokens, not this computer's sign-in; a store write GitHub refuses stops its own command with
-// GitHub's answer, so nothing is lost, and the same command run again later goes through.
+// The painter takes every request but a read as one, so on a busy hour (162 controller writes in one, each
+// with its store writes and up to two edits) the hour can pass 500. So the programme commands on this
+// computer count each content write they send (ContentWrites), and from HOLD_AT in the last hour on the
+// painter sends no edit and marks its pages, leaving the rest of the hour to the store writes every command
+// must make. Past that, GitHub refuses with a 403 or 429: from the first refused edit or page read under a
+// rate limit the command sends no more edits or page reads and marks the pages for the next pass, which the
+// cloud sweep runs with the governance App's tokens, not this computer's sign-in; a store write GitHub refuses
+// stops its own command with GitHub's answer, so nothing is lost, and the same command run again later goes through.
 
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const state = require('./programme-state.cjs');
 const { byNumber } = require('./programme-queue-numbers.cjs');
 const { rateLimited } = require('./required-checks.cjs');
@@ -50,6 +57,15 @@ const FINISHED = Object.freeze(['COMPLETED', 'RETIRED']);
 const REFUSED_EDIT = new Set([403, 429]);
 // The newest edits a page's read-back reads: this painter's own edit and the one under it.
 const READ_BACK_EDITS = 2;
+// How often, and how far apart, a read-back whose edit list does not show the painter's edit yet is read again.
+const LIST_WAITS = 3;
+const LIST_WAIT_MS = 1500;
+const waitMs = ms => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+// GitHub's content limit is 500 writes an hour (see the header); from this many in the last hour the painter
+// holds its pages, a fifth of the hour left for the store writes every command must make and for writes no
+// programme command counts (comments, pull requests).
+const HOUR_MS = 3600 * 1000;
+const HOLD_AT = 400;
 const sameText = (a, b) => String(a ?? '').replace(/\r\n/g, '\n') === String(b ?? '').replace(/\r\n/g, '\n');
 
 // A `YYYY-MM-DD HH:MM` Singapore time from a graph row, in milliseconds, or null.
@@ -124,17 +140,78 @@ function withBlock(body, block, name, blockBody, version) {
   try { return state.assertBlocksReadBack(next, [[name, blockBody]], 'the page'); } catch (error) { if (error.code === 'MANAGED_BLOCK_BROKEN') return null; throw error; }
 }
 
+// This computer's count of the content writes its programme commands sent to GitHub in the last hour (see the
+// header): one line per write, its time in milliseconds, appended as the write is sent, so commands running at once
+// each add their own line. Once the file holds PRUNE_AT lines the ones older than an hour are dropped; a line another
+// command appends during that rewrite can be lost, which only makes the count a little low. A count that cannot be
+// read or written counts nothing more: the painter then draws as it did before it counted, and GitHub's own refusal
+// still stops it.
+const PRUNE_AT = 2000;
+class ContentWrites {
+  // `file` holds the count; `now` the clock, in milliseconds.
+  constructor({ file, now = () => Date.now() }) {
+    this.file = file;
+    this.now = now;
+  }
+
+  // This computer's count for a programme command, one for every repository, since GitHub's limit is the signed-in
+  // account's. None in the cloud sweep (`cloud`), which writes with the governance App's tokens under their own
+  // limit, nor in a test that supplies the origin and no count file (`deps.contentWritesFile`).
+  static onThisComputer(cloud, deps = {}) {
+    if (cloud || (deps.originUrl && !deps.contentWritesFile)) return null;
+    const file = deps.contentWritesFile || path.join(deps.home || os.homedir(), '.ai-agent-toolkit', 'user-state', 'programme-content-writes.log');
+    return new ContentWrites({ file, now: () => (deps.now ? Date.parse(deps.now()) : Date.now()) });
+  }
+
+  // Whether a request is a content write: any request but a read, a GraphQL query being a read and a mutation not.
+  static counts(method, endpoint, body) {
+    const verb = String(method || '').toUpperCase();
+    if (verb === 'GET' || verb === 'HEAD') return false;
+    return endpoint !== 'graphql' || /^\s*mutation\b/.test(String(body?.query || ''));
+  }
+
+  record() {
+    try {
+      fs.mkdirSync(path.dirname(this.file), { recursive: true });
+      fs.appendFileSync(this.file, `${this.now()}\n`);
+    } catch { /* not counted: see above */ }
+  }
+
+  // The content writes in the hour up to now.
+  spent() {
+    let lines;
+    try { lines = fs.readFileSync(this.file, 'utf8').split('\n').filter(Boolean); } catch { return 0; }
+    const since = this.now() - HOUR_MS;
+    const recent = lines.filter(line => Number(line) > since);
+    if (lines.length >= PRUNE_AT) {
+      try { fs.writeFileSync(this.file, recent.map(line => `${line}\n`).join('')); } catch { /* pruned next time */ }
+    }
+    return recent.length;
+  }
+
+  // `transport` with each content write counted as it is sent.
+  counting(transport) {
+    return Object.assign(Object.create(transport), { request: (method, endpoint, body, options) => {
+      if (ContentWrites.counts(method, endpoint, body)) this.record();
+      return transport.request(method, endpoint, body, options);
+    } });
+  }
+}
+
 class RowPainter {
   // `transport` and `repository` reach the governed repository; `store` holds the documents (and the
   // checkpoint journals); `writer` is the session that made the write; `version` the Toolkit version
-  // that draws the blocks; `now` the command's clock (ISO text).
-  constructor({ transport, repository, store, writer, version, now }) {
+  // that draws the blocks; `now` the command's clock (ISO text); `pause` waits a number of milliseconds;
+  // `contentWrites` is this computer's count of content writes (ContentWrites), null where none is kept.
+  constructor({ transport, repository, store, writer, version, now, pause = waitMs, contentWrites = null }) {
     this.transport = transport;
     this.repository = repository;
     this.store = store;
     this.writer = writer;
     this.version = version;
     this.now = now;
+    this.pause = pause;
+    this.contentWrites = contentWrites;
     this.reader = new state.ProgrammeGraphReader({ transport, repository });
     this.mutator = new state.GitHubMutator({ transport, repository });
     // Why GitHub stopped this command's drawing, once it refused an edit or refused a page read under a
@@ -307,9 +384,15 @@ class RowPainter {
     // The parent's fence, read again just before the first edit: a takeover since the command's own
     // write leaves the pages to the new holder.
     let fenced = null;
-    // GitHub refused an edit (403 or 429): the command sends no more edits or page reads and leaves the
-    // pages marked for the next pass, rather than retrying into the limit.
+    // GitHub refused an edit (403 or 429), or this computer's content writes reached the hold point: the
+    // command sends no more edits or page reads and leaves the pages marked for the next pass, rather than
+    // going on into the limit.
     const send = (number, body) => {
+      const spent = this.contentWrites ? this.contentWrites.spent() : 0;
+      if (spent >= HOLD_AT) {
+        this.stopped = `${spent} content writes went to GitHub from this computer in the last hour, near its limit of 500; the next pass draws the page`;
+        return false;
+      }
       const status = this.mutator.writeBody(number, body)?.status;
       if (REFUSED_EDIT.has(status)) this.stopped = `GitHub refused the edit (${status}); the next pass draws the page`;
       return !this.stopped;
@@ -327,6 +410,19 @@ class RowPainter {
     }
     if (written.length) {
       const back = this.readPages(written.map(result => result.entry.number), READ_BACK_EDITS);
+      // A page that shows this edit while its edit list does not yet: read again after a wait. A page read over REST
+      // (readPages) carries no edit list, so nothing about it can be checked or waited for.
+      const listLate = result => {
+        const page = back.get(result.entry.number);
+        return Boolean(page && Array.isArray(page.edits) && sameText(page.body, result.plan.next) && !sameText(page.edits[0], page.body));
+      };
+      for (let wait = 0; wait < LIST_WAITS && !this.stopped; wait += 1) {
+        const late = written.filter(listLate).map(result => result.entry.number);
+        if (!late.length) break;
+        this.pause(LIST_WAIT_MS);
+        // A re-read GraphQL did not answer comes over REST with no edit list, which proves nothing: the late page stands.
+        for (const [number, page] of this.readPages(late, READ_BACK_EDITS)) if (Array.isArray(page.edits)) back.set(number, page);
+      }
       for (const result of written) {
         let page = back.get(result.entry.number) || null;
         let base = page;
@@ -334,8 +430,14 @@ class RowPainter {
           // GitHub keeps each edit's whole text, newest first: the edit under this one holds the page it
           // replaced. When that is not the page the plan was drawn from, another writer edited the page
           // between the read and this edit, and this edit dropped that change: drawn once more from it.
+          // An edit list that still does not show this edit says nothing of what it replaced: marked.
           const [own, replaced] = page.edits || [];
-          if (typeof replaced !== 'string' || !sameText(own, page.body) || sameText(replaced, result.page.body)) { result.outcome = { outcome: 'DONE' }; continue; }
+          if (Array.isArray(page.edits) && !sameText(own, page.body)) {
+            result.outcome = { outcome: 'NOT_DONE', detail: this.stopped || 'GitHub\'s edit list did not show this edit in time, so a change it may have replaced is unchecked; the next pass draws the page' };
+            result.plan.mark = true;
+            continue;
+          }
+          if (typeof replaced !== 'string' || sameText(replaced, result.page.body)) { result.outcome = { outcome: 'DONE' }; continue; }
           base = { ...page, body: replaced };
         }
         // Another writer changed the page between the read and the write: draw once more from what it wrote.
@@ -412,4 +514,4 @@ class RowPainter {
   }
 }
 
-module.exports = Object.freeze({ RowPainter, redrawRows, currentWithAttention, graphRows, sgtMs });
+module.exports = Object.freeze({ ContentWrites, RowPainter, redrawRows, currentWithAttention, graphRows, sgtMs });
