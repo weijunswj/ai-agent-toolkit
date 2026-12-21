@@ -157,7 +157,7 @@ function protectionNotes(result) {
 // It never reads, copies, repairs or writes a historical local governance answer. Keep the command
 // name for existing operators until the explicit migration route separates inventory and maintenance.
 class GovernanceMaintenance {
-  #stdout; #confirm; #interactive; #registryOptions; #rulesetReader; #rulesetCreator; #dependabotExclusionWriter; #stateRulesetCreator; #protectionReader; #protectionWriter; #securityReader; #securityWriter; #securityFileWriter; #ownRulesetWriter; #workflowReader; #workflowWriter; #firstSweep; #weaknessTasks; #beforeWrite; #now;
+  #stdout; #confirm; #interactive; #registryOptions; #rulesetReader; #rulesetCreator; #dependabotExclusionWriter; #stateRulesetCreator; #protectionReader; #protectionWriter; #securityReader; #securityWriter; #securityFileWriter; #ownRulesetWriter; #workflowReader; #workflowWriter; #firstSweep; #weaknessTasks; #beforeWrite; #entered; #owner = null; #held = new Set(); #wrote = new Set(); #now;
   // Every step line this run said, kept in its private run record. The owner never sees this log:
   // the finish's outcome is what they read (SQAG, 28 November 2026: about 20 raw lines after a yes,
   // the same CI line three times).
@@ -165,8 +165,9 @@ class GovernanceMaintenance {
 
   // `firstSweep` runs the first-install sweep (toolkit-governance-first-sweep.cjs), or null where it cannot run here.
   // `beforeWrite` is called once everything a write needs is read, before each group of writes: it throws where the
-  // owner said more meanwhile (toolkit-governance-later-words.cjs).
-  constructor({ stdout, confirm, interactive, registryOptions = {}, rulesetReader = null, rulesetCreator = null, dependabotExclusionWriter = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, ownRulesetWriter = null, workflowReader = null, workflowWriter = null, firstSweep = null, weaknessTasks = null, beforeWrite = () => {}, now = () => new Date() }) {
+  // owner said more meanwhile (toolkit-governance-later-words.cjs). `entered` makes the same check for
+  // run, whose one Enter covers several repositories, so it stands in front of each one's writes (AnswerCheck.entered).
+  constructor({ stdout, confirm, interactive, registryOptions = {}, rulesetReader = null, rulesetCreator = null, dependabotExclusionWriter = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, ownRulesetWriter = null, workflowReader = null, workflowWriter = null, firstSweep = null, weaknessTasks = null, beforeWrite = () => {}, entered, now = () => new Date() }) {
     this.#stdout = stdout;
     this.#confirm = confirm;
     this.#interactive = interactive === true;
@@ -186,6 +187,7 @@ class GovernanceMaintenance {
     this.#firstSweep = firstSweep;
     this.#weaknessTasks = weaknessTasks;
     this.#beforeWrite = beforeWrite;
+    this.#entered = entered;
     this.#now = now;
   }
 
@@ -195,6 +197,19 @@ class GovernanceMaintenance {
   }
 
 
+  // Whether this repository's writes may start now. False on migrate where the owner said more since their Enter and did
+  // not let the rest go on: what was skipped is said at the end (run).
+  async #mayWrite(row) {
+    if (!this.#owner) { this.#beforeWrite(); return true; }
+    const may = await this.#owner.mayWrite(row.state.repository_id);
+    (may ? this.#wrote : this.#held).add(row.slug);
+    return may;
+  }
+
+  #ownerSaid(first, rows) {
+    return this.#entered({ first, ids: rows.map(row => row.state.repository_id), confirm: this.#confirm, print: lines => this.#say(lines) });
+  }
+
   async run(roots) {
     if (!this.#interactive) throw Object.assign(new Error('Repository protection maintenance runs only in the owner\'s interactive terminal. No local decisions were read or written.'), { code: 'OWNER_TERMINAL_REQUIRED' });
     this.#say('Repository protection and security maintenance only. Historical local answers are inert; no decision migration is performed.');
@@ -202,12 +217,19 @@ class GovernanceMaintenance {
       .filter(row => row.state.programme_records_bind === true && row.slug);
     if (!rows.length) { this.#say('No fresh merged enabled repository was found. No governance or settings changes were made.'); return 0; }
     // Every change is read first; the owner's one answer then covers the rulesets and protection, and none is
-    // written before it. The free dependency and security settings follow either way, as the question says.
+    // written before it. The free dependency and security settings follow either way, as the question says. What the
+    // owner says meanwhile counts from their command on, then from their Enter on.
+    this.#owner = this.#ownerSaid('toolkit governance migrate', rows);
     const plans = { noForcePush: this.#planRulesets(rows), keepState: this.#planStateRulesets(rows), protectionCandidates: this.#planProtection(rows) };
     const approved = await this.#approve(plans);
-    const rulesets = approved ? [...this.#applyRulesets(plans.noForcePush), ...this.#applyStateRulesets(plans.keepState)] : [];
-    const protections = approved ? this.#applyProtection(plans.protectionCandidates) : [];
+    if (approved) this.#owner = this.#ownerSaid('yes to these changes', rows);
+    const rulesets = approved ? [...await this.#applyRulesets(plans.noForcePush), ...await this.#applyStateRulesets(plans.keepState)] : [];
+    const protections = approved ? await this.#applyProtection(plans.protectionCandidates) : [];
     const securities = await this.#applySecurity(rows);
+    const { listed } = require('./toolkit-governance-finish.cjs');
+    const untouched = [...this.#held].filter(slug => !this.#wrote.has(slug)), part = [...this.#held].filter(slug => this.#wrote.has(slug));
+    if (untouched.length) this.#say(`Stopped: nothing was written on ${listed(untouched)}. Run toolkit governance migrate again to go on there.`);
+    if (part.length) this.#say(`Stopped: nothing more was written on ${listed(part)}. Run toolkit governance migrate again to finish there.`);
     if (rulesets.length || protections.length || securities.length) this.#writeRecord([], rulesets, protections, securities);
     return [...rulesets, ...protections, ...securities].some(entry => ['failed', 'unverified'].includes(entry.result)) ? 2 : 0;
   }
@@ -231,13 +253,13 @@ class GovernanceMaintenance {
     const slug = slugFor(root);
     if (state.state !== 'ENABLED' || state.programme_records_bind !== true || !slug) return { result: 'not-ready' };
     const rows = [{ root: path.resolve(root), state, slug }];
-    const rulesets = [...this.#finishRulesets(rows), ...this.#finishStateRulesets(rows)];
+    const rulesets = [...await this.#finishRulesets(rows), ...await this.#finishStateRulesets(rows)];
     // The owner's own ruleset changes go first, so the protection plan, its by-hand notes and Toolkit's
     // read-back all see them: nothing the yes changes is ever listed to change by hand.
     const owned = Array.isArray(ownRulesets) ? this.#applyOwnRulesets(rows[0], ownRulesets) : [];
     // After the own rule changes: those refuse a ruleset whose branches are no longer the shown ones.
-    if (dependabotRulesets.length) rulesets.push(...this.#applyRulesets([{ ...rows[0], old: dependabotRulesets.map(entry => ({ ...entry, toolkit: false })) }]));
-    const protections = this.#finishProtection(rows);
+    if (dependabotRulesets.length) rulesets.push(...await this.#applyRulesets([{ ...rows[0], old: dependabotRulesets.map(entry => ({ ...entry, toolkit: false })) }]));
+    const protections = await this.#finishProtection(rows);
     const securities = await this.#applySecurity(rows);
     if (rulesets.length || owned.length || protections.length || securities.length) this.#writeRecord([], [...rulesets, ...owned], protections, securities);
     const on = [], unavailable = [], held = [], retry = [], reports = [], controller = [];
@@ -503,10 +525,10 @@ class GovernanceMaintenance {
 
   // Adds the no-force-push ruleset to each planned repository, or repairs its old-shape ones, read back
   // after each write.
-  #applyRulesets(planned) {
+  async #applyRulesets(planned) {
     const results = [];
-    if (planned.length) this.#beforeWrite();
     for (const row of planned) {
+      if (!await this.#mayWrite(row)) continue;
       for (const entry of row.old) {
         let written;
         try { written = this.#dependabotExclusionWriter(row.slug, entry); } catch { written = { ok: false, reason: 'writer-failed' }; }
@@ -527,7 +549,7 @@ class GovernanceMaintenance {
 
   // The finish path: the same list and writes as before, with no question (finish gives its yes), but
   // only Toolkit's own old-shape ruleset: the repository's own changes only as shown to the owner.
-  #finishRulesets(rows) {
+  async #finishRulesets(rows) {
     const planned = this.#planRulesets(rows).filter(row => !row.old.length || row.old.some(entry => entry.toolkit))
       .map(row => ({ ...row, old: row.old.filter(entry => entry.toolkit) }));
     if (planned.length === 0) return [];
@@ -552,11 +574,11 @@ class GovernanceMaintenance {
     return missing;
   }
 
-  #applyStateRulesets(missing) {
+  async #applyStateRulesets(missing) {
     const reader = this.#rulesetReader ? { reader: this.#rulesetReader } : {};
     const results = [];
-    if (missing.length) this.#beforeWrite();
     for (const row of missing) {
+      if (!await this.#mayWrite(row)) continue;
       const created = this.#stateRulesetCreator(row.slug);
       const verified = created && created.ok ? ruleset.keepStateRuleset(row.root, reader) : null;
       const ok = verified && verified.status === 'present';
@@ -567,7 +589,7 @@ class GovernanceMaintenance {
   }
 
   // The finish path: the same list and writes as before, with no question (finish gives its yes).
-  #finishStateRulesets(rows) {
+  async #finishStateRulesets(rows) {
     const missing = this.#planStateRulesets(rows);
     if (missing.length === 0) return [];
     this.#say(['These governed GitHub repositories keep programme state on the branch ' + ruleset.STATE_BRANCH + ', and nothing stops it being deleted:', ...missing.map(row => `- ${row.slug} (${row.root})`)]);
@@ -613,10 +635,10 @@ class GovernanceMaintenance {
   }
 
   // Adds or updates the Toolkit ruleset on each planned repository, read back after each write.
-  #applyProtection(candidates) {
+  async #applyProtection(candidates) {
     const results = [];
-    if (candidates.length) this.#beforeWrite();
     for (const { row, requiredChecks, result } of candidates) {
+      if (!await this.#mayWrite(row)) continue;
       const existing = result.toolkit_ruleset ? result.toolkit_ruleset.id : null;
       let written;
       try { written = this.#protectionWriter(row.slug, requiredChecks, existing); } catch { written = { ok: false, reason: 'writer-failed' }; }
@@ -638,7 +660,7 @@ class GovernanceMaintenance {
   }
 
   // The finish path: the same list and writes as before, with no question (finish gives its yes).
-  #finishProtection(rows) {
+  async #finishProtection(rows) {
     const candidates = this.#planProtection(rows);
     if (candidates.length === 0) return [];
     this.#say(['These governed GitHub repositories need default-branch protection:', ...candidates.flatMap(({ row, result }) => [
@@ -681,7 +703,7 @@ class GovernanceMaintenance {
     for (const row of rows.filter(entry => entry.state.state === 'ENABLED' && entry.slug && entry.state.materials && entry.state.materials.binding)) {
       const result = this.#securityFor(row);
       if (result.status === 'not-applicable') continue;
-      if (result.fixes && (Object.values(result.fixes).some(Boolean) || result.files?.dependabot || result.files?.workflow)) this.#beforeWrite();
+      if (result.fixes && (Object.values(result.fixes).some(Boolean) || result.files?.dependabot || result.files?.workflow) && !await this.#mayWrite(row)) continue;
       const outcome = security.applySecurity(row.root, result, {
         writer: this.#securityWriter, fileWriter: this.#securityFileWriter, reread: () => this.#securityFor(row),
       });

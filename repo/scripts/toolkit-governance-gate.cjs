@@ -1338,9 +1338,9 @@ class PromptHold {
     if (!card && (message.other || (!message.wrapped && !ownTyped(message) && unreadReason(message, author) === 'ignore') || guideTyped(message))) return;
     try {
       const epoch = this.#epochs.get(sessionId);
-      let shown = null, asked = false;
-      try { shown = this.#bank.standing(sessionId, epoch).entry; asked = this.#bank.askedFor(sessionId); } catch { asked = true; }
-      this.#words.heard({ text: message.text, sender, sessionId, repositories: [...answering, ...(shown ? [shown.repository_id] : []), ...this.#kept.repositoriesFor(sessionId, epoch)], asked });
+      let shown = null, asked = false, to = answering.length ? 'session-start' : null;
+      try { shown = this.#bank.standing(sessionId, epoch).entry; to = shown?.bank_reference ?? to; asked = this.#bank.askedFor(sessionId); } catch { asked = true; to = 'unread'; }
+      this.#words.heard({ text: message.text, sender, sessionId, repositories: [...answering, ...(shown ? [shown.repository_id] : []), ...this.#kept.repositoriesFor(sessionId, epoch)], asked, to });
     } catch { try { this.#kept.endAll(); } catch { /* cannot be taken by setup either, so never used */ } }
   }
 
