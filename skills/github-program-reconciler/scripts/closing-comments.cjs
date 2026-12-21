@@ -177,8 +177,10 @@ class ClosingComments {
         const doc=entry.doc || entry;
         if (doc.pr?.number===item.number || doc.prs?.some(pr=>pr.number===item.number)) {
           linkedTask=true;
-          lines.push(`Task ${number}: G2 ${doc.review?.state || 'not recorded'}; UAT ${doc.uat?.state || 'not recorded'}.`);
-          for (const verdict of doc.review?.verdicts || []) lines.push(`G2 ${verdict.reviewer}: ${verdict.verdict} at ${verdict.head}.`);
+          // The review of the task's job this pull request belongs to (programme-jobs.cjs).
+          const { review }=require('./programme-state.cjs').jobsOf(doc).forPr(item.number);
+          lines.push(`Task ${number}: G2 ${review?.state || 'not recorded'}; UAT ${doc.uat?.state || 'not recorded'}.`);
+          for (const verdict of review?.verdicts || []) lines.push(`G2 ${verdict.reviewer}: ${verdict.verdict} at ${verdict.head}.`);
           if (doc.uat?.at_head) lines.push(`UAT head: ${doc.uat.at_head}.`);
         }
       }

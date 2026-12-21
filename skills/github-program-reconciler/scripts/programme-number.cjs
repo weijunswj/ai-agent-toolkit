@@ -85,7 +85,10 @@ class NumberCommand {
 // working now, the lane cap `live` (a count, 'uncapped', or null for a settings file that cannot be used), the finished
 // builds whose review goes first, and `unseen`, what the count cannot see (programme-takeover-work.cjs unseenNote).
 function queueLanes(parentDoc, children, facts, { live, now, unseen }) {
-  const lanes = { working: state.gatesWorking(parentDoc, children, facts), live, reviews: state.reviewsDue(parentDoc, children, now), unseen };
+  // `review_slices` names the slice of each waiting review (null on a task with one job), only while a task has slices.
+  const waiting = state.reviewsWaiting(parentDoc, children, now);
+  const lanes = { working: state.gatesWorking(parentDoc, children, facts), live, reviews: waiting.map(({ issue }) => issue), unseen,
+    ...(waiting.some(({ slice }) => slice !== null) ? { review_slices: waiting.map(({ slice }) => slice) } : {}) };
   const lanesFree = Number.isSafeInteger(live) ? Math.max(0, live - lanes.working.length - lanes.reviews.length) : Infinity;
   return { queue: state.explainQueue(parentDoc, children, facts, { lanesFree }), lanes };
 }
@@ -107,7 +110,7 @@ function laneLines(lanes) {
   const cap = lanes.live === null ? 'not known (the controller settings file on this computer cannot be used)' : lanes.live === 'uncapped' ? 'no cap' : `${lanes.live} at once`;
   const working = lanes.working.map(gate => `#${gate.issue} ${gate.role}${gate.quiet ? ' (quiet for a day)' : ''}`).join(', ') || 'none';
   return [`Gate chats working now: ${working} (${lanes.working.length}; cap: ${cap}).`,
-    ...(lanes.reviews.length ? [`Reviews that go first: ${lanes.reviews.map(number => `#${number}`).join(', ')} (a finished build waits).`] : []),
+    ...(lanes.reviews.length ? [`Reviews that go first: ${lanes.reviews.map((issue, at) => `#${issue}${lanes.review_slices?.[at] ? ` slice ${lanes.review_slices[at]}` : ''}`).join(', ')} (a finished build waits).`] : []),
     ...(lanes.unseen ? [lanes.unseen] : [])];
 }
 

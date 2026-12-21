@@ -44,11 +44,14 @@ function owedPr(child, head) {
 // the commits since it are more than the landing's main merges and bump (carryReader): the merging agent
 // merges main and bumps before it asks for the OK. Programme state has no merge-hold field; this reads
 // what the controller records when it holds one (the finish page: the task WAITING_OWNER).
+// The review is that of the job the tracked PR belongs to (programme-jobs.cjs final).
 function mergeHeld(outcome, child, carries) {
   const pr = child?.pr;
-  if (!child || state.isFinished(outcome, child) || child.lifecycle !== 'WAITING_OWNER' || child.gate?.state === 'WAITING_OWNER'
-    || pr?.state !== 'OPEN' || !pr.number || !SHA.test(String(pr.head)) || child.review?.state !== 'PASSED') return false;
-  const verdicts = Array.isArray(child.review.verdicts) ? child.review.verdicts : [];
+  if (!child || state.isFinished(outcome, child) || child.lifecycle !== 'WAITING_OWNER' || state.jobsOf(child).live().some(({ doc }) => doc.gate.state === 'WAITING_OWNER')
+    || pr?.state !== 'OPEN' || !pr.number || !SHA.test(String(pr.head))) return false;
+  const { review } = state.jobsOf(child).final();
+  if (review?.state !== 'PASSED') return false;
+  const verdicts = Array.isArray(review.verdicts) ? review.verdicts : [];
   const reviewed = verdicts.some(verdict => verdict?.head === pr.head) ? pr.head : verdicts.at(-1)?.head;
   const atReviewed = verdicts.filter(verdict => verdict?.head === reviewed);
   if (!SHA.test(String(reviewed)) || !atReviewed.every(verdict => verdict.verdict === 'PASSED')) return false;

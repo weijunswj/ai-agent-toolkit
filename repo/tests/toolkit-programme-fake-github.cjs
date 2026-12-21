@@ -233,7 +233,10 @@ class FakeGitHub {
     }
     if ((match = /^commits\/([0-9a-f]{40})\/pulls$/.exec(rest)) && method === 'GET') {
       // On GitHub: the merged PR that brought the commit to the default branch, else the open PRs holding it.
-      return ok(200, (this.commitPulls.get(match[1]) || []).map(number => ({ number, state: this.prs.get(number)?.merged || this.prs.get(number)?.state === 'CLOSED' ? 'closed' : 'open' })));
+      return ok(200, (this.commitPulls.get(match[1]) || []).map(number => {
+        const pr = this.prs.get(number);
+        return { number, state: pr?.merged || pr?.state === 'CLOSED' ? 'closed' : 'open', ...(pr ? { body: pr.body, head: { ref: pr.branch || '', sha: pr.head }, base: { ref: pr.base || 'main' } } : {}) };
+      }));
     }
     if ((match = /^pulls\/(\d+)$/.exec(rest)) && method === 'GET') {
       const pr=this.prs.get(Number(match[1]));

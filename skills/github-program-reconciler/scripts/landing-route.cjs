@@ -176,12 +176,12 @@ function waitsForOwner({ autoMerge, autoMergeReason = null, scopeReasons = [], r
 //   open        the open pull requests: { number, state, branch, author, head_repo, train, tasks }, `tasks` the
 //               tasks each belongs to (none given: no task is known)
 //   blocked     the blocked tasks: [{ issue, on }], `on` the open tasks each waits for (programme-state.cjs blockedTasks)
-//   builds      the tasks whose live gate is a G1: { issue, prs } with `prs` the build's own open pull
-//               requests (ownPrs)
+//   builds      the live G1 gates: { issue, prs } with `prs` the build's own open pull requests (ownPrs). Two
+//               slices at build on one task are two builds, and one pull request stands in for only one of them
 //   repository  this repository, owner/name
 //   isBot       whether a pull request author is a bot
 //   account     the controller's own account (own-account.cjs)
-// returns { count, prs, builds, others, waits, unread }: the counted pull request numbers, the build task numbers
+// returns { count, prs, builds, others, waits, unread }: the counted pull request numbers, the task number of each build
 // and the other accounts' task pull request numbers, each ascending, the work left out as [{ pr, issue, on }] (`pr`
 // null for a build with no pull request), and why the account is unknown (or null).
 function openPrLoad({ open = [], builds = [], blocked = [], repository, isBot, account }) {
@@ -198,11 +198,26 @@ function openPrLoad({ open = [], builds = [], blocked = [], repository, isBot, a
   const prs = numbers(tasks.filter(pr => ours(pr) && !held(pr)));
   const left = tasks.filter(pr => ours(pr) && held(pr)).sort((a, b) => a.number - b.number);
   const claimed = new Set([...prs, ...left.map(pr => pr.number)]);
-  const alone = [...new Set(builds.filter(build => !(build.prs || []).some(number => claimed.has(number))).map(build => build.issue))].sort((a, b) => a - b);
+  const alone = buildsAlone(builds, claimed);
   const waiting = alone.filter(issue => !waitsOn.has(issue));
   const waits = [...left.flatMap(pr => pr.tasks.map(issue => ({ pr: pr.number, issue, on: waitsOn.get(issue) }))),
     ...alone.filter(issue => waitsOn.has(issue)).map(issue => ({ pr: null, issue, on: waitsOn.get(issue) }))];
   return { count: prs.length + waiting.length, prs, builds: waiting, others: numbers(tasks.filter(pr => !ours(pr))), waits, unread: account.known ? null : account.reason };
+}
+
+// The task number of each build no counted pull request (`claimed`) stands in for, ascending: within a task each
+// pull request stands in for one build at most, matched so that as many builds as can be have one.
+function buildsAlone(builds, claimed) {
+  const taken = new Map();
+  const place = (build, seen) => (build.prs || []).filter(number => claimed.has(number)).some(number => {
+    const at = `${build.issue}:${number}`;
+    if (seen.has(at)) return false;
+    seen.add(at);
+    if (taken.has(at) && !place(taken.get(at), seen)) return false;
+    taken.set(at, build);
+    return true;
+  });
+  return builds.filter(build => !place(build, new Set())).map(build => build.issue).sort((a, b) => a - b);
 }
 
 // The work openPrLoad left out (its `waits`), in words: '' for none.
@@ -213,6 +228,7 @@ function waitsNote(load) {
 }
 
 // The build that live G1 assignment of task `issue`'s document is, for the count above: { issue, pr, since, fix }.
+// `doc` is the document as that build's job sees it (programme-jobs.cjs view).
 // `pr` is the pull request the task tracks (or null), `since` when the build was handed out (null when the
 // document does not say) and `fix` the open pull request its fix round works on (fixRound), or null. A
 // successor of a lost session goes on with that session's work, so its build dates from the first of them.

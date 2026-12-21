@@ -78,8 +78,9 @@ function lanePicks(parent, docs, board, unreadable = []) {
 //   leave     finished, and not reachable here: archive it where it runs
 const ANSWERED = new Map([['SUBMITTED', 'its return is in'], ['WAITING_OWNER', 'waits on the owner']]);
 class OpenGate {
-  constructor({ issue, role, assignment, kind, state: gateState, host, session = null, place, computer, seen }) {
-    Object.assign(this, { issue, role, assignment, kind, state: gateState, host, session, place, computer, seen });
+  // `slice` is the task's named job the gate is on, or null for a task with none (programme-jobs.cjs).
+  constructor({ issue, slice = null, role, assignment, kind, state: gateState, host, session = null, place, computer, seen }) {
+    Object.assign(this, { issue, slice, role, assignment, kind, state: gateState, host, session, place, computer, seen });
     this.reachable = place === 'here' || place === 'account';
     this.route = ANSWERED.has(gateState) ? 'answer' : kind === 'finished' ? (this.reachable ? 'archive' : 'leave') : place === null || place === 'closed' ? 'launch' : this.reachable ? 'message' : 'ask';
     Object.freeze(this);
@@ -110,7 +111,7 @@ class OpenGate {
     const message = `message it${chat} that ${controller} is now its controller and that it detaches itself from the old controller's chat`;
     return { answer: `act on it: run ${commands.read(`show --issue ${this.issue} --include-private`)}${this.reachable ? `; then ${message}` : ''}`,
       // A closed entry takes no new launch, so its gate starts again under an assignment of its own.
-      launch: this.place === 'closed' ? `start it again under a new assignment: run ${commands.write(`assign --issue ${this.issue} --role ${this.role} --assignment <new id> --supersede --reason "its chat was closed before the takeover"`)}`
+      launch: this.place === 'closed' ? `start it again under a new assignment: run ${commands.write(`assign --issue ${this.issue}${this.slice === null ? '' : ` --slice ${this.slice}`} --role ${this.role} --assignment <new id> --supersede --reason "its chat was closed before the takeover"`)}`
         : `start it now with this same assignment, then run ${record('--host <host> --host-session <id>')}`,
       message: `${message}${this.kind === 'live' && seen ? `; once it answers, run ${record('--seen')}` : ''}`,
       ask: 'do what the owner answers: leave it, or replace it',
@@ -119,7 +120,7 @@ class OpenGate {
   }
 
   // The report: every field but the session, which only the owed lines after the claim name.
-  toJSON() { return { issue: this.issue, role: this.role, assignment: this.assignment, kind: this.kind, state: this.state, host: this.host, place: this.place, computer: this.computer, seen: this.seen, route: this.route }; }
+  toJSON() { return { issue: this.issue, ...(this.slice === null ? {} : { slice: this.slice }), role: this.role, assignment: this.assignment, kind: this.kind, state: this.state, host: this.host, place: this.place, computer: this.computer, seen: this.seen, route: this.route }; }
 }
 
 class TakeoverWork {
@@ -163,15 +164,15 @@ class TakeoverWork {
     const sessions = doc => (Array.isArray(doc?.private?.gate_sessions) ? doc.private.gate_sessions : []);
     const names = new Map([...docs.values()].flatMap(sessions).filter(entry => entry.computer?.name).map(entry => [entry.computer.id, entry.computer.name]));
     const rows = [];
-    for (const outcome of parent.outcomes) {
-      const doc = docs.get(outcome.issue);
+    for (const [outcome, task, name, doc] of parent.outcomes.flatMap(outcome => state.jobsOf(docs.get(outcome.issue)).views().map(job => [outcome, docs.get(outcome.issue), job.name, job.doc]))) {
       if (!doc) continue;
+      const slice = state.jobsOf(task).named ? name : null;
       const gate = doc.gate || {};
       const live = !state.isFinished(outcome, doc) && state.LIVE_GATE_STATES.includes(gate.state) ? gate.assignment?.id || null : null;
       // A chat with one assignment due has no live work, so its every other one is finished too, not kept.
-      const due = new Set(state.closeDueOf(doc).map(item => item.entry.session || item.entry));
+      const due = new Set(state.closeDueOf(task).map(item => item.entry.session || item.entry));
       const open = sessions(doc).filter(entry => !entry.closed_at);
-      const add = (entry, kind, journal = null) => rows.push(new OpenGate({ issue: outcome.issue, role: entry.role, assignment: entry.assignment, kind, state: kind === 'live' ? gate.state : null,
+      const add = (entry, kind, journal = null) => rows.push(new OpenGate({ issue: outcome.issue, slice, role: entry.role, assignment: entry.assignment, kind, state: kind === 'live' ? gate.state : null,
         host: entry.host || null, session: entry.session || null, ...this.place(outcome.issue, entry, names, Boolean(journal) || gate.state !== 'ASSIGNED'), seen: newest([entry.seen_at, journal, ...(entry.host ? [entry.at] : [])]) }));
       for (const entry of open) {
         if (entry.assignment === live) add(entry, 'live', times.get(`${outcome.issue}:${live}`));
@@ -183,7 +184,7 @@ class TakeoverWork {
       if (live && ['ASSIGNED', 'ACTIVE'].includes(gate.state) && !open.some(entry => entry.assignment === live)) {
         const journal = times.get(`${outcome.issue}:${live}`) || null;
         const place = sessions(doc).some(entry => entry.assignment === live) ? 'closed' : 'unknown';
-        rows.push(new OpenGate({ issue: outcome.issue, role: gate.role, assignment: live, kind: 'live', state: gate.state, host: null, place, computer: null, seen: journal }));
+        rows.push(new OpenGate({ issue: outcome.issue, slice, role: gate.role, assignment: live, kind: 'live', state: gate.state, host: null, place, computer: null, seen: journal }));
       }
     }
     return rows.sort((a, b) => a.issue - b.issue);
@@ -266,7 +267,7 @@ function owedLines(work, { controller, commands, seen }) {
 }
 
 // The builder chats at work on this computer that no gate record names (toolkit-gate-chats.cjs unrecorded),
-// such as a second builder on one task, which `assign` cannot record. The lane count cannot see them, so it is
+// such as a second builder on one task started without a slice of its own (assign --slice). The lane count cannot see them, so it is
 // said beside the count and never added to it. [] where this run reads no user-state folder.
 function unseenChats(context, docs, { deps, now }) {
   if (context.cloud || deps.rehearsal || (deps.originUrl && !deps.userStateDir)) return [];
