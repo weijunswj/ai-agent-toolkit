@@ -363,3 +363,78 @@ test('hostile shapes on the fields are refused', () => {
   hostile.expectDefaultDeny(assert, accepts, hostile.variants(fields).filter(shape => shape.id !== 'tabs').map(shape => ({ ...shape, text: report([shape.text]) })), { allow: ['crlf'] });
   hostile.expectDefaultDeny(assert, accepts, [...GOOD.keys()].flatMap(at => [' ', '  ', '- ', '> ', '**'].map(lead => ({ id: `${at}${lead}`, text: report(GOOD.map((line, index) => (index === at ? `${lead}${line}` : line))) }))));
 });
+
+// PR 2203 G2 L1 to L4: --out is this run's own from an exclusive create to the end. The hook and the saved report are
+// stand-ins, so each case can make a file appear, a write fail or a removal fail at one exact point.
+function bench(t) {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'own-out-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  git(dir, 'init', '--quiet');
+  fs.writeFileSync(path.join(dir, 'draft.md'), '## WHY\n\nx\n\nUAT: NOT_REQUIRED (tests)\nRefs #5\n');
+  const out = path.join(dir, 'out.md');
+  const stamp = { body: { gate: 'G1', stamp: STAMP.G1 }, verdict: { gate: 'G2', stamp: STAMP.G2 } };
+  const saved = { origin: () => 'o/r', read: () => ({ text: report([`Verdict: PASS ${HEAD} tier=RISKY`, 'Rows: none']), link: 'https://github.com/o/s/blob/abcdef0/R.md' }) };
+  const run = (command, { decision = () => {}, refusal = () => null } = {}) => {
+    let text = '';
+    const io = { write: more => { text += more; } };
+    const argv = command === 'body' ? ['body', '--body-file', 'draft.md', '--title', 'A', '--out', 'out.md'] : ['verdict', '--pr', '5', '--report', 'R.md', '--out', 'out.md'];
+    const code = post.main(argv, { cwd: dir, stdout: io, stderr: io, report: saved, head: { note: () => null }, hook: { decision: () => { decision(); return stamp[command]; }, refusal } });
+    return { code, text };
+  };
+  return { out, run };
+}
+
+for (const command of ['body', 'verdict']) {
+  // Red when --out is written without an exclusive create: a file another program made there mid-run is written over,
+  // then removed when the hook refuses.
+  test(`PR 2203 G2 L1 ${command}: a file that appears at --out mid-run is neither written over nor removed`, t => {
+    const { out, run } = bench(t);
+    for (const [name, refusal] of [['the hook passes', () => null], ['the hook refuses', () => 'no']]) {
+      fs.rmSync(out, { force: true });
+      const got = run(command, { decision: () => fs.writeFileSync(out, 'not ours\n'), refusal });
+      assert.equal(got.code, 1, `${name}: ${got.text}`);
+      assert.match(got.text, /appeared while this ran/, name);
+      assert.equal(fs.readFileSync(out, 'utf8'), 'not ours\n', `${name}: left as it was`);
+    }
+  });
+
+  // Red when a write that fails part way leaves its part: the retry then stops on "already exists".
+  test(`PR 2203 G2 L2 ${command}: a write that fails part way leaves no file, so the same command runs again`, t => {
+    const { out, run } = bench(t);
+    const real = fs.writeFileSync;
+    t.mock.method(fs, 'writeFileSync', (file, data, options) => {
+      if (file !== out) return real(file, data, options);
+      real(file, String(data).slice(0, 10), options);
+      throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC', syscall: 'write' });
+    });
+    const failed = run(command);
+    t.mock.restoreAll();
+    assert.notEqual(failed.code, 0, failed.text);
+    assert.equal(fs.existsSync(out), false, 'no part is left');
+    const again = run(command);
+    assert.equal(again.code, 0, again.text);
+  });
+
+  // Red when a failed removal escapes as a stack trace, or its message hides the refusal's cause.
+  test(`PR 2203 G2 L3 ${command}: when the refused file cannot be removed, both the cause and the file are told`, t => {
+    const { out, run } = bench(t);
+    const real = fs.rmSync;
+    t.mock.method(fs, 'rmSync', (file, options) => {
+      if (file === out) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM', syscall: 'rm' });
+      return real(file, options);
+    });
+    const got = run(command, { refusal: () => 'THE CAUSE' });
+    t.mock.restoreAll();
+    assert.equal(got.code, 1, got.text);
+    assert.match(got.text, /Not written: THE CAUSE/);
+    assert.match(got.text, /out\.md could not be removed \(EPERM\): delete it before you run this again/);
+  });
+
+  // Red when the branch stops marking its file as this run's own: the refused file then stays to be posted by mistake.
+  test(`PR 2203 G2 L4 ${command}: a file the hook refuses is removed`, t => {
+    const { out, run } = bench(t);
+    const got = run(command, { refusal: () => 'no' });
+    assert.equal(got.code, 1, got.text);
+    assert.equal(fs.existsSync(out), false);
+  });
+}
