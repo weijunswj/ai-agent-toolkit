@@ -39,7 +39,8 @@
 // launch spec, a template) rather than passed to a call, node's path read from the process given
 // alone to a call other than a path reader (a launch helper's program), fork or Worker of
 // child_process or worker_threads (taken by require or by an ESM import) used as a value (a computed
-// key, bind, Reflect.apply, a group), npx given a list holding 'node', and a shell command line
+// key, bind, Reflect.apply, a group) or handed on by an export clause or `export * from`, npx given a
+// list holding 'node', and a shell command line
 // starting node (npx's own flags first allowed; by value, through a const, joined with + or from a
 // list with join, directly or held in a const) given to a child_process function. Beside a launch spec that holds node's path, the repository scripts it
 // names are listed (`specScripts`: its items, a const list it names, and what this file's own calls
@@ -48,11 +49,13 @@
 // followed, but the scope file lists the ones a reached module names by a path from its own folder
 // (`data_reads`, which the scope check compares with dataPathsOf: also through a parameter's default
 // value or a const list of segments), and the merge walk treats every listed file that is not marked
-// ordinary as reached. Accepted gap: a node program reached only through a variable that never held
-// node's path (a path from a setting), a shell command line built elsewhere and passed to a helper, a
-// spec script another file hands to a helper, fork or Worker through a computed key the check cannot
-// evaluate, process.argv destructured as a list, and a data file named other than by a path from the
-// reading module's own folder (from the working folder, a setting or a caller's argument).
+// ordinary as reached. Known gaps, neither followed nor flagged (examples, not a complete list): a node
+// program reached only through a variable that never held node's path (a path from a setting), a
+// shell command line built elsewhere and passed to a helper, a spec script another file hands to a
+// helper, fork or Worker through a computed key the check cannot evaluate, process.argv destructured
+// as a list, a preload set in a launch's options (`execArgv`, `NODE_OPTIONS`), fork handed on by
+// `module.exports`, and a data file named other than by a path from the reading module's own folder
+// (from the working folder, a setting or a caller's argument).
 //
 // Failure: ownerReach throws a GraphError (with the file it stopped at) when the scope file, a hooks
 // file or a reached module cannot be read or followed, or the deadline passes; callers treat that as
@@ -497,7 +500,9 @@ function processNamesOf(tokens) {
   const names = new Set();
   const notRead = at => !['.', '?.', '[', '('].includes(tokens[at]?.value);
   for (let k = 2; k < tokens.length; k += 1) {
-    if (tokens[k].type === 'ident' && tokens[k].value === 'process' && tokens[k + 1]?.value === ':') { destructured(k); continue; }
+    // A `process :` may be a destructuring key or the end of a ternary branch (`ok ? p = process : 0`),
+    // so the assignment reader below still reads it.
+    if (tokens[k].type === 'ident' && tokens[k].value === 'process' && tokens[k + 1]?.value === ':') destructured(k);
     if (tokens[k - 1].type !== 'punct' || tokens[k - 1].value !== '=' || tokens[k - 2].type !== 'ident') continue;
     let at = k;
     let end = 0;
@@ -548,12 +553,27 @@ function aliasesOf(tokens, original) {
   const names = new Set([original]);
   for (let k = 1; k + 2 < tokens.length; k += 1) {
     if (tokens[k].value !== original || tokens[k].type !== 'ident') continue;
-    // `{ fork: start } = ...`, and `import { fork as start } from ...`.
-    if (['{', ','].includes(tokens[k - 1].value) && [':', 'as'].includes(tokens[k + 1].value) && tokens[k + 2].type === 'ident') names.add(tokens[k + 2].value);
+    // `{ fork: start } = ...`, and `import { fork as start } from ...` (an export's `as` names nothing here).
+    if (['{', ','].includes(tokens[k - 1].value) && tokens[k + 2].type === 'ident'
+      && (tokens[k + 1].value === ':' || (tokens[k + 1].value === 'as' && clauseOf(tokens, k)?.kind === 'import'))) names.add(tokens[k + 2].value);
     const start = ['.', '?.'].includes(tokens[k - 1].value) && tokens[k - 2]?.type === 'ident' ? k - 2 : k;
     if (tokens[start - 1]?.value === '=' && tokens[start - 2]?.type === 'ident' && [';', ',', ')'].includes(tokens[k + 1].value)) names.add(tokens[start - 2].value);
   }
   return names;
+}
+
+// The import or export clause whose braces hold tokens[k] (`import { fork as start }`,
+// `import cp, { fork }`, `export { fork as run }`): { kind: 'import' | 'export', open, close }, or null.
+function clauseOf(tokens, k) {
+  let open = k - 1;
+  while (open >= 0 && (tokens[open].type === 'ident' || tokens[open].type === 'string' || tokens[open].value === ',')) open -= 1;
+  if (tokens[open]?.value !== '{') return null;
+  let close = k + 1;
+  while (tokens[close] && (tokens[close].type === 'ident' || tokens[close].type === 'string' || tokens[close].value === ',')) close += 1;
+  if (tokens[close]?.value !== '}') return null;
+  if (tokens[open - 1]?.value === 'export') return { kind: 'export', open, close };
+  const head = tokens[open - 1]?.value === ',' && tokens[open - 2]?.type === 'ident' ? open - 3 : open - 1;
+  return tokens[head]?.value === 'import' ? { kind: 'import', open, close } : null;
 }
 
 // A path segment that names node or a shell, anywhere in a text: every value a path expression can
@@ -711,12 +731,20 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
     const spec = (token.value === 'import' || token.value === 'export') && !member ? staticImport(k) : null;
     if (spec !== null) {
       if (spec === undefined) unresolved.push(`an import statement (${shown(tokens, k + 1)}) names no module the check can follow`);
+      else if (token.value === 'export' && tokens[k + 1].value === '*' && /child_process|worker_threads/.test(spec)) unresolvedSpawns.push(`export * from '${spec}' hands on fork or Worker, which starts a script the check cannot follow`);
       else load('import', spec);
       continue;
     }
     // fork or Worker used other than as a call of its name: bound, applied, passed on or wrapped.
     if ((features.forks || features.workers) && (forks.has(token.value) || workers.has(token.value))) {
       const kind = forks.has(token.value) ? 'fork' : 'Worker';
+      // Handed on by an export clause (`export { fork as run }`, `export { Worker } from '...'`).
+      const clause = ['{', ','].includes(tokens[k - 1]?.value) ? clauseOf(tokens, k) : null;
+      if (clause?.kind === 'export' && (kind === 'fork' ? features.childProcess : features.workerThreads)) {
+        const names = tokens.slice(clause.open + 1, clause.close).map(item => item.value).join(' ').replace(/ ,/g, ',');
+        unresolvedSpawns.push(`${kind} handed on by an export (export{${names}}) starts a script the check cannot follow`);
+        continue;
+      }
       if (valueUse(k, kind)) { unresolvedSpawns.push(`${kind} used as a value (${windowOf(member ? k - 2 : k, k + 3)}) starts a script the check cannot follow`); continue; }
     }
     if (tokens[k + 1].value !== '(' || tokens[k - 1]?.value === 'function') continue;
@@ -845,8 +873,10 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
   function valueUse(k, kind) {
     const next = tokens[k + 1].value;
     const before = tokens[k - 1]?.value;
-    // An import specifier names it (`{ fork as start }`), which aliasesOf follows.
-    if (next === '(' || next === '=' || next === ':' || next === 'as' || before === 'as') return false;
+    if (next === '(' || next === '=' || next === ':') return false;
+    // An import clause names it (`import { fork as start }`), which aliasesOf follows; an export
+    // clause is read before this.
+    if ((next === 'as' || before === 'as') && clauseOf(tokens, k)?.kind === 'import') return false;
     if (['{', ',', ':'].includes(before) && ['}', ','].includes(next)) return false;
     if (kind === 'Worker' && newBefore(k)) return false;
     const named = kind === 'fork' ? features.childProcess : features.workerThreads;

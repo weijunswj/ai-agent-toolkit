@@ -517,6 +517,18 @@ test('launch and load forms beyond the plain ones are followed or flagged, never
     ['const { process: p } = globalThis; p[name]', `const { process: p } = globalThis;\ncp.spawnSync(p[name], [${T}]);`, { spawned: [TS] }],
     ["const p = globalThis['process'], held in a spec", "const p = globalThis['process'];\nconst spec = { command: p[name] };", { flagged: [/^p\[name\] held as a value/] }],
     ['const { process: p } = globalThis, held in a spec', 'const { process: p } = globalThis;\nconst spec = { command: p[name] };', { flagged: [/^p\[name\] held as a value/] }],
+    // process assigned inside a ternary, where `process :` is no destructuring key
+    ['ok ? p = process : 0; p[name]', `let p;\nok ? p = process : 0;\ncp.spawnSync(p[name], [${T}]);`, { spawned: [TS] }],
+    ['ok ? p = process : 0, held in a spec', 'let p;\nok ? p = process : 0;\nconst spec = { command: p[name] };', { flagged: [/^p\[name\] held as a value/] }],
+    ["ok ? p = globalThis['process'] : 0; p[name]", `let p;\nok ? p = globalThis['process'] : 0;\ncp.spawnSync(p[name], [${T}]);`, { spawned: [TS] }],
+    // fork or Worker handed on by an export or a re-export: only an import clause names it
+    ['a required fork exported under another name', "const { fork } = require('node:child_process');\nexport { fork as run };", { flagged: [/^fork handed on by an export \(export\{fork as run\}\)/] }],
+    ['an imported fork exported under another name', "import { fork } from 'node:child_process';\nexport { fork as run };", { esm: true, flagged: [/^fork handed on by an export \(export\{fork as run\}\)/] }],
+    ['an imported fork exported as itself', "import { fork } from 'node:child_process';\nexport { fork };", { esm: true, flagged: [/^fork handed on by an export \(export\{fork\}\)/] }],
+    ['fork re-exported from child_process under another name', "export { fork as run } from 'node:child_process';", { esm: true, flagged: [/^fork handed on by an export \(export\{fork as run\}\)/] }],
+    ['Worker re-exported from worker_threads', "export { Worker } from 'node:worker_threads';", { esm: true, flagged: [/^Worker handed on by an export \(export\{Worker\}\)/] }],
+    ['everything re-exported from child_process', "export * from 'node:child_process';", { esm: true, flagged: [/^export \* from 'node:child_process' hands on fork or Worker/] }],
+    ['child_process re-exported as a namespace', "export * as cp from 'child_process';", { esm: true, flagged: [/^export \* from 'child_process' hands on fork or Worker/] }],
   ];
   for (const [label, body, expected] of rows) {
     const found = expected.esm ? edgesOf(new TreeReader(root), 'repo/scripts/u.cjs', `import path from 'node:path';\n${body}`) : edges(body);
@@ -565,6 +577,11 @@ test('launch and load forms beyond the plain ones are followed or flagged, never
     "const kind = pkg['require'];",
     "cp.execSync('npx -y prettier --check x.md');",
     "import { spawn as run2 } from 'node:child_process';\nrun2('git', ['status']);",
+    // An export of other names, another name re-exported from child_process, and a ternary with a
+    // process key.
+    'function helper() {}\nexport { helper as run3 };',
+    "export { spawn } from 'node:child_process';",
+    'const pick = ok ? { process: 1 } : {};',
   ].join('\n'));
   assert.deepEqual({ ...quiet }, { loads: [], data: [], spawned: [], unresolved: [], unresolvedSpawns: [], specScripts: [] });
 });
