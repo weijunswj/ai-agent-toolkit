@@ -235,7 +235,8 @@ const EJECT_PR_TRAILER = 'Train-Eject-PR';
 const { LandingCommands } = require('./toolkit-landing-commands.cjs'); // its steps' commands, by installed path
 const commands = new LandingCommands();
 // The steps the train prints, and why build or join leaves a pull request off.
-const { CONFLICT, CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, STACK_NO_ONTO, UNLISTED_BELOW, ejectedNext, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackAbsent, stackGone, stackNotBelow, stackSelf, stackSteps, offBase, ownerOkStep } = require('./toolkit-merge-train-steps.cjs');
+const { CONFLICT, CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, UNLISTED_BELOW, ejectedNext, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackSteps, offBase, ownerOkStep } = require('./toolkit-merge-train-steps.cjs');
+const stack = new (require('./toolkit-merge-train-stack.cjs').TrainStack)({ git, isAncestor, openTrains: finder.openTrains, fail: message => { throw new TrainError(message, 1); }, steps: require('./toolkit-merge-train-steps.cjs') });
 const MAX_MEMBERS = require('../../skills/github-program-reconciler/scripts/landing-route.cjs').TRAIN_CAP;
 const COMMANDS = Object.freeze(['find', 'build', 'join', 'catchup', 'verify', 'body', 'split', 'land', 'eject', 'load']);
 // The commands that start, grow or land a train; the others only check or unwind one.
@@ -777,14 +778,14 @@ function join(cwd, manifest, options) {
   const main = resolve(cwd, options.main, '--main');
   // A stacked train is judged from the train under it, as build made it (from main its commits read as foreign),
   // and the manifest join writes says it is stacked, for catchup and land.
-  manifest = asStacked(cwd, manifest, main, start);
-  const base = stackBase(cwd, manifest, main, { pr: add.join.pr, branch });
+  manifest = stack.judged(cwd, manifest, main, start);
+  const base = stack.base(cwd, manifest, main, { pr: add.join.pr, branch });
   const checked = verify(cwd, manifest, { main: base, head: start, stackedNoBump: true });
   if (!checked.ok) return { ok: false, branch, head: start, main, problems: ['the train does not verify at the head find saw, so nothing joined', ...checked.problems] };
   // An open pull request a joiner holds but neither manifest lists would land unseen with the train.
   const { open, problem } = openPulls(cwd, manifest, options, 'join', [[[add.join.pr], 'train'], [joiners.map(member => member.pr), '']]);
   if (problem) return { ok: false, branch, head: start, main, problems: [problem] };
-  const below = base === main ? null : stackedBelowProblem(cwd, manifest, open, main, add.join);
+  const below = base === main ? null : stack.belowProblem(cwd, manifest, open, main, add.join);
   if (below) return { ok: false, branch, head: start, main, problems: ['nothing joined', below] };
   // Listed, as at land: the train's rows, the joiners and members ejected after boarding. A row the train
   // ejected before it boarded is judged by its live head, so one moved inside a joiner is refused here.
@@ -887,44 +888,6 @@ function join(cwd, manifest, options) {
         : `push ${branch} (no force: it only moved forward), run verify, then wait for CI; update the train pull request body from body`, ...nextFor(dropped), ...closedStep],
     };
   });
-}
-
-// `manifest`, marked "stacked" when the train at `head` is stacked and not caught up yet. build writes
-// "stacked" only to --out, so the manifest a stacked build leaves without one is find's: it records the
-// train below ("onto") and nothing more. A recorded onto the train holds is the train below while that
-// train is open (its head is not on main) or until this one catches up on the main it landed on. An onto
-// the train does not hold (built beside it with --separate) or one it caught up past is no train below.
-function asStacked(cwd, manifest, main, head) {
-  const onto = manifest.onto;
-  if (manifest.stacked || !onto || !SHA.test(onto.head || '')) return manifest;
-  // An onto head not here (git cannot read it) is not inside the train either.
-  if (!isAncestor(cwd, onto.head, head)) return manifest;
-  const caughtUp = isAncestor(cwd, onto.head, main) && isAncestor(cwd, main, head);
-  return caughtUp ? manifest : { ...manifest, stacked: true };
-}
-
-// The commit join and verify judge a train from: main, or for a stacked train (built with --onto, not caught up
-// yet) the head of the train it stacks on, which its manifest's "onto" records (find and build write it), never the
-// train being joined (`joined`: { pr, branch }, for join).
-function stackBase(cwd, manifest, main, joined = null) {
-  if (!manifest.stacked) return main;
-  const onto = manifest.onto;
-  if (!onto) throw new TrainError(STACK_NO_ONTO, 1);
-  if (joined && (onto.pr === joined.pr || onto.branch === joined.branch)) throw new TrainError(stackSelf(onto, joined), 1);
-  if (git(cwd, ['rev-parse', '--verify', '--quiet', `${onto.head}^{commit}`], { allowFail: true }).status !== 0) throw new TrainError(stackAbsent(onto), 1);
-  return onto.head;
-}
-
-// Why a stacked train's "onto" is no base to judge it from, or null: that head must be on main (the train
-// under it landed) or inside the head of that open train of ours (it may have taken joiners since), whose
-// branch the train being joined (`joined`) is based on, else the manifest could pass off a commit of the
-// train's own as the train below.
-function stackedBelowProblem(cwd, { onto }, open, main, joined) {
-  if (isAncestor(cwd, onto.head, main)) return null;
-  const base = open.pulls.find(pull => pull.number === joined.pr)?.base?.ref;
-  if (base !== onto.branch) return stackNotBelow(onto, joined, base);
-  const under = finder.openTrains(open.pulls, open.repository, null, open.viewer()).find(entry => entry.pr === onto.pr);
-  return under && SHA.test(under.head || '') && isAncestor(cwd, onto.head, under.head) ? null : stackGone(onto, under);
 }
 
 // The train branch catchup and eject work on: --branch, checked out in no worktree, at its head here.
@@ -1244,16 +1207,16 @@ function verify(cwd, manifest, options) {
   return { ok: problems.length === 0, head, main, members: manifest.members.map(member => member.pr), carried: (manifest.carried || []).map(entry => entry.pr), level, overlap, review, problems };
 }
 
-// verify as the command runs it: a stacked train (asStacked) is judged from the train below at its manifest's
+// verify as the command runs it: a stacked train (stack.judged) is judged from the train below at its manifest's
 // onto, as join judges it, so the train below's commits are not read as foreign. It still refuses for the bump
 // a stacked train takes only at catchup, so verify never passes a train that cannot land yet. That onto is
 // taken as recorded: join checks it against the open train below, and catchup and land judge from main.
 // `stacked_on` names the train it was judged from.
 function verifyTrain(cwd, manifest, options) {
   const main = resolve(cwd, options.main, '--main');
-  const judged = asStacked(cwd, manifest, main, resolve(cwd, options.head || '', '--head'));
+  const judged = stack.judged(cwd, manifest, main, resolve(cwd, options.head || '', '--head'));
   if (!judged.stacked) return verify(cwd, judged, options);
-  const result = verify(cwd, judged, { ...options, main: stackBase(cwd, judged, main) });
+  const result = verify(cwd, judged, { ...options, main: stack.base(cwd, judged, main) });
   return { ...result, stacked_on: { pr: judged.onto.pr, head: judged.onto.head } };
 }
 
