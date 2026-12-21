@@ -216,14 +216,13 @@ class TakeoverWork {
     const inUse = load.count + unreadable.length;
     const free = Math.max(0, cap - inUse);
     const lanesUsed = state.lanesInUse(parent, docs, board) + unreadable.length;
-    // A finished build's review takes a free lane before a new build does (assign refuses past it).
-    const lanesFree = Number.isInteger(lanes) ? Math.max(0, lanes - lanesUsed - state.reviewsDue(parent, docs, this.now).length) : null;
+    const lanesFree = Number.isInteger(lanes) ? Math.max(0, lanes - lanesUsed) : null;
     // A task's own pull request: the one its record tracks, or one that claims the task and no pass has
     // recorded yet. Another account's pull request claims none (own-account.cjs).
     const ready = new Set(open.filter(pr => !pr.draft).map(pr => pr.number));
     const claims = state.referencedIssues(open, { repository: this.repository, account, recorded: recordedOn(issue => docs.get(issue)) });
     const picks = lanePicks(parent, docs, board, unreadable).map(({ issue, pr }) => ({ issue, pr: [pr, ...(claims.get(issue) || [])].find(number => ready.has(number)) || null }));
-    const start = startPicks(picks.filter(pick => !pick.pr), { returning: returning(board.lanes), lanesFree: lanesFree ?? Infinity, limit: free }).map(pick => pick.issue);
+    const start = startPicks(picks.filter(pick => !pick.pr), { returning: returning(board.lanes), lanesFree: lanesFree ?? Infinity, limit: free, held: state.heldTasks(parent, docs, board) }).map(pick => pick.issue);
     return { cap, in_use: inUse, waits: load.waits, unreadable, account_unread: !account.known, free, lanes_free: lanesFree, start, land: picks.filter(pick => pick.pr).slice(0, cap) };
   }
 }

@@ -212,7 +212,7 @@ test('red-first (row 118): a blocker that holds one row leaves the rest of the t
   f.run();
   assert.deepEqual(f.docs().get(2).private.open_rows, [2, 3]);
   const [status, reason] = f.band(2);
-  assert.equal(status, 'WORKING · NEXT UP');
+  assert.equal(status, 'WORKING · IN PROGRESS');
   assert.match(reason, /; row 2 waits on task #12 row 5$/);
   assert.equal(f.can(2), true);
   assert.deepEqual(state.pickOrder(f.parent(), f.docs(), f.facts()).rows.filter(state.canStart).map(row => row.outcome.issue)[0], 2, 'its number 1 comes first');
@@ -271,7 +271,7 @@ test('red-first (row 118): a held owner test stays off the owner\'s list until i
   f.block(2, 'toolkit 99.0.0 holds the owner test: the fix ships there');
   f.run();
   assert.deepEqual(f.owedOwner(2), []);
-  assert.deepEqual([f.band(2)[0], f.can(2)], ['WORKING · NEXT UP', true]);
+  assert.deepEqual([f.band(2)[0], f.can(2)], ['WORKING · IN PROGRESS', true]);
   assert.match(f.band(2)[1], /the owner test waits on toolkit 99\.0\.0$/);
   // Every open row held, and the test not: the test is still the owner's, and no build is offered.
   f.block(2, 'task #12 holds rows 2, 3: both wait');

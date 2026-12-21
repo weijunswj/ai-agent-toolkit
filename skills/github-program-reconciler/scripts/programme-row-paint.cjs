@@ -258,9 +258,12 @@ class RowPainter {
     const own = state.isFinished(outcome, child) ? Date.parse(state.completedAt(child, taskIssue) || '') : started ? Date.parse(child.private?.worked_at || child.volatile?.written_at || '') : NaN;
     const times = [own, started ? sgtMs(drawn.time) : null].filter(Number.isFinite);
     const at = times.length ? Math.max(...times) : null;
-    // A row the other tasks' documents could change (their lanes, or which task tracks a PR the page lists)
-    // is a pass's to draw: it reads every document. Any other row draws the same whatever they hold.
-    const [facts, ...others] = state.laneVariants(outcome, child, read);
+    // A row the other tasks' documents could change (their lanes, whether the lane cap seats the task, or which
+    // task tracks a PR the page lists) is a pass's to draw: it reads every document. Any other row draws the
+    // same whatever they hold. With fewer open tasks ahead of it in queue order than the lane cap, a task holding
+    // a lane is seated (state.laneSeats) whatever the others hold.
+    const seated = (parentDoc.outcomes || []).filter(entry => entry.issue !== issue && !finished.has(entry.issue) && byNumber(entry, outcome) < 0).length < read.laneCap;
+    const [facts, ...others] = state.laneVariants(outcome, child, read, { seated });
     const draw = variant => state.graphRow(outcome, child, taskIssue, variant, at);
     const row = draw(facts);
     if (others.some(variant => draw(variant).text !== row.text)) return { decision: 'skip', detail: 'the row rests on other tasks\' lanes or PRs, which only a pass reads', mark: true };

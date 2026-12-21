@@ -24,9 +24,10 @@
 //                                              still only fits on a lent lane: it borrows that one
 //
 // A home waiting only on CI, a review, a landing or the owner is not lent, so it lends nothing and a start
-// past the cap is still refused (LANE_CAP). With no lane cap nothing is borrowed: every start has a lane.
-// All of this decides only where a lent lane goes back to: the lane cap counts working gate chats (programme-state.cjs
-// lanesInUse), so an idle task here, held, lent or borrowing, takes no lane.
+// past the cap is still refused (LANE_CAP). With room under the cap nothing is borrowed: every start has a lane.
+// The lane cap counts the tasks that hold a lane (programme-state.cjs lanesInUse, INT-TK1808-4), busy or idle: a
+// home that is not lent and a borrower whose home stays lent each hold one, and a task with a gate at work always
+// does.
 // Pure functions only: the documents and board facts are passed in.
 
 const BORROW = /^[1-9][0-9]{0,8}$/;
@@ -100,7 +101,7 @@ function backText(issue, lanes) {
 
 // What a gate start does to the task's borrow record, or null for no change: `{ home }` to borrow that lent
 // home's lane, or `{ clear: true }` to remove a record whose home is no longer lent. `cap` is the lane cap
-// (a count, or anything else for no cap); `before` and `after` the lanes in use without and with the start;
+// (a count, 1 to 9); `before` and `after` the lanes in use without and with the start;
 // `issue` the task started; `lanes` the lane facts before it; `recorded` whether its document holds a
 // record. A start on a lane's own home never borrows: its lane is its own, lent or not.
 function startDecision({ cap, before, after, issue, lanes, recorded }) {

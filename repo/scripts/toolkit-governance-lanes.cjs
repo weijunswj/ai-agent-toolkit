@@ -30,7 +30,7 @@ class LiveLanes {
   // The owner's change, made and read back: { ok, line }. A missing file is made first, so the change the row
   // offers is never refused until a takeover has run (INT-TK421-1738 point 7).
   set(state, { liveLanes, said }) {
-    const words = liveLanes === settings.UNCAPPED ? 'no cap' : String(liveLanes);
+    const words = String(liveLanes);
     const failed = why => ({ ok: false, line: `Live lanes: not changed, because ${why.replace(/\.$/, '')}. Nothing was written.` });
     try {
       const file = this.#file(state);

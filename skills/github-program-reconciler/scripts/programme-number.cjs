@@ -81,16 +81,17 @@ class NumberCommand {
   }
 }
 
-// The queue with what can start in the lanes left (programme-state.cjs explainQueue), and those lanes: the gate chats
-// working now, the lane cap `live` (a count, 'uncapped', or null for a settings file that cannot be used), the finished
-// builds whose review goes first, and `unseen`, what the count cannot see (programme-takeover-work.cjs unseenNote).
-function queueLanes(parentDoc, children, facts, { live, now, unseen }) {
-  // `review_slices` names the slice of each waiting review (null on a task with one job), only while a task has slices.
-  const waiting = state.reviewsWaiting(parentDoc, children, now);
-  const lanes = { working: state.gatesWorking(parentDoc, children, facts), live, reviews: waiting.map(({ issue }) => issue), unseen,
-    ...(waiting.some(({ slice }) => slice !== null) ? { review_slices: waiting.map(({ slice }) => slice) } : {}) };
-  const lanesFree = Number.isSafeInteger(live) ? Math.max(0, live - lanes.working.length - lanes.reviews.length) : Infinity;
-  return { queue: state.explainQueue(parentDoc, children, facts, { lanesFree }), lanes };
+/// The queue with what can start in the lanes left (programme-state.cjs explainQueue), and those lanes: the tasks
+// that hold one now, lowest queue number first, split into the seated ones within the lane cap `live` (1 to 9, or
+// null for a settings file that cannot be used) and the ones that wait (programme-state.cjs laneSeats), and
+// `unseen`, what the count cannot see (programme-takeover-work.cjs unseenNote).
+// The rows are seated by `live` too, so their bands agree with the lanes said under them.
+function queueLanes(parentDoc, children, facts, { live, unseen }) {
+  const seats = state.laneSeats(parentDoc, children, facts, live ?? Infinity);
+  const lanes = { ...seats, live, unseen };
+  const lanesFree = Number.isSafeInteger(live) ? Math.max(0, live - seats.seated.length - seats.waiting.length) : Infinity;
+  const seen = Number.isSafeInteger(live) ? { ...facts, laneCap: live, seats: new Set(seats.seated) } : facts;
+  return { queue: state.explainQueue(parentDoc, children, seen, { lanesFree }), lanes };
 }
 
 function formatQueue(result) {
@@ -104,13 +105,13 @@ function formatQueue(result) {
   return `${lines.join('\n')}\n`;
 }
 
-// The gate chats working now against the lane cap, under the queue.
+/// The tasks that hold a lane now against the lane cap, under the queue.
 function laneLines(lanes) {
   if (!lanes) return [];
-  const cap = lanes.live === null ? 'not known (the controller settings file on this computer cannot be used)' : lanes.live === 'uncapped' ? 'no cap' : `${lanes.live} at once`;
-  const working = lanes.working.map(gate => `#${gate.issue} ${gate.role}${gate.quiet ? ' (quiet for a day)' : ''}`).join(', ') || 'none';
-  return [`Gate chats working now: ${working} (${lanes.working.length}; cap: ${cap}).`,
-    ...(lanes.reviews.length ? [`Reviews that go first: ${lanes.reviews.map((issue, at) => `#${issue}${lanes.review_slices?.[at] ? ` slice ${lanes.review_slices[at]}` : ''}`).join(', ')} (a finished build waits).`] : []),
+  const cap = lanes.live === null ? 'not known (the controller settings file on this computer cannot be used)' : `${lanes.live} at once`;
+  const named = list => list.map(issue => `#${issue}`).join(', ');
+  return [`Tasks holding a lane now: ${named(lanes.seated) || 'none'} (${lanes.seated.length}; cap: ${cap}).`,
+    ...(lanes.waiting.length ? [`Next up for a lane (lower queue numbers hold every lane): ${named(lanes.waiting)}.`] : []),
     ...(lanes.unseen ? [lanes.unseen] : [])];
 }
 

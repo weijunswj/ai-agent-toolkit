@@ -29,8 +29,8 @@
 //   controller disposed with its reason, as the PR number and the head it was disposed at, so the
 //   turn-end live landing read lists it no more at that head. Optional: an older cache holds none.
 // - the lanes the programme's tasks use (`lanes`: { in_use, picks }), for the free-lane half of the
-//   turn-end check (INT-TK421-1526): how many gate chats work now, one lane each (programme-state.cjs
-//   lanesInUse), the finished builds whose review takes a free lane first (`reviews`: issue numbers), the tasks a
+//   turn-end check (INT-TK421-1526): how many tasks hold a lane now, from their start to their close
+//   (programme-state.cjs lanesInUse), the tasks a
 //   lent lane goes back to (`returning`: issue numbers, programme-lane-home.cjs returning) and the next tasks to
 //   start, lowest queue number first (freeLanePick), each as its task
 //   number and its open pull request's number or null, and the open tasks whose next step is a controller
@@ -216,8 +216,8 @@ function decidedOf(value) {
   return out;
 }
 
-// The lanes in use, the reviews that go first, the tasks a lent lane goes back to, the next tasks for a free lane, the controller's chores, the held tasks and the builds: { in_use,
-// reviews: [issue] or null, returning: [issue] or null, picks: [{ issue, pr }], chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr, since, fix }] or null,
+// The lanes in use, the tasks a lent lane goes back to, the next tasks for a free lane, the controller's chores, the held tasks and the builds: { in_use,
+// returning: [issue] or null, picks: [{ issue, pr }], chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr, since, fix }] or null,
 // blocked: [{ issue, pr, on: [issue] }] or null, working: [{ issue, session, queue }] or null }, when well formed, else null. A cache an older Toolkit wrote has no `held`, `builds`, `blocked` or
 // `working`, or no `since` and `fix` in a build, or no `queue` on a working chat; that and null read as null (unknown, never none).
 function lanesOf(value) {
@@ -236,15 +236,14 @@ function lanesOf(value) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !CHORE_KINDS.includes(entry.kind) || items.some(other => other.issue === entry.issue)) return null;
     items.push({ issue: entry.issue, kind: entry.kind });
   }
-  // Each list of task numbers, lowest first: undefined when malformed, null when not known. `reviews` holds a task
-  // once for each of its slices whose review waits.
+  // Each list of task numbers, lowest first: undefined when malformed, null when not known.
   const tasks = key => {
     const list = Object.hasOwn(value, key) ? value[key] : null;
     if (list === null) return null;
-    return Array.isArray(list) && list.length <= LANES_HELD_LIMIT && list.every((issue, index) => positive(issue) && (index === 0 || issue > list[index - 1] || (key === 'reviews' && issue === list[index - 1]))) ? [...list] : undefined;
+    return Array.isArray(list) && list.length <= LANES_HELD_LIMIT && list.every((issue, index) => positive(issue) && (index === 0 || issue > list[index - 1])) ? [...list] : undefined;
   };
-  const [held, reviews, returning] = ['held', 'reviews', 'returning'].map(tasks);
-  if ([held, reviews, returning].includes(undefined)) return null;
+  const [held, returning] = ['held', 'returning'].map(tasks);
+  if ([held, returning].includes(undefined)) return null;
   let builds = null;
   if (Object.hasOwn(value, 'builds') && value.builds !== null) {
     if (!Array.isArray(value.builds) || value.builds.length > BUILDER_LIMIT) return null;
@@ -276,7 +275,7 @@ function lanesOf(value) {
       working.push({ issue: entry.issue, session: entry.session, queue: entry.queue ?? null });
     }
   }
-  return { in_use: value.in_use, reviews, returning, picks, chores: { items, count: chores.count }, held, builds, blocked, working };
+  return { in_use: value.in_use, returning, picks, chores: { items, count: chores.count }, held, builds, blocked, working };
 }
 
 // The lanes part of a cache file as read: { lanes, lanes_unknown, lanes_as_of }, as ownerStepsPart.

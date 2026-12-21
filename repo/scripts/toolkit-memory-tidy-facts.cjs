@@ -146,7 +146,8 @@ function controllerNamed(text, { holder, epoch }) {
   return unique([...unique(writers), ...unique(epochs)]);
 }
 
-// The lane phrases a text names whose value differs from `lanes` (a count or 'uncapped'), in text order.
+// The lane phrases a text names whose value differs from `lanes` (a count; a note naming the retired 'uncapped'
+// always differs), in text order.
 function lanesNamed(text, lanes) {
   const value = String(text);
   const found = [];
@@ -182,9 +183,9 @@ function readProgramme(main) {
 }
 
 // The default reader of this computer's live lanes for the repository at `main`
-// (toolkit-controller-settings.cjs liveLanes): a count, 'uncapped' (Toolkit's default too, with no settings
-// file or no number the owner said), null for a settings file that cannot be used, or undefined where the
-// checkout has no remote, so no settings belong to it.
+// (toolkit-controller-settings.cjs liveLanes): a count from 1 to 9 (Toolkit's default 9, with no settings file or
+// no number the owner said), null for a settings file that cannot be used, or undefined where the checkout has
+// no remote, so no settings belong to it.
 function readLiveLanes(main) {
   const result = spawnSync('git', ['-C', main, 'config', '--get', 'remote.origin.url'], { encoding: 'utf8', windowsHide: true });
   const url = result.status === 0 ? result.stdout.trim() : '';

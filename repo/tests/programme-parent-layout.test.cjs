@@ -35,13 +35,15 @@ test('graph columns: the task name, its child number, one status, what it waits 
   assert.doesNotMatch(graph, /Task Description|OPTIONAL|LATER|WORKING · QUEUED|\| PRs? /);
   const rows = rowsOf(graph);
   assert.equal(rows.length, 72);
+  // The rows go by queue number, so the first 9 started tasks hold the 9 lanes of the default cap (#1808 row 186).
+  let started = 0;
   for (const row of rows) {
     const cells = cellsOf(row);
     assert.equal(cells.length, 6, row);
     const issue = Number(/^#(\d+)$/.exec(cells[1])[1]);
     const child = f.children.get(issue);
     const status = child.lifecycle === 'DONE' ? 'COMPLETED' : child.lifecycle === 'RETIRED' ? 'RETIRED'
-      : child.lifecycle === 'ACTIVE' ? 'WORKING · NEXT UP' : 'QUEUED';
+      : child.lifecycle === 'ACTIVE' ? (started++ < 9 ? 'WORKING · IN PROGRESS' : 'NEXT UP') : 'QUEUED';
     assert.equal(cells[2], status, row);
     assert.match(cells[0], /^Programme task \d+/, 'the Task cell is the name alone; the number has its own column');
     for (const pr of [child.pr, ...child.prs]) assert.ok(!row.includes(`#${pr.number}`), `${row} names no PR`);
@@ -244,14 +246,14 @@ test('the gate route a Projects controller follows: each gate ends on its return
   assert.equal(board(), `BLOCKED | Blocked: ${TRAIN}`, 'an interrupted gate is not live');
 });
 
-test('CURRENT lists only tasks in flight: a task nobody is on is a hold and left out, whatever its queue number', () => {
+test('CURRENT lists the tasks that hold a lane, whoever is on them, by queue number', () => {
   const outcomes = [{ issue: 2, class: 'COMMITTED', parent: 7, order: 1 }, { issue: 3, class: 'COMMITTED', parent: 7, order: 2 }];
   const parent = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes });
   const doc = (outcome, changes) => ({ ...state.newChild({ repository: 'acme/app', outcome }), lifecycle: 'ACTIVE', ...changes });
   const children = new Map([[2, doc(outcomes[0], { blockers: ['waits for #3'] })], [3, state.assignGate(doc(outcomes[1], {}), { assignment: 'g1-3', role: 'G1' })]]);
   const listed = state.renderCurrentBlockBody(parent, children, new Map(), '2026-11-18T00:00:00Z', null, factsOf(parent, children)).split('\n')
     .filter(line => /^- #\d+ /.test(line)).map(line => Number(/^- #(\d+) /.exec(line)[1]));
-  assert.deepEqual(listed, [3]);
+  assert.deepEqual(listed, [2, 3]);
 });
 
 // A task whose tracked task PR merged while its issue stays open, every row done and nothing left but
@@ -291,7 +293,7 @@ test('merged and waiting on the owner with a UAT owed: the agent\'s UAT first (N
   const t = mergedFixture();
   const child = t.merge(501, { lifecycle: 'WAITING_OWNER' });
   Object.assign(child.uat, { state: 'PENDING', at_head: MERGED_HEAD });
-  assert.equal(t.board(501), 'WORKING · NEXT UP | Agent: UAT on PR #3501 owed, not started', 'the agent\'s UAT comes first, and it is agent work, not sign-off');
+  assert.equal(t.board(501), 'NEXT UP | Agent: UAT on PR #3501 owed, not started', 'the agent\'s UAT comes first, and it is agent work, not sign-off');
   agentPassed(child);
   assert.equal(t.board(501), `${SIGN_OFF} | Owner: UAT on PR #3501`);
 });
@@ -317,7 +319,7 @@ test('CURRENT agrees with the graph: a merged task waiting for its sign-off is a
   const t = mergedFixture();
   t.merge(500);
   assert.equal(t.current().split('\n').find(text => text.startsWith('- #500 ')), undefined);
-  assert.match(t.current(), / · Holds: 8 · /, 'the merged task and the seven other started tasks');
+  assert.match(t.current(), / · Holds: 1 · /, 'the merged task; the seven other started tasks hold their lanes, so they are in progress');
 });
 
 test('a readable blocker makes a merged task BLOCKED, so a multi-slice task waiting on its next slice never reads QUEUED', () => {
@@ -350,13 +352,13 @@ test('a task PR opened after the merge ends the sign-off: in progress under a ga
   }
 });
 
-test('a gate still at the task keeps it in progress while its session checkpoints, whatever the merged PR; quiet it stays in progress for the controller to confirm; interrupted or past its hand-off it does not', () => {
-  // One DONE WHEN row is still unticked, so a task nobody is on is NEXT UP with its gate's reason.
+test('a task with a row left keeps its lane, so it stays in progress whatever its gate does; a quiet gate is for the controller to confirm', () => {
+  // One DONE WHEN row is still unticked, so the task holds its lane: nobody on it, it stays IN PROGRESS with its gate's reason.
   for (const [gateState, live, quiet] of [
     ['ASSIGNED', 'WORKING · IN PROGRESS | Progress: 1/2, G1', 'WORKING · IN PROGRESS | Progress: 1/2, G1 quiet since 2026-11-06 08:00 SGT, controller to confirm'],
     ['ACTIVE', 'WORKING · IN PROGRESS | Progress: 1/2, G1', 'WORKING · IN PROGRESS | Progress: 1/2, G1 quiet since 2026-11-06 08:00 SGT, controller to confirm'],
-    ['SUBMITTED', 'WORKING · IN PROGRESS | Progress: 1/2, G1 returned, controller\'s step', 'WORKING · NEXT UP | Progress: 1/2, G1 returned, controller\'s step'],
-    ['INTERRUPTED', 'WORKING · NEXT UP | Progress: 1/2, G1 interrupted', 'WORKING · NEXT UP | Progress: 1/2, G1 interrupted'],
+    ['SUBMITTED', 'WORKING · IN PROGRESS | Progress: 1/2, G1 returned, controller\'s step', 'WORKING · IN PROGRESS | Progress: 1/2, G1 returned, controller\'s step'],
+    ['INTERRUPTED', 'WORKING · IN PROGRESS | Progress: 1/2, G1 interrupted', 'WORKING · IN PROGRESS | Progress: 1/2, G1 interrupted'],
     ['WAITING_OWNER', 'WORKING · IN PROGRESS | Progress: 1/2, G1, then Owner: decision', 'BLOCKED | Progress: 1/2, Owner: decision']]) {
     const t = mergedFixture();
     const child = t.merge(500);
@@ -367,19 +369,19 @@ test('a gate still at the task keeps it in progress while its session checkpoint
   }
 });
 
-test('a task whose tracked PR closed unmerged or that has no PR, with its gate retired, reads WORKING · NEXT UP', () => {
+test('a task whose tracked PR closed unmerged or that has no PR, with its gate retired, still holds its lane: IN PROGRESS', () => {
   const t = mergedFixture();
   Object.assign(t.merge(500).pr, { state: 'CLOSED', merge_sha: null });
   Object.assign(t.f.children.get(501).gate, { role: 'G2', state: 'RETIRED' });
   t.f.children.get(501).pr = { ...t.f.children.get(501).pr, number: null, state: null };
   t.f.children.get(501).prs = [];
-  assert.equal(t.board(500), 'WORKING · NEXT UP | Nobody on it');
-  assert.equal(t.board(501), 'WORKING · NEXT UP | Nobody on it');
+  assert.equal(t.board(500), 'WORKING · IN PROGRESS | Nobody on it');
+  assert.equal(t.board(501), 'WORKING · IN PROGRESS | Nobody on it');
 });
 
 test('rows with no merged task PR draw no sign-off', () => {
   const t = mergedFixture();
-  assert.equal(t.board(500), 'WORKING · NEXT UP | Nobody on it');
+  assert.equal(t.board(500), 'WORKING · IN PROGRESS | Nobody on it');
   assert.equal(t.board(510), 'QUEUED | -');
   assert.equal(t.board(520), 'COMPLETED | -');
   assert.ok(!rowsOf(t.graph()).some(line => cellsOf(line)[2] === SIGN_OFF), 'the fixture draws no sign-off row until a PR merges');
@@ -394,9 +396,9 @@ test('CURRENT is slim: in progress, one attention line with holds, no Start next
   const current = currentOf(f);
   assert.doesNotMatch(current, /Start next|\*\*Work queue\*\*|\*\*Waiting on you\*\*|^- CHILD_REOPENED/m);
   assert.match(current, /^\*\*In progress\*\*$/m);
-  assert.doesNotMatch(current, /^- #500 /m, 'a task with only a note and nobody on it leaves CURRENT');
+  assert.match(current, /^- #500 /m, 'a task with only a note and nobody on it still holds its lane, so it is in CURRENT');
   assert.match(current, /^- #501 Programme task 2: shared service behaviour/m);
-  assert.match(current, /^\*\*Attention: \d+ new, 0 acknowledged, 1 in the work queue, 106 waiting on you\*\* · Holds: 7 · Full list: `programme\.cjs attention`$/m, 'the seven started tasks nobody is on');
+  assert.match(current, /^\*\*Attention: \d+ new, 0 acknowledged, 1 in the work queue, 106 waiting on you\*\* · Holds: 0 · Full list: `programme\.cjs attention`$/m, 'the started tasks hold their lanes, so none is a hold');
   assert.ok(current.length < 1500, `CURRENT is ${current.length} characters`);
 });
 

@@ -32,12 +32,12 @@ const slotsOf = result => sectionOf(result, SLOTS);
 const PICKS = [{ issue: 6, pr: null }, { issue: 9, pr: null }, { issue: 11, pr: null }, { issue: 14, pr: null }, { issue: 15, pr: null }, { issue: 17, pr: null }];
 
 // A controller chat whose open task work is `prs` open task pull requests (none ready: no review yet) plus
-// `builds` (as the cache holds them), with the cached pick order and lanes uncapped.
+// `builds` (as the cache holds them), with the cached pick order and 9 lanes, Toolkit's default.
 function slotsCase(t, { prs, builds, picks = PICKS, net = [] }) {
   const fx = fixture(t).controller().writeTranscript().desktop();
   fx.lanes = { in_use: prs.length, picks, chores: { items: [], count: 0 }, held: [], builds };
   fx.net(net);
-  fx.deps.liveLanes = () => 'uncapped';
+  fx.deps.liveLanes = () => 9;
   fx.github.mainContexts = GREEN_RUN;
   for (const number of prs) fx.github.addPr(number, { head: String(number % 10).repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 3 * HOUR), branch: `toolkit/task-${number}` });
   return fx;
@@ -119,7 +119,7 @@ test('S-5 a cache with no builds (an older Toolkit wrote it) is a read to repair
   assert.match(JSON.stringify(unread.run().output), /does not hold the builds the open-PR cap counts \(the last pass could not read it\)/);
   // No lanes part ever written (the cloud sweep holds the parent): nothing is said, as the free-lane check says nothing.
   const none = fixture(t).controller().writeTranscript().desktop().net([]);
-  none.deps.liveLanes = () => 'uncapped';
+  none.deps.liveLanes = () => 9;
   none.github.addPr(21, { head: '1'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 3 * HOUR), branch: 'toolkit/task-21' });
   assert.equal(cache.readCache(none.repository, { home: none.home }).lanes_unknown, 'NOT_RECORDED');
   assert.doesNotMatch(JSON.stringify(none.run().output), /build slot|open-PR cap/);

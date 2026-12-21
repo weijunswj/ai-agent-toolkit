@@ -85,13 +85,6 @@ function start(fx, source, { env = {}, governance = GOV, cwd = fx.repo, extra = 
   return output.hookSpecificOutput?.additionalContext || '';
 }
 
-// No lane cap (INT-TK421-1673): the lanes line says so. Red on cac1ca1: the settings refused uncapped.
-test('T1b with no lane cap the lanes line says no cap', () => {
-  const fx = fixture({ cache: CONTROLLER_CACHE, liveLanes: 'uncapped' });
-  const block = start(fx, 'compact');
-  assert.ok(block.includes('\n- Lanes: 3 in use, no lane cap; started tasks with rows left #1708, #1709; next picks #1705, #1706 (PR #1855).'), block);
-});
-
 test('T1 compact in a governed repository, owner-started controller chat: the block names lanes, owner steps and held landings', () => {
   const fx = fixture({ cache: CONTROLLER_CACHE, liveLanes: 5 });
   const context = start(fx, 'compact');
@@ -184,7 +177,7 @@ test('T5 an unreadable or malformed record gives the one fail-open line, the gov
   const gates = fixture({ cache: CONTROLLER_CACHE });
   fs.writeFileSync(attention.cacheFile(REPOSITORY, { home: gates.home }).replace(/\.json$/, '.gates'), 'not a folder');
   const context = start(gates, 'compact');
-  assert.ok(context.startsWith(`${GOV}\n\n${HEADER}`) && context.includes('\n- Lanes: 3 in use, no lane cap;') && context.includes('\n- Toolkit could not read this computer\'s records for this chat; read live state before acting.'), context);
+  assert.ok(context.startsWith(`${GOV}\n\n${HEADER}`) && context.includes('\n- Lanes: 3 in use of 9 live;') && context.includes('\n- Toolkit could not read this computer\'s records for this chat; read live state before acting.'), context);
 });
 
 test('T6 governance text near the 10,000-byte cap: block lines drop lowest priority first, the governance text never shortens', () => {

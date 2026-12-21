@@ -66,7 +66,7 @@ function fixture({ minToolkit = readers.PARALLEL_JOBS_READERS_SINCE || '3.337.0'
   const fx = { github, store, binding, attentionDir: tmp(), sessionsDir: tmp(), output: '' };
   const lanesDir = tmp();
   fx.lanes = live => { fx.lanesHome = laneSettingsHome({ repository: REPOSITORY, directory: lanesDir, live, repositoryId: 'parallel-jobs' }); };
-  fx.lanes('uncapped');
+  fx.lanes(9);
   fx.parent = () => store.read('parent', 421).doc;
   fx.child = (issue = TASK) => store.read('child', issue).doc;
   fx.deps = () => ({ transport: github, binding, originUrl: 'https://github.com/acme/app.git', settingsHome: fx.lanesHome, repoRoot: tmp(), toolkitVersion: '9.9.9', lockFile: path.join(tmp(), 'pass.lock'),
@@ -350,24 +350,24 @@ test('each job is bound by its own assignment, and a checkpoint of one is never 
   assert.equal(refused.error?.code, 'STALE_ASSIGNMENT', 'an ended assignment binds nobody');
 });
 
-test('each job takes one lane, and each build one build slot', () => {
+// INT-TK1808-4 (#1808 row 180): a lane is a task, so two builders on one task hold one lane. Red on 5c7124e: each
+// working chat took a lane, so the other task's plan was refused at a cap of 2.
+test('red-first (#1808 row 180): a task takes one lane whatever its jobs, and each build one build slot', () => {
   const fx = fixture();
   fx.lanes(2);
   fx.ok(assign('g1-a1'));
   fx.ok(launched('g1-a1', 'chat-a'));
   fx.ok(assign('g1-b1', 'G1', 'beta'));
   fx.ok(launched('g1-b1', 'chat-b'));
-  const { error } = fx.run(['assign', '--issue', String(OTHER), '--role', 'G0', '--assignment', 'g0-c1']);
-  assert.equal(error?.code, 'LANE_CAP', error?.message || 'a third lane was handed out');
-  fx.refuses('LANE_CAP', assign('g0-d1', 'G0', 'gamma'));
+  fx.ok(`assign --issue ${OTHER} --role G0 --assignment g0-c1`);
+  const { error } = fx.run(['assign', '--issue', String(THIRD), '--role', 'G0', '--assignment', 'g0-t1']);
+  assert.equal(error?.code, 'LANE_CAP', error?.message || 'a third task was handed a lane');
   // The attention cache the turn-end check reads holds both builds, and each goes when its own job ends.
   assert.equal(fx.run(['attention'], []).error, null);
   const builds = () => cache.readCache(REPOSITORY, { attentionDir: fx.attentionDir }).lanes.builds.map(entry => entry.issue);
   assert.deepEqual(builds(), [TASK, TASK]);
   fx.ok(`interrupt --issue ${TASK} --slice beta --reason lost`);
   assert.deepEqual(builds(), [TASK], 'the other build keeps its slot');
-  fx.ok(`gate-session --issue ${TASK} --assignment g1-b1 --closed`);
-  fx.ok(`assign --issue ${OTHER} --role G0 --assignment g0-c1`);
 });
 
 test('the open build cap counts every slice at build', () => {
@@ -511,37 +511,6 @@ test('H1 proof: the slice\'s own checkpoint return is captured', () => {
   assert.deepEqual(findings.filter(finding => finding.code === 'JOURNAL_INVALID').map(finding => finding.detail), []);
 });
 
-// One finished build whose review nobody started, at a cap of two with the other lane at work.
-function reviewWaits() {
-  const fx = fixture(); fx.lanes(2);
-  fx.pr(TASK_PR, TASK_HEAD); fx.tracks(TASK_PR);
-  fx.ok(assign('g1-a1'), '--for-pr', String(TASK_PR)); fx.ok(launched('g1-a1', 'chat-a'));
-  fx.ok(`assign --issue ${OTHER} --role G0 --assignment g0-o1`);
-  fx.ok(`return --issue ${TASK} --record r1 --assignment g1-a1 --at-head ${TASK_HEAD}`);
-  return fx;
-}
-test('M1 control: a new plan on another task leaves the waiting review its lane', () => {
-  assert.equal(run(reviewWaits(), `assign --issue ${THIRD} --role G0 --assignment g0-n1`).error?.code, 'LANE_CAP');
-});
-test('M1 proof: a new slice of the same task leaves it too', () => {
-  assert.equal(run(reviewWaits(), assign('g0-n1', 'G0', 'gamma')).error?.code, 'LANE_CAP');
-});
-
-test('M1 proof: two finished builds of one task hold two lanes for their reviews, as on two tasks', () => {
-  const start = same => {
-    const fx = fixture(); const other = same ? TASK : OTHER;
-    fx.pr(TASK_PR, TASK_HEAD); fx.pr(SECOND_PR, SECOND_HEAD, same ? {} : { body: `Refs #${OTHER}` });
-    fx.tracks(TASK_PR, same ? [SECOND_PR] : []); if (!same) fx.tracks(SECOND_PR, [], OTHER);
-    fx.ok(assign('g1-a1'), '--for-pr', String(TASK_PR));
-    fx.ok(same ? assign('g1-b1', 'G1', 'docs') : `assign --issue ${OTHER} --role G1 --assignment g1-b1`, '--for-pr', String(SECOND_PR));
-    fx.ok(`return --issue ${TASK} --record ra --assignment g1-a1 --at-head ${TASK_HEAD}`);
-    fx.ok(`return --issue ${other} --record rb --assignment g1-b1 --at-head ${SECOND_HEAD}`);
-    fx.lanes(2);
-    return run(fx, `assign --issue ${THIRD} --role G0 --assignment g0-n1`).error?.code ?? 'started';
-  };
-  assert.deepEqual({ twoTasks: start(false), oneTask: start(true) }, { twoTasks: 'LANE_CAP', oneTask: 'LANE_CAP' });
-});
-
 // A train review on its own slice whose verdict is FAIL, returned with no --at-head, beside the task's own job.
 function trainReturn(mainReturnHead) {
   const fx = fixture();
@@ -673,25 +642,12 @@ test('a return that names no head is judged by its own job\'s pull request, and 
   assert.deepEqual(fx.child().review.verdicts.map(entry => entry.head), [TASK_HEAD]);
 });
 
-test('the queue page, the takeover\'s free lanes and the attention cache count the same reviews due, one per slice', () => {
+test('the review findings name each slice\'s finished build with its own pull request', () => {
   const fx = fixture();
   fx.pr(TASK_PR, TASK_HEAD); fx.pr(SECOND_PR, SECOND_HEAD); fx.tracks(TASK_PR, [SECOND_PR]);
   fx.ok(assign('g1-a1'), '--for-pr', String(TASK_PR)); fx.ok(assign('g1-b1', 'G1', 'docs'), '--for-pr', String(SECOND_PR));
   fx.ok(`return --issue ${TASK} --record ra --assignment g1-a1 --at-head ${TASK_HEAD}`);
   fx.ok(`return --issue ${TASK} --record rb --assignment g1-b1 --at-head ${SECOND_HEAD}`);
-  fx.lanes(3);
-  const now = new Date(fx.github.clock).toISOString();
-  assert.deepEqual(state.reviewsDue(fx.parent(), docsOf(fx), now), [TASK, TASK]);
-  fx.output = '';
-  cli.main(['show', '--queue'], fx.deps());
-  assert.match(fx.output, /Reviews that go first: #424 slice main, #424 slice docs \(a finished build waits\)/);
-  assert.equal(fx.run(['attention'], []).error, null);
-  assert.deepEqual(cache.readCache(REPOSITORY, { attentionDir: fx.attentionDir }).lanes.reviews, [TASK, TASK]);
-  // One lane is left for a new plan; a fix round of one of the two takes the place of its own review, not the other's.
-  fx.ok(`assign --issue ${OTHER} --role G0 --assignment g0-o1`);
-  const { error } = run(fx, `assign --issue ${THIRD} --role G0 --assignment g0-n1`);
-  assert.match(error?.message || '', /The review of #424 slice main, #424 slice docs goes before/);
-  // The review findings name each slice with its own pull request.
   const due = sweep(fx).findings.filter(entry => entry.code === 'REVIEW_DUE').map(entry => entry.detail);
   assert.ok(due.some(text => text.includes(`PR #${TASK_PR}, slice main`)) && due.some(text => text.includes(`PR #${SECOND_PR}, slice docs`)), due.join(' | ') || 'no REVIEW_DUE');
 });

@@ -597,7 +597,7 @@ class MemoryTidy {
     let lanes = null;
     try {
       const value = this.#lanes(repository.main);
-      if (value === 'uncapped' || (Number.isSafeInteger(value) && value > 0)) lanes = value;
+      if (Number.isSafeInteger(value) && value > 0) lanes = value;
       else notes.push(value === undefined ? 'lane counts were not checked: this checkout has no remote, so no controller settings belong to it' : 'lane counts were not checked: this computer\'s controller settings file for this repository is damaged or names another repository');
     } catch { notes.push('lane counts were not checked: the controller settings could not be read'); }
     return { record: { holder, epoch, lanes, note: notes.join('; ') || null }, controller: holder !== null, lanes: lanes !== null, failure };
@@ -718,7 +718,7 @@ class MemoryTidy {
     if (!exactKeys(work, ['tied', 'read', 'closed', 'note']) || ![work.tied, work.read, work.closed].every(Number.isSafeInteger) || !(work.note === null || plain(work.note, 400))) problems.push('The workarounds record is not the one check wrote. Run check again.');
     const record = sheet.programme;
     if (!exactKeys(record, PROGRAMME_KEYS) || !(record.holder === null || plain(record.holder, 100)) || !(record.epoch === null || Number.isSafeInteger(record.epoch))
-      || !(record.lanes === null || record.lanes === 'uncapped' || Number.isSafeInteger(record.lanes)) || !(record.note === null || plain(record.note, 600))) problems.push('The programme record is not the one check wrote. Run check again.');
+      || !(record.lanes === null || Number.isSafeInteger(record.lanes)) || !(record.note === null || plain(record.note, 600))) problems.push('The programme record is not the one check wrote. Run check again.');
     for (const row of sheet.notes) {
       if (!validFlags(row)) problems.push(`Row ${row.n} (${row.file}): its flags are not the ones check wrote. Run check again.`);
       problems.push(...this.#noteProblems(row, folders, now.lines.get(row.n)));
@@ -1256,7 +1256,7 @@ function flagLines(row, programme) {
     out.push(`  - **Its fix task${closed.length > 1 ? 's' : ''} ${closed.join(', ')} ${closed.length > 1 ? 'have' : 'has'} closed**${row.verdict === 'outdated' ? ' and the agent checked that this release has the fix' : ''}`);
   }
   if (named['controller-superseded']) out.push(`  - **Names an earlier controller:** ${named['controller-superseded'].join(', ')} (the parent is held by ${programme.holder}${programme.epoch === null ? '' : ` at epoch ${programme.epoch}`})`);
-  if (named['lane-count']) out.push(`  - **Names a different lane count:** ${named['lane-count'].join('; ')} (this computer's controller settings: ${programme.lanes === 'uncapped' ? 'no lane cap' : `${programme.lanes} live lanes`})`);
+  if (named['lane-count']) out.push(`  - **Names a different lane count:** ${named['lane-count'].join('; ')} (this computer's controller settings: ${programme.lanes} live lanes)`);
   const paths = (named['missing-path'] || []).filter(item => !(row.evidence && row.evidence.missing_path === item));
   if (paths.length) out.push(`  - **Names a Toolkit path this release lacks:** ${paths.map(item => `\`${item}\``).join(', ')}`);
   return out;

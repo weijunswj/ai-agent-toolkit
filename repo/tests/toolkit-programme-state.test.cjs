@@ -667,7 +667,7 @@ test('the Programme Graph sorts every open task by queue number, whatever its st
   const rows = graphOf(parent, children).split('\n').filter(line => /^\|[^|]*\|#\d+\|/.test(line)).map(line => line.slice(1, -1).split('|'));
   const table = rows.map(row => `${row[1]} ${row[2]}`);
   assert.deepEqual(table, [
-    '#2 WORKING · NEXT UP',
+    '#2 WORKING · IN PROGRESS',
     '#5 BLOCKED',
     '#8 QUEUED',
     '#4 WORKING · IN PROGRESS',
@@ -757,9 +757,10 @@ test('the generated CURRENT summary is slim: work a session is at on, with its P
     '- #1 Task 1 · PR #541 · G1',
     '- #2 Task 2 · PR #543 · G1, then Agent: UAT on PR #543', // the G1 at work is the current step; the owed UAT comes after it, the agent's first
     '- #4 Task 4 · G2, then Blocked: needs the key', // a blocker is not an owner step; the gate at work keeps the task in flight
+    '- #5 Task 5 · Note: waits for #4 (replace with a readable blocker)', // a note frees no lane, so the task keeps it (#1808 row 180)
     '',
-    '**Attention: clear** · Holds: 2 · Full list: `programme.cjs attention`',
-  ].join('\n'), 'a decision owed by the owner (#3) and a task with only a note (#5) are holds; queued work and next actions show in the graph and on the task pages; a finished task is never a hold');
+    '**Attention: clear** · Holds: 1 · Full list: `programme.cjs attention`',
+  ].join('\n'), 'a decision owed by the owner (#3) is a hold, and a task with only a note (#5) holds its lane; queued work and next actions show in the graph and on the task pages; a finished task is never a hold');
   const empty = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes: [] });
   const idle = state.renderCurrentBlockBody(empty, new Map(), new Map(), BOARD_NOW, null, factsFor(empty, new Map()));
   assert.match(idle, /\*\*In progress\*\*\n- None\.\n\n\*\*Attention: clear\*\* · Holds: 0 · /);

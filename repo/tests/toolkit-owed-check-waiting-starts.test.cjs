@@ -50,7 +50,7 @@ function slotsCase(t, { owner = false, then = fx => fx } = {}) {
   opens(fx, { owner, hoursAgo: 0.5 }).writeTranscript().desktop();
   fx.lanes = { in_use: 6, picks: PICKS, chores: { items: [], count: 0 }, held: [], builds: [{ issue: 30, pr: null }] };
   fx.net([]);
-  fx.deps.liveLanes = () => 'uncapped';
+  fx.deps.liveLanes = () => 9;
   fx.github.mainContexts = GREEN_RUN;
   for (const number of [21, 22, 23, 24, 25]) fx.github.addPr(number, { head: String(number % 10).repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 3 * HOUR), branch: `toolkit/task-${number}` });
   return fx;
@@ -247,9 +247,9 @@ test('#2069 S2 G0 4: a free lane\'s pick whose start waits moves to the next pic
     const fx = opens(fixture(t).controller(), { owner: false, hoursAgo: 3 });
     then(fx);
     opens(fx, { owner: false, hoursAgo: 0.5 }).writeTranscript().desktop();
-    fx.lanes = { in_use: 12, picks: [{ issue: 6, pr: 60 }, { issue: 9, pr: null }, { issue: 11, pr: null }], chores: { items: [], count: 0 }, held: [] };
+    fx.lanes = { in_use: 2, picks: [{ issue: 6, pr: 60 }, { issue: 9, pr: null }, { issue: 11, pr: null }], chores: { items: [], count: 0 }, held: [] };
     fx.net([]);
-    fx.deps.liveLanes = () => 'uncapped';
+    fx.deps.liveLanes = () => 9;
     fx.github.mainContexts = GREEN_RUN;
     fx.github.addPr(60, { head: HEAD, contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR), files: ['repo/scripts/a.cjs'] });
     fx.github.addComment(60, { body: `Toolkit-G2: PASS ${HEAD} tier=RISKY\n${ROUTE}\nLows: 0\nMediums: 0`, association: 'OWNER' });

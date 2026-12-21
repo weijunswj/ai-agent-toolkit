@@ -46,16 +46,15 @@ function governanceStarts(cache, tasks) {
 
 // Governance setup goes first (#1546 row 161, INT-TK421-1768): with every lane in use, the chat of the working
 // lane with the highest queue number pauses (its turn stops; it keeps its context) so the task a governance row
-// waits on can start in its lane, and it is resumed once that gate is done. With no lane cap no lane is ever
-// full; lanes that cannot be read are the free-lane check's note. `liveLanes` reads the lane cap.
+// waits on can start in its lane, and it is resumed once that gate is done. Lanes that cannot be read are the
+// free-lane check's note. `liveLanes` reads the lane cap.
 // A lane already paused for that task (`paused`, toolkit-owed-check-paused.cjs) is enough: no second one is named.
 function governancePause({ cache, governed, liveLanes, paused = [] }) {
   if (!governed.length || !cache?.lanes || paused.some(entry => entry.for === governed[0])) return [];
   let live = null;
   try { live = liveLanes(); } catch { live = null; }
   if (!Number.isInteger(live)) return [];
-  const reviews = cache.lanes.reviews || [];
-  if (live - cache.lanes.in_use - reviews.length > 0) return [];
+  if (live - cache.lanes.in_use > 0) return [];
   const others = cache.lanes.working.filter(entry => !governed.includes(entry.issue));
   if (!others.length) return [];
   const top = others.every(entry => entry.queue !== null) ? others.reduce((best, entry) => (entry.queue > best.queue ? entry : best)) : null;

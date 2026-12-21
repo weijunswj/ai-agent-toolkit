@@ -259,6 +259,7 @@ test('the done line names each gate and the free build slots with the tasks to s
   assert.ok(done.result.owed.at(-1).startsWith('Start #512, #513, #514, #515, #516 now: 5 build slots free'));
 });
 
+// #1808 row 180: task #510 has its own pull request open, so it holds one of the lanes; at a cap of 2 one is left.
 test('a numeric lane setting limits the starts, a full cap names none, and a ready pull request is landed, not rebuilt', () => {
   const { TakeoverWork, slotsLine: lineOf } = require('../../skills/github-program-reconciler/scripts/programme-takeover-work.cjs');
   const tasks = {};
@@ -269,16 +270,17 @@ test('a numeric lane setting limits the starts, a full cap names none, and a rea
   const read = lanes => new TakeoverWork({ store: fx.other(), transport: fx.github, repository: REPO, binding: fx.binding, now: fx.now() }).read(fx.parentDoc(), { lanes }).slots;
   const slotsLine = slots => lineOf({ slots, unread: {} });
   const two = read(2);
-  assert.deepEqual([two.lanes_free, two.start.length, two.start.includes(510)], [2, 2, false]);
-  assert.match(slotsLine(two), /^build slots: 1 of 9 in use, 8 free \(2 live lanes free\): start #51\d, #51\d now$/);
+  assert.deepEqual([two.lanes_free, two.start.length, two.start.includes(510)], [1, 1, false]);
+  assert.match(slotsLine(two), /^build slots: 1 of 9 in use, 8 free \(1 live lane free\): start #51\d now$/);
   assert.deepEqual(two.land, [{ issue: 510, pr: 900 }]);
-  assert.equal(read('uncapped').lanes_free, null);
+  assert.equal(read(9).lanes_free, 8);
+  assert.equal(read(null).lanes_free, null, 'a settings file that cannot be used: not known');
   // Their own draft is still being built: nothing to land yet.
   fx.github.prs.get(900).isDraft = true;
-  assert.deepEqual(read('uncapped').land, []);
+  assert.deepEqual(read(9).land, []);
   fx.github.prs.get(900).isDraft = false;
   for (let number = 901; number < 910; number += 1) fx.github.addPr(number, { head: 'd'.repeat(40), body: 'Refs #511', branch: `b-${number}` });
-  assert.equal(slotsLine(read('uncapped')), 'build slots: 10 of 9 in use');
+  assert.equal(slotsLine(read(9)), 'build slots: 10 of 9 in use');
 });
 
 test('a failed pull request read hides no gate, and the takeover says the slots were not read', () => {
