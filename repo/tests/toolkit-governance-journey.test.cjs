@@ -532,7 +532,7 @@ test('step 7 shows the one App command, says not done yet until the App reads ba
   const seeds = [], starts = [];
   let body = 'Programme parent.';
   const readers = { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), parentHolder: () => (seeds.length ? { holder: 'toolkit-setup' } : null),
-    parentSeed: (root, catalogue) => { seeds.push(catalogue); return { ok: true }; }, sweepStarter: slug => { starts.push(slug); return true; }, sweepRunReader: () => null, parentPageReader: () => body };
+    parentSeed: (root, catalogue) => { seeds.push(catalogue); return { ok: true }; }, sweepStarter: slug => { starts.push(slug); return { ok: true }; }, sweepRunReader: () => null, parentPageReader: () => body };
   const noApp = await setupRun(ctx, { ...readers, appReader: appAnswer(false) });
   assert.deepEqual(headings(noApp.out), [6, 7], "step 6 is said as setup passes it");
   assert.match(noApp.out, /^\*\*Next: run the command above in PowerShell, press Enter, click Create and Install on GitHub, then say done\.\*\*$/m);
@@ -571,7 +571,7 @@ test('a parent a controller already holds is left as it is: nothing written or s
   const ctx = pastStep5(t);
   const seeds = [], starts = [];
   const drawn = await setupRun(ctx, { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appAnswer(true), parentHolder: () => ({ holder: 'desk-controller-2' }),
-    parentSeed: (root, catalogue) => { seeds.push(catalogue); return { ok: true }; }, sweepStarter: slug => { starts.push(slug); return true }, sweepRunReader: () => null, parentPageReader: () => DRAWN });
+    parentSeed: (root, catalogue) => { seeds.push(catalogue); return { ok: true }; }, sweepStarter: slug => { starts.push(slug); return { ok: true }; }, sweepRunReader: () => null, parentPageReader: () => DRAWN });
   assert.equal(drawn.code, 0, drawn.out);
   assert.deepEqual([seeds, starts], [[], []]);
   assert.doesNotMatch(drawn.out, /^\| Controller \|/m);
@@ -580,7 +580,7 @@ test('a parent a controller already holds is left as it is: nothing written or s
 
 test('step 7 stops when the parent state cannot be written or GitHub cannot be read, and never draws on a guess', async t => {
   const ctx = pastStep5(t);
-  const base = { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appAnswer(true), sweepStarter: () => true, sweepRunReader: () => null, parentPageReader: () => DRAWN };
+  const base = { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appAnswer(true), sweepStarter: () => ({ ok: true }), sweepRunReader: () => null, parentPageReader: () => DRAWN };
   const refused = await setupRun(ctx, { ...base, parentHolder: () => null, parentSeed: () => ({ ok: false, code: 'PASS_RUNNING' }) });
   assert.equal(refused.code, 2);
   assert.match(refused.out, /^Stopped: the parent's programme state could not be written: another programme pass is running on this computer \(PASS_RUNNING\)\.\n\n\*\*Next: say toolkit governance again in a moment\.\*\*$/m);
@@ -594,7 +594,7 @@ test('a first sweep that finishes without drawing the parent stops with its run 
   const starts = [];
   let run = null;
   const readers = { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appAnswer(true), parentHolder: () => ({ holder: 'toolkit-setup' }),
-    parentSeed: () => ({ ok: true }), sweepStarter: slug => { starts.push(slug); return true; }, sweepRunReader: () => run, parentPageReader: () => 'Programme parent.' };
+    parentSeed: () => ({ ok: true }), sweepStarter: slug => { starts.push(slug); return { ok: true }; }, sweepRunReader: () => run, parentPageReader: () => 'Programme parent.' };
   const now = () => new Date().toISOString();
   const first = await setupRun(ctx, readers);
   assert.match(first.out, /^Running: the first sweep is drawing parent issue #3./m);
@@ -654,7 +654,7 @@ test('a repository governed before setup wrote the parent state gets it from set
   const seeds = [], starts = [];
   let body = 'Programme parent.';
   const readers = { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appAnswer(true), parentHolder: () => (seeds.length ? { holder: 'toolkit-setup' } : null),
-    parentSeed: (root, catalogue) => { seeds.push(catalogue); return { ok: true }; }, sweepStarter: slug => { starts.push(slug); return true; }, sweepRunReader: () => null, parentPageReader: () => body };
+    parentSeed: (root, catalogue) => { seeds.push(catalogue); return { ok: true }; }, sweepStarter: slug => { starts.push(slug); return { ok: true }; }, sweepRunReader: () => null, parentPageReader: () => body };
   const first = await setupRun(ctx, readers);
   assert.equal(first.code, 0, first.out);
   assert.deepEqual(headings(first.out), [6, 7], 'its finish is done, so setup goes on at step 6, then 7');
@@ -770,7 +770,7 @@ test('setup --wait waits on a running sweep by itself, prints nothing meanwhile,
   let reads = 0, started = false;
   const run = { status: 'in_progress', conclusion: '', url: 'https://github.com/example-owner/example-repo/actions/runs/9', created_at: new Date().toISOString() };
   const readers = { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appAnswer(true), parentHolder: () => ({ holder: 'toolkit-setup' }),
-    parentSeed: () => ({ ok: true }), sweepStarter: () => { started = true; return true; }, sweepRunReader: () => (started ? run : null),
+    parentSeed: () => ({ ok: true }), sweepStarter: () => { started = true; return { ok: true }; }, sweepRunReader: () => (started ? run : null),
     // The start read it twice (before its sweep and after) and each pass reads it once: drawn on the wait's third pass.
     parentPageReader: () => (++reads > 4 ? DRAWN : 'Programme parent.'), waitClock: clock };
   const start = await setupRun(ctx, readers);
@@ -791,7 +791,7 @@ test('setup --wait ends at its limit with the stop line and the run link, never 
   let started = false;
   const run = { status: 'in_progress', conclusion: '', url: 'https://github.com/example-owner/example-repo/actions/runs/9', created_at: new Date().toISOString() };
   const readers = { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appAnswer(true), parentHolder: () => ({ holder: 'toolkit-setup' }),
-    parentSeed: () => ({ ok: true }), sweepStarter: () => { started = true; return true; }, sweepRunReader: () => (started ? run : null), parentPageReader: () => 'Programme parent.', waitClock: clock };
+    parentSeed: () => ({ ok: true }), sweepStarter: () => { started = true; return { ok: true }; }, sweepRunReader: () => (started ? run : null), parentPageReader: () => 'Programme parent.', waitClock: clock };
   await setupRun(ctx, readers);
   const waited = await setupRun(ctx, readers, ['setup', '--wait']);
   assert.equal(waited.code, 2, waited.out);
@@ -829,7 +829,7 @@ test('setup --wait that started on step 5 shows every step it passed: step 5 don
   const readers = { rulesetReader: () => ({ ok: false, reason: 'plan-has-no-rulesets' }), protectionReader: () => ({ ok: false, reason: 'plan-has-no-protection' }), securityReader: freeSecurity(ctx),
     permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appAnswer(true),
     parentHolder: () => (seeds.length ? { holder: 'toolkit-setup' } : null), parentSeed: (root, catalogue) => { seeds.push(catalogue); return { ok: true }; },
-    sweepStarter: () => true, sweepRunReader: () => run, parentPageReader: () => 'Programme parent.', waitClock: clock };
+    sweepStarter: () => ({ ok: true }), sweepRunReader: () => run, parentPageReader: () => 'Programme parent.', waitClock: clock };
   const before = await setupRun(ctx, readers);
   assert.match(before.out, /^Running: another governance setup run is working here\./m, before.out);
   const waited = await setupRun(ctx, readers, ['setup', '--wait']);
@@ -876,7 +876,7 @@ const ACTIONS_LESS = Object.fromEntries(Object.entries(ALL_PERMISSIONS).filter((
 function sweepWorld(appReader) {
   const world = { starts: 0, seeds: 0, run: null, refused: false };
   world.readers = reader => ({ permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: reader || appReader, parentHolder: () => (world.seeds ? { holder: 'toolkit-setup' } : null),
-    parentSeed: () => { world.seeds += 1; return { ok: true }; }, sweepStarter: () => { world.starts += 1; return true; }, sweepRunReader: () => world.run,
+    parentSeed: () => { world.seeds += 1; return { ok: true }; }, sweepStarter: () => { world.starts += 1; return { ok: true }; }, sweepRunReader: () => world.run,
     sweepRefusal: () => world.refused, parentPageReader: () => 'Programme parent.' });
   return world;
 }

@@ -195,12 +195,14 @@ class WeaknessTasks {
   }
 
   // A task filed before and still open: named again, and linked under the parent when it has no parent
-  // at all (an earlier link failed). One under another parent stays there: the controller moved it.
+  // at all (an earlier link failed). One under another parent stays there, as `under` that issue: the
+  // controller moved it, so setup's parent record leaves it out and the first sweep never moves it back.
   #relink(repository, parent, task) {
     const open = { state: 'open', number: task.number };
     if (!Number.isSafeInteger(task.id)) return open;
     const current = this.#request('GET', `repos/${repository}/issues/${task.number}/parent`);
-    if (current.ok || current.reason !== 'not-visible') return open;
+    if (current.ok) return Number.isSafeInteger(current.value?.number) && current.value.number !== parent ? { ...open, under: current.value.number } : open;
+    if (current.reason !== 'not-visible') return open;
     const linked = this.#request('POST', `repos/${repository}/issues/${parent}/sub_issues`, { sub_issue_id: task.id });
     return linked.ok ? { state: 'relinked', number: task.number } : { state: 'unlinked', number: task.number, why: whyOf(linked.reason) };
   }
@@ -216,7 +218,8 @@ class WeaknessTasks {
   }
 
   // Each finding ({ kind, check, file, detail }) once: { finding, state, number?, parent, why? } with
-  // state 'filed' (new child under the parent), 'open' (filed before, still open), 'relinked' (open,
+  // state 'filed' (new child under the parent), 'open' (filed before, still open; `under` the issue the
+  // controller moved it to, where that is not the parent), 'relinked' (open,
   // and now linked under the parent), 'unlinked' (filed, but not linked under the parent) or
   // 'not-filed'. Nothing is written when the open list cannot be read.
   // Findings with the same key (one check's weakness said twice) share one task.
