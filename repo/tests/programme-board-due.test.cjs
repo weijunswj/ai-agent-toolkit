@@ -357,6 +357,16 @@ test('a landing finding raised while main is red names MAIN_RED', () => {
   assert.match(fx.pass().findings.find(row => row.code === 'LAND_DUE').detail, /it merges alone$/);
 });
 
+// The work queue's line for `code` on pull request 8, as `programme.cjs attention` prints it.
+function queueLine(t, fx, code) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'board-due-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let out = '';
+  cli.main(['attention'], { transport: fx.github, binding: fx.binding, originUrl: 'https://github.com/acme/app.git', repoRoot: dir,
+    toolkitVersion: '3.9.0', lockFile: path.join(dir, 'pass.lock'), attentionDir: dir, environment: {}, now: () => iso(fx.now), stdout: { write: text => { out += text; } }, stderr: { write: () => {} } });
+  return out.split('\n').find(line => line.includes(` ${code} #8: `)) || out;
+}
+
 // PR 1858 G2 L5: the attention work queue prints each landing finding's next step; while MAIN_RED is open
 // that step says first that main is red, naming the finding. Red on main: it printed only LAND_DUE's
 // fixed "land it this turn".
@@ -366,22 +376,35 @@ test('the attention work queue says main is red on a landing finding while MAIN_
   fx.github.mainHead = sha('9');
   fx.github.mainContexts = RED;
   fx.pass();
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'board-due-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const queueLine = () => {
-    let out = '';
-    cli.main(['attention'], { transport: fx.github, binding: fx.binding, originUrl: 'https://github.com/acme/app.git', repoRoot: dir,
-      toolkitVersion: '3.9.0', lockFile: path.join(dir, 'pass.lock'), attentionDir: dir, environment: {}, now: () => iso(fx.now), stdout: { write: text => { out += text; } }, stderr: { write: () => {} } });
-    return out.split('\n').find(line => / LAND_DUE #8: /.test(line)) || out;
-  };
+  const line = () => queueLine(t, fx, 'LAND_DUE');
   const red = fx.parent().attention.find(row => row.code === 'MAIN_RED' && row.state === 'new');
   assert.ok(red, JSON.stringify(fx.parent().attention));
-  assert.ok(queueLine().endsWith(`LAND_DUE #8: Controller: main is red at 9999999 (${red.id} MAIN_RED): fix main first and land nothing on it until it is green; then land it this turn (\`node <Toolkit>/repo/scripts/toolkit-merge-train.cjs find --pr <n> --out <file>\`): one alone (auto-merge: \`toolkit-auto-merge-eligible.cjs\` exit 0 at its head; on exit 2 fix it, run the check again; else merge card), 2+ as a train. If not, dispose it with that reason`), queueLine());
+  assert.ok(line().endsWith(`LAND_DUE #8: Controller: main is red at 9999999 (${red.id} MAIN_RED): fix main first and land nothing on it until it is green; then land or board it as the train finder says (\`node <Toolkit>/repo/scripts/toolkit-merge-train.cjs find --pr <n> --out <file>\`). If not, dispose it with that reason`), line());
   // Green main: MAIN_RED clears and the step is the plain one.
   fx.github.mainContexts = GREEN;
   fx.now += 60000;
   fx.pass();
-  assert.match(queueLine(), /LAND_DUE #8: Controller: land it this turn \(/);
+  assert.match(line(), /LAND_DUE #8: Controller: land it this turn \(/);
+});
+
+// PR 2047 G2 L1 (task 1030 row 66). Red before: the main-red note stood before the whole landing step, so the two ran
+// to about 400 characters on the work queue, whose steps are at most 300 (findingCodeProblems).
+test('a landing step on the work queue stays within its 300 characters while MAIN_RED is open', t => {
+  for (const [code, build] of [['LAND_DUE', fx => fx], ['TRAIN_BOARD_DUE', fx => fx.train(50, [[7, sha('7')]])]]) {
+    const fx = fixture({ minToolkit: '3.229.0' });
+    build(fx);
+    fx.pr(8, { head: sha('8') }); fx.pass_(8, sha('8'));
+    fx.github.mainHead = sha('9');
+    fx.github.mainContexts = RED;
+    fx.pass();
+    const attention = fx.parent().attention;
+    const red = attention.find(row => row.code === 'MAIN_RED' && row.state === 'new');
+    const entry = attention.find(row => row.code === code && row.issue === 8);
+    assert.ok(red && entry, `${code}: ${JSON.stringify(attention)}`);
+    const step = queueLine(t, fx, code).split(` ${code} #8: `)[1];
+    assert.match(step, new RegExp(`main is red at 9999999 \\(${red.id} MAIN_RED\\): fix main first and land nothing on it`), code);
+    assert.ok(step.length <= 300, `${code}: ${step.length} characters: ${step}`);
+  }
 });
 
 test('MAIN_RED waits for readers: a binding whose min_toolkit does not read it raises none', () => {

@@ -13,7 +13,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const { SessionWaiter, StartedSessions, main } = require('../scripts/toolkit-claude-session-waiter.cjs');
-const { SESSION, SELF, CHILD, NOW, HOUR, READY_HEAD, fixture, builderCli, builderDoc, readyTurn, returnText, sectionOf, turnRows, writeSide } = require('./support/owed-check-fixture.cjs');
+const { SESSION, SELF, CHILD, NOW, HOUR, PUSH, READY_HEAD, SAVE, fixture, builderCli, builderDoc, readyTurn, returnText, sectionOf, turnRows, writeSide } = require('./support/owed-check-fixture.cjs');
 
 const SCRIPT = path.join(__dirname, '..', 'scripts', 'toolkit-claude-session-waiter.cjs');
 const ASKS = 'Sessions still at work, with nothing set to wake this chat when one returns';
@@ -23,9 +23,9 @@ const working = { lastTurnEdgeAt: NOW - 3 * HOUR, latestUserFrameAt: NOW - HOUR 
 const running = command => [{ id: 'b1', type: 'shell', status: 'running', description: 'Wait for sessions', command }];
 
 // A controller chat with two builders at work, its last turn end behind it, and the waiter it starts.
-function controller(t, { builders = [1, 2] } = {}) {
+function controller(t, { builders = [1, 2], role = 'G1' } = {}) {
   const fx = fixture(t).controller().net([]);
-  for (const n of builders) fx.launch(n, { brief: `Assignment: g1-${n}-a1`, hoursAgo: 4 }).record(n, `g1-${n}-a1`, { issue: n });
+  for (const n of builders) fx.launch(n, { gate: role, brief: `Assignment: g1-${n}-a1`, hoursAgo: 4 }).record(n, `g1-${n}-a1`, { issue: n });
   fx.writeTranscript();
   const docs = new Map(builders.map(n => [n, builderDoc(n, { ...gate(n), ...working })]));
   fx.desktop({}, [...docs.values()]);
@@ -37,8 +37,9 @@ function controller(t, { builders = [1, 2] } = {}) {
   return Object.assign(fx, {
     env, started,
     // A builder ends its turn: its transcript first, then the app's session file, as the app writes them.
-    returns(n, text = returnText({ id: `g1-${n}-r1`, head: READY_HEAD }), endedAt = NOW - MINUTE) {
-      writeSide(fx, readyTurn({ n, text, endedAt }), { cli: builderCli(n), folder: `builder-${n}` });
+    returns(n, text = returnText({ id: `g1-${n}-r1`, head: READY_HEAD }), endedAt = NOW - MINUTE) { return fx.returnsRows(n, readyTurn({ n, text, endedAt }), endedAt); },
+    returnsRows(n, rows, endedAt = NOW - MINUTE) {
+      writeSide(fx, rows, { cli: builderCli(n), folder: `builder-${n}` });
       fs.writeFileSync(path.join(fx.sessions, `${CHILD(n)}.json`), JSON.stringify({ ...docs.get(n), lastTurnEdgeAt: endedAt }));
       return fx;
     },
@@ -109,6 +110,82 @@ test('red-first (#1808): the waiter started again in the turn a return opened do
   const { text } = await again.done;
   assert.match(text, /PR #22 /);
   assert.doesNotMatch(text, /PR #21 /);
+});
+
+// Task 1030 row 136, from the builder of PR 2218 (20 Dec 2026): it closed with READY_FOR_G2 in plain words, and three
+// background calls the app had refused hours before read as jobs still running, so it was called paused 2 hours later.
+const CLOSING = `READY_FOR_G2: [PR 21](https://github.com/toolkit-test-fixture/owed/pull/21) at \`${READY_HEAD}\`, CI green.`;
+const READS = { name: 'Bash', input: { command: 'gh pr checks 21' } };
+const BACKGROUND = { name: 'Bash', input: { command: 'node .tmp/fetch-steps.cjs', run_in_background: true } };
+// The session's earlier turn: a push and a background job that still runs, or (`refused`) one the app never started.
+function pushed({ refused = false } = {}) {
+  const rows = turnRows({ from: 'message', calls: [PUSH, BACKGROUND], cli: builderCli(1), endedAt: NOW - 2 * HOUR, tag: 'early' });
+  const result = rows.flatMap(row => row.message.content).find(part => part.tool_use_id === 'early_1');
+  Object.assign(result, refused ? { is_error: true, content: 'PreToolUse:Bash hook error: Toolkit: this command is refused.' } : { content: 'Command running in background with ID: b1.' });
+  return rows;
+}
+// The turn it closes with `text`.
+function closes(text, { from = 'message', calls = [SAVE], endedAt = NOW - MINUTE } = {}) {
+  const rows = turnRows({ from, calls, cli: builderCli(1), endedAt, tag: `late_${endedAt}` });
+  rows.at(-1).message.content[0].text = text;
+  return rows;
+}
+
+for (const [name, rows, role] of [
+  ['a builder whose only open background call was refused by the app', [...pushed({ refused: true }), ...closes('The rows are built and pull request 21 is at its final head.')]],
+  ['a builder that hands over in plain words beside a running job', [...pushed(), ...closes(CLOSING)]],
+  ['a builder that hands over after only reading CI, woken by its own job', [...pushed(), ...closes(CLOSING, { from: 'task', calls: [READS] })]],
+  ['a review that gives its verdict after only reading, beside a running job', [...pushed(), ...closes(`PASS at ${READY_HEAD}.`, { from: 'task', calls: [READS] })], 'G2'],
+  ['a review that says in words that it passes, beside a running job', [...pushed(), ...closes('PR 21 passes its round 2 review on head ccccccc, with no new findings.')], 'G2'],
+]) {
+  test(`red-first (#1030 row 136): ${name} is reported at once, never as paused`, { timeout: 30000 }, async t => {
+    const fx = controller(t, { role });
+    fx.run();
+    const waiter = fx.wait({ limitMs: 8000 });
+    fx.returnsRows(1, rows);
+    const { outcome, text } = await waiter.done;
+    assert.equal(outcome, 'RETURNED');
+    assert.match(text, /\n- Gate 1: session_id \S+, its turn ended at 2026-11-23T11:59Z\n/);
+  });
+}
+
+// PR 2229 G2 M1: a review's progress line with "pass" or "fail" in lower case read as its verdict, so the controller was
+// told a review still at work had come back and it dropped from "Still at work". The review lines are real progress
+// lines of reviews still at work (20 Dec 2026); the builder line reads READY_FOR_G2 and a commit but still waits.
+for (const [text, role] of [
+  ['Head tests pass; the red-first run is still going in the background.', 'G2'],
+  ['`hostile-inputs` really ran: 7 of 7 pass, none skipped. Still running.', 'G2'],
+  ['Waiting for CI to pass before I post the verdict.', 'G2'],
+  ["Red-first: 33 of 270 fail on main's code; the rest of the run goes on.", 'G2'],
+  [`READY_FOR_G2: waiting on CI at ${READY_HEAD.slice(0, 7)} before I hand over.`, 'G1'],
+]) {
+  test(`red-first (PR 2229 G2 M1): a ${role} still at work beside its own job is no return: ${text}`, { timeout: 30000 }, async t => {
+    const fx = controller(t, { role });
+    fx.run();
+    // The look at the time limit reads every return too, so a short limit decides nothing by timing.
+    const waiter = fx.wait({ limitMs: 2000 });
+    fx.returnsRows(1, [...pushed(), ...closes(text)]);
+    const { text: said } = await waiter.done;
+    assert.doesNotMatch(said, /Gate 1: session_id \S+, its turn ended at/);
+    assert.match(said, /Still at work: Gate 1; Gate 2\./);
+  });
+}
+
+test('(#1030 row 136): a promise to hand over, and the same hand-over said again, are no return while a job runs', { timeout: 30000 }, async t => {
+  const fx = controller(t);
+  fx.run();
+  const waiter = fx.wait({ limitMs: 8000 });
+  fx.returnsRows(1, [...pushed(), ...closes(`CI runs on ${READY_HEAD}. I will send READY_FOR_G2 once it is green.`)]);
+  await pause(800);
+  assert.equal(waiter.ended, null, 'a promise is a pause');
+  fx.returnsRows(1, [...pushed(), ...closes(CLOSING)], NOW - MINUTE + 1);
+  assert.equal((await waiter.done).outcome, 'RETURNED');
+  // The controller acts on it; then the builder's own job ends and it says the same again.
+  fx.send({ to: 'gate-1' }, { hoursAgo: 30 / 3600 }).writeTranscript();
+  const again = fx.wait({ limitMs: 8000 });
+  fx.returnsRows(1, [...pushed(), ...closes(CLOSING), ...closes(CLOSING, { from: 'task', calls: [READS], endedAt: NOW })], NOW);
+  await pause(800);
+  assert.equal(again.ended, null, 'the same hand-over again');
 });
 
 test('red-first (#1808): an older waiter ends without a return, and the newer one goes on', { timeout: 30000 }, async t => {

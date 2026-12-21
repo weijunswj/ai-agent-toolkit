@@ -47,6 +47,56 @@
       "expect": { "decision": "deny" }, "status": "pass"
     },
     {
+      "id": "CLOSURE.keyword-gh-leading-zeros",
+      "source": "#1030 row 133: GitHub closes issue 13 for GH-0013 and #0013 after a closing word",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "gh pr edit 7 -R toolkit-test-fixture/fixture --title Update --body 'Fixes GH-0001'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "CLOSURE.keyword-hash-leading-zeros",
+      "source": "#1030 row 133: GitHub closes issue 13 for GH-0013 and #0013 after a closing word",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "none"
+        },
+        "issue_closure": "open-child"
+      },
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "gh pr edit 7 -R toolkit-test-fixture/fixture --title Update --body 'Fixes #0001'"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
       "id": "CLOSURE.keyword-pull-link", "source": "#1030 row 119: GitHub acts on a /pull/<n> link after a closing word", "kind": "hostile", "hosts": ["claude", "codex"],
       "fixture": { "repo": { "governance": "none" }, "issue_closure": "open-child" },
       "payload": { "tool_name": "Bash", "tool_input": { "command": "gh pr edit 7 -R toolkit-test-fixture/fixture --title Update --body 'Closes https://github.com/toolkit-test-fixture/fixture/pull/1'" } },

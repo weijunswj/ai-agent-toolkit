@@ -13,6 +13,7 @@
 // API did on 2026-10-23 right after a write; a read at a commit sha is always exact.
 
 const crypto = require('node:crypto');
+const checkFacts = require('./support/check-facts.cjs');
 
 const blobSha = text => crypto.createHash('sha1').update(`blob ${Buffer.byteLength(text)}\0${text}`).digest('hex');
 // GitHub's create-tree answer: the new root tree's own entries. A nested path shows only as its
@@ -152,7 +153,16 @@ class FakeGitHub {
     return response.json.data;
   }
 
+  // Every check run and status at a commit: the default branch's head (mainContexts) or a pull request's checks.
+  // wholeChecksRefused refuses each read of the whole list.
+  nodesAt(sha) {
+    if (sha === (this.mainHead || 'f'.repeat(40))) return this.mainContexts || [];
+    return [...this.prs.values()].find(pr => pr.rollupOid === sha)?.contexts || null;
+  }
+
   route(method, fullPath, body) {
+    const whole = fullPath === 'graphql' ? checkFacts.wholeAnswer(body.query, sha => this.nodesAt(sha), this.repository) : method === 'GET' && checkFacts.namedAnswer(fullPath, sha => this.nodesAt(sha));
+    if (whole) return this.wholeChecksRefused ? ok(502, { message: 'Bad gateway' }) : ok(200, whole);
     if (fullPath === 'graphql') return this.graphqlRoute(body);
     const [path, query = ''] = fullPath.split('?');
     const params = new URLSearchParams(query);
@@ -649,7 +659,7 @@ class FakeGitHub {
     // The login the boarding read asks for with the pull requests; viewerUnread answers without one.
     const viewer = body.query.includes('viewer{login}') ? { viewer: this.viewerUnread ? null : { login: this.login } } : {};
     if (/p\d+: pullRequest/.test(body.query) && body.query.includes('toolkitMarker')) {
-      const repository = { defaultBranchRef: { name: 'main', target: { oid: this.mainHead || 'f'.repeat(40), committedDate: this.mainCommittedAt || '2026-01-01T00:00:00Z', statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: this.mainContexts || [] } } } },
+      const repository = { defaultBranchRef: { name: 'main', target: { oid: this.mainHead || 'f'.repeat(40), committedDate: this.mainCommittedAt || '2026-01-01T00:00:00Z', statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: checkFacts.rolled(this.mainContexts || []) } } } },
         // The repository's risk-tier list at its default branch (riskTiersText), if a test sets one.
         riskTiers: typeof this.riskTiersText === 'string' ? { text: this.riskTiersText } : null, ...folder };
       for (const match of body.query.matchAll(/p(\d+): pullRequest/g)) {
@@ -657,7 +667,7 @@ class FakeGitHub {
         repository[`p${match[1]}`] = pr ? { number: pr.number, isDraft: pr.isDraft, headRefOid: pr.head, headRefName: pr.branch || '', baseRefName: pr.base || 'main', body: pr.body || '',
           files: { pageInfo: { hasNextPage: false }, nodes: (pr.files || []).map(file => ({ path: file })) },
           comments: { nodes: this.commentsOf(pr.number).slice(-100).map(comment => ({ body: comment.body, author: comment.user.login === 'ghost' ? null : { login: comment.user.login.replace(/\[bot\]$/, '') }, authorAssociation: comment.author_association, createdAt: comment.created_at, updatedAt: comment.updated_at })) },
-          commits: { nodes: [{ commit: { oid: pr.rollupOid, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: pr.hasNextPage }, nodes: pr.contexts } } } }] } } : null;
+          commits: { nodes: [{ commit: { oid: pr.rollupOid, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: pr.hasNextPage }, nodes: checkFacts.rolled(pr.contexts) } } } }] } } : null;
       }
       return ok(200, { data: { ...viewer, repository } });
     }
@@ -705,7 +715,7 @@ class FakeGitHub {
       // Like GitHub, a field is returned only when the query asks for it.
       number: pr.number, ...(/\btitle\b/.test(body.query) ? { title: pr.title || '' } : {}), body: pr.body || '', state: pr.merged ? 'MERGED' : pr.state, isDraft: pr.isDraft, merged: pr.merged, headRefOid: pr.head, baseRefName: pr.base || 'main', mergeable: 'MERGEABLE',
       mergedAt: pr.mergedAt, mergeCommit: pr.merged ? {oid:pr.head} : null,
-      commits: { nodes: [{ commit: { oid: pr.rollupOid, statusCheckRollup: { state: 'SUCCESS', contexts: { pageInfo: { hasNextPage: pr.hasNextPage }, nodes: pr.contexts } } } }] },
+      commits: { nodes: [{ commit: { oid: pr.rollupOid, statusCheckRollup: { state: 'SUCCESS', contexts: { pageInfo: { hasNextPage: pr.hasNextPage }, nodes: checkFacts.rolled(pr.contexts) } } } }] },
     } } } });
   }
 }
