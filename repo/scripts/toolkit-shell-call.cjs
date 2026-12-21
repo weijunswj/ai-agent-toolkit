@@ -150,6 +150,13 @@ const SCRIPT_RUN = /[^$`\\"'()<#{}&;|\n]+/y;
 // A shell program at the start of an argument list, and the option that hands it a script.
 const POSIX_SHELL = /^(?:bash|sh|zsh|dash|ksh)$/;
 const POWERSHELL = /^(?:pwsh|powershell)$/;
+// cmd runs what follows /c, /k or /r (an old spelling of /c), which may stand glued behind its other options (/q/c) and
+// in front of the script's first word (/cgit). CMD_PLAIN is /c or /k by itself or in front of that word, CMD_ALONE by
+// itself only.
+const CMD_RUNS = String.raw`(?:[a-z](?::[^\s/]{0,64})?\/{1,2}){0,8}[ckr]`;
+const CMD_OPTION = new RegExp(String.raw`^\/{1,2}${CMD_RUNS}(.*)$`, 'is');
+const CMD_PLAIN = /^\/{1,2}[ck]/i;
+const CMD_ALONE = /^\/{1,2}[ck]()$/i;
 const SCRIPT_OPTION = { posix: /^-[A-Za-z]*c$/, powershell: /^-(?:c|co|com|comm|comma|comman|command)$/i, cmd: /^\/[ck]$/i };
 // Backslashes are quoted too: outside quotes, one before a space or quote escapes it.
 const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
@@ -435,10 +442,19 @@ function cmdWords(words) {
   return words.map(word => (word && !/[\s"'`#{\\]/.test(word) ? word : quoteWords([word]))).join(' ');
 }
 
-// The same for an argument list that starts cmd, '' for any other.
-function cmdListWords(words) {
-  const at = words.length && programName(words[0]) === 'cmd' ? words.findIndex((word, index) => index > 0 && /^\/{1,2}[ck]$/i.test(word)) : -1;
-  return at < 0 ? '' : cmdWords(words.slice(at + 1));
+// The same for an argument list that starts cmd, after the first word `option` finds, '' for any other.
+function cmdListWords(words, option) {
+  const at = words.length && programName(words[0]) === 'cmd' ? words.findIndex((word, index) => index > 0 && option.test(word)) : -1;
+  return at < 0 ? '' : cmdWords([option.exec(words[at])[1], ...words.slice(at + 1)].filter((word, index) => index || word));
+}
+
+// Every reading of an argument list. Where cmd hands words on in quotes, that reading stands first: an open quote in the
+// plain one (`cmd /c echo "a \"b" && ...`) hides all behind it. The plain one, then the words after a /c of its own again,
+// keep what is refused for such a quote, and for a later `cmd /c` the first only prints.
+function argvReadings(words) {
+  const plain = argvText(words); const alone = cmdListWords(words, CMD_ALONE);
+  const first = [...new Set([cmdListWords(words, CMD_OPTION), alone])].filter(Boolean);
+  return [...first, [plain, alone].filter(Boolean).join('\n')].join('\n;\n');
 }
 
 // The command line an argument list runs.
@@ -524,7 +540,7 @@ class ShellCall {
       const value = named[field];
       if (value === undefined || value === null) continue;
       if (typeof value === 'string') texts.push(value);
-      else if (stringList(value)) { texts.push([argvText(value), cmdListWords(value)].filter(Boolean).join('\n')); joined.push(value.join(' ')); }
+      else if (stringList(value)) { texts.push(argvReadings(value)); joined.push(value.join(' ')); }
       else unreadable = true;
     }
     const folders = [];
@@ -1038,6 +1054,24 @@ function executableCommands(text, depth = 0, context = {}) {
   // brace budget for every reading of its parts (nested and placed scripts, heredoc headers).
   if (!context.placements) context = { ...context, placements: { steps: 2048, chars: 2 * 1024 * 1024 } };
   if (!context.braces) context = { ...context, braces: braceBudget(text) };
+  if (!context.reads) context = { ...context, reads: new Map() };
+  // Shells inside one another ask for the same text many times over (`cmd //c "a b" /c cmd //c ...`): it is read once for
+  // each way to read it. Asked for again, it spends what its read spent, so a limit refuses what it always did.
+  const { placements, braces, reads } = context;
+  // Standing behind another program marks the commands and changes nothing else in their reading.
+  if (context.hidden) return executableCommands(text, depth, { ...context, hidden: false }).map(one => ('hidden' in one ? { ...one, hidden: true } : one));
+  const key = `${depth} ${Object.keys(context).filter(name => context[name] && typeof context[name] !== 'object').sort()} ${text}`;
+  const spent = reads.get(key);
+  if (spent && braces.left > spent.left && placements.steps >= spent.steps && placements.chars >= spent.chars) {
+    braces.left -= spent.left; placements.steps -= spent.steps; placements.chars -= spent.chars;
+    return spent.commands;
+  }
+  const { left } = braces; const { steps, chars } = placements;
+  const commands = readCommands(text, depth, context);
+  reads.set(key, { commands, left: left - braces.left, steps: steps - placements.steps, chars: chars - placements.chars });
+  return commands;
+}
+function readCommands(text, depth, context) {
   if (context.uncertainShell || context.cmd) text = text.replace(/\^\r?\n/g, ' ');
   const { clean, docs, nested } = readScript(text, context);
   // pipedOut belongs to this text alone, not to the scripts read inside it.
@@ -1082,7 +1116,7 @@ function executableCommands(text, depth = 0, context = {}) {
     if (/^(?:export|unset)$/i.test(words[0]) && words.slice(1).some(word => /^GH_REPO(?:=|$)/.test(word))) movesTarget = true;
     if (MOVES_TARGET.test(words[0] + ' ') || /^\$env:GH_REPO$/i.test(words[0])) movesTarget = true;
     const program = programName(words[0]);
-    let script = null; let outerExpansion = Boolean(context.outerExpansion); const alsoRuns = []; let doubled = false;
+    let script = null; let outerExpansion = Boolean(context.outerExpansion); const alsoRuns = []; let doubled = false; let standing = false;
     if (/^(?:start-process|saps|start)$/i.test(program)) {
       const start = startProcess(words, expanding, masked, command.offsets.slice(command.words.length - words.length));
       movesTarget ||= start.movesTarget;
@@ -1090,7 +1124,7 @@ function executableCommands(text, depth = 0, context = {}) {
       script = start.script;
     } else if (SHELLS.test(words[0])) {
       const kind = POSIX_SHELL.test(program) ? 'posix' : POWERSHELL.test(program) ? 'powershell' : 'cmd';
-      const scriptOption = kind === 'posix' ? /^-[A-Za-z]*c[A-Za-z]*$/ : kind === 'powershell' ? /^(?:--?|\/)(?:c|co|com|comm|comma|comman|command|cwa|commandwithargs)(?::(.*))?$/is : /^\/{1,2}[ck](.*)$/is;
+      const scriptOption = kind === 'posix' ? /^-[A-Za-z]*c[A-Za-z]*$/ : kind === 'powershell' ? /^(?:--?|\/)(?:c|co|com|comm|comma|comman|command|cwa|commandwithargs)(?::(.*))?$/is : CMD_OPTION;
       const index = words.findIndex((word, i) => i > 0 && scriptOption.test(word));
       const attachedScript = kind !== 'posix' && index >= 0 ? scriptOption.exec(words[index])[1] || '' : '';
       let scriptAt = index + 1;
@@ -1103,10 +1137,11 @@ function executableCommands(text, depth = 0, context = {}) {
       if (kind === 'cmd' && index >= 0) {
         alsoRuns.push(cmdWords([attachedScript, ...words.slice(index + 1)].filter((word, at) => at || word).map(word => documentScript(word, docs).text)));
         // Behind Git Bash's `//c` the words are also read where they stand, as any program's are below, and after a later
-        // `/c`, so a guarded gh write or a shell among them is found however the call is quoted.
-        doubled = words[index].startsWith('//');
-        const later = doubled ? words.findIndex((word, i) => i > index && /^\/[ck]/i.test(word)) : -1;
-        if (later > 0) alsoRuns.push([words[later].slice(2), ...words.slice(later + 1)].filter(Boolean).join(' '));
+        // `/c`, so a guarded gh write or a shell among them is found however the call is quoted. So are those behind /r or
+        // options written together, which may be plain words of a program called cmd.
+        doubled = words[index].startsWith('//'); standing = doubled || !CMD_PLAIN.test(words[index]);
+        const later = standing ? words.findIndex((word, i) => i > index && (doubled ? /^\/[ckr]/i : CMD_PLAIN).test(word)) : -1;
+        if (later > 0) alsoRuns.push([words[later].replace(/^\/{1,2}./, ''), ...words.slice(later + 1)].filter(Boolean).join(' '));
       }
       // Words after a POSIX -c script are its $0, $1 ...; "$0" "$@" runs them as a command.
       if (kind === 'posix' && index >= 0) {
@@ -1154,11 +1189,12 @@ function executableCommands(text, depth = 0, context = {}) {
       const knownShell = POSIX_SHELL.test(program) || POWERSHELL.test(program) || program === 'cmd';
       const fromDocument = documentScript(script, docs); script = fromDocument.text; outerExpansion ||= fromDocument.expands;
       const inner = [script, ...alsoRuns.filter(Boolean)].flatMap((one, at) => executableCommands(one, depth + 1, { ...nextContext, cmd: program === 'cmd' && at === 0, powershell: POWERSHELL.test(program) ? true : knownShell ? false : context.powershell, uncertainShell: knownShell ? false : context.uncertainShell, codexBash: knownShell ? false : context.codexBash, outerExpansion, movesTarget }));
-      result.push(...inner);
+      // What a shell runs writes where the shell does, so a pipe behind it is theirs too (`cmd /c more | bash`).
+      result.push(...(command.pipes ? inner.map(one => ({ ...one, pipes: true })) : inner));
       // PowerShell hands cmd.exe a script with legacy quoting, so embedded quotes may not quote there.
       if (program === 'cmd' && powershellLike(context) && script.includes('"') && /\bgh\b/i.test(script)) result.push(...executableCommands(script.replace(/"/g, ' '), depth + 1, { ...nextContext, cmd: true, powershell: false, uncertainShell: false, codexBash: false, outerExpansion, movesTarget, hidden: true }));
       if (/^(?:eval|iex|invoke-expression)$/.test(program) && inner.some(command => command.movesTarget)) movesTarget = true;
-      if (!doubled) continue;
+      if (!standing) continue;
     }
     const allWords = [...words]; const kept = []; const keptFlags = [];
     for (let i = 0; i < words.length; i++) {
@@ -1180,7 +1216,7 @@ function executableCommands(text, depth = 0, context = {}) {
     for (let at = 0; at < kept.length; at++) {
       const bare = attachedProgram(kept[at]); if (at === 0 && bare === kept[0]) continue;
       if (guardedGh(ghCommand([bare, ...kept.slice(at + 1, at + 7)]))) { result.push({ ...record, words: [bare, ...kept.slice(at + 1)], expanding: keptFlags.slice(at), hidden: true }); break; }
-      if (SHELLS.test(bare) && (/^(?:eval|iex|invoke-expression|powershell)$/.test(programName(bare)) || kept.slice(at + 1, at + 5).some(word => /^(?:-[A-Za-z]*c[A-Za-z]*|--?command|\/{1,2}[ck]|<<<)/i.test(word) && !(doubled && word.startsWith('//'))))) {
+      if (SHELLS.test(bare) && (/^(?:eval|iex|invoke-expression|powershell)$/.test(programName(bare)) || kept.slice(at + 1, at + 5).some(word => (/^(?:-[A-Za-z]*c[A-Za-z]*|--?command|<<<)/i.test(word) || CMD_OPTION.test(word)) && !(doubled && word.startsWith('//'))))) {
         result.push(...executableCommands(scriptWords([bare, ...kept.slice(at + 1)], keptFlags.slice(at)), depth + 1, { ...context, hidden: true, movesTarget })); break;
       }
     }
@@ -1291,4 +1327,4 @@ function githubSlug(url) {
   return match ? match[1].toLowerCase() : null;
 }
 
-module.exports = Object.freeze({ GUARDED_SCREEN: GUARDED, WordsInOrder, braceBudget, commandWord, mentions, runsProgram, spellingReadings, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, runAt, shellCommands, shellOf, shellPath, shellReadings });
+module.exports = Object.freeze({ CMD_RUNS, GUARDED_SCREEN: GUARDED, WRAPPERS, WordsInOrder, braceBudget, commandWord, mentions, runsProgram, spellingReadings, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, runAt, shellCommands, shellOf, shellPath, shellReadings });

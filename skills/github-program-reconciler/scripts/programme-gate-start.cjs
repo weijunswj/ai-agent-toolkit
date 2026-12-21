@@ -10,31 +10,33 @@
 const { ProgrammeError } = require('./resolve-executable.cjs');
 
 // The two commands that start a gate, as the refusals print them.
-const assignCommand = ({ issue, role, assignment, supersede = false, forPr = null }) => `assign --issue ${issue} --role ${role} --assignment ${assignment}${supersede ? ' --supersede --reason <why>' : ''}${forPr === null ? '' : ` --for-pr ${forPr}`}`;
-const reopenCommand = ({ issue, role, assignment }) => `reopen --issue ${issue} --role ${role} --assignment ${assignment} --reason <why>`;
+const sliceArg = slice => (slice === null ? '' : ` --slice ${slice}`);
+const assignCommand = ({ issue, role, assignment, supersede = false, forPr = null, slice = null }) => `assign --issue ${issue}${sliceArg(slice)} --role ${role} --assignment ${assignment}${supersede ? ' --supersede --reason <why>' : ''}${forPr === null ? '' : ` --for-pr ${forPr}`}`;
+const reopenCommand = ({ issue, role, assignment, slice = null }) => `reopen --issue ${issue}${sliceArg(slice)} --role ${role} --assignment ${assignment} --reason <why>`;
 
-// Refuses an assignment the task's gate cannot take now. `live` says whether the gate holds a live assignment.
+// Refuses an assignment the task's gate cannot take now. `live` says whether the gate holds a live assignment, and
+// `slice` is the job it is for (--slice; null for the task's own): `child` is then the document as that job sees it.
 // A G2 never takes over a live G1 that has not returned (ASSIGNED or ACTIVE, no unconsumed return of its own):
 // its READY could then no longer be recorded (only the live assignment returns), so REVIEW_DUE could never name
 // it. A reviewer parked with its builder (INT-TK421-1452) is launched early but assigned at its go-ahead, after
 // the READY return is recorded; to review without one, the builder is interrupted first.
-function refuseAssign(child, { assignment, role, supersede, forPr, live }) {
+function refuseAssign(child, { assignment, role, supersede, forPr, slice = null, live }) {
   const { issue, gate } = child;
   // An accepted gate's own role again is a correction: the refusal names the reopen that starts it, with this same id.
   const accepted = gate.state === 'RETIRED' && gate.role === role;
-  const reopen = `The ${role} gate of #${issue} was accepted. Controller: reopen it instead of assigning it again (${reopenCommand({ issue, role, assignment })}${role === 'G1' ? `, with --for-pr ${forPr ?? '<n>'} for a fix round on its open PR` : ''}).`;
+  const reopen = `The ${role} gate of #${issue} was accepted. Controller: reopen it instead of assigning it again (${reopenCommand({ issue, role, assignment, slice })}${role === 'G1' ? `, with --for-pr ${forPr ?? '<n>'} for a fix round on its open PR` : ''}).`;
   if (!supersede) {
-    if (live) throw new ProgrammeError('ASSIGNMENT_LIVE', `#${issue} has a live ${gate.role} assignment ${gate.assignment?.id || '(none recorded)'} (${gate.state}). Controller: interrupt it first, or assign with --supersede --reason.`);
+    if (live) throw new ProgrammeError('ASSIGNMENT_LIVE', `#${issue} has a live ${gate.role} assignment ${gate.assignment?.id || '(none recorded)'} (${gate.state})${slice === null ? '' : ` on slice ${slice}`}. Controller: interrupt it first, or assign with --supersede --reason. For a separate piece of work beside it, with its own pull request or review, give the new assignment a ${slice === null ? '' : 'different '}slice name of its own (--slice <name>); the live one then goes on untouched.`);
     if (accepted) throw new ProgrammeError('GATE_STATE', reopen);
     return;
   }
-  if (!live) throw new ProgrammeError('GATE_STATE', `--supersede replaces a live assignment, and #${issue} has none (${gate.state || 'no gate'}). ${accepted ? reopen : `Controller: assign it without --supersede and --reason (${assignCommand({ issue, role, assignment, forPr })}).`}`);
+  if (!live) throw new ProgrammeError('GATE_STATE', `--supersede replaces a live assignment, and #${issue} has none (${gate.state || 'no gate'}). ${accepted ? reopen : `Controller: assign it without --supersede and --reason (${assignCommand({ issue, role, assignment, forPr, slice })}).`}`);
   const submitted = gate.returns.some(entry => entry.assignment === gate.assignment?.id && !entry.consumed);
   if (role !== 'G2' || gate.role !== 'G1' || !['ASSIGNED', 'ACTIVE'].includes(gate.state) || submitted) return;
   const builder = gate.assignment?.id || '(none recorded)';
   // A return consumed as REOPEN is spent: its ID never counts again, so the same head needs a second return.
   const spent = gate.returns.filter(entry => entry.assignment === gate.assignment?.id && entry.verdict === 'REOPEN').at(-1);
-  throw new ProgrammeError('READY_NOT_RECORDED', `#${issue}'s builder ${builder} has not returned READY (${gate.state}), so its review is not assigned yet.${spent ? ` Its return ${spent.return_id} was sent back (REOPEN) and no longer counts: the same head needs a second return, under a new ID.` : ''} Controller: record its READY return first (return --record ${spent ? '<new id>' : '<id>'} --issue ${issue} --assignment ${builder} --at-head ${spent?.at_head || '<sha>'}), then assign the G2; a reviewer parked with its builder is launched early but assigned at its go-ahead. To review without a return, interrupt the builder first (interrupt --issue ${issue} --reason <why>).`);
+  throw new ProgrammeError('READY_NOT_RECORDED', `#${issue}'s builder ${builder} has not returned READY (${gate.state}), so its review is not assigned yet.${spent ? ` Its return ${spent.return_id} was sent back (REOPEN) and no longer counts: the same head needs a second return, under a new ID.` : ''} Controller: record its READY return first (return --record ${spent ? '<new id>' : '<id>'} --issue ${issue} --assignment ${builder} --at-head ${spent?.at_head || '<sha>'}), then assign the G2; a reviewer parked with its builder is launched early but assigned at its go-ahead. To review without a return, interrupt the builder first (interrupt --issue ${issue}${sliceArg(slice)} --reason <why>).`);
 }
 
 // Layer 2 of the start check. A ready PR holds its own task's next build, and at the open-PR cap new builds

@@ -258,10 +258,8 @@ test('a brief keeps its own gate when it quotes a relay or has an earlier Gate l
     ['many leading closed nonce context blocks, a bare close far after them, then a relay', `${'<session-context nonce="Ab12Cd34Ef56">x</session-context nonce="Ab12Cd34Ef56">\n'.repeat(60000)}x</session-context>\n${relay(G2)}`],
     ['a session context of about 2 MB with no relay after it', context(`${G1}\n`.repeat(44000)) + wake('mention', 'Please look at the build.')],
   ]) {
-    const started = process.hrtime.bigint();
-    route.parseBrief(text);
-    const ms = Number(process.hrtime.bigint() - started) / 1e6;
-    if (ms >= 2000) slow.push(`${name}: ${Math.round(ms)} ms, over 2 s`);
+    const read = hostile.paceWithin(route.parseBrief, text, 2000);
+    if (!read.ok) slow.push(`${name}: ${read.message}`);
   }
   assert.deepEqual({ wrong, slow }, { wrong: [], slow: [] });
 });

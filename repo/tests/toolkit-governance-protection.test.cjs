@@ -479,10 +479,8 @@ test('P-17: the reader is default-deny: YAML outside its plain subset is unverif
   assert.equal(verdicts(aggregate([], ["    continue-on-error: 'false'"])).P4.status, 'unverified', 'quoted false on the job');
   // Long runs of spaces are read in linear time.
   const spaces = ' '.repeat(200000);
-  const started = Date.now();
-  verdicts(`on: [pull_request]${spaces}\njobs:\n  validate:\n    name: a${spaces}b\n    runs-on: x${spaces}#${spaces}\n`);
-  verdicts(aggregate().replace('--verify-ci s', `--verify-ci${spaces}s${spaces}!`));
-  assert.ok(Date.now() - started < 2000, `long lines took ${Date.now() - started} ms`);
+  const long = [`on: [pull_request]${spaces}\njobs:\n  validate:\n    name: a${spaces}b\n    runs-on: x${spaces}#${spaces}\n`, aggregate().replace('--verify-ci s', `--verify-ci${spaces}s${spaces}!`)];
+  hostile.quick(assert, () => long.forEach(text => verdicts(text)), long.join(''), 2000);
   // This repository's own workflows are inside the subset.
   const root = path.join(__dirname, '..', '..', '.github', 'workflows');
   for (const name of fs.readdirSync(root).filter(file => /\.ya?ml$/.test(file))) assert.deepEqual(protection.readWorkflow(fs.readFileSync(path.join(root, name), 'utf8')).problems, [], name);
@@ -1080,12 +1078,12 @@ test('P-23: P7 allows only pull request, default-branch push and merge queue tri
   const weakness = require(path.join(scripts, 'toolkit-governance-weakness.cjs'));
   const task = weakness.taskFor(migration.workflowFindings(pushAll).find(item => item.kind === 'second-run'));
   assert.match(task.title, /^CI: Required check "validate" can run twice on the same commit \(\.github\/workflows\/ci\.yml\)$/);
-  assert.match(task.body, /\*\*The fix:\*\* .*refresh governance/);
+  assert.match(task.body, /### FIX\n\n.*refresh governance/);
   // PR 1855 G2 L3: the task names the both-events case and says to keep one of the two events.
   const bothEvents = check(repo(t, { 'ci.yml': withOn('on: [pull_request, pull_request_target]\n') }), github({ checks: [] }));
   const bothTask = weakness.taskFor(migration.workflowFindings(bothEvents).find(item => item.kind === 'second-run'));
-  assert.match(bothTask.body, /\*\*Why it matters:\*\* .*both `pull_request` and `pull_request_target`/);
-  assert.match(bothTask.body, /\*\*The fix:\*\* .*keep `pull_request` or `pull_request_target`, not both/);
+  assert.match(bothTask.body, /### IF WE SKIP\n\n.*both `pull_request` and `pull_request_target`/);
+  assert.match(bothTask.body, /### FIX\n\n.*keep `pull_request` or `pull_request_target`, not both/);
   // PR 1822 G2 round 2 S1: an older plain-text workflow edited by hand (a tag pin) keeps the push to
   // every branch, and the refresh leaves it as it is; P7 names it.
   const olderEdited = ['name: Plain text', 'on:', '  pull_request:', '  push:', "    branches: ['**']", 'permissions:', '  contents: read', 'jobs:', '  plain-text:', '    runs-on: ubuntu-latest', '    steps:', '      - uses: actions/checkout@v4', '      - run: node .github/scripts/plain-text-check.cjs', ''].join('\n');

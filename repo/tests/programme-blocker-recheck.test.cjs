@@ -272,7 +272,7 @@ test('red-first: a free-text blocker under a gate at work raises BLOCKED_RECHECK
   f.store.writeJournal(2, `g1-2-fix--${'1'.repeat(16)}.json`, checkpoint.newJournal({ repository: f.binding.repository, issue: 2, assignment: 'g1-2-fix', hash: '1'.repeat(16) }), {});
   f.run();
   const docs = new Map([2, 3].map(issue => [issue, f.store.read('child', issue).doc]));
-  const facts = state.boardFacts(f.parent(), docs, { now: f.clock(), journals: new Map([[2, { assignment: 'g1-2-fix', at: f.clock() }]]) });
+  const facts = state.boardFacts(f.parent(), docs, { now: f.clock(), journals: new Map([[2, new Map([['g1-2-fix', f.clock()]])]]) });
   assert.equal(state.statusCell(f.parent().outcomes[0], docs.get(2), facts), 'WORKING · IN PROGRESS', 'a gate at work');
   assert.deepEqual(f.open('BLOCKED_RECHECK'), [2]);
 });

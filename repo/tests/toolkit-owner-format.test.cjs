@@ -103,9 +103,7 @@ test('every line break folds, an escaped backslash before ** stays plain, and a 
   assert.equal(ownerFormat.questionLines({ text: 'Keep it?', choices: [{ label: 'Yes', reason: 'a \\\\**b\\\\** c.' }, choices[1]] })[1], '   - **A. Yes:** a \\\\\\*\\*b\\\\\\*\\* c.');
   // An already escaped * keeps its one backslash.
   assert.equal(ownerFormat.questionLines({ text: 'Keep it?', choices: [{ label: 'Yes', reason: 'a \\*b.' }, choices[1]] })[1], '   - **A. Yes:** a \\*b.');
-  const started = Date.now();
-  ownerFormat.questionLines({ text: `a${" ".repeat(100000)}b?`, choices });
-  assert.ok(Date.now() - started < 1000, 'linear on a long run of spaces');
+  hostile.quick(assert, text => ownerFormat.questionLines({ text, choices }), `a${" ".repeat(100000)}b?`, 1000);
 });
 
 // #1808 row 59 (owner, 13 Dec 2026): with no owner step the turn-end reply is a bare "." with no heading; the

@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const route = require('../scripts/ci-validate-route.cjs');
+const waiting = require('../scripts/ci-tests-result.cjs');
 const shards = require('../scripts/ci-test-shards.cjs');
 const { writeTestConfig } = require('./support/test-config-fixture.cjs');
 
@@ -40,10 +41,14 @@ function env(extra = {}) {
   return { GITHUB_EVENT_NAME: 'pull_request', GITHUB_SHA: TESTED, GITHUB_REPOSITORY: REPO, GITHUB_RUN_ID: '900', GH_TOKEN: 'token', GITHUB_API_URL: 'https://api.example.test', ...extra };
 }
 
+// A check name as GitHub reports it: one over 100 characters is cut to 97 and three dots (the Validate run
+// 50595040730 of 20 December 2026).
+const reported = (name) => (name.length > 100 ? `${name.slice(0, 97)}...` : name);
+
 // A completed full run of a workflow at the head whose every reusable job passed and whose summary
 // artifacts name the commit; the workflow's other jobs failed, which never matters to the reuse.
 function fullRun(id, { createdAt = '2026-11-13T10:00:00Z', tested = TESTED, profile = TESTS } = {}) {
-  const jobs = Object.values(profile.checkNames(MANIFEST)).flat().map((name) => ({ name, status: 'completed', conclusion: 'success' }));
+  const jobs = Object.values(profile.checkNames(MANIFEST)).flat().map((name) => ({ name: reported(name), status: 'completed', conclusion: 'success' }));
   const others = profile === TESTS ? ['route', 'tests'] : ['route', 'issue-closure', 'gate', 'validate'];
   jobs.push(...others.map((name) => ({ name, status: 'completed', conclusion: 'failure' })));
   const artifacts = profile.artifactPrefixes(MANIFEST).map((prefix) => ({ name: `${prefix}-attempt-1-${tested}`, expired: false }));
@@ -114,6 +119,8 @@ test('only a pull request title or body edit with no base change can be light', 
   }
 });
 
+// Red before, for Validate: one hook-pack job's name held every family it runs, so GitHub cut it, no earlier run had
+// a job of the full name and every title or body edit ran the whole hook pack again.
 test('an edit reuses the newest earlier run that tested exactly this code, in either workflow', async () => {
   for (const [workflow, profile] of [['tests', TESTS], ['validate', VALIDATE]]) {
     const older = fullRun(101, { createdAt: '2026-11-13T09:00:00Z', profile });
@@ -148,7 +155,7 @@ test('every way an earlier run differs from this code runs in full', async () =>
   const validateCases = [
     ['a cancelled Windows pack group', (r) => { r.jobs.find((job) => job.name === 'hook-pack-windows (fault-stall)').conclusion = 'cancelled'; }, /hook-pack-windows \(fault-stall\) finished as cancelled/],
     ['a skipped clock-ahead run (an earlier light run)', (r) => { r.jobs.find((job) => job.name === 'tests-clock-ahead').conclusion = 'skipped'; }, /tests-clock-ahead finished as skipped/],
-    ['a job still running', (r) => { Object.assign(r.jobs.find((job) => job.name === `hook-pack (${shards.HOOK_PACK_LINUX_GROUPS[0]})`), { status: 'in_progress', conclusion: null }); }, /hook-pack \([a-z+-]+\) finished as in_progress/],
+    ['a job still running', (r) => { Object.assign(r.jobs.find((job) => job.name === 'hook-pack (closure-matrix and 6 more)'), { status: 'in_progress', conclusion: null }); }, /hook-pack \(closure-matrix and 6 more\) finished as in_progress/],
     ['no clock-ahead summary', (r) => { r.artifacts = []; }, /kept no clock-ahead-summary artifact/],
     ['a Toolkit Tests run in place of a Validate run', (r) => { r.run.path = TESTS.path; }, /ran \.github\/workflows\/toolkit-tests\.yml, not \.github\/workflows\/validate\.yml/],
   ];
@@ -333,7 +340,7 @@ test('the route job always exits 0 and chooses full on any error', async () => {
     assert.equal(code, 0);
     assert.equal(lightOut.text(), 'Validate runs light: its test jobs are reused because run 102 already tested this exact code.\n');
     assert.deepEqual(outputs(output), { mode: 'light', run_id: '102' });
-    for (const argv of [['other'], [], ['route'], ['route', 'other'], ['route', 'tests', 'extra'], ['legs'], ['tests-result', 'x']]) {
+    for (const argv of [['other'], [], ['route'], ['route', 'other'], ['route', 'tests', 'extra'], ['legs'], ['tests-result']]) {
       assert.equal(await route.main(argv, { env: env(), out: sink(), err: sink() }), 2, JSON.stringify(argv));
     }
   });
@@ -431,7 +438,7 @@ test('the validate job passes only when the newest Toolkit Tests run on the same
     let time = 0;
     return { now: () => time, sleep: async (ms) => { time += ms; } };
   };
-  const result = (testRuns, extra = {}, timing = clock()) => route.testsResult({ env: env({ HEAD_SHA: HEAD, ...extra }), fetchImpl: github([], { testRuns }).fetchImpl, ...timing });
+  const result = (testRuns, extra = {}, timing = clock()) => waiting.testsResult({ workflow: path.posix.basename(TESTS.path), env: env({ HEAD_SHA: HEAD, ...extra }), fetchImpl: github([], { testRuns }).fetchImpl, ...timing });
   assert.deepEqual(await result([testsRun(10)]), { ok: true, line: `Toolkit Tests run 10 passed its tests job on ${HEAD.slice(0, 12)}.` });
   // The newest run decides, never an older pass; the run must be of this event.
   const older = testsRun(11, { createdAt: '2026-11-13T09:00:00Z' });
@@ -446,8 +453,8 @@ test('the validate job passes only when the newest Toolkit Tests run on the same
   // It waits for a run still going and for a run not yet started, then reads the result.
   const going = testsRun(17, { status: 'in_progress', conclusion: null });
   let polls = 0;
-  const waiting = { now: () => polls * 1000, sleep: async () => { polls += 1; if (polls === 3) Object.assign(going.run, { status: 'completed' }); going.jobs[2].conclusion = 'success'; } };
-  assert.equal((await result([going], {}, waiting)).ok, true);
+  const finishing = { now: () => polls * 1000, sleep: async () => { polls += 1; if (polls === 3) Object.assign(going.run, { status: 'completed' }); going.jobs[2].conclusion = 'success'; } };
+  assert.equal((await result([going], {}, finishing)).ok, true);
   assert.equal(polls, 3);
   // No run within the start wait, or a run still going past the whole wait, fails with the reason.
   assert.match((await result([])).line, /No Toolkit Tests run started for 111111111111 \(pull_request\) within 5 minutes/);
@@ -455,11 +462,12 @@ test('the validate job passes only when the newest Toolkit Tests run on the same
   // Missing inputs and unreadable answers fail; main prints the line and exits 1.
   await assert.rejects(result([testsRun(10)], { HEAD_SHA: 'main' }), /HEAD_SHA and GITHUB_EVENT_NAME are needed/);
   const err = sink();
-  assert.equal(await route.main(['tests-result'], { env: env({ HEAD_SHA: HEAD }), fetchImpl: github([], { fail: /runs/ }).fetchImpl, out: sink(), err, ...clock() }), 1);
+  assert.equal(await waiting.main(['toolkit-tests.yml'], { env: env({ HEAD_SHA: HEAD }), fetchImpl: github([], { fail: /runs/ }).fetchImpl, out: sink(), err, ...clock() }), 1);
   assert.match(err.text(), /The Toolkit Tests result could not be read: GitHub answered 502/);
   const out = sink();
-  assert.equal(await route.main(['tests-result'], { env: env({ HEAD_SHA: HEAD }), fetchImpl: github([], { testRuns: [testsRun(10)] }).fetchImpl, out, err: sink(), ...clock() }), 0);
+  assert.equal(await waiting.main(['toolkit-tests.yml'], { env: env({ HEAD_SHA: HEAD }), fetchImpl: github([], { testRuns: [testsRun(10)] }).fetchImpl, out, err: sink(), ...clock() }), 0);
   assert.match(out.text(), /run 10 passed its tests job/);
+  for (const argv of [[], ['toolkit-tests.yml', 'x'], ['../x.yml'], ['tests']]) assert.equal(await waiting.main(argv, { env: env({ HEAD_SHA: HEAD }), out: sink(), err: sink() }), 2, JSON.stringify(argv));
 });
 
 test('the check run and artifact names the route expects are the ones the two workflows produce', () => {
@@ -478,9 +486,15 @@ test('the check run and artifact names the route expects are the ones the two wo
   assert.ok(tests.includes('node repo/scripts/ci-validate-route.cjs route tests') && tests.includes('node repo/scripts/ci-validate-route.cjs legs tests'));
   // Validate: the clock-ahead run and the hook-pack groups, the clock-ahead summary naming the commit.
   assert.deepEqual(Object.keys(VALIDATE.checkNames(MANIFEST)), shards.TEST_JOBS);
-  assert.ok(validate.includes(`families: [${shards.HOOK_PACK_WINDOWS_GROUPS.join(', ')}]`));
-  assert.ok(validate.includes(`families: [${shards.HOOK_PACK_LINUX_GROUPS.join(', ')}]`));
+  // Each hook-pack job is named by its member's short name, and each member runs the families of its group.
+  const checks = VALIDATE.checkNames(MANIFEST);
+  for (const [job, groups] of [['hook-pack', shards.HOOK_PACK_LINUX_GROUPS], ['hook-pack-windows', shards.HOOK_PACK_WINDOWS_GROUPS]]) {
+    const text = validate.replace(/\r\n/g, '\n').split(`\n  ${job}:\n`)[1].split(/\n {2}[a-z-]+:\n/)[0];
+    assert.ok(text.includes(`    name: ${job} (\${{ matrix.pack.name }})\n`), job);
+    assert.deepEqual([...text.matchAll(/^ {10}- name: (.+)\n {12}families: ([a-z+-]+)$/gm)].map(([, name, families]) => [`${job} (${name})`, families]), checks[job].map((name, at) => [name, groups[at]]));
+    assert.equal(new Set(checks[job]).size, groups.length, 'no two groups share a name');
+  }
   assert.ok(validate.includes('name: clock-ahead-summary-attempt-${{ github.run_attempt }}-${{ github.sha }}'));
   assert.ok(validate.includes('node repo/scripts/ci-validate-route.cjs route validate') && validate.includes('node repo/scripts/ci-validate-route.cjs legs validate'));
-  assert.ok(validate.includes('node repo/scripts/ci-validate-route.cjs tests-result'));
+  assert.ok(validate.includes(`node repo/scripts/ci-tests-result.cjs ${path.posix.basename(TESTS.path)}`));
 });

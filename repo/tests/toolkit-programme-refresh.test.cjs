@@ -9,6 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
+const hostile = require('./support/hostile-inputs.cjs');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
 const passLock = require('../../skills/github-program-reconciler/scripts/programme-lock.cjs');
@@ -516,9 +517,7 @@ test('a marked session starts one refresh per governed checkout at turn end, the
 
 test('write detection stays fast on long commands', () => {
   for (const command of ['git '.repeat(12000), `git${' --a=/git'.repeat(24000)} x`, ` -C git`.repeat(24000), `${'some prose about git and how to push it. '.repeat(5000)}`, `git${' -c -0'.repeat(50000)} x`]) {
-    const started = Date.now();
-    trigger.githubWrite(post('Bash', { command }));
-    assert.ok(Date.now() - started < 1000, `${command.length} characters took ${Date.now() - started} ms`);
+    hostile.quick(assert, text => trigger.githubWrite(post('Bash', { command: text })), command, 1000);
   }
 });
 

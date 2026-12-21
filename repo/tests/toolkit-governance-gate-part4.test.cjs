@@ -195,9 +195,7 @@ test('real Projects envelopes: a system note and attachments never break the rea
   ];
   for (const prompt of refused) assert.equal(ownerReply(prompt), '', prompt);
   // A long run of spaces before a broken note stays fast.
-  const started = Date.now();
-  ownerReply(REAL_THREAD_WAKE('no').replace('<system-note>', `${' '.repeat(200000)}<system-note x>`));
-  assert.ok(Date.now() - started < 1000);
+  hostile.quick(assert, ownerReply, REAL_THREAD_WAKE('no').replace('<system-note>', `${' '.repeat(200000)}<system-note x>`), 1000);
 });
 
 test('a real thread reply with the host\'s system note answers in the repository that asked', (t) => {

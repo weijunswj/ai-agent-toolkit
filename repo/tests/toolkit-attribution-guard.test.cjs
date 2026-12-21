@@ -7,6 +7,7 @@ const path = require('node:path');
 const childProcess = require('node:child_process');
 const { spawnSync } = childProcess;
 const test = require('node:test');
+const hostile = require('./support/hostile-inputs.cjs');
 const { FORCE_MESSAGE, attributionRefusal, attributionDecision, forceRefusal, MESSAGE } = require('../scripts/toolkit-attribution-guard.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
@@ -142,24 +143,23 @@ test('repeated -C options compose and affect only files in that git command', (t
 });
 
 test('long command detection is bounded and commands beyond the limit are refused', () => {
-  const started = performance.now();
-  assert.equal(attributionRefusal('git '.repeat(20000)), '');
-  assert.equal(attributionRefusal('git -c x=y '.repeat(20000)), '');
-  assert.match(attributionRefusal('x'.repeat(1024 * 1024 + 1)), /character limit/);
-  assert.ok(performance.now() - started < 1000, 'long commands must return promptly');
+  const long = ['git '.repeat(20000), 'git -c x=y '.repeat(20000)], over = 'x'.repeat(1024 * 1024 + 1);
+  hostile.quick(assert, () => {
+    for (const command of long) assert.equal(attributionRefusal(command), '');
+    assert.match(attributionRefusal(over), /character limit/);
+  }, long.join('') + over, 1000);
 });
 
 test('repeated -C resolution is capped before paths can grow quadratically', (t) => {
   const dir = messageFiles(t);
   assert.equal(attributionRefusal(`git ${'-C "" '.repeat(64)}commit -m x`, dir), '');
-  const started = performance.now();
-  for (const command of [
+  const repeated = [
     `git ${'-C -C '.repeat(50000)}`,
     `git ${'-C segment '.repeat(50000)}commit -F msg.txt`,
     `git ${'-Csegment '.repeat(50000)}commit -F msg.txt`,
     `git ${'-C "" '.repeat(65)}commit -m x`,
-  ]) assert.match(attributionRefusal(command, dir), /64 git -C options per command/);
-  assert.ok(performance.now() - started < 1500, 'repeated -C options must return promptly');
+  ];
+  hostile.quick(assert, () => { for (const command of repeated) assert.match(attributionRefusal(command, dir), /64 git -C options per command/); }, repeated.join(''), 1500);
 });
 
 test('ordinary commits, PRs and other commands pass, even when they mention Claude', () => {
@@ -181,10 +181,10 @@ test('ordinary commits, PRs and other commands pass, even when they mention Clau
 test('a command whose brace expansions spend the reader budget is refused where it names git or gh', () => {
   const pad = ` ${'{,}'.repeat(13)}`.repeat(10000);
   const reason = command => attributionDecision({ tool_name: 'Bash', cwd: os.tmpdir(), tool_input: { command } }).hookSpecificOutput?.permissionDecisionReason || '';
-  const started = Date.now();
-  for (const command of [`git push origin feature${pad}`, `g{i,}t commit -m x${pad}`, `gh pr create${pad}`]) assert.match(reason(command), /brace expansions/, command.slice(0, 30));
-  assert.equal(reason(`echo hello${pad}`), '');
-  assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
+  hostile.quick(assert, () => {
+    for (const command of [`git push origin feature${pad}`, `g{i,}t commit -m x${pad}`, `gh pr create${pad}`]) assert.match(reason(command), /brace expansions/, command.slice(0, 30));
+    assert.equal(reason(`echo hello${pad}`), '');
+  }, pad.repeat(4), 5000);
 });
 
 // PR 2072 G2 L2 (#1005): `gh pr new` is gh's own alias of `gh pr create`, but the attribution reader
@@ -220,9 +220,7 @@ test('gh pr new, the alias of gh pr create, is read as gh pr create', t => {
 // They now share the line's one budget, so spending it refuses the call in time.
 test('nested scripts share the command line\'s one brace budget', () => {
   const nested = Array(10000).fill(`bash -c 'git status ${'{,}'.repeat(12)}'`).join('; ');
-  const started = Date.now();
-  assert.match(attributionDecision({ tool_name: 'Bash', cwd: os.tmpdir(), tool_input: { command: nested } }).hookSpecificOutput?.permissionDecisionReason || '', /brace (?:expansions|lists)/);
-  assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
+  hostile.quick(assert, command => assert.match(attributionDecision({ tool_name: 'Bash', cwd: os.tmpdir(), tool_input: { command } }).hookSpecificOutput?.permissionDecisionReason || '', /brace (?:expansions|lists)/), nested, 5000);
 });
 
 // PowerShell's stop-parsing word `--%` hands the rest of the line to gh as it is, so gh still runs
@@ -275,9 +273,7 @@ test('trailers accept colon or equals separators with optional spaces', () => {
   }
   assert.equal(attributionRefusal('git commit -m "Co-Authored-By=Human <human@example.com>"'), '');
   assert.equal(attributionRefusal('git commit -m "Describe Claude-Session settings and co-authored-by examples"'), '');
-  const started = performance.now();
-  assert.equal(attributionRefusal(`git commit -m "${'co-authored-by '.repeat(40000)}"`), '');
-  assert.ok(performance.now() - started < 2000, 'trailer matching must stay linear');
+  hostile.quick(assert, command => assert.equal(attributionRefusal(command), ''), `git commit -m "${'co-authored-by '.repeat(40000)}"`, 2000);
 });
 
 test('unquoted parentheses separate commands without changing quoted or escaped paths', (t) => {
@@ -306,16 +302,18 @@ test('file-option screening is capped and bounded with long directories', (t) =>
   const dir = messageFiles(t);
   assert.equal(attributionRefusal(`git commit ${'-F msg.txt '.repeat(64)}`, dir), '');
   assert.equal(attributionRefusal(`git commit ${'-F msg.txt '.repeat(64)}; git commit ${'-F msg.txt '.repeat(64)}`, dir), '');
-  const started = performance.now();
-  for (const command of [
+  const long = `git -C ${'x'.repeat(200000)} commit ${'-F x '.repeat(60)}`;
+  const refused = [
     `git commit ${'-F f '.repeat(80000)}`,
     `git commit ${'-sFf '.repeat(80000)}`,
     `bash -c "git commit ${'-F f '.repeat(80000)}"`,
     `bash -c "git commit ${'-F f '.repeat(40)}"; bash -c "git commit ${'-F f '.repeat(40)}"`,
     `git commit ${'--body-file=- '.repeat(65)}`,
-  ]) assert.match(attributionRefusal(command, dir), /64 file options.*Split/);
-  assert.equal(attributionRefusal(`git -C ${'x'.repeat(200000)} commit ${'-F x '.repeat(60)}`, dir), '');
-  assert.ok(performance.now() - started < 2000, 'file screening must return promptly');
+  ];
+  hostile.quick(assert, () => {
+    for (const command of refused) assert.match(attributionRefusal(command, dir), /64 file options.*Split/);
+    assert.equal(attributionRefusal(long, dir), '');
+  }, refused.join('') + long, 2000);
 });
 
 test('each resolved file is inspected once per call, including legacy and missing files', (t) => {

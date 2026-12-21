@@ -89,8 +89,9 @@ function wordsFor(finding) {
   };
 }
 
-// Text from the repository's own files, made safe for an issue: one line, no mention that notifies.
-const plain = (text, max = 200) => String(text ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/@/g, '(at)').trim().slice(0, max);
+// Text from the repository's own files, made safe for an issue: one line, no mention that notifies
+// or comment that opens inside it and hides the rest of the page.
+const plain = (text, max = 200) => String(text ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/@/g, '(at)').replace(/<!--/g, '< !--').trim().slice(0, max);
 
 // One key per weakness: what kind, which check, which file. The words may change between Toolkit
 // releases; the key does not, so a rerun finds the task it filed.
@@ -102,24 +103,30 @@ const markOf = key => `<!-- toolkit-weakness:${key} -->`;
 const waitsMarkOf = setting => `<!-- toolkit-weakness-waits:${String(setting).toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '').slice(0, 60)} -->`;
 
 // The task for one weakness; `details` are every line found for its key (one check's weakness can be
-// said more than once, such as two missing Dependabot ecosystems).
+// said more than once, such as two missing Dependabot ecosystems). The page has the fixed parts every task page
+// has (programme-task-shape.cjs), so the programme sweep has nothing to ask of it.
 function taskFor(finding, details = [finding.detail]) {
   const words = wordsFor(finding);
   const what = finding.check ? `Required check "${plain(finding.check, 100)}"` : `${words.subject || 'Workflow'} ${plain(finding.file, 100)}`;
   const title = `CI: ${what} ${words.title}${finding.check && finding.file ? ` (${plain(finding.file, 100)})` : ''}`;
   const body = [
+    '# TASK', '', '## WHY', '', '### PROBLEM', '',
     'Toolkit\'s governance refresh found this weakness in the repository\'s own CI or files. It is the controller\'s to fix in a pull request.',
     '',
     `**File:** ${finding.file ? `\`${plain(finding.file, 150)}\`` : 'none found'}`,
     `**Job (required check):** ${finding.check ? `\`${plain(finding.check, 150)}\`` : words.subject === 'Dependabot file' ? 'none (a configuration file)' : 'the workflow as a whole'}`,
     `**Found:** ${[...new Set(details)].map(detail => plain(detail, 600)).join('; ').slice(0, 2000)}.`,
-    `**Why it matters:** ${words.why}`,
-    `**The fix:** ${words.fix}`,
     ...(finding.waits ? [`**Waits on it:** ${plain(finding.waits, 60)} is not turned on until this fix lands, so the controller gives this task the lowest queue number.`] : []),
+    '', '### FIX', '',
+    words.fix,
+    '', '### IF WE SKIP', '',
+    words.why,
     '',
     '## DONE WHEN',
     '',
     '- [ ] The fix is merged in a pull request, and refresh governance no longer lists this weakness.',
+    '',
+    'Not planned yet.',
     '',
     'Keep this task open until the fix is merged: while refresh governance still finds this weakness, a closed task is filed again.',
     '',

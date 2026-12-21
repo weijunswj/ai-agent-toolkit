@@ -30,6 +30,7 @@ const childProcess = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { JobWaits } = require('./ci-waits.cjs');
 
 const SETTINGS_REL = '.github/ci-checkup.json';
 const SETTINGS_SCHEMA = 'ci-checkup/v1';
@@ -1125,14 +1126,15 @@ function checkSpeed(root, fileList, workflows, analysis, settings, options) {
       .map((workflow) => ({ workflow, job: find(workflow, rest.join(' / ')) || (rest.length > 1 ? find(workflow, rest[0]) : undefined) }))
       .filter((hit) => hit.job);
   };
-  // A long test job with no matrix: shards would pay. One shard per budget of time, at most
-  // MAX_SHARDS; the tracked test count is shown only, it never decides the finding.
+  // A long test job with no matrix: shards would pay, unless all it does is wait for other jobs. One shard
+  // per budget of time, at most MAX_SHARDS; the tracked test count is shown only, it never decides the finding.
   let tracked;
+  const waits = new JobWaits({ files: analysis.files, read: (rel) => readText(root, rel), runners: RUNNERS, norm, unquote });
   const target = budgets.unsharded_test_job_seconds;
   for (const [name, seconds] of times) {
     if (seconds < target) continue;
     for (const { workflow, job } of jobOf(name)) {
-      if (job.matrix || !testJob(job)) continue;
+      if (job.matrix || !testJob(job) || waits.onlyWaits(job)) continue;
       if (tracked === undefined) tracked = trackedTests(root, options.tools);
       const shards = Math.min(MAX_SHARDS, Math.max(2, Math.ceil(seconds / target)));
       items.push(item('GAP', 'speed.shards', workflow.rel, `${name} took up to ${minutes(seconds)} with no sharding; about ${shards} shards would bring it near ${minutes(seconds / shards)} (${testCountText(tracked)})`, `arrange shards for this job in this repository's own CI (${SHARD_PLAYBOOK}), or record why not with an ignore entry and a reason`, { job: name, seconds: Math.round(seconds), shards, tests: tracked ? tracked.count : null }));
