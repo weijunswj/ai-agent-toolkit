@@ -1,0 +1,3 @@
+### Changed
+
+- **Lanes follow the queue, several per task:** the controller rules replace "split big tasks to fill idle lanes" with one lane order. Free lanes go to the lowest queue number that can start (same number: oldest filed first), as many as it has slices that share no file, and the next task gets a lane only when the lower one has none left. A lane's cycle is one pull request: when it ends, the lane is handed out again from the top of the queue, even if that leaves its task with rows left, and a running pull request is never stopped. The live lane cap in this computer's controller settings is the only cap on lanes and builds. The enforcement map marks the rule as planned code, naming the queue-order and slice-conflict checks still to come.
