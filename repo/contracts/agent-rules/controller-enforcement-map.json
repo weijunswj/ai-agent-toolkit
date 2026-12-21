@@ -118,7 +118,7 @@
       "instruction_only": {
         "basis": "planned",
         "why": "No code yet refuses a start that skips a lower queue number, or a slice that shares a file with a live slice of the same task; the controller applies the order and judges each slice's files by hand at hand-out (owner, 21 Dec 2026, INT-TK1808-9, -10; replaces the split-to-fill-lanes rule of INT-TK421-1713).",
-        "planned": "#1808 row 195 (g0-1808-lanes slice A): assign refuses a new G0 or G1 while a lower queue number can start with no live work (QUEUE_ORDER, passed only by a logged owner record); #1808 row 193 (slice S4): planned slices, with SLICE_CONFLICT for same-task file overlap and one pick per free lane."
+        "planned": "#1808 row 198 (g0-1808-lanes slice A): assign refuses a new G0 or G1 while a lower queue number can start with no live work (QUEUE_ORDER, passed only by a logged owner record); #1808 row 196 (slice S4): planned slices, with SLICE_CONFLICT for same-task file overlap and one pick per free lane."
       }
     },
     {
