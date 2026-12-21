@@ -391,12 +391,19 @@ function braceGroup(text) {
 // brackets mean nothing, but cmd.exe has no comments. So the cost is the highest over the readings with
 // spans as text and as commands, with comments read and skipped, with the bodies of heredocs and PowerShell
 // here-strings read and taken out, and the reading the shell reader itself makes (readerTexts, readerCost).
+// Where the shell may be cmd.exe the reader first joins each line that ends in a caret with the next, so a
+// command with such a line is read both ways.
 // A command whose words may spend more than half the reader's brace budget floor (braceBudget's 65,536,
 // with the rest of the budget left for the words without groups) may be refused by the merge hold or
 // the closure check as unreadable, whatever its words, so it is flagged (BRACE_COST_LIMIT).
 const BRACE_COST_LIMIT = 65536 / 2;
 const SEQUENCE_ITEMS = 64;
+const CARET_LINE_END = /\^\r?\n/g;
 function braceCost(text) {
+  const texts = /\^\r?\n/.test(text) ? [text, text.replace(CARET_LINE_END, ' ')] : [text];
+  return Math.max(...texts.map(oneBraceCost));
+}
+function oneBraceCost(text) {
   const { source } = withoutDocuments(text);
   const spanReadings = /`|\$\(/.test(text) ? [false, true] : [false];
   const commentReadings = text.includes('#') ? [false, true] : [false];

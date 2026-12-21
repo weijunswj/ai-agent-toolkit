@@ -29,10 +29,13 @@ const REPO_ERRORS = Object.freeze({
   MERGE_FAILED: 'fast-forward failed',
   READERS_BUSY: 'readers busy'
 });
-// The update's last steps stop under a status of their own. A check that ran out of time comes before one that
-// failed: a check that failed did finish.
-const LAST_STEPS = Object.freeze(['validation-out-of-time', 'validation-failed', 'sync-delegation-failed']);
-const FAILED_REPO_STATUSES = Object.freeze(['skipped', ...LAST_STEPS]);
+// A git step stopped at its limit stops the update under a status of its own. It can be any of those steps, so it
+// comes after them all: it proves none of them passed (anyStep), and only an update that got past them closes it.
+const GIT_OUT_OF_TIME = 'git-out-of-time';
+// The update's last steps stop under a status of their own. A step that ran out of time comes before the same step
+// failing: one that failed did finish.
+const LAST_STEPS = Object.freeze(['validation-out-of-time', 'validation-failed', 'sync-out-of-time', 'sync-delegation-failed']);
+const FAILED_REPO_STATUSES = Object.freeze(['skipped', GIT_OUT_OF_TIME, ...LAST_STEPS]);
 const FINISHED_REPO_STATUSES = Object.freeze(['up-to-date', 'updated']);
 
 const SETUP_STEP = 'Say "setup toolkit" in {app}.';
@@ -52,9 +55,10 @@ const PATIENCE = Object.freeze({ starts: 3, ms: 60 * 60 * 1000 });
 //   errors    the repository errors the row covers
 //   shared    every app checks the same thing, so it is one problem for all of them
 //   quiet     Toolkit retries it by itself, so it never opens a report that another problem is in
-//   failure   the check only ran out of time, so nothing is known to be wrong: the row for that same check
+//   failure   the step only ran out of time, so nothing is known to be wrong: the row for that same step
 //             failing. It opens no report and asks for nobody until PATIENCE is spent
 //   again     that row's words once PATIENCE is spent, when it is a problem for a person
+//   anyStep   it may have stopped at any of the update's steps it covers, so it proves none of them passed
 const CAUSES = Object.freeze([
   { id: 'install-check', happened: 'Toolkit could not check its own installation.', hint: SEE_CHECK },
   { id: 'install-check-out-of-time', failure: 'install-check', happened: "Toolkit's check of its own installation ran out of time, as it can on a busy computer.", todo: NEXT_START, hint: `none yet, ${SEE_CHECK}`,
@@ -74,18 +78,28 @@ const CAUSES = Object.freeze([
   { id: 'diverged', errors: [REPO_ERRORS.NOT_FAST_FORWARD], happened: 'Toolkit did not update, because its own folder does not match the published version.',
     hint: 'the configured Toolkit source checkout{folder} could not be moved on to the published version (`not fast-forward`): show the user any commits only that checkout has, and keep them unless the user says they can go' },
   { id: 'apply-failed', errors: [REPO_ERRORS.MERGE_FAILED], happened: 'Toolkit found an update but could not apply it.' },
+  { id: GIT_OUT_OF_TIME, failure: 'repo-other', anyStep: true,
+    happened: "Toolkit's update ran out of time, as it can on a busy computer, so it did not finish updating.", todo: NEXT_START,
+    hint: 'none yet: a git step of the update reached its time limit before it finished, and the next start runs it again',
+    again: { happened: "Toolkit's update keeps running out of time, so it cannot finish updating.", todo: `Check your internet connection. ${LESS_BUSY}`,
+      hint: 'a git step reached its time limit at every start: look for a slow or broken connection and for what keeps this computer busy' } },
   // The files have moved by now, or nothing was new: either way the check stopped the run.
   { id: 'validation-out-of-time', failure: 'validation-failed', happened: "Toolkit's checks on its own files ran out of time, as they can on a busy computer, so it did not finish updating.", todo: NEXT_START,
     hint: 'none yet: a check of the updated files reached its time limit before it finished, and the next start runs it again',
     again: { happened: "Toolkit's checks on its own files keep running out of time, so it cannot finish updating.", todo: LESS_BUSY, hint: KEEPS_STOPPING } },
   { id: 'validation-failed', happened: "Toolkit's checks on its own files did not pass, so it did not finish updating.", hint: 'check hook-light validation' },
+  { id: 'sync-out-of-time', failure: 'sync-delegation-failed', happened: "Toolkit's own folder is up to date, but the last step of its update ran out of time, as it can on a busy computer.", todo: NEXT_START,
+    hint: 'none yet: the hub sync from the updated checkout reached its time limit before it finished, and the next start runs it again',
+    again: { happened: "Toolkit's own folder is up to date, but the last step of its update keeps running out of time.", todo: LESS_BUSY,
+      hint: 'the hub sync reached its time limit at every start: look for what keeps this computer busy, then for a sync that no longer finishes' } },
   { id: 'sync-delegation-failed', happened: "Toolkit's own folder is up to date, but the last step of its update did not finish.", hint: 'check the hub sync from the updated checkout' },
   { id: 'repo-other', happened: "Toolkit's update did not finish." },
   { id: 'copy-stale-retry', happened: '{app} still uses an older Toolkit copy.', todo: NEXT_START, hint: '{app} auto-refresh is enabled and will retry on the next hook run', quiet: true },
   { id: 'copy-stale', happened: '{app} still uses an older Toolkit copy.', todo: SETUP_STEP, hint: 'enable {app} plugin auto-refresh in setup, or run `setup toolkit`' },
-  { id: 'copy-out-of-time', failure: 'copy-refresh-failed', happened: "Toolkit's checks before it updates its copy in {app} ran out of time, as they can on a busy computer.", todo: NEXT_START,
-    hint: 'none yet: a check of the trusted files reached its time limit before it finished, and the next start runs it again',
-    again: { happened: "Toolkit's checks before it updates its copy in {app} keep running out of time.", todo: LESS_BUSY, hint: KEEPS_STOPPING } },
+  { id: 'copy-out-of-time', failure: 'copy-refresh-failed', happened: "Toolkit ran out of time while it updated its copy in {app}, as it can on a busy computer.", todo: NEXT_START,
+    hint: 'none yet: a check of the trusted files, or the {app} setup helper, reached its time limit before it finished, and the next start runs it again',
+    again: { happened: 'Toolkit keeps running out of time while it updates its copy in {app}.', todo: LESS_BUSY,
+      hint: 'a check of the trusted files, or the {app} setup helper, reached its time limit at every start: look for what keeps this computer busy, then for a step that no longer finishes' } },
   { id: 'copy-refresh-failed', happened: 'Toolkit could not update its copy in {app}.', todo: SETUP_STEP, hint: 'run `setup toolkit` to refresh the {app} plugin cache manually' },
   { id: 'other', happened: 'Toolkit needs a look.', hint: SEE_CHECK }
 ].map(Object.freeze));
@@ -99,12 +113,12 @@ const digest = (parts) => crypto.createHash('sha256').update(JSON.stringify(part
 // is a new problem. An error's own words end where a name, number or path starts: those differ at every start.
 function updateKey(status, error) {
   const row = status !== 'skipped' ? CAUSES[ORDER.get(status)] : CAUSES.find((entry) => entry.errors?.includes(error)) || CAUSES[ORDER.get('repo-other')];
-  const single = LAST_STEPS.includes(row.id) || row.errors?.length === 1;
+  const single = status !== 'skipped' || row.errors?.length === 1;
   return { id: row.id, key: `update:${row.id}${single ? '' : `:${digest([error.split(/['"`\d\\/]/)[0].trim()])}`}` };
 }
 const againKey = (key) => `${key}:again`;
-const UPDATE_STEPS = Object.freeze([...Object.values(REPO_ERRORS).filter((error) => error !== REPO_ERRORS.READERS_BUSY).map((error) => updateKey('skipped', error).key),
-  ...LAST_STEPS.map((status) => updateKey(status, '').key).flatMap((key) => [key, againKey(key)])]);
+const UPDATE_STEPS = Object.freeze([...Object.values(REPO_ERRORS).filter((error) => error !== REPO_ERRORS.READERS_BUSY).map((error) => updateKey('skipped', error)),
+  ...[GIT_OUT_OF_TIME, ...LAST_STEPS].map((status) => updateKey(status, ''))].flatMap(({ id, key }) => (CAUSES[ORDER.get(id)].failure ? [key, againKey(key)] : [key])));
 const checkKey = (id, app) => `${CAUSES[ORDER.get(id)]?.shared ? '' : `${app}:`}check:${id}`;
 const copyKey = (id, app) => `${app}:copy:${id}`;
 
@@ -165,7 +179,8 @@ function heldProblems(found, context, app, open) {
 // app; `facts` is a digest of its technical detail, or null when this run has none of its own; `waits` says it
 // only ran out of time, so nobody has to act yet; `held` says this run did not look at it again.
 // `open` holds the problems already on record, `now` is the time of this run.
-function problemsIn({ repo, nativePluginCache, installCheck }, { app = '', appName = 'your AI app', retries = false, folder = '', open = new OpenProblems(), now = '' } = {}) {
+// `exists` says whether a report file is still on disk.
+function problemsIn({ repo, nativePluginCache, installCheck }, { app = '', appName = 'your AI app', retries = false, folder = '', open = new OpenProblems(), now = '', exists = () => true } = {}) {
   const fill = (text) => text.replaceAll('{app}', () => appName).replaceAll('{folder}', () => folder);
   const found = [...checkProblems(installCheck, app), repoProblem(repo), copyProblem(nativePluginCache, app, retries, (key) => open.has(key))].filter(Boolean)
     .map((problem) => outOfTimeProblem(problem, open, now));
@@ -175,8 +190,16 @@ function problemsIn({ repo, nativePluginCache, installCheck }, { app = '', appNa
       const row = again ? CAUSES[ORDER.get(id)].again : CAUSES[ORDER.get(id)];
       const hint = row.hint ? fill(row.hint) : `check: ${repo?.error}`;
       return Object.freeze({ id, key, facts: facts && digest(facts), follows, waits, held, happened: fill(row.happened), todo: row.todo ? fill(row.todo) : '',
-        hint: held ? `${fill(row.happened)} ${NOT_CHECKED} Its details were written to ${open.reportName(key)}, in this folder` : hint, quiet: waits || row.quiet === true });
+        hint: held ? `${fill(row.happened)} ${NOT_CHECKED} ${heldDetails(open, key, exists)}` : hint, quiet: waits || row.quiet === true });
     });
+}
+
+// Where a held problem's details are. A report deleted by hand is named as gone, never as where to read them: the
+// next start that checks the problem writes them again.
+function heldDetails(open, key, exists) {
+  const name = open.reportName(key);
+  return exists(open.reportPath(key)) ? `Its details were written to ${name}, in this folder`
+    : `Its details were in ${name}, which is gone; the next start that checks it writes them again`;
 }
 
 // One session start's own checks, in the install check's result shape. A check is added only once it
@@ -200,12 +223,13 @@ class InstallChecks {
 
 // The one rule for closing a problem, as a test on its key: this run got to that step and found it passed.
 //   update  every step before the one it stopped at, all of them when it finished; an error outside the
-//           list, or another session reading the files, proves none
+//           list, a git step out of time (it may be any of them), or another session reading the files, proves none
 //   copy    the app runs a current copy; comparing an old one proves nothing about its refresh
 //   checks  the ones that say they looked
 // A problem the run found again is never asked about (OpenProblems.solved).
 function lookedAt({ repo, nativePluginCache, installCheck }, app) {
-  const stopped = UPDATE_STEPS.indexOf(repoProblem(repo)?.key);
+  const stop = repoProblem(repo);
+  const stopped = CAUSES[ORDER.get(stop?.id)]?.anyStep ? 0 : UPDATE_STEPS.indexOf(stop?.key);
   // A check that looked also finished in time.
   const finishedIds = (id) => [id, ...CAUSES.filter((row) => row.failure === id).flatMap((row) => [row.id, againKey(row.id)])];
   const passed = new Set([...UPDATE_STEPS.slice(0, Math.max(stopped, 0)), ...(installCheck?.looked || []).flatMap(finishedIds).map((id) => checkKey(id, app))]);
@@ -238,7 +262,8 @@ class OpenProblems {
 
   has(key) { return this.#open.has(key); }
   keys() { return [...this.#open.keys()]; }
-  reportName(key) { return this.#open.get(key).path.split(/[\\/]/).at(-1); }
+  reportPath(key) { return this.#open.get(key).path; }
+  reportName(key) { return this.reportPath(key).split(/[\\/]/).at(-1); }
   anyUpdate() { return [...this.#open.keys()].some((key) => key.startsWith('update:')); }
 
   // The open problems a run looked at and did not find again.
@@ -278,22 +303,28 @@ class OpenProblems {
     return [...problems].sort((left, right) => turn(left) - turn(right) || since(right) - since(left));
   }
 
-  // One more session start that met these problems; `written` are the ones in the report at `path`.
+  // One more session start that met these problems; `written` are the ones in the report at `path`. A problem this
+  // run has no facts of its own for (it did not look at it again) keeps the report that holds its details, also
+  // when that file is gone, so the next start that looks writes them again.
   meet(problems, { now, written = [], path = '' }) {
     for (const problem of problems) {
       const entry = this.#open.get(problem.key) || this.#open.get(problem.follows);
       this.#open.delete(problem.follows);
-      this.#open.set(problem.key, { facts: problem.facts ?? entry.facts, path: written.includes(problem) ? path : entry.path,
+      this.#open.set(problem.key, { facts: problem.facts ?? entry.facts, path: written.includes(problem) && problem.facts !== null ? path : entry.path,
         since: entry?.since || now, sessions: (entry?.sessions || 0) + 1 });
     }
   }
 
   // What the session line says about the leading problem. One this start did not look at again comes first, so a
   // check that ran out of time never takes its place; the line then names its own report and the others in words.
-  notice(problems) {
+  // While that report is gone (deleted by hand) the line names `written`, the report this start wrote; the record
+  // keeps the old path.
+  notice(problems, { written = '', exists = () => true } = {}) {
     const held = problems.find((problem) => problem.held);
     const lead = held || problems[0];
-    const { path, since, sessions } = this.#open.get(lead.key);
+    const { since, sessions } = this.#open.get(lead.key);
+    const stored = this.reportPath(lead.key);
+    const path = written && !exists(stored) ? written : stored;
     const rest = held ? [NOT_CHECKED, ...problems.filter((problem) => problem !== held && !problem.quiet).map((problem) => problem.happened)]
       : problems.slice(1, 2).map(() => MORE);
     const cause = [lead.happened, lead.todo, ...rest].filter(Boolean).join(' ').replace(/\.$/, '');
