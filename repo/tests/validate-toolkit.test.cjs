@@ -692,7 +692,7 @@ test('source locks are discovered only from canonical source-watch provenance', 
 });
 
 // The test legs run in the Toolkit Tests workflow, rendered from its template; Validate keeps the
-// repository checks and requires the Toolkit Tests result. Neither runs the other's work.
+// repository checks; each has its own required check. Neither runs the other's work.
 test('automatic validation keeps the canonical full gate across Validate and Toolkit Tests, with no manual duplicate', () => {
   const validate = readText('.github/workflows/validate.yml');
   const tests = readText('.github/workflows/toolkit-tests.yml');
