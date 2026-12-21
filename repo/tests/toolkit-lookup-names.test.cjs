@@ -4,6 +4,7 @@
 // and a repository with none is searched and linked just as well.
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const hostile = require('./support/hostile-inputs.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
@@ -92,9 +93,7 @@ test('documents with one name in two folders are linked by path and line, and un
 
 test('headings are read in one pass, with their closing marks left out', () => {
   assert.deepEqual(sectionsOf('a.md', 'Opening.\n# One #\ntext\n## Two ## \nmore\n### Three # four\nlast').map(({ title, path: place }) => [title, place]), [['a.md', 'a.md:1'], ['One', 'a.md:2'], ['Two', 'a.md:4'], ['Three # four', 'a.md:6']]);
-  const started = performance.now();
-  sectionsOf('a.md', `# a${' #'.repeat(200000)}b\ntext`);
-  assert.ok(performance.now() - started < 5000, 'one endless heading does not hold the search');
+  hostile.quick(assert, text => sectionsOf('a.md', text), `# a${' #'.repeat(200000)}b\ntext`, 5000);
 });
 
 test('the tags in use are read from the merged programme file, and an unreadable one is said', async t => {

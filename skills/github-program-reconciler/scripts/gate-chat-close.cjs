@@ -79,12 +79,6 @@ function unseenReturns(doc, facts) {
     .flatMap(entry => returnedHeads(doc, entry).filter(head => !facts.headPr.has(head)).map(head => ({ entry, head })));
 }
 
-// The gate sessions of a task that are due to close: each finished entry whose session has no live work on the
-// task (workingGates).
-function closeDueOf(doc, facts) {
-  const working = new Set(workingGates(doc, facts).map(entry => entry.session));
-  return finishedGatesOf(doc, facts).filter(({ entry }) => !working.has(entry.session));
-}
 
 // One assignment's chat on this computer, as the controller closes or records it. `records` is this
 // computer's gate session records (programme-attention-cache.cjs), `readChild` a task's live document, `gates`
@@ -163,4 +157,4 @@ class GateChatClose {
   }
 }
 
-module.exports = Object.freeze({ GateChatClose, closeDueOf, finishedGatesOf, unseenReturns, workingGates });
+module.exports = Object.freeze({ GateChatClose, finishedGatesOf, unseenReturns, workingGates });

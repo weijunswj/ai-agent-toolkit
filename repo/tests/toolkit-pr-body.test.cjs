@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const hostile = require('./support/hostile-inputs.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const prBody = require('../scripts/toolkit-pr-body.cjs');
@@ -193,12 +194,9 @@ test('an owner UAT ask needs one visible Agent UAT: PASSED line with evidence fi
   assert.equal(run(owner('> a quoted note\n\nAgent UAT: PASSED (A1 green)')).code, 0);
   assert.equal(run(owner('Agent UAT: PASSED (A1 green, see <code>run-1</code>)')).code, 0);
   // A long line with no closing bracket is refused in linear time.
-  const started = Date.now();
-  assert.equal(prBody.lineProblems(owner(`Agent UAT: PASSED (${'x '.repeat(100000)}`), {}).length, 1);
   // So is evidence of many unclosed tags, and a long run of quoted lines.
-  assert.equal(prBody.lineProblems(owner(`Agent UAT: PASSED (x${'<'.repeat(200000)})`), {}).length, 0);
-  assert.equal(prBody.lineProblems(owner(`${'> q\n'.repeat(50000)}Agent UAT: PASSED (A1)`), {}).length, 1);
-  assert.ok(Date.now() - started < 2000);
+  const long = [[`Agent UAT: PASSED (${'x '.repeat(100000)}`, 1], [`Agent UAT: PASSED (x${'<'.repeat(200000)})`, 0], [`${'> q\n'.repeat(50000)}Agent UAT: PASSED (A1)`, 1]];
+  hostile.quick(assert, () => { for (const [line, problems] of long) assert.equal(prBody.lineProblems(owner(line), {}).length, problems); }, long.map(([line]) => line).join(''), 2000);
   // Bodies that ask the owner nothing are unaffected, with or without the line.
   assert.equal(run(GOOD).code, 0);
   assert.equal(run(GOOD.replace('NOT_REQUIRED (no owner-facing change)', "PASSED (the owner's OK)")).code, 0);
@@ -210,7 +208,6 @@ test('an owner UAT ask needs one visible Agent UAT: PASSED line with evidence fi
 // 3d869fd: the accepted rows were refused (has 0, or PASSED with no evidence) and the refused rows passed.
 test('the Agent UAT line reader draws quotes, tags and invisible evidence as GitHub does', () => {
   const { agentUatVerdict } = require('../scripts/toolkit-auto-merge-eligible.cjs');
-  const hostile = require('./support/hostile-inputs.cjs');
   const cp = point => String.fromCodePoint(point);
   const LINE = 'Agent UAT: PASSED (A1 green)';
   const shown = [
@@ -282,11 +279,8 @@ test('the Agent UAT line reader draws quotes, tags and invisible evidence as Git
   const quoted = hostile.cases(['free-text'], ['text']).filter(shape => /^(?:quoted-line|list-marker-before-quote)$/.test(shape.id)).map(shape => ({ id: shape.id, text: `${shape.text}\n${LINE}` }));
   hostile.expectDefaultDeny(assert, text => agentUatVerdict(text).passed, [...alone, ...quoted], { allow: ['cyrillic-look-alike-in-text', 'non-breaking-hyphen-in-text'] });
   // Linear on long hostile evidence: many open tags with unclosed quoted values.
-  const started = Date.now();
-  assert.equal(agentUatVerdict(`Agent UAT: PASSED (${'<a b="'.repeat(80000)})`).passed, true);
-  assert.equal(agentUatVerdict(`Agent UAT: PASSED (${'<img a=1 '.repeat(50000)})`).passed, true);
-  for (const link of ['[](', '](', '](a(', '](" ', '![](', '[](<', '[](\\', '][']) agentUatVerdict(`Agent UAT: PASSED (${link.repeat(50000)})`);
-  assert.ok(Date.now() - started < 2000);
+  const long = ['<a b="'.repeat(80000), '<img a=1 '.repeat(50000), ...['[](', '](', '](a(', '](" ', '![](', '[](<', '[](\\', ']['].map(link => link.repeat(50000))].map(evidence => `Agent UAT: PASSED (${evidence})`);
+  hostile.quick(assert, () => { const read = long.map(text => agentUatVerdict(text).passed); assert.deepEqual(read.slice(0, 2), [true, true]); }, long.join(''), 2000);
 });
 
 test('personal data the builder must fix by hand is reported, never silently removed', () => {

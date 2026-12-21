@@ -504,6 +504,30 @@ test('red-first: a slow CI file, a gate chat\'s lost turn record and an old cach
   assert.deepEqual(build(fixture(t).brief(GATE_BRIEF).controller().writeTranscript().desktop()).run(), { outcome: 'GATE', output: null });
 });
 
+// Red before: the note was one entry named by every job in it, so a wait lapsed as soon as another shard was the slowest (one
+// answer given twice in half an hour, 20 December 2026), and a new slow job beside it had no entry of its own.
+test('a wait on lopsided shards holds its 24 hours while only the numbers or the slowest shard change, and a new slow job still shows', t => {
+  const { SlowCiRecord } = require('../scripts/toolkit-slow-ci.cjs');
+  const chat = Chat.make(t);
+  const record = new SlowCiRecord({ registryOptions: { testOnly: true, userHome: chat.fx.home }, environment: { TOOLKIT_GOVERNANCE_OFFLINE: '1' } });
+  chat.fx.deps.slowCi = record;
+  const split = (slow, seconds) => ({ level: 'GAP', check: 'speed.shards-lopsided', path: '.github/workflows/ci.yml', message: 'm', fix: '', facts: { slow: `CI / Tests (windows-${slow})`, slow_seconds: seconds, fast: 'CI / Tests (windows-9)', fast_seconds: 300 } });
+  const job = { level: 'GAP', check: 'speed.shards', path: '.github/workflows/ci.yml', message: 'm', fix: '', facts: { job: 'CI / Validate app', seconds: 900, shards: 2, tests: 142 } };
+  const run = (...items) => record.record(chat.fx.work, { schema: 'ci-checkup-report/v1', items });
+  run(split(1, 700));
+  const stop = chat.open().end();
+  assert.equal(refs(stop).length, 1);
+  assert.equal(chat.record([refs(stop)[0], '--because', 'the next slice rebalances them']).code, 0);
+  run(split(4, 1100));
+  assert.deepEqual(chat.wait(MINUTE).open().end(), SILENT, 'another shard is the slowest, with other times');
+  run(split(2, 800), job);
+  const added = chat.wait(MINUTE).open().end();
+  assert.match(sectionOf(added, 'This repository\'s own CI is slow'), /^[^\n]*\(1\):\n- [^\n]+CI \/ Validate app took up to 15 min with no sharding/);
+  assert.match(added.output.reason, /Held back by a wait you recorded \(1\):\n- [^\n]+windows-2[^\n]+\(wait recorded: the next slice rebalances them\)/);
+  run(split(2, 800));
+  assert.match(sectionOf(chat.wait(24 * HOUR).net([]).open().end(), 'This repository\'s own CI is slow'), /windows-2/, 'and is listed again a day later');
+});
+
 test('red-first: when the check itself fails, a chat it knew as a controller\'s is stopped once a day, and no other chat ever is', t => {
   const run = (fx, input = {}) => {
     const out = [];
