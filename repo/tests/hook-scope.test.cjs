@@ -487,9 +487,51 @@ test('launch and load forms beyond the plain ones are followed or flagged, never
     ["require('node:process')[name] held in a spec", "const spec = { command: require('node:process')[name] };", { flagged: [/^require\('node:process'\)\[name\] held as a value/] }],
     ['const p = process; p[name]', `const p = process;\ncp.spawnSync(p[name], [${T}]);`, { spawned: [TS] }],
     ['const p = process; p[name] held in a spec', 'const p = process;\nconst spec = { command: p[name] };', { flagged: [/^p\[name\] held as a value/] }],
+    // child_process and worker_threads taken by an ESM import (`esm`: the file has no require prefix)
+    ["import cp from child_process, then cp['fork'](t)", `import cp from 'node:child_process';\ncp['fork'](${T});`, { esm: true, flagged: [/^fork used as a value \(cp\['fork'\]/] }],
+    ['import * as cp, then cp.fork.bind(cp)', `import * as cp from 'node:child_process';\nconst start = cp.fork.bind(cp);\nstart(${T});`, { esm: true, flagged: [/^fork used as a value \(cp\.fork\.bind/] }],
+    ["import cp, { spawn }, then cp['fork'](t)", `import cp, { spawn } from 'child_process';\ncp['fork'](${T});`, { esm: true, flagged: [/^fork used as a value \(cp\['fork'\]/] }],
+    ['import { fork as start }', `import { fork as start } from 'node:child_process';\nstart(${T});`, { esm: true, spawned: [TS] }],
+    ['import { Worker as W }', `import { Worker as W } from 'node:worker_threads';\nnew W(${T});`, { esm: true, spawned: [TS] }],
+    ["import wt from worker_threads, then new wt['Worker'](t)", `import wt from 'node:worker_threads';\nnew wt['Worker'](${T});`, { esm: true, flagged: [/^Worker used as a value \(wt\['Worker'\]/] }],
+    // node's own loader held as a value or read through a computed key
+    ["require('node:module')._load held in a const", `const load = require('node:module')._load;\nload(${T});`, { flagged: [/^_load used as a value \(.*\._load;.*\) loads what the check cannot follow$/] }],
+    ['_load destructured', `const { _load } = require('node:module');\n_load(${T});`, { flagged: [/^_load used as a value \(\{_load\}=require/] }],
+    ["Module['_load'](t)", `const Module = require('node:module');\nModule['_load'](${T});`, { flagged: [/^_load used as a value \(Module\['_load'\]/] }],
+    // require read through a computed key of module
+    ["module['require'](t)", `module['require'](${T});`, { flagged: [/^require used as a value \(module\['require'\]/] }],
+    ["module?.['require']('./t.cjs')", "module?.['require']('./t.cjs');", { flagged: [/^require used as a value \(module\?\.\['require'\]/] }],
+    // a node command line built from a list and held in a const, and npx with its own flags first
+    ["['node', t].join(' ') held in a const", `const line = ['node', ${T}].join(' ');\ncp.execSync(line);`, { flagged: [/^execSync\(line\) is a shell command line/] }],
+    ["an 'npx -y node t' command line", "cp.execSync('npx -y node t.cjs');", { flagged: [/^execSync\('npx -y node t\.cjs.*shell command line/] }],
+    ["an 'npx --package=x -p y node t' command line", "cp.execSync('npx --package=x -p y node t.cjs');", { flagged: [/^execSync\('npx --package=x -p y node.*shell command line/] }],
+    // a preload written as one --flag=module item, and a main script after a preload
+    ["'--import=./a.cjs', then t", `cp.spawnSync(process.execPath, ['--import=./a.cjs', ${T}]);`, { spawned: [TS], flagged: [/^spawnSync\('\.\/a\.cjs'\) is relative to the working folder$/] }],
+    ["'--require=<a's full path>', then t", `cp.spawnSync(process.execPath, [${JSON.stringify(`--require=${path.join(root, 'repo', 'scripts', 'a.cjs')}`)}, ${T}]);`, { spawned: [AS, TS] }],
+    ["'--import=./a.cjs', then a variable main script", "cp.spawnSync(process.execPath, ['--import=./a.cjs', main]);", { flagged: [/^spawnSync\('\.\/a\.cjs'\) is relative/, /names a main script after a preload the check cannot follow/] }],
+    ["'--inspect=9229' is no preload", `cp.spawnSync(process.execPath, ['--inspect=9229', ${T}]);`, { spawned: [TS] }],
+    ["['-r', a, 'main.cjs']: a relative main script after a preload", `cp.spawnSync(process.execPath, ['-r', ${A}, 'main.cjs']);`, { spawned: [AS], flagged: [/^spawnSync\('main\.cjs'\) is relative to the working folder$/] }],
+    // process held through globalThis other than as globalThis.process
+    ["const p = globalThis['process']; p[name]", `const p = globalThis['process'];\ncp.spawnSync(p[name], [${T}]);`, { spawned: [TS] }],
+    ['const p = globalThis?.process; p[name]', `const p = globalThis?.process;\ncp.spawnSync(p[name], [${T}]);`, { spawned: [TS] }],
+    ['const { process: p } = globalThis; p[name]', `const { process: p } = globalThis;\ncp.spawnSync(p[name], [${T}]);`, { spawned: [TS] }],
+    ["const p = globalThis['process'], held in a spec", "const p = globalThis['process'];\nconst spec = { command: p[name] };", { flagged: [/^p\[name\] held as a value/] }],
+    ['const { process: p } = globalThis, held in a spec', 'const { process: p } = globalThis;\nconst spec = { command: p[name] };', { flagged: [/^p\[name\] held as a value/] }],
+    // process assigned inside a ternary, where `process :` is no destructuring key
+    ['ok ? p = process : 0; p[name]', `let p;\nok ? p = process : 0;\ncp.spawnSync(p[name], [${T}]);`, { spawned: [TS] }],
+    ['ok ? p = process : 0, held in a spec', 'let p;\nok ? p = process : 0;\nconst spec = { command: p[name] };', { flagged: [/^p\[name\] held as a value/] }],
+    ["ok ? p = globalThis['process'] : 0; p[name]", `let p;\nok ? p = globalThis['process'] : 0;\ncp.spawnSync(p[name], [${T}]);`, { spawned: [TS] }],
+    // fork or Worker handed on by an export or a re-export: only an import clause names it
+    ['a required fork exported under another name', "const { fork } = require('node:child_process');\nexport { fork as run };", { flagged: [/^fork handed on by an export \(export\{fork as run\}\)/] }],
+    ['an imported fork exported under another name', "import { fork } from 'node:child_process';\nexport { fork as run };", { esm: true, flagged: [/^fork handed on by an export \(export\{fork as run\}\)/] }],
+    ['an imported fork exported as itself', "import { fork } from 'node:child_process';\nexport { fork };", { esm: true, flagged: [/^fork handed on by an export \(export\{fork\}\)/] }],
+    ['fork re-exported from child_process under another name', "export { fork as run } from 'node:child_process';", { esm: true, flagged: [/^fork handed on by an export \(export\{fork as run\}\)/] }],
+    ['Worker re-exported from worker_threads', "export { Worker } from 'node:worker_threads';", { esm: true, flagged: [/^Worker handed on by an export \(export\{Worker\}\)/] }],
+    ['everything re-exported from child_process', "export * from 'node:child_process';", { esm: true, flagged: [/^export \* from 'node:child_process' hands on fork or Worker/] }],
+    ['child_process re-exported as a namespace', "export * as cp from 'child_process';", { esm: true, flagged: [/^export \* from 'child_process' hands on fork or Worker/] }],
   ];
   for (const [label, body, expected] of rows) {
-    const found = edges(body);
+    const found = expected.esm ? edgesOf(new TreeReader(root), 'repo/scripts/u.cjs', `import path from 'node:path';\n${body}`) : edges(body);
     const flagged = [...found.unresolved, ...found.unresolvedSpawns];
     assert.deepEqual(found.spawned, expected.spawned || [], `${label}: spawned`);
     assert.deepEqual(found.loads, expected.loads || [], `${label}: loads`);
@@ -528,6 +570,18 @@ test('launch and load forms beyond the plain ones are followed or flagged, never
     'const here = import.meta.url;',
     'const table = { import: 1 };',
     "cp.spawnSync('npx', ['prettier', '--check', 'x.md']);",
+    // A process key of other data, a _load or require key of other data, npx flags before another
+    // package, and child_process imported for a non-node program.
+    'const { process: step } = report;',
+    'const table2 = { _load: 1 };',
+    "const kind = pkg['require'];",
+    "cp.execSync('npx -y prettier --check x.md');",
+    "import { spawn as run2 } from 'node:child_process';\nrun2('git', ['status']);",
+    // An export of other names, another name re-exported from child_process, and a ternary with a
+    // process key.
+    'function helper() {}\nexport { helper as run3 };',
+    "export { spawn } from 'node:child_process';",
+    'const pick = ok ? { process: 1 } : {};',
   ].join('\n'));
   assert.deepEqual({ ...quiet }, { loads: [], data: [], spawned: [], unresolved: [], unresolvedSpawns: [], specScripts: [] });
 });

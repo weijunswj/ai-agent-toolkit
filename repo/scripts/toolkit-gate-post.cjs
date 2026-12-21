@@ -21,6 +21,8 @@
 //
 // Exit 0: written, command printed. Exit 1: refused with the cause. Exit 2: bad arguments, or a body the pre-flight
 // could not check. On 1 and 2 no file of this run is left at --out, so the same command runs again once the cause is fixed.
+// --out is made only as it is filled, so a run stopped part way leaves no file, save in that instant an empty one, which
+// the next run's refusal names.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -262,14 +264,15 @@ function main(argv = process.argv.slice(2), { cwd = process.cwd(), environment =
   const checked = line => { const refusal = hook.refusal(line); if (refusal) throw new Refused(refusal); };
   // Whether the file at --out is this run's own: then a refusal removes it, so it is not posted by mistake or in a retry's way.
   let wrote = false;
-  // Makes --out, empty and exclusively, right before anything fills it, so a file another program made there since the
-  // check stops the run and is left as it was.
-  const claim = () => {
+  // Makes --out, empty and exclusively, and fills it at once, so a file another program made there since the check stops
+  // the run and is left as it was, and a run stopped part way (the body's pre-flight takes most of a run) leaves no file.
+  const fill = text => {
     try { fs.closeSync(fs.openSync(full, 'wx')); } catch (error) {
       if (error.code === 'EEXIST') throw new Refused(`--out ${shown} appeared while this ran (another program made it), so it is left as it was. Name a new file.`);
       throw error;
     }
     wrote = true;
+    fs.writeFileSync(full, text);
   };
   // Removes this run's file; when that fails, says so in words beside the cause instead of a stack trace.
   const removed = () => {
@@ -278,7 +281,9 @@ function main(argv = process.argv.slice(2), { cwd = process.cwd(), environment =
   try {
     if (UNSAFE_PATH.test(shown)) throw new Refused(`the --out path ${shown} cannot be read in a command (it holds a quote, $, backtick, backslash or control character). Name another.`);
     // The saved report, the draft or any other file there is never written over, nor removed after a refusal.
-    if (fs.lstatSync(full, { throwIfNoEntry: false })) throw new Refused(`--out ${shown} already exists. Name a new file: this command writes only a file of its own.`);
+    // An empty file is what a run stopped between its create and its write leaves, so the refusal names it.
+    const there = fs.lstatSync(full, { throwIfNoEntry: false });
+    if (there) throw new Refused(there.isFile() && !there.size ? `--out ${shown} already exists and is empty, as a run of this command stopped part way leaves it: delete it if that is what it is, or name a new file. This command writes only a file of its own.` : `--out ${shown} already exists. Name a new file: this command writes only a file of its own.`);
     const decision = hook.decision();
     const lines = [];
     if (command === 'verdict') {
@@ -286,8 +291,7 @@ function main(argv = process.argv.slice(2), { cwd = process.cwd(), environment =
       const slug = repository();
       const post = `gh pr comment ${options['--pr']} --repo ${slug} --body-file "${shown}"`;
       const built = new VerdictPost({ stamp: decision.stamp, link }).build(text);
-      claim();
-      fs.writeFileSync(full, built.body);
+      fill(built.body);
       checked(post);
       lines.push(`Verdict written: ${shown}`, head.note(slug, options['--pr'], built.head), 'Run this line alone, as its own call:', post);
     } else {
@@ -298,9 +302,9 @@ function main(argv = process.argv.slice(2), { cwd = process.cwd(), environment =
       // A chat that is no declared gate has only `Route: UNVERIFIED` to give, so a builder's stamp stays as it is.
       const stamped = decision.gate ? new BodyPost({ stamp: decision.stamp }).build(draft) : draft;
       const post = options['--pr'] ? `gh pr edit ${options['--pr']} --repo ${repository()} --body-file "${shown}"` : `gh pr create --body-file "${shown}"`;
-      claim();
-      const code = prBody.main(['--body-file', '-', '--title', options['--title'], '--out', full], { cwd, stdout, stderr, stdin: stamped });
-      if (code !== 0) { const left = removed(); if (left) stderr.write(`${left}\n`); return code; }
+      // The pre-flight makes the file only once the body passes; a refused body (1) leaves none, a failed write (2) its part.
+      const code = prBody.main(['--body-file', '-', '--title', options['--title'], '--out', full], { cwd, stdout, stderr, stdin: stamped, write: (_, text) => fill(text) });
+      if (code !== 0) { const left = wrote ? removed() : ''; if (left) stderr.write(`${left}\n`); return code; }
       checked(post);
       lines.push(...(options['--pr'] ? ['Run this line alone, as its own call:', post] : ['Give this part to `gh pr create`, in a call of its own:', `--body-file "${shown}"`]));
     }

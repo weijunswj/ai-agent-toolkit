@@ -53,6 +53,9 @@
 //   - a major version bump: a breaking release would go out unseen.
 //   - the source-watch notice report: a notice pull request closes unmerged once triaged, so one
 //     with a UAT line must still never merge on the standing answer.
+//   - an update of a package the programme binding holds (`dependency_updates.hold`, heldUpdates
+//     below): the binding keeps that package for the owner's merge, so a bump of it must never land
+//     on the standing answer (a held acorn update merged that way on 21 December 2026).
 // Hooks, setup, governance and the preference reader/writer also wait for a typed merge:
 // changing the enforcement or setup path must never authorise that same change. In the Toolkit
 // repository that includes every file a host hook entry loads or starts, found from the real load
@@ -249,13 +252,14 @@ function sectionOf(text, heading) {
 // whose only change is version stamps; `sectionChanged` lists changed paths whose listed section
 // changed (or that were added or deleted); `versions` maps a version file to { before, after };
 // `raised` lists the binding files whose only change is min_toolkit moving up, as { path, from, to }.
+// `held` lists the reasons heldUpdates gives, each { path, why, held: true }, added as they are.
 // A raise lands with no card only alone: when those files are the whole change, they are returned as
 // `min_toolkit_raised` so the notice after the merge can name it; beside any other file each still
 // waits as the programme binding. `hookModules` maps a changed path a host hook loads or starts to its
 // chain from the hook entry, and `hookData` a changed data file the scope file lists as read by a
 // module a hook reaches (data_reads, not ordinary) to its chain through that module; `hookGraph` is
 // { problem, path } when that graph could not be followed.
-function eligibility({ files, toolkit = false, stampOnly = [], sectionChanged = [], versions = {}, raised: found = [], hookModules = {}, hookData = {}, hookGraph = null }) {
+function eligibility({ files, toolkit = false, stampOnly = [], sectionChanged = [], versions = {}, raised: found = [], hookModules = {}, hookData = {}, hookGraph = null, held = [] }) {
   const raised = found.length && files.every(file => found.some(entry => entry.path === file)) ? found : [];
   const rules = rulesFor(toolkit);
   const sections = sectionsFor(toolkit);
@@ -270,6 +274,7 @@ function eligibility({ files, toolkit = false, stampOnly = [], sectionChanged = 
     if (section && sectionChanged.includes(file)) reasons.push({ path: file, why: section[2] });
   }
   if (hookGraph) reasons.push({ path: hookGraph.path || HOOK_SCOPE, why: `the hook load graph could not be followed: ${hookGraph.problem}` });
+  reasons.push(...held);
   for (const [file, { before, after }] of Object.entries(versions)) {
     const from = SEMVER.exec(String(before || ''));
     const to = SEMVER.exec(String(after || ''));
@@ -358,9 +363,10 @@ function eligibilityOf(cwd, base, head, { userHome, deadline = Infinity } = {}) 
   const graphEnds = tip === from ? [from, head] : [from, tip, head];
   if (toolkit) blobs.until(deadline);
   // One batch: each changed file at the merge base and the head, the version files at the base tip
-  // and the head, and in the Toolkit repository every file hook code may load at each end.
+  // and the head, the programme binding at every end, and in the Toolkit repository every file hook
+  // code may load at each end.
   const wanted = (rel, commit) => (changed.has(rel) && (commit === from || commit === head))
-    || (VERSION_FILES.includes(rel) && (commit === tip || commit === head)) || (toolkit && graphs.LIKELY_LOADED(rel));
+    || (VERSION_FILES.includes(rel) && (commit === tip || commit === head)) || BINDING_FILES.includes(rel) || (toolkit && graphs.LIKELY_LOADED(rel));
   try { blobs.prefetch([...new Set([...graphEnds, tip])], wanted); } catch { /* the walk fails closed below, and texts are read one by one */ }
   const reach = toolkit ? hookReach(graphs, blobs, graphEnds) : { reached: new Map(), data: new Map() };
   const pick = map => (map ? Object.fromEntries(files.filter(file => map.has(file)).map(file => [file, map.get(file)])) : {});
@@ -392,7 +398,122 @@ function eligibilityOf(cwd, base, head, { userHome, deadline = Infinity } = {}) 
     const raise = before !== null && after !== null ? minToolkitRaise(before, after, { userHome }) : null;
     return raise ? [{ path: file, ...raise }] : [];
   });
-  return eligibility({ files, toolkit, stampOnly, sectionChanged, versions, raised, hookModules, hookData, hookGraph: reach.reached ? null : reach });
+  const held = heldUpdates(files, { lists: [...new Set([from, tip, head])].flatMap(commit => BINDING_FILES.map(file => at(commit, file))), ends, changedLines: file => changedLines(cwd, from, head, file) });
+  return eligibility({ files, toolkit, stampOnly, sectionChanged, versions, raised, hookModules, hookData, hookGraph: reach.reached ? null : reach, held });
+}
+
+// Dependency manifests and lock files, by name, of the ecosystems Dependabot updates in governed
+// repositories (npm, pip, Go, Cargo, Bundler, Composer, Docker). GitHub Actions updates change CI
+// workflows, which wait already. Accepted gap: other ecosystems' files are not read for held packages.
+// A held package name: the binding reader's own pattern (programme-state.cjs HELD_PACKAGE, which a test
+// holds equal), kept here so this check loads nothing beyond its read-only modules.
+const HELD_NAME = /^[A-Za-z0-9@][A-Za-z0-9@\/._~:-]{0,213}$/;
+const DEPENDENCY_FILE = /(?:^|\/)(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lock|requirements[^/]*\.(?:txt|in)|Pipfile|Pipfile\.lock|pyproject\.toml|poetry\.lock|uv\.lock|setup\.py|setup\.cfg|go\.mod|go\.sum|Cargo\.toml|Cargo\.lock|Gemfile|Gemfile\.lock|[^/]+\.gemspec|composer\.json|composer\.lock|Dockerfile(?:\.[^/]*)?|[^/]+\.dockerfile)$/;
+// The held packages of one programme binding text, read as the dependency auto-merge workflow reads
+// them: { names } in lower case (none when there is no binding, no dependency_updates or no hold), or
+// { unreadable: true } when the binding or its list does not read, which holds every update.
+function heldList(text) {
+  if (typeof text !== 'string') return { names: [] };
+  let binding;
+  try { binding = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { return { unreadable: true }; }
+  if (!binding || typeof binding !== 'object' || Array.isArray(binding)) return { unreadable: true };
+  const updates = binding.dependency_updates;
+  if (updates === undefined || updates === null) return { names: [] };
+  if (typeof updates !== 'object' || Array.isArray(updates)) return { unreadable: true };
+  if (!Object.hasOwn(updates, 'hold')) return { names: [] };
+  const { hold } = updates;
+  return Array.isArray(hold) && hold.every(name => typeof name === 'string' && HELD_NAME.test(name)) ? { names: hold.map(name => name.toLowerCase()) } : { unreadable: true };
+}
+
+// Whether `line` names package `name` (lower case) as a whole name, in any letter case: not inside a
+// longer name such as acorn-walk, while `"acorn":`, `/acorn/-/acorn-8.19.2.tgz`, `acorn@8.19.2` and
+// `acorn==1.0` all name acorn. A scoped name that ends in a held name also counts (leans to waiting).
+function namesPackage(line, name) {
+  const at = line.toLowerCase();
+  for (let index = at.indexOf(name); index >= 0; index = at.indexOf(name, index + 1)) {
+    if (!/[a-z0-9._-]/.test(at[index - 1] || '') && !/[a-z0-9._-]/.test(at[index + name.length] || '')) return true;
+  }
+  return false;
+}
+
+const indentOf = line => /^[ \t]*/.exec(line)[0].length;
+const NAME_KEY = /^[ \t]*(?:"name"[ \t]*:|name[ \t]*=)/;
+
+// For each line of `lines`, the lines that say which entry it belongs to: its parents by indentation
+// (`"node_modules/acorn": {` above a changed `"version"` line in a lock file) and the `name` key above
+// it at its own indentation with no blank line between (`name = "acorn"` in a Cargo or Poetry lock
+// block). Read in one pass, so a large lock file costs its length once.
+function entryOwners(lines) {
+  const parent = new Array(lines.length).fill(-1);
+  const named = new Array(lines.length).fill(-1);
+  const stack = [];
+  let run = 0;
+  lines.forEach((line, index) => {
+    if (line.trim() === '') { run += 1; return; }
+    const depth = indentOf(line);
+    while (stack.length && stack.at(-1).depth > depth) stack.pop();
+    const sibling = stack.length && stack.at(-1).depth === depth ? stack.pop() : null;
+    parent[index] = stack.length ? stack.at(-1).index : -1;
+    named[index] = NAME_KEY.test(line) ? index : sibling && sibling.run === run ? sibling.named : -1;
+    stack.push({ depth, index, named: named[index], run });
+  });
+  return index => {
+    const owners = [lines[index]];
+    if (named[index] >= 0 && named[index] !== index) owners.push(lines[named[index]]);
+    for (let up = parent[index]; up >= 0; up = parent[up]) owners.push(lines[up]);
+    return owners;
+  };
+}
+
+const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+
+// The changed line numbers (from 0) of `file` between two commits, [before, after], from git's own
+// line diff with no context; null when git cannot give it or it shows no changed line. The path is a
+// literal pathspec, so a name holding a wildcard means only itself.
+function changedLines(cwd, from, head, file) {
+  const out = git(cwd, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--no-relative', '-U0', '--inter-hunk-context=0', from, head, '--', `:(literal)${file}`]);
+  if (out === null) return null;
+  const sides = [[], []];
+  for (const line of out.split('\n')) {
+    const hunk = HUNK.exec(line);
+    if (!hunk) continue;
+    [[hunk[1], hunk[2]], [hunk[3], hunk[4]]].forEach(([start, count], side) => {
+      for (let offset = 0; offset < (count === undefined ? 1 : Number(count)); offset += 1) sides[side].push(Number(start) - 1 + offset);
+    });
+  }
+  return sides[0].length || sides[1].length ? sides : null;
+}
+
+// The reasons a pull request changing `files` updates a package the programme binding holds, each
+// { path, why, held: true }. `lists` are the binding texts at the merge base, the base tip and the
+// head (null where there is none): a package held at any of them counts, and a binding that does not
+// read holds every dependency file, as the dependency auto-merge workflow holds every update then.
+// A dependency file counts when a line it adds or removes, or the entry such a line belongs to
+// (entryOwners), names a held package; `ends(file)` gives its texts at the merge base and the head and
+// `changedLines(file)` its changed lines. A file whose changes cannot be read waits too.
+function heldUpdates(files, { lists, ends, changedLines: lines }) {
+  const dependencies = files.filter(file => DEPENDENCY_FILE.test(file));
+  if (!dependencies.length) return [];
+  const read = lists.map(heldList);
+  if (read.some(list => list.unreadable)) return dependencies.map(path => ({ path, why: 'a dependency file, while the programme binding\'s held-package list (dependency_updates.hold) does not read, so every dependency update waits for the owner\'s merge', held: true }));
+  const names = [...new Set(read.flatMap(list => list.names))];
+  if (!names.length) return [];
+  const reasons = [];
+  for (const file of dependencies) {
+    const changed = lines(file);
+    const texts = ends(file).map(text => (typeof text === 'string' ? text.split('\n').map(line => line.replace(/\r$/, '')) : []));
+    if (!changed || changed.some((side, end) => side.some(index => index >= texts[end].length))) {
+      reasons.push({ path: file, why: 'a dependency file whose changes could not be read for the packages the programme binding holds (dependency_updates.hold)', held: true });
+      continue;
+    }
+    const found = new Set();
+    changed.forEach((side, end) => {
+      const owners = entryOwners(texts[end]);
+      for (const index of side) for (const line of owners(index)) for (const name of names) if (namesPackage(line, name)) found.add(name);
+    });
+    if (found.size) reasons.push({ path: file, why: `an update of ${[...found].sort().join(', ')}, a package the programme binding holds for the owner's merge (dependency_updates.hold)`, held: true });
+  }
+  return reasons;
 }
 
 // The commit a ref names in the repository at `cwd` (a ref such as refs/remotes/origin/main), or
@@ -715,6 +836,7 @@ const USAGE = 'Usage: node repo/scripts/toolkit-auto-merge-eligible.cjs --base <
   + '--body-file is the pull request body, read for its UAT line. --scope-only reads the merge scope alone and grants no merge readiness.\n'
   + 'With --json, "ready" is the answer; "eligible" is the merge scope alone; "uat.mergeable" says whether the UAT line lets it merge, and "uat.ready" whether the owner owes nothing (false for an owner test after the merge).\n';
 const SCOPE_WAITS = 'Waits for the owner\'s typed merge: this pull request changes the merge rules.';
+const HELD_WAITS = 'Waits for the owner\'s typed merge: this pull request updates a package the programme binding holds.';
 
 // The lines for a verdict that cannot merge, or [] when it can.
 function uatLines(uat) {
@@ -743,7 +865,7 @@ function main(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = pro
   const from = commandBase(cwd, base);
   const scope = from.commit ? eligibilityOf(cwd, from.commit, head) : null;
   if (!scope) { stderr.write(`The pull request's changes could not be read from git, so nothing was decided about its merge.\n${from.problem || unreadReason(cwd, from.commit, head)}\nFix that, then run this check again before any merge.\n`); return 2; }
-  const scopeLines = scope.eligible ? [] : [SCOPE_WAITS, ...scope.reasons.map(entry => `- ${entry.path}: ${entry.why}`)];
+  const scopeLines = scope.eligible ? [] : [scope.reasons.every(entry => entry.held) ? HELD_WAITS : SCOPE_WAITS, ...scope.reasons.map(entry => `- ${entry.path}: ${entry.why}`)];
   if (scopeOnly) {
     if (json) stdout.write(`${JSON.stringify(scope, null, 2)}\n`);
     else if (scope.eligible) stdout.write('Scope only: nothing here changes the merge rules. The UAT verdict was not read, so this grants no merge readiness; run the check with --body-file.\n');
@@ -774,6 +896,6 @@ function setupHeld(cwd) {
 }
 
 // Exports first: the readiness read can reach this file again through a require cycle.
-module.exports = Object.freeze({ GENERAL, SECTIONS, TOOLKIT, UAT_STATES, agentUatVerdict, commitOf, eligibility, eligibilityOf, main, minToolkitRaise, sectionOf, uatVerdict, withoutStamps });
+module.exports = Object.freeze({ GENERAL, HELD_NAME, SECTIONS, TOOLKIT, UAT_STATES, agentUatVerdict, commitOf, eligibility, eligibilityOf, main, minToolkitRaise, sectionOf, uatVerdict, withoutStamps });
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

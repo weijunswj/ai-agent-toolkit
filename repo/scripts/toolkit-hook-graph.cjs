@@ -19,37 +19,43 @@
 //   - a node child process, through any call (spawn, a launch helper): node as the call's first
 //     argument (any member read of `execPath`, after a name, a call or a group, through a computed
 //     key that evaluates to it, a name destructured from an `execPath` key, process read through a
-//     computed key the check cannot evaluate, with process as itself, `(process)`, globalThis's,
-//     a require of 'node:process' or a name bound to one of those, `process.argv0`,
-//     `process.argv[0]` or `.at(0)` (also through a name destructured from an `argv` key), or 'node'
-//     or a path to it, by value or through a const)
-//     and every script path in its literal argument list (the first item that is not a node flag, and
-//     each later item that is a script path); a command interpreter (cmd, sh, PowerShell) given a list
-//     holding 'node' starts the scripts after it; fork or new Worker, under any name the file gives
-//     them, with such a path;
+//     computed key the check cannot evaluate, with process as itself, `(process)`, globalThis's (by a
+//     dot, `?.` or a literal key, or destructured from globalThis), a require of 'node:process' or a
+//     name bound to one of those, `process.argv0`, `process.argv[0]` or `.at(0)` (also through a name
+//     destructured from an `argv` key), or 'node' or a path to it, by value or through a const)
+//     and every script path in its literal argument list (the first item that is not a node flag, each
+//     later item that is a script path, a preload's module, also given as one `--import=module` item,
+//     and the main script after it); a command interpreter (cmd, sh, PowerShell) given a list holding
+//     'node' starts the scripts after it; fork or new Worker, under any name the file gives them (an
+//     ESM import's `as` name too), with such a path;
 //   - a child process the scope file declares (`dynamic_spawns`: the scripts it starts).
 // What cannot be followed is listed per file, each item in the words a declaration's `sites` must
 // repeat: `unresolved` (a load through a name or an expression, require or module.require used as a
-// value, destructured or called through call/apply/bind, a createRequire, Module._load, an import
-// statement with no module, and a missing file) and `unresolvedSpawns`: a node launch with no literal
-// list or no script the evaluation reaches, a main script after a preload the evaluation cannot
-// reach, node's path held as a value (a variable, a launch spec, a template) rather than passed to a
-// call, node's path read from the process given alone to a call other than a path reader (a launch
-// helper's program), fork or Worker of child_process or worker_threads used as a value (a computed
-// key, bind, Reflect.apply, a group), npx given a list holding 'node', and a shell command line
-// starting node (by value, through a const, joined with + or from a list with join) given to a
-// child_process function. Beside a launch spec that holds node's path, the repository scripts it
+// value, destructured or called through call/apply/bind, `module['require']`, a createRequire,
+// Module._load called or used as a value (held, destructured or read through a literal key), an
+// import statement with no module, and a missing file) and `unresolvedSpawns`: a node launch with no
+// literal list or no script the evaluation reaches, a main script after a preload the evaluation
+// cannot reach or that is relative to the working folder, node's path held as a value (a variable, a
+// launch spec, a template) rather than passed to a call, node's path read from the process given
+// alone to a call other than a path reader (a launch helper's program), fork or Worker of
+// child_process or worker_threads (taken by require or by an ESM import) used as a value (a computed
+// key, bind, Reflect.apply, a group) or handed on by an export clause or `export * from`, npx given a
+// list holding 'node', and a shell command line
+// starting node (npx's own flags first allowed; by value, through a const, joined with + or from a
+// list with join, directly or held in a const) given to a child_process function. Beside a launch spec that holds node's path, the repository scripts it
 // names are listed (`specScripts`: its items, a const list it names, and what this file's own calls
 // pass in a helper parameter's place), so the scope check can hold that site's declared loads to them.
 // Data files: a required file that is not a script is reached; a file read with a file read is not
 // followed, but the scope file lists the ones a reached module names by a path from its own folder
 // (`data_reads`, which the scope check compares with dataPathsOf: also through a parameter's default
 // value or a const list of segments), and the merge walk treats every listed file that is not marked
-// ordinary as reached. Accepted gap: a node program reached only through a variable that never held
-// node's path (a path from a setting), a shell command line built elsewhere and passed to a helper, a
-// spec script another file hands to a helper, fork or Worker through a computed key the check cannot
-// evaluate, process.argv destructured as a list, and a data file named other than by a path from the
-// reading module's own folder (from the working folder, a setting or a caller's argument).
+// ordinary as reached. Known gaps, neither followed nor flagged (examples, not a complete list): a node
+// program reached only through a variable that never held node's path (a path from a setting), a
+// shell command line built elsewhere and passed to a helper, a spec script another file hands to a
+// helper, fork or Worker through a computed key the check cannot evaluate, process.argv destructured
+// as a list, a preload set in a launch's options (`execArgv`, `NODE_OPTIONS`), fork handed on by
+// `module.exports`, and a data file named other than by a path from the reading module's own folder
+// (from the working folder, a setting or a caller's argument).
 //
 // Failure: ownerReach throws a GraphError (with the file it stopped at) when the scope file, a hooks
 // file or a reached module cannot be read or followed, or the deadline passes; callers treat that as
@@ -58,7 +64,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { matchedBrackets, tokenize } = require('./toolkit-js-tokens.cjs');
+const { MemberSlots, matchedBrackets, tokenize } = require('./toolkit-js-tokens.cjs');
 
 const SCOPE = 'repo/contracts/hooks/hook-scope.json';
 const SCRIPT_EXTENSIONS = Object.freeze(['.cjs', '.js', '.mjs']);
@@ -67,7 +73,9 @@ const NOT_CALLS = new Set(['if', 'while', 'for', 'switch', 'catch', 'with', 'ret
 // Node by name or by a path to it, and the shells a launch list can start node through.
 const NODE_PROGRAM = /(?:^|[\\/])node(?:\.exe)?$/i;
 const SHELL_PROGRAM = /(?:^|[\\/])(?:cmd|sh|bash|zsh|dash|pwsh|powershell|env)(?:\.exe)?$/i;
-const NODE_COMMAND = /^\s*(?:"?npx(?:\.cmd)?"?\s+)?"?node(?:\.exe)?"?\s/i;
+// npx may take its own flags first (`npx -y node`, `npx --package x node`); a flag's value never starts
+// with a dash, so each word has one reading and the pattern stays linear.
+const NODE_COMMAND = /^\s*(?:"?npx(?:\.cmd)?"?\s+(?:(?:-p|--package|-w|--workspace)\s+[^-\s]\S*\s+|-\S+\s+)*)?"?node(?:\.exe)?"?\s/i;
 const NPX_PROGRAM = /(?:^|[\\/])npx(?:\.cmd|\.exe)?$/i;
 // Calls that only read node's path as a path (its folder, whether it exists, its text): node's path
 // given alone to any other call may be a launch helper's program.
@@ -282,98 +290,6 @@ class Bindings {
   }
 }
 
-// Where a class or object member can stand, so `name(x) { ... }` there defines a method instead of
-// calling `name` (a load call before a block, a load call after `extends` and a call after `if (...)`
-// stay calls): directly inside a class body or an object literal, after `{`, `}`, `,` or `;` and any
-// of static, async, get, set or `*`. Only the class keyword opens a class body (a property named
-// class does not), and a brace after a bare `return` or `yield` that ends its line opens a block (the
-// line end ends the statement there).
-const MEMBER_MODIFIERS = new Set(['static', 'async', 'get', 'set', '*']);
-const BEFORE_OBJECT = new Set(['=', '(', ',', '[', '?', '||', '&&', '??', '...', '!', '+=', '-=', '||=', '&&=', '??=']);
-const BEFORE_OBJECT_WORDS = new Set(['return', 'yield', 'await', 'typeof', 'void', 'in', 'of']);
-const ENDS_AT_LINE_END = new Set(['return', 'yield']);
-const LINE_END = new RegExp(`[\n\r${String.fromCharCode(0x2028, 0x2029)}]`);
-class MemberSlots {
-  #tokens;
-  #source;
-  #pairsOf;
-  #pairs = null;
-  #opens = null;
-  #inside = null;
-  // `pairsOf()` gives the file's bracket pairs (built on first use by the caller).
-  constructor(tokens, source, pairsOf) {
-    this.#tokens = tokens;
-    this.#source = source;
-    this.#pairsOf = pairsOf;
-  }
-  // Built on first use (few files have a `name(...) {` load or launch): each closing bracket's
-  // opening one, and the innermost open bracket each token sits in (-1 at the top of the file).
-  #index() {
-    if (this.#inside) return;
-    const tokens = this.#tokens;
-    const pairs = this.#pairsOf();
-    this.#opens = new Map([...pairs].map(([open, close]) => [close, open]));
-    this.#inside = new Array(tokens.length);
-    const open = [];
-    for (let k = 0; k < tokens.length; k += 1) {
-      this.#inside[k] = open.length ? open[open.length - 1] : -1;
-      if (tokens[k].type !== 'punct') continue;
-      if (pairs.has(k)) open.push(k);
-      else if (this.#opens.has(k)) { while (open.length && open[open.length - 1] !== this.#opens.get(k)) open.pop(); open.pop(); }
-    }
-  }
-  // Whether `name(...) {` at token k (the name) is a method definition.
-  definitionAt(k) {
-    const tokens = this.#tokens;
-    let at = k - 1;
-    while (at >= 0 && ['ident', 'punct'].includes(tokens[at].type) && MEMBER_MODIFIERS.has(tokens[at].value)) at -= 1;
-    if (at < 0 || tokens[at].type !== 'punct' || !['{', '}', ',', ';'].includes(tokens[at].value)) return false;
-    this.#pairs ??= this.#pairsOf();
-    const close = this.#pairs.get(k + 1);
-    if (close === undefined || tokens[close + 1]?.value !== '{') return false;
-    this.#index();
-    const open = this.#inside[k];
-    return open >= 0 && tokens[open].value === '{' && (this.#classBody(open) || this.objectLiteral(open));
-  }
-  // The innermost open bracket token k sits in, or -1.
-  enclosing(k) {
-    this.#index();
-    return this.#inside[k];
-  }
-  // `class [Name] [extends ...] {`: back from the brace over names, dots and bracketed groups.
-  #classBody(open) {
-    const tokens = this.#tokens;
-    for (let at = open - 1; at >= 0; at -= 1) {
-      const token = tokens[at];
-      if (token.type === 'ident' && token.value === 'class' && !['.', '?.'].includes(tokens[at - 1]?.value)) return true;
-      if (token.type !== 'punct') continue;
-      if (token.value === ')' || token.value === ']') {
-        if (!this.#opens.has(at)) return false;
-        at = this.#opens.get(at);
-      } else if (token.value !== '.' && token.value !== '?.') return false;
-    }
-    return false;
-  }
-  // A brace in expression position; after `:` only inside a group or another object (a ternary or a
-  // key's value), never a `case` or label block.
-  objectLiteral(open) {
-    this.#index();
-    const tokens = this.#tokens;
-    const before = tokens[open - 1];
-    if (!before) return false;
-    if (before.type === 'ident') {
-      if (ENDS_AT_LINE_END.has(before.value) && LINE_END.test(this.#source.slice(before.at, tokens[open].at))) return false;
-      return BEFORE_OBJECT_WORDS.has(before.value);
-    }
-    if (before.type !== 'punct') return false;
-    if (before.value === ':') {
-      const outer = this.#inside[open];
-      return outer >= 0 && (tokens[outer].value !== '{' || this.objectLiteral(outer));
-    }
-    return BEFORE_OBJECT.has(before.value);
-  }
-}
-
 // ---------------------------------------------------------------------------------------------
 // Path expressions: a string, `__dirname`, `__filename`, a name a `const` binds to such a value
 // (Bindings above), or path.join / path.resolve (or bare join / resolve) of those.
@@ -577,20 +493,43 @@ function nodeNamesOf(tokens) {
   return { names, argv, sites };
 }
 
-// The names a file binds to process itself: `p = process`, `p = globalThis.process`,
-// `p = ` a require of 'node:process' (or 'process').
+// The names a file binds to process itself: `p = process`, `p = globalThis.process` (also `?.`,
+// `['process']` or `?.['process']`), `p = ` a require of 'node:process' (or 'process'), and
+// `{ process: p } = globalThis`.
 function processNamesOf(tokens) {
   const names = new Set();
+  const notRead = at => !['.', '?.', '[', '('].includes(tokens[at]?.value);
   for (let k = 2; k < tokens.length; k += 1) {
+    // A `process :` may be a destructuring key or the end of a ternary branch (`ok ? p = process : 0`),
+    // so the assignment reader below still reads it.
+    if (tokens[k].type === 'ident' && tokens[k].value === 'process' && tokens[k + 1]?.value === ':') destructured(k);
     if (tokens[k - 1].type !== 'punct' || tokens[k - 1].value !== '=' || tokens[k - 2].type !== 'ident') continue;
     let at = k;
-    if (tokens[at].value === 'globalThis' && tokens[at + 1]?.value === '.') at += 2;
     let end = 0;
-    if (tokens[at].type === 'ident' && tokens[at].value === 'process') end = at + 1;
-    else if (tokens[at].value === 'require' && tokens[at + 1]?.value === '(' && tokens[at + 2]?.type === 'string' && PROCESS_MODULES.has(tokens[at + 2].value) && tokens[at + 3]?.value === ')') end = at + 4;
-    if (end && !['.', '?.', '[', '('].includes(tokens[end]?.value)) names.add(tokens[k - 2].value);
+    if (tokens[at].value === 'globalThis') {
+      const open = tokens[at + 1]?.value === '?.' && tokens[at + 2]?.value === '[' ? at + 2 : at + 1;
+      if (tokens[open]?.value === '[' && tokens[open + 1]?.type === 'string' && tokens[open + 1].value === 'process' && tokens[open + 2]?.value === ']') end = open + 3;
+      else if (['.', '?.'].includes(tokens[at + 1]?.value)) at += 2;
+    }
+    if (!end && tokens[at].type === 'ident' && tokens[at].value === 'process') end = at + 1;
+    else if (!end && tokens[at].value === 'require' && tokens[at + 1]?.value === '(' && tokens[at + 2]?.type === 'string' && PROCESS_MODULES.has(tokens[at + 2].value) && tokens[at + 3]?.value === ')') end = at + 4;
+    if (end && notRead(end)) names.add(tokens[k - 2].value);
   }
   return names;
+
+  // `{ process: p } = globalThis`: the key at tokens[k], in a pattern whose closing brace is followed by
+  // `= globalThis` read no further.
+  function destructured(k) {
+    if (!['{', ','].includes(tokens[k - 1]?.value) || tokens[k + 2]?.type !== 'ident' || !['}', ','].includes(tokens[k + 3]?.value)) return;
+    let depth = 0;
+    let at = k + 3;
+    for (; at < tokens.length; at += 1) {
+      const value = tokens[at].type === 'punct' ? tokens[at].value : '';
+      if (['(', '[', '{'].includes(value)) depth += 1;
+      else if ([')', ']', '}'].includes(value)) { if (depth === 0) break; depth -= 1; }
+    }
+    if (tokens[at]?.value === '}' && tokens[at + 1]?.value === '=' && tokens[at + 2]?.value === 'globalThis' && notRead(at + 3)) names.add(tokens[k + 2].value);
+  }
 }
 
 // What the expression at tokens[k] names as a program: { kind: 'node' | 'wrapper', text, end }, or null
@@ -614,11 +553,27 @@ function aliasesOf(tokens, original) {
   const names = new Set([original]);
   for (let k = 1; k + 2 < tokens.length; k += 1) {
     if (tokens[k].value !== original || tokens[k].type !== 'ident') continue;
-    if (['{', ','].includes(tokens[k - 1].value) && tokens[k + 1].value === ':' && tokens[k + 2].type === 'ident') names.add(tokens[k + 2].value);
+    // `{ fork: start } = ...`, and `import { fork as start } from ...` (an export's `as` names nothing here).
+    if (['{', ','].includes(tokens[k - 1].value) && tokens[k + 2].type === 'ident'
+      && (tokens[k + 1].value === ':' || (tokens[k + 1].value === 'as' && clauseOf(tokens, k)?.kind === 'import'))) names.add(tokens[k + 2].value);
     const start = ['.', '?.'].includes(tokens[k - 1].value) && tokens[k - 2]?.type === 'ident' ? k - 2 : k;
     if (tokens[start - 1]?.value === '=' && tokens[start - 2]?.type === 'ident' && [';', ',', ')'].includes(tokens[k + 1].value)) names.add(tokens[start - 2].value);
   }
   return names;
+}
+
+// The import or export clause whose braces hold tokens[k] (`import { fork as start }`,
+// `import cp, { fork }`, `export { fork as run }`): { kind: 'import' | 'export', open, close }, or null.
+function clauseOf(tokens, k) {
+  let open = k - 1;
+  while (open >= 0 && (tokens[open].type === 'ident' || tokens[open].type === 'string' || tokens[open].value === ',')) open -= 1;
+  if (tokens[open]?.value !== '{') return null;
+  let close = k + 1;
+  while (tokens[close] && (tokens[close].type === 'ident' || tokens[close].type === 'string' || tokens[close].value === ',')) close += 1;
+  if (tokens[close]?.value !== '}') return null;
+  if (tokens[open - 1]?.value === 'export') return { kind: 'export', open, close };
+  const head = tokens[open - 1]?.value === ',' && tokens[open - 2]?.type === 'ident' ? open - 3 : open - 1;
+  return tokens[head]?.value === 'import' ? { kind: 'import', open, close } : null;
 }
 
 // A path segment that names node or a shell, anywhere in a text: every value a path expression can
@@ -690,8 +645,9 @@ function featuresOf(tokens, dir, file) {
     if (type === 'string' || type === 'template') {
       if (value.includes('execPath') || value.includes('argv')) reads = keyed = true;
       else if (PROCESS_MODULES.has(value)) reads = true;
-      // Only a require's argument can name child_process or worker_threads (as ownedBy reads them).
-      if (tokens[k - 1]?.value === '(' && tokens[k - 2]?.value === 'require') {
+      // Only a require's argument or an import's module can name child_process or worker_threads (as
+      // ownedBy reads them).
+      if ((tokens[k - 1]?.value === '(' && tokens[k - 2]?.value === 'require') || (tokens[k - 1]?.type === 'ident' && ['from', 'import'].includes(tokens[k - 1].value))) {
         if (value.includes('child_process')) childProcess = true;
         else if (value.includes('worker_threads')) workerThreads = true;
       } else if (value === 'fork') forks = true;
@@ -739,6 +695,16 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
       unresolvedSpawns.push(`${token.value} used as a value (${windowOf(k - 2, k + 3)}) starts a script the check cannot follow`);
       continue;
     }
+    // Node's loader read through a literal computed key (`Module['_load']`), and module's require so
+    // (`module['require']`, `module?.['require']`).
+    if (token.type === 'string' && tokens[k - 1]?.value === '[' && tokens[k + 1].value === ']') {
+      const from = tokens[k - 2]?.value === '?.' ? k - 3 : k - 2;
+      const owned = token.value === 'require' && tokens[from]?.type === 'ident' && tokens[from].value === 'module';
+      if (token.value === '_load' || owned) {
+        unresolved.push(`${token.value} used as a value (${windowOf(from, k + 3)}) loads what the check cannot follow`);
+        continue;
+      }
+    }
     if (token.type !== 'ident') continue;
     const member = ['.', '?.'].includes(tokens[k - 1]?.value);
     // require used other than as a call: held in a name, passed on, destructured, or called through
@@ -750,9 +716,14 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
       else if (!key && !read) unresolved.push(`require used as a value (${shown(tokens, Math.max(0, k - 2))}) loads what the check cannot follow`);
       continue;
     }
-    // Node's own loader called directly (Module._load).
+    // Node's own loader called directly (Module._load), or held as a value: read off a module, or
+    // destructured from node's module module (`const { _load } = ...`).
     if (token.value === '_load' && member && tokens[k + 1].value === '(') {
       unresolved.push(`_load(${shown(tokens, k + 2, SITE_TOKENS)}) loads what the check cannot follow`);
+      continue;
+    }
+    if (token.value === '_load' && (member || (['{', ','].includes(tokens[k - 1]?.value) && destructured(k)))) {
+      unresolved.push(`_load used as a value (${member ? windowOf(k - 5, k + 2) : shown(tokens, enclosingBrace(k), 8)}) loads what the check cannot follow`);
       continue;
     }
     // Static ESM imports and re-exports: `import x from './a.js'`, `import './a.js'`,
@@ -760,12 +731,20 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
     const spec = (token.value === 'import' || token.value === 'export') && !member ? staticImport(k) : null;
     if (spec !== null) {
       if (spec === undefined) unresolved.push(`an import statement (${shown(tokens, k + 1)}) names no module the check can follow`);
+      else if (token.value === 'export' && tokens[k + 1].value === '*' && /child_process|worker_threads/.test(spec)) unresolvedSpawns.push(`export * from '${spec}' hands on fork or Worker, which starts a script the check cannot follow`);
       else load('import', spec);
       continue;
     }
     // fork or Worker used other than as a call of its name: bound, applied, passed on or wrapped.
     if ((features.forks || features.workers) && (forks.has(token.value) || workers.has(token.value))) {
       const kind = forks.has(token.value) ? 'fork' : 'Worker';
+      // Handed on by an export clause (`export { fork as run }`, `export { Worker } from '...'`).
+      const clause = ['{', ','].includes(tokens[k - 1]?.value) ? clauseOf(tokens, k) : null;
+      if (clause?.kind === 'export' && (kind === 'fork' ? features.childProcess : features.workerThreads)) {
+        const names = tokens.slice(clause.open + 1, clause.close).map(item => item.value).join(' ').replace(/ ,/g, ',');
+        unresolvedSpawns.push(`${kind} handed on by an export (export{${names}}) starts a script the check cannot follow`);
+        continue;
+      }
       if (valueUse(k, kind)) { unresolvedSpawns.push(`${kind} used as a value (${windowOf(member ? k - 2 : k, k + 3)}) starts a script the check cannot follow`); continue; }
     }
     if (tokens[k + 1].value !== '(' || tokens[k - 1]?.value === 'function') continue;
@@ -895,6 +874,9 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
     const next = tokens[k + 1].value;
     const before = tokens[k - 1]?.value;
     if (next === '(' || next === '=' || next === ':') return false;
+    // An import clause names it (`import { fork as start }`), which aliasesOf follows; an export
+    // clause is read before this.
+    if ((next === 'as' || before === 'as') && clauseOf(tokens, k)?.kind === 'import') return false;
     if (['{', ',', ':'].includes(before) && ['}', ','].includes(next)) return false;
     if (kind === 'Worker' && newBefore(k)) return false;
     const named = kind === 'fork' ? features.childProcess : features.workerThreads;
@@ -902,8 +884,9 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
     if (!ownedBy(k - 2, named, kind === 'fork' ? 'child_process' : 'worker_threads')) return false;
     return !(tokens[k - 3]?.value === '=' && tokens[k - 4]?.type === 'ident' && [';', ',', ')'].includes(next));
   }
-  // Whether tokens[at] is child_process or worker_threads (`module`): a name bound to its require,
-  // or the require call itself.
+  // Whether tokens[at] is child_process or worker_threads (`module`): a name bound to its require or
+  // to an ESM import that names it (`import cp from`, `import cp, { x } from`, `import * as cp
+  // from`), or the require call itself.
   function ownedBy(at, named, module) {
     const owner = tokens[at];
     if (!named || !owner) return false;
@@ -912,7 +895,22 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
     for (let k = 2; k + 3 < tokens.length; k += 1) {
       if (tokens[k].value === 'require' && tokens[k + 1].value === '(' && tokens[k + 2].type === 'string' && tokens[k + 2].value.includes(module) && tokens[k - 1].value === '=' && tokens[k - 2].value === owner.value) return true;
     }
+    for (let k = 1; k < tokens.length; k += 1) {
+      if (tokens[k].type !== 'ident' || tokens[k].value !== owner.value) continue;
+      const head = tokens[k - 1].value === 'import' || (tokens[k - 1].value === 'as' && tokens[k - 2]?.value === '*' && tokens[k - 3]?.value === 'import');
+      if (head && importedFrom(k + 1)?.includes(module)) return true;
+    }
     return false;
+  }
+  // The module an import clause names from tokens[at] on (`, { x } from 'm'`, `from 'm'`), or null.
+  function importedFrom(at) {
+    while (tokens[at] && tokens[at].value === ',') {
+      at += 1;
+      if (tokens[at]?.value === '{') at = (context.pairs.get(at) ?? tokens.length) + 1;
+      else if (tokens[at]?.value === '*' && tokens[at + 1]?.value === 'as') at += 3;
+      else return null;
+    }
+    return tokens[at]?.value === 'from' && tokens[at + 1]?.type === 'string' ? tokens[at + 1].value : null;
   }
   // The source text of tokens[from] up to tokens[to], strings quoted.
   function windowOf(from, to) {
@@ -994,23 +992,28 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
     return tokens[at - 1]?.value === 'new';
   }
   // The shown text of a shell command line that starts node at tokens[k]: a string or template that
-  // starts with node, 'node' joined with +, or a const holding such a line; else null.
+  // starts with node, 'node' joined with +, a list starting with node joined into one line, or a const
+  // holding such a line; else null.
   function commandLine(k) {
     const token = tokens[k];
-    // A list starting with node (or npx) joined into one line: `['node', t].join(' ')`.
-    if (token.type === 'punct' && token.value === '[') {
-      const close = context.pairs.get(k);
-      const first = close === undefined || tokens[close + 1]?.value !== '.' || tokens[close + 2]?.value !== 'join' ? null : evaluate(tokens, k + 1, context);
-      if (first && (NODE_PROGRAM.test(first.value.trim()) || NPX_PROGRAM.test(first.value.trim()))) return shown(tokens, k, SITE_TOKENS);
-    }
+    if (joinedList(k)) return shown(tokens, k, SITE_TOKENS);
     if ((token.type === 'string' || token.type === 'template') && NODE_COMMAND.test(token.value)) return `'${token.value.slice(0, 40)}...'`;
     if ((token.type === 'string' || token.type === 'template') && NODE_PROGRAM.test(token.value.trim()) && tokens[k + 1]?.value === '+') return shown(tokens, k, SITE_TOKENS);
     if (token.type === 'ident' && tokens[k + 1]?.value !== '.' && !['.', '?.'].includes(tokens[k - 1]?.value)) {
       const at = context.mayHold(token.value) ? context.bindings.valueAt(token.value, k) : null;
       const bound = at === null ? null : tokens[at];
       if (bound && (bound.type === 'string' || bound.type === 'template') && (NODE_COMMAND.test(bound.value) || (NODE_PROGRAM.test(bound.value.trim()) && tokens[at + 1]?.value === '+'))) return token.value;
+      if (bound && joinedList(at)) return token.value;
     }
     return null;
+  }
+  // Whether tokens[k] opens a list starting with node (or npx) joined into one line:
+  // `['node', t].join(' ')`.
+  function joinedList(k) {
+    if (tokens[k].type !== 'punct' || tokens[k].value !== '[') return false;
+    const close = context.pairs.get(k);
+    const first = close === undefined || tokens[close + 1]?.value !== '.' || tokens[close + 2]?.value !== 'join' ? null : evaluate(tokens, k + 1, context);
+    return Boolean(first && (NODE_PROGRAM.test(first.value.trim()) || NPX_PROGRAM.test(first.value.trim())));
   }
   // A node launch `callee(program, [...])`: the first list item that is not a node flag is the script,
   // and every later item that is a script path (a preload's main script, more test files) is too.
@@ -1042,8 +1045,9 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
     }
   }
   // The scripts a node argument list names from tokens[at]; false when it names none. After a
-  // preload (`-r`, `--require`, `--import`, a loader) and its module, the main script is owed: an
-  // item there the check cannot evaluate is flagged.
+  // preload (`-r`, `--require`, `--import`, a loader) and its module, or one `--flag=module` item,
+  // the main script is owed: it is started (a relative one flagged) and an item there the check cannot
+  // evaluate is flagged.
   function scriptsFrom(callee, at) {
     const list = at;
     let seen = false;
@@ -1061,9 +1065,15 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
         if (at < 0) break;
         continue;
       }
-      if (item.value.startsWith('-')) preload = PRELOAD_FLAGS.has(item.value);
+      const inline = item.value.startsWith('-') ? item.value.indexOf('=') : -1;
+      if (inline > 0 && PRELOAD_FLAGS.has(item.value.slice(0, inline))) {
+        started(callee, item.value.slice(inline + 1));
+        seen = true;
+        owed = true;
+        preload = false;
+      } else if (item.value.startsWith('-')) preload = PRELOAD_FLAGS.has(item.value);
       else {
-        if (!seen) started(callee, item.value);
+        if (!seen || owed) started(callee, item.value);
         else if (path.isAbsolute(item.value) && SCRIPT_EXTENSIONS.includes(path.extname(item.value))) started(callee, item.value);
         seen = true;
         owed = preload;

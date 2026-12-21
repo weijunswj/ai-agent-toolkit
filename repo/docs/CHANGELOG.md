@@ -1,5 +1,16 @@
 # Toolkit Changelog
 
+## 3.338.1
+
+### Fixed
+
+- **A held package's update waits for the owner's merge under task auto-merge too:** the merge-scope check (`toolkit-auto-merge-eligible.cjs`), which the merge hold runs before a merge on the standing answer, now reads the programme binding's held-package list (`dependency_updates.hold`) at the merge base, the base branch tip and the head. A pull request whose dependency files (npm, pip, Go, Cargo, Bundler, Composer and Docker manifests and lock files) add or remove a line that names a held package, or change a line inside that package's entry, waits for the owner's merge card or typed merge, naming the package. Before, only Dependabot's auto-merge workflow held them, so a plain merge of a held acorn update landed with no card. Names match in any letter case and never inside a longer name (`acorn-walk` is not `acorn`); a hold list that does not read holds every dependency file, as the workflow does. Updates of other packages still land on the standing answer.
+- **Hook test pack:** a `held_packages` fixture key puts a held-package list in a task auto-merge fixture's binding, with rows for a held update (refused) and another package's update (lands).
+- **The hook load-graph walker no longer misses some ways a hook module loads or starts code:** it now flags child_process or worker_threads taken by an ESM `import` and then used as a value (`cp['fork']`, `cp.fork.bind`), `Module._load` held in a const, destructured or read through a literal key, `module['require']`, a node command line joined from a list and held in a const, a node command line with npx flags first (`npx -y node`), a main script after a preload that is relative to the working folder, and fork or Worker handed on by an export clause or `export * from`. It follows `import { fork as start }` and `import { Worker as W }` names, a preload given as one `--import=module` or `--require=module` item, and process held through globalThis (`globalThis['process']`, `globalThis?.process`, `const { process: p } = globalThis`). A change to a module reached through one of these now waits for the owner's merge like any other hook module.
+- **The hook-design playbook names the walker's accepted gaps:** its sentence on forms the walker cannot follow now lists the flagged forms and gives examples of known gaps that are neither followed nor flagged (a node path from a setting, a shell command line or spec script handed over from another file, fork or Worker through a computed key the check cannot evaluate, `process.argv` destructured as a list, a preload in a launch's options, and fork handed on by `module.exports`), saying the list is not complete.
+- **A stopped pull request body run leaves no file behind:** `toolkit-gate-post.cjs body` now makes its `--out` file only as the checked body is written, not before the body pre-flight runs, so a run stopped during the pre-flight (most of a run) leaves nothing and the same command runs again.
+- **An empty `--out` file is named for what it is:** when the file at `--out` is empty, as a run stopped between making the file and filling it leaves it, the refusal says so and to delete it or name a new file.
+
 ## 3.338.0
 
 ### Added
