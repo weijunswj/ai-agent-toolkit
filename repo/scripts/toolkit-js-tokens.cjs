@@ -2,7 +2,8 @@
 
 // A small JavaScript tokenizer for the hook load graph (toolkit-hook-graph.cjs) and the checks that
 // read source without running it: identifiers, punctuators, numbers, strings, template literals and
-// regular expressions, with comments and white space dropped, plus bracket pairs. Enough to find
+// regular expressions, with comments and white space dropped, plus bracket pairs and where a class or
+// object member can stand (MemberSlots, so `name(x) { ... }` there reads as a method). Enough to find
 // requires and literals without running the code. It loads nothing and reads no files.
 
 const KEYWORDS_BEFORE_REGEX = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
@@ -150,4 +151,96 @@ function matchedBrackets(tokens) {
   return pairs;
 }
 
-module.exports = Object.freeze({ matchedBrackets, tokenize });
+// Where a class or object member can stand, so `name(x) { ... }` there defines a method instead of
+// calling `name` (a load call before a block, a load call after `extends` and a call after `if (...)`
+// stay calls): directly inside a class body or an object literal, after `{`, `}`, `,` or `;` and any
+// of static, async, get, set or `*`. Only the class keyword opens a class body (a property named
+// class does not), and a brace after a bare `return` or `yield` that ends its line opens a block (the
+// line end ends the statement there).
+const MEMBER_MODIFIERS = new Set(['static', 'async', 'get', 'set', '*']);
+const BEFORE_OBJECT = new Set(['=', '(', ',', '[', '?', '||', '&&', '??', '...', '!', '+=', '-=', '||=', '&&=', '??=']);
+const BEFORE_OBJECT_WORDS = new Set(['return', 'yield', 'await', 'typeof', 'void', 'in', 'of']);
+const ENDS_AT_LINE_END = new Set(['return', 'yield']);
+const LINE_END = new RegExp(`[\n\r${String.fromCharCode(0x2028, 0x2029)}]`);
+class MemberSlots {
+  #tokens;
+  #source;
+  #pairsOf;
+  #pairs = null;
+  #opens = null;
+  #inside = null;
+  // `pairsOf()` gives the file's bracket pairs (built on first use by the caller).
+  constructor(tokens, source, pairsOf) {
+    this.#tokens = tokens;
+    this.#source = source;
+    this.#pairsOf = pairsOf;
+  }
+  // Built on first use (few files have a `name(...) {` load or launch): each closing bracket's
+  // opening one, and the innermost open bracket each token sits in (-1 at the top of the file).
+  #index() {
+    if (this.#inside) return;
+    const tokens = this.#tokens;
+    const pairs = this.#pairsOf();
+    this.#opens = new Map([...pairs].map(([open, close]) => [close, open]));
+    this.#inside = new Array(tokens.length);
+    const open = [];
+    for (let k = 0; k < tokens.length; k += 1) {
+      this.#inside[k] = open.length ? open[open.length - 1] : -1;
+      if (tokens[k].type !== 'punct') continue;
+      if (pairs.has(k)) open.push(k);
+      else if (this.#opens.has(k)) { while (open.length && open[open.length - 1] !== this.#opens.get(k)) open.pop(); open.pop(); }
+    }
+  }
+  // Whether `name(...) {` at token k (the name) is a method definition.
+  definitionAt(k) {
+    const tokens = this.#tokens;
+    let at = k - 1;
+    while (at >= 0 && ['ident', 'punct'].includes(tokens[at].type) && MEMBER_MODIFIERS.has(tokens[at].value)) at -= 1;
+    if (at < 0 || tokens[at].type !== 'punct' || !['{', '}', ',', ';'].includes(tokens[at].value)) return false;
+    this.#pairs ??= this.#pairsOf();
+    const close = this.#pairs.get(k + 1);
+    if (close === undefined || tokens[close + 1]?.value !== '{') return false;
+    this.#index();
+    const open = this.#inside[k];
+    return open >= 0 && tokens[open].value === '{' && (this.#classBody(open) || this.objectLiteral(open));
+  }
+  // The innermost open bracket token k sits in, or -1.
+  enclosing(k) {
+    this.#index();
+    return this.#inside[k];
+  }
+  // `class [Name] [extends ...] {`: back from the brace over names, dots and bracketed groups.
+  #classBody(open) {
+    const tokens = this.#tokens;
+    for (let at = open - 1; at >= 0; at -= 1) {
+      const token = tokens[at];
+      if (token.type === 'ident' && token.value === 'class' && !['.', '?.'].includes(tokens[at - 1]?.value)) return true;
+      if (token.type !== 'punct') continue;
+      if (token.value === ')' || token.value === ']') {
+        if (!this.#opens.has(at)) return false;
+        at = this.#opens.get(at);
+      } else if (token.value !== '.' && token.value !== '?.') return false;
+    }
+    return false;
+  }
+  // A brace in expression position; after `:` only inside a group or another object (a ternary or a
+  // key's value), never a `case` or label block.
+  objectLiteral(open) {
+    this.#index();
+    const tokens = this.#tokens;
+    const before = tokens[open - 1];
+    if (!before) return false;
+    if (before.type === 'ident') {
+      if (ENDS_AT_LINE_END.has(before.value) && LINE_END.test(this.#source.slice(before.at, tokens[open].at))) return false;
+      return BEFORE_OBJECT_WORDS.has(before.value);
+    }
+    if (before.type !== 'punct') return false;
+    if (before.value === ':') {
+      const outer = this.#inside[open];
+      return outer >= 0 && (tokens[outer].value !== '{' || this.objectLiteral(outer));
+    }
+    return BEFORE_OBJECT.has(before.value);
+  }
+}
+
+module.exports = Object.freeze({ MemberSlots, matchedBrackets, tokenize });
