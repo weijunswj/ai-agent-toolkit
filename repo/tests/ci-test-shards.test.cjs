@@ -211,7 +211,7 @@ test('each job that checks needs its own job set, and the tests-gate job every s
   assert.deepEqual(shards.LEG_SETS.legs, ['tests-linux', 'tests-windows']);
   assert.deepEqual(shards.LEG_SETS.tests, ['tests-gate']);
   assert.deepEqual(shards.LEG_SETS.gate, ['tests-clock-ahead', 'hook-pack', 'hook-pack-windows']);
-  assert.deepEqual(shards.LEG_SETS.validate, ['gate', 'issue-closure', 'tests-result']);
+  assert.deepEqual(shards.LEG_SETS.validate, ['gate', 'issue-closure']);
   const jobs = (set, mutate = () => {}) => {
     const needs = legsFor(set);
     mutate(needs);
@@ -229,8 +229,6 @@ test('each job that checks needs its own job set, and the tests-gate job every s
     ['validate', 'the gate missing', (n) => { delete n.gate; }, /required job gate is missing/],
     ['validate', 'issue-closure failed (a bad body)', (n) => { n['issue-closure'].result = 'failure'; }, /issue-closure finished as failure/],
     ['validate', 'issue-closure missing', (n) => { delete n['issue-closure']; }, /required job issue-closure is missing/],
-    ['validate', 'a cancelled run: the wait for Toolkit Tests never ran', (n) => { n['tests-result'].result = 'skipped'; }, /tests-result finished as skipped/],
-    ['validate', 'the wait for Toolkit Tests cancelled', (n) => { n['tests-result'].result = 'cancelled'; }, /tests-result finished as cancelled/],
     ['tests', 'the tests-gate failed (a failed leg or summary check)', (n) => { n['tests-gate'].result = 'failure'; }, /test job tests-gate finished as failure/],
     ['tests', 'the tests-gate skipped', (n) => { n['tests-gate'].result = 'skipped'; }, /tests-gate finished as skipped/],
     ['tests', 'the tests-gate cancelled', (n) => { n['tests-gate'].result = 'cancelled'; }, /tests-gate finished as cancelled/],
@@ -415,7 +413,7 @@ test('no job a light run reuses has a name GitHub cuts, and the CI check names o
   assert.deepEqual(shards.checkNameErrors(manifest), []);
   const named = (...names) => shards.checkNameErrors(manifest, [{ name: 'Validate', checkNames: () => ({ 'hook-pack': names }) }]);
   assert.deepEqual(named('a'.repeat(100)), [], 'GitHub keeps a name of 100 characters whole');
-  const long = `hook-pack (${shards.HOOK_PACK_LINUX_GROUPS[1]})`;
+  const long = `hook-pack (${[...shards.HOOK_PACK_LINUX_GROUPS].sort((a, b) => b.length - a.length)[0]})`;
   assert.deepEqual(named('route', long), [`the Validate job name "${long}" has ${long.length} characters; GitHub cuts a name after 100, so no title or body edit could reuse a run: shorten it`]);
   // The gate's own check of the checkout reads the legs' names from its test config: a shard id that long fails it.
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'check-names-'));
@@ -579,23 +577,17 @@ function assertValidateGuard(WORKFLOW) {
   const verify = `          ${shards.GATE_VERIFY_COMMAND}`;
   const heavyIf = "    if: ${{ !cancelled() && needs.route.outputs.mode != 'light' }}\n";
   const gateNeeds = 'needs: [route, tests-clock-ahead, hook-pack, hook-pack-windows]';
-  const validateNeeds = 'needs: [gate, issue-closure, tests-result]';
-  const resultNeeds = '  tests-result:\n    needs: [gate, issue-closure]\n';
-  const testsResult = `        run: ${shards.TESTS_RESULT_COMMAND}\n`;
+  const validateNeeds = 'needs: [gate, issue-closure]';
   const mutations = [
     ['a title or body edit cancels the run in progress', WORKFLOW.replace("  cancel-in-progress: ${{ github.event.action != 'edited' }}\n", '  cancel-in-progress: true\n')],
     ['no new commit cancels the run in progress', WORKFLOW.replace("  cancel-in-progress: ${{ github.event.action != 'edited' }}\n", '  cancel-in-progress: false\n')],
     ['a body edit no longer runs the checks', WORKFLOW.replace('types: [opened, edited, reopened, synchronize]', 'types: [opened, reopened, synchronize]')],
     ['edit runs in their own group, racing the code run', WORKFLOW.replace("github.event_name == 'pull_request' && github.ref ||", "github.event_name == 'pull_request' && format('{0}-{1}', github.ref, github.event.action) ||")],
     ['the gate not waiting for the clock-ahead run', WORKFLOW.replace(gateNeeds, 'needs: [route, hook-pack, hook-pack-windows]')],
-    ['the aggregate not waiting for the gate', WORKFLOW.replace(validateNeeds, 'needs: [issue-closure, tests-result]')],
-    ['the aggregate needing the test jobs directly (a light run would skip them)', WORKFLOW.replace(validateNeeds, 'needs: [gate, hook-pack, issue-closure, tests-result]')],
+    ['the aggregate not waiting for the gate', WORKFLOW.replace(validateNeeds, 'needs: [issue-closure]')],
+    ['the aggregate needing the test jobs directly (a light run would skip them)', WORKFLOW.replace(validateNeeds, 'needs: [gate, hook-pack, issue-closure]')],
     ['the aggregate condition removed', WORKFLOW.replace(`${validateNeeds}\n    if: \${{ always() }}\n`, `${validateNeeds}\n`)],
     ['the aggregate left to GitHub in a cancelled run', WORKFLOW.replace(`${validateNeeds}\n    if: \${{ always() }}\n`, `${validateNeeds}\n    if: \${{ !cancelled() }}\n`)],
-    ['the aggregate not waiting for the Toolkit Tests result', WORKFLOW.replace(validateNeeds, 'needs: [gate, issue-closure]')],
-    ['the wait for Toolkit Tests kept running after a cancel', WORKFLOW.replace(resultNeeds, `${resultNeeds}    if: \${{ always() }}\n`)],
-    ['the wait for Toolkit Tests starting before the gate', WORKFLOW.replace(resultNeeds, '  tests-result:\n')],
-    ['the Toolkit Tests result job removed', WORKFLOW.replace(/\n  tests-result:\n[\s\S]*?(?=\n  validate:\n)/, '')],
     ['the gate condition removed (a failed pack would skip it)', WORKFLOW.replace(`${gateNeeds}\n    if: \${{ !cancelled() }}\n`, `${gateNeeds}\n`)],
     ['the test jobs run only on a light run', WORKFLOW.split(heavyIf).join(heavyIf.replace("!= 'light'", "== 'light'"))],
     ['one test job skipped on light runs no longer', WORKFLOW.replace(`hook-pack-windows (\${{ matrix.pack.name }})\n    needs: [route]\n${heavyIf}`, 'hook-pack-windows (${{ matrix.pack.name }})\n')],
@@ -612,18 +604,13 @@ function assertValidateGuard(WORKFLOW) {
     ['the clock-ahead summary not written', WORKFLOW.replace(' --summary "${{ runner.temp }}/summary/clock-ahead-summary-attempt-${{ github.run_attempt }}.json"', '')],
     ['the validate jobs check removed', WORKFLOW.replace(/\n {6}- name: Check every job passed\n[\s\S]*$/, '\n')],
     ['the validate jobs check given the gate set', WORKFLOW.replace('run-tests.cjs --verify-jobs validate', 'run-tests.cjs --verify-jobs gate')],
-    ['the Toolkit Tests result not read', WORKFLOW.replace(testsResult, '        run: echo skipped\n')],
-    ['the Toolkit Tests result read for another commit', WORKFLOW.replace('          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}\n', '          HEAD_SHA: ${{ github.event.pull_request.base.sha }}\n')],
-    ['the Toolkit Tests result read without the read token', WORKFLOW.replace(/(\n {6}- name: Check the Toolkit Tests result\n {8}env:\n) {10}GH_TOKEN: \$\{\{ github\.token \}\}\n/, '$1')],
-    ['the Toolkit Tests result job given less time than the tests take', WORKFLOW.replace(/(\n  tests-result:\n[\s\S]*?)timeout-minutes: 45/, '$1timeout-minutes: 10')],
     ['the validate job given time for a long wait', WORKFLOW.replace(/(\n  validate:\n[\s\S]*?)timeout-minutes: 5\n/, '$1timeout-minutes: 45\n')],
-    ['a condition on the Toolkit Tests result step', WORKFLOW.replace('      - name: Check the Toolkit Tests result\n', "      - name: Check the Toolkit Tests result\n        if: ${{ github.event_name == 'push' }}\n")],
     ['a condition on the validate step', WORKFLOW.replace('      - name: Check every job passed\n', "      - name: Check every job passed\n        if: ${{ github.event_name == 'push' }}\n")],
     ['the clock-ahead job removed', WORKFLOW.replace(/\n  tests-clock-ahead:\n[\s\S]*?(?=\n  hook-pack:\n)/, '')],
     ['the clock-ahead run narrowed to one file', WORKFLOW.replace('--clock-ahead --clock-offset-days 400', 'repo/tests/skill-routing.test.cjs --clock-offset-days 400')],
     ['the clock-ahead run moved one day only', WORKFLOW.replace('--clock-ahead --clock-offset-days 400', '--clock-ahead --clock-offset-days 1')],
     ['the closure check removed', WORKFLOW.replace(/\n  issue-closure:\n[\s\S]*?(?=\n  gate:\n)/, '')],
-    ['the aggregate not waiting for closure safety', WORKFLOW.replace(validateNeeds, 'needs: [gate, tests-result]')],
+    ['the aggregate not waiting for closure safety', WORKFLOW.replace(validateNeeds, 'needs: [gate]')],
     ['the closure check given write permissions', WORKFLOW.replace('      issues: read', '      issues: write')],
     ['the closure check skipped on PRs', WORKFLOW.replace("        if: ${{ github.event_name == 'pull_request' }}", "        if: ${{ github.event_name == 'push' }}")],
     ['the personal data guard run from source again', WORKFLOW.replace('\n  issue-closure:\n', '\n  personal-data-source:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node skills/secure-ci-cd/scripts/personal-data-guard.cjs ci\n\n  issue-closure:\n')],
@@ -631,13 +618,13 @@ function assertValidateGuard(WORKFLOW) {
     ['the hook pack job removed', WORKFLOW.replace(/\n  hook-pack:\n[\s\S]*?(?=\n  hook-pack-windows:\n)/, '')],
     ['the hook pack dropped on Windows', WORKFLOW.replace('    runs-on: windows-latest\n    timeout-minutes: 15', '    runs-on: ubuntu-latest\n    timeout-minutes: 15')],
     ['the Windows pack job removed', WORKFLOW.replace(/\n  hook-pack-windows:\n[\s\S]*?(?=\n  issue-closure:\n)/, '')],
-    ['the closure matrix family dropped', WORKFLOW.replace('families: closure-matrix+closure-powershell', 'families: closure-powershell')],
-    ['a Windows family dropped', WORKFLOW.replace('families: fault+gate-chat+merge-auto+merge-launch\n', 'families: gate-chat+merge-auto+merge-launch\n')],
+    ['the closure matrix family dropped', WORKFLOW.replace('families: closure-matrix+closure-shell', 'families: closure-shell')],
+    ['a Windows family dropped', WORKFLOW.replace('families: closure-shell+fault\n', 'families: closure-shell\n')],
     ['a Windows family duplicated', WORKFLOW.replace('families: push\n', 'families: push+merge\n')],
     ['a Windows group dropped', WORKFLOW.replace('          - name: push\n            families: push\n', '')],
     ['the Windows group left unquoted for PowerShell', WORKFLOW.replace('--family "${{ matrix.pack.families }}" --budget-seconds 420', '--family ${{ matrix.pack.families }} --budget-seconds 420')],
     ['the Windows pack budget raised', WORKFLOW.replace(' --family "${{ matrix.pack.families }}" --budget-seconds 420', ' --family "${{ matrix.pack.families }}" --budget-seconds 480')],
-    ['a Linux group dropped', WORKFLOW.replace('          - name: attribution and 2 more\n            families: attribution+env-edit+fault-stall\n', '')],
+    ['a Linux group dropped', WORKFLOW.replace('          - name: fault-stall and 2 more\n            families: fault-stall+merge-sequence+merge-train\n', '')],
     ['a hook-pack job named by all its families, which GitHub cuts', WORKFLOW.replace('    name: hook-pack (${{ matrix.pack.name }})\n', '    name: hook-pack (${{ matrix.pack.families }})\n')],
     ['a hook-pack job with no name of its own', WORKFLOW.replace('    name: hook-pack (${{ matrix.pack.name }})\n', '')],
     ['the Linux pack budget raised', WORKFLOW.replace(' --budget-seconds 360', ' --budget-seconds 480')],

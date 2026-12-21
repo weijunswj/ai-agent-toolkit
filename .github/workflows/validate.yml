@@ -39,13 +39,11 @@ concurrency:
 # commits against native descendant state, and that each known-bad hook-pack row names an open issue
 # (toolkit-hook-pack.cjs check-issues). It runs on every event, light runs included, so a fixed body
 # clears it without a new commit. Personal data and plain text are checked by the copied personal
-# data guard and plain-text workflows, each its own required check. The tests-result job waits for
-# the Toolkit Tests run on this commit and fails unless its tests job passed, so a failed test fails
-# the required check too until the tests check is required on its own. Its condition names the jobs it
-# needs, so the test jobs a light run skips do not skip it as well. The required validate job needs
-# the gate, issue-closure and tests-result jobs and fails unless all three passed. It runs always(),
-# so a cancelled run fails it: GitHub counts a skipped required check as passed. It only checks those
-# results, because GitHub lets a running always() job finish after a cancel and the next run waits.
+# data guard and plain-text workflows, and the test files by the Toolkit Tests workflow's tests job,
+# each its own required check. The required validate job needs the gate and issue-closure jobs and
+# fails unless both passed. It runs always(), so a cancelled run fails it: GitHub counts a skipped
+# required check as passed. It only checks those results, because GitHub lets a running always() job
+# finish after a cancel and the next run waits.
 jobs:
   route:
     runs-on: ubuntu-latest
@@ -121,14 +119,14 @@ jobs:
       fail-fast: false
       matrix:
         pack:
-          - name: attribution and 2 more
-            families: attribution+env-edit+fault-stall
-          - name: closure-matrix and 6 more
-            families: closure-matrix+closure-powershell+closure-shell+fault+governance+governance-session+owner-replies
-          - name: fault-stall-screen
-            families: fault-stall-screen
-          - name: gate-chat and 6 more
-            families: gate-chat+issue-closure+merge+merge-auto+merge-launch+merge-sequence+push
+          - name: attribution and 9 more
+            families: attribution+closure-powershell+gate-chat+governance+governance-session+merge+merge-folder+merge-launch+owner-replies+push
+          - name: closure-matrix and 4 more
+            families: closure-matrix+closure-shell+env-edit+fault+fault-stall-screen
+          - name: fault-stall and 2 more
+            families: fault-stall+merge-sequence+merge-train
+          - name: fault-stall-closure and 2 more
+            families: fault-stall-closure+issue-closure+merge-auto
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -157,24 +155,24 @@ jobs:
       fail-fast: false
       matrix:
         pack:
-          - name: attribution and 2 more
-            families: attribution+env-edit+issue-closure
+          - name: attribution and 1 more
+            families: attribution+issue-closure
           - name: closure-matrix
             families: closure-matrix
           - name: closure-powershell and 1 more
-            families: closure-powershell+governance-session
+            families: closure-powershell+merge-auto
           - name: closure-shell and 1 more
-            families: closure-shell+owner-replies
-          - name: fault and 3 more
-            families: fault+gate-chat+merge-auto+merge-launch
-          - name: fault-stall
-            families: fault-stall
-          - name: fault-stall-screen
-            families: fault-stall-screen
-          - name: governance
-            families: governance
-          - name: merge
-            families: merge
+            families: closure-shell+fault
+          - name: env-edit and 2 more
+            families: env-edit+governance+owner-replies
+          - name: fault-stall and 1 more
+            families: fault-stall+governance-session
+          - name: fault-stall-closure and 2 more
+            families: fault-stall-closure+gate-chat+merge-folder
+          - name: fault-stall-screen and 1 more
+            families: fault-stall-screen+merge-launch
+          - name: merge and 1 more
+            families: merge+merge-train
           - name: merge-sequence
             families: merge-sequence
           - name: push
@@ -286,34 +284,8 @@ jobs:
           node repo/scripts/toolkit-census.cjs check
           node repo/scripts/run-tests.cjs --verify-jobs gate
 
-  tests-result:
-    needs: [gate, issue-closure]
-    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.issue-closure.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Set up Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-
-      - name: Check the Toolkit Tests result
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: node repo/scripts/ci-tests-result.cjs toolkit-tests.yml
-
   validate:
-    needs: [gate, issue-closure, tests-result]
+    needs: [gate, issue-closure]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
