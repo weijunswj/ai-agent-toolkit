@@ -538,6 +538,42 @@ test('an edit list that never shows the painter\'s own edit is not reported done
   assert.equal(shownRow(fx.page(PARENT), TASK), fx.child(TASK).revision);
 });
 
+// A re-read after the wait that GraphQL does not answer is read over REST, which carries no edit list: that page
+// proves nothing, so the late page stands and is marked, never reported done with another writer's change dropped.
+test('a late edit list whose re-reads GitHub fails is not replaced by a REST page: the page is marked, not reported done', () => {
+  const fx = fixture();
+  const note = '\nA line a pass drew.\n';
+  let landed = false;
+  fx.github.intercept((call, github) => {
+    if (landed || call.method !== 'PATCH' || call.path !== `repos/acme/app/issues/${PARENT}`) return undefined;
+    landed = true;
+    const issue = github.issues.get(PARENT);
+    github.pageEdits(issue);
+    issue.body = `${issue.body}${note}`;
+    github.pageEdits(issue);
+    return undefined;
+  });
+  // The first read-back lists the edits late; every re-read after it fails (a 502), so the pages come over REST.
+  let reads = 0;
+  fx.github.intercept((call, github) => {
+    if (call.path !== 'graphql' || !String(call.body?.query || '').includes('paintPages') || !call.body.query.includes('userContentEdits')) return undefined;
+    reads += 1;
+    if (reads > 1) return { status: 502, json: { message: 'Bad Gateway' } };
+    const answer = github.route(call.method, call.path, { ...call.body, query: call.body.query.replace(/userContentEdits\(first:(\d+)\)/g, (_, n) => `userContentEdits(first:${Number(n) + 1})`) });
+    for (const node of Object.values(answer.json.data.repository)) if (node?.userContentEdits) node.userContentEdits.nodes = node.userContentEdits.nodes.slice(1);
+    return answer;
+  });
+  const before = fx.github.calls.length;
+  const result = fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ lifecycle: 'ACTIVE', next_action: 'Controller: assign G0' })]);
+  assert.ok(landed && reads > 1, 'the other writer\'s edit landed and the re-read failed');
+  const calls = afterWrite(fx, before, TASK);
+  assert.ok(pageReads(calls, PARENT).length >= 1, 'the failed re-read went to REST');
+  assert.equal(edits(calls, PARENT).length, 1, 'nothing is drawn from a page that proves nothing');
+  assert.equal(result.paint.parent.outcome, 'NOT_DONE', JSON.stringify(result.paint));
+  assert.equal(result.paint.parent.marked, true, 'the page is marked for the next pass');
+  assert.match(result.paint.parent.detail, /edit list/);
+});
+
 // GitHub's content limit is 500 writes an hour; the painter holds its pages from 400 (HOLD_AT) on, so the store writes
 // every command must make still go through. The count is this computer's: one line per content write, its time in ms.
 const HOLD_AT = 400;

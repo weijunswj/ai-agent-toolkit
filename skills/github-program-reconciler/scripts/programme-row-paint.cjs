@@ -420,7 +420,8 @@ class RowPainter {
         const late = written.filter(listLate).map(result => result.entry.number);
         if (!late.length) break;
         this.pause(LIST_WAIT_MS);
-        for (const [number, page] of this.readPages(late, READ_BACK_EDITS)) back.set(number, page);
+        // A re-read GraphQL did not answer comes over REST with no edit list, which proves nothing: the late page stands.
+        for (const [number, page] of this.readPages(late, READ_BACK_EDITS)) if (Array.isArray(page.edits)) back.set(number, page);
       }
       for (const result of written) {
         let page = back.get(result.entry.number) || null;
