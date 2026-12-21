@@ -93,9 +93,15 @@ function queueLanes(parentDoc, children, facts, { live, now, unseen }) {
   return { queue: state.explainQueue(parentDoc, children, facts, { lanesFree }), lanes };
 }
 
+// The queue's next pick as its header says it (state.explainQueue): a task at work names its next slice, then the next task.
+function nextText({ next, more, then }) {
+  if (!next) return 'none';
+  return more ? `another conflict-free slice of #${next} beside its running one, if it has one${then ? `, then #${then}` : ''}` : `#${next}`;
+}
+
 function formatQueue(result) {
   const { rows, cycles, problems } = result.queue;
-  const lines = [`Queue of #${result.parent_issue} (state revision ${result.revision}): every open task by its own queue number, lowest first. A free slot takes the lowest number that can start; a task that cannot is skipped and keeps its number, and a lent lane goes back to its own task. Next: ${result.queue.next ? `#${result.queue.next}` : 'none'}.`,
+  const lines = [`Queue of #${result.parent_issue} (state revision ${result.revision}): every open task by its own queue number, lowest first. A free lane takes the lowest number that can start, by its number alone; a task that cannot is skipped and keeps its number, and a task already at work takes another conflict-free slice beside its running one, as many as it has. Next: ${nextText(result.queue)}.`,
     ...(rows.length ? rows.map(row => `${row.number ?? '-'}. #${row.issue} · ${row.band} · ${row.why}`) : ['No open tasks.']),
     ...(problems ? [`Queue numbers due: ${state.queueDueText(problems)}.`] : []),
     ...cycles.map(loop => `Loop (after set aside, DEPENDENCY_CYCLE): ${loop.map(number => `#${number}`).join(', ')}`),
