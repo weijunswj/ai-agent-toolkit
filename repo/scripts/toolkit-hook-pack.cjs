@@ -262,7 +262,7 @@ function fixtureErrors(fixture) {
   if (repo !== undefined) {
     if (!repo || typeof repo !== 'object') errors.push('fixture.repo must be an object');
     else {
-      for (const key of Object.keys(repo)) if (!['governance', 'name', 'owner', 'commits', 'worktrees', 'nested_worktrees', 'staged', 'branch', 'task_auto_merge', 'cached_binding_store', 'legacy_answer', 'binding_status', 'can_write', 'remote_main', 'remotes', 'min_toolkit', 'toolkit_refresh', 'origin_copies', 'proof_receipt', 'damaged', 'git_shape', 'cached_refresh_error', 'pr_opener', 'pr_uat', 'signed_in', 'own_train'].includes(key)) errors.push(`fixture.repo has unknown key ${key}`);
+      for (const key of Object.keys(repo)) if (!['governance', 'name', 'owner', 'commits', 'worktrees', 'nested_worktrees', 'staged', 'branch', 'task_auto_merge', 'cached_binding_store', 'legacy_answer', 'binding_status', 'can_write', 'remote_main', 'remotes', 'min_toolkit', 'toolkit_refresh', 'origin_copies', 'proof_receipt', 'damaged', 'git_shape', 'cached_refresh_error', 'pr_opener', 'pr_uat', 'signed_in', 'own_train', 'held_packages'].includes(key)) errors.push(`fixture.repo has unknown key ${key}`);
       if (repo.damaged !== undefined && (!['config', 'head'].includes(repo.damaged) || repo.governance !== 'enabled')) errors.push('fixture.repo.damaged needs governance enabled and is config or head');
       if (repo.git_shape !== undefined && (!Object.hasOwn(GIT_SHAPES, repo.git_shape) || repo.governance !== 'enabled' || repo.damaged !== undefined)) errors.push(`fixture.repo.git_shape needs governance enabled, no damaged, and is one of ${Object.keys(GIT_SHAPES).join(', ')}`);
       if (repo.cached_refresh_error !== undefined && (typeof repo.cached_refresh_error !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(repo.cached_refresh_error) || repo.governance !== 'enabled')) errors.push('fixture.repo.cached_refresh_error needs governance enabled and is a refresh failure code');
@@ -276,7 +276,7 @@ function fixtureErrors(fixture) {
       if (repo.nested_worktrees !== undefined && (!Array.isArray(repo.nested_worktrees) || repo.nested_worktrees.some(tree => !tree || !/^[a-z0-9-]+$/.test(tree.branch || '')
         || (tree.commits !== undefined && (!Array.isArray(tree.commits) || tree.commits.some(commit => !commit || typeof commit.files !== 'object')))))) errors.push('fixture.repo.nested_worktrees lists { branch, commits } objects');
       if (repo.pr_opener !== undefined && (repo.task_auto_merge === undefined || typeof repo.pr_opener !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?$/.test(repo.pr_opener))) errors.push('fixture.repo.pr_opener needs task_auto_merge and is a GitHub login');
-      if (repo.pr_uat !== undefined && (repo.task_auto_merge === undefined || !Object.hasOwn(PR_UAT, repo.pr_uat))) errors.push(`fixture.repo.pr_uat needs task_auto_merge and is one of ${Object.keys(PR_UAT).join(', ')}`);
+      if (repo.pr_uat !== undefined && (repo.task_auto_merge === undefined || !Object.hasOwn(PR_UAT, repo.pr_uat))) errors.push(`fixture.repo.pr_uat needs task_auto_merge and is one of ${Object.keys(PR_UAT).join(', ')}`); if (repo.held_packages !== undefined && (repo.task_auto_merge === undefined || !Array.isArray(repo.held_packages) || !repo.held_packages.length || repo.held_packages.some(name => typeof name !== 'string' || !/^[A-Za-z0-9@][A-Za-z0-9@/._~:-]{0,213}$/.test(name)))) errors.push('fixture.repo.held_packages needs task_auto_merge and lists package names');
       if (repo.signed_in !== undefined && (repo.task_auto_merge === undefined || repo.signed_in !== 'unread')) errors.push('fixture.repo.signed_in needs task_auto_merge and is unread or left out');
       if (repo.own_train !== undefined && (repo.task_auto_merge === undefined || repo.governance !== 'enabled' || !require(path.join(ROOT, 'repo', 'tests', 'support', 'hook-pack-own-train.cjs')).KINDS.includes(repo.own_train))) errors.push('fixture.repo.own_train needs governance enabled and task_auto_merge, and names one of its train kinds');
       if (repo.task_auto_merge !== undefined && (repo.governance !== 'enabled' || !TASK_AUTO_MERGE.includes(repo.task_auto_merge))) errors.push(`fixture.repo.task_auto_merge needs governance enabled and is one of ${TASK_AUTO_MERGE.join(', ')}`);
@@ -1160,8 +1160,8 @@ cp.spawnSync = function(file, args, options) {
   // A fresh enabled binding carrying the repository's switch (task_prs) and min_toolkit as the fixture
   // gives them, in this fixture's home. legacy-on and v1 also plant the per-app On answers older Toolkit
   // versions saved: they grant nothing. min_toolkit `flagged` is the plugin copy's newest release older copies
-  // must update to; with a switch beside it, the binding holds the Dependabot members that answer derives.
-  #enabledBinding(slug, { task_auto_merge: answer, min_toolkit: givenMinToolkit }, support) {
+  // must update to; with a switch beside it, the binding holds the Dependabot members that answer derives; held_packages is its dependency_updates.hold.
+  #enabledBinding(slug, { task_auto_merge: answer, min_toolkit: givenMinToolkit, held_packages: held }, support) {
     const v1 = answer === 'v1';
     const switchValue = answer === 'off' ? 'off' : ['after-gates', 'after-gates-stale'].includes(answer) ? 'after-gates' : null;
     const minToolkit = givenMinToolkit === 'flagged' ? this.#flaggedRelease() : givenMinToolkit;
@@ -1176,7 +1176,7 @@ cp.spawnSync = function(file, args, options) {
       store: { kind: 'github', repository: 'toolkit-test-fixture/store', branch: 'main', path: 'state/' },
       required_checks: ['validate'],
       ...(switchValue ? { task_prs: { auto_merge: switchValue } } : {}),
-      ...(dependencies ? { dependency_updates: dependencies } : {}),
+      ...(dependencies || held ? { dependency_updates: { ...dependencies, ...(held ? { hold: held } : {}) } } : {}),
       ...(minToolkit ? { min_toolkit: minToolkit } : {}),
     }, null, 2)}
 `;

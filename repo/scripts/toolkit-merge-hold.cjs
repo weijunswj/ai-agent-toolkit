@@ -1871,7 +1871,8 @@ function judge(merge, approvals, standing, evidence, others) {
       first: `${name} is a Toolkit refresh whose copy proof is not done here (${scope.proof}); do that first. Only if that step says the refresh is not proved, or this merge is refused again:` } };
     if (!scope.eligible) {
       const { text, first } = others(merge);
-      return { refusal: { ...ask(`${name} changes the merge rules (${rules})${scope.proof ? ` and is not a proved Toolkit refresh (${scope.proof})` : ''}, so it waits for the user's typed merge whatever the task auto-merge answer says.${text}`), first } };
+      const what = scope.reasons.every(entry => entry.held) ? 'updates a package the programme binding holds for the user\'s merge' : 'changes the merge rules';
+      return { refusal: { ...ask(`${name} ${what} (${rules})${scope.proof ? ` and is not a proved Toolkit refresh (${scope.proof})` : ''}, so it waits for the user's typed merge whatever the task auto-merge answer says.${text}`), first } };
     }
     return { standing: true };
   }
