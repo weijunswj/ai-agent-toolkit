@@ -425,9 +425,10 @@ test('a record that took over an ended one, left in turn by a run that ended, is
 
 // #1983 PR 2243 G2 L1 and L3: a record of a chain can reach the 24 h cleanup age while a take walks the chain, and a
 // live run can then make it again and go ahead with the marker. The take re-read only the last record (a swap of the
-// first went ahead, so two runs held the marker), and re-reading only the first lets a swap of the last through.
-for (const position of ['first', 'last']) {
-  test(`a take over a chain whose ${position} record a live run makes again mid-walk yields, and leaves the marker alone`, t => {
+// first went ahead, so two runs held the marker), and re-reading only the first lets a swap of the last through. A
+// record cleaned up and not made again yet is a change too, since a live run may make it next.
+for (const [position, change] of [['first', 'a live run makes again'], ['last', 'a live run makes again'], ['first', 'the cleanup removes']]) {
+  test(`a take over a chain whose ${position} record ${change} mid-walk yields, and leaves the marker alone`, t => {
     const hub = emptyHub(t);
     const marker = markerFrom(hub, 999999);
     const before = fs.readFileSync(marker, 'utf8');
@@ -435,19 +436,23 @@ for (const position of ['first', 'last']) {
     const last = `${marker}.claim-${identity(fs.readFileSync(first, 'utf8'))}`;
     fs.writeFileSync(last, JSON.stringify({ created_at: new Date().toISOString(), pid: 999999, token: 'ended-too', took_over: path.basename(first) }));
     const swapped = position === 'first' ? first : last;
+    const removed = change === 'the cleanup removes';
     const liveness = pid => (Number(pid) === process.pid ? 'alive' : 'dead');
     let inspected = 0;
-    // The swap comes once the take has read both records, as it is about to make the next one.
+    // The change comes once the take has read both records, as it is about to make the next one.
     const taken = acquireLock(hub, { hook: true, syncSource: 'test' }, {
       liveness,
       afterRecordInspect: () => {
-        if (++inspected === 2) fs.writeFileSync(swapped, JSON.stringify({ created_at: new Date().toISOString(), pid: process.pid, token: 'live' }));
+        if (++inspected !== 2) return;
+        if (removed) fs.rmSync(swapped);
+        else fs.writeFileSync(swapped, JSON.stringify({ created_at: new Date().toISOString(), pid: process.pid, token: 'live' }));
       }
     });
     assert.equal(inspected, 2, 'the take walked both records');
     assert.equal(taken.acquired, false, JSON.stringify(taken));
     assert.match(taken.skipReason, /already reclaimed by another process/);
-    assert.equal(fs.readFileSync(marker, 'utf8'), before, 'the marker the live run reclaims is not touched');
-    assert.deepEqual(claims(hub).sort(), [path.basename(first), path.basename(last)].sort(), 'this take dropped its own record');
+    assert.equal(fs.readFileSync(marker, 'utf8'), before, 'the marker a live run reclaims is not touched');
+    const left = [first, last].filter(record => !removed || record !== swapped).map(record => path.basename(record));
+    assert.deepEqual(claims(hub).sort(), left.sort(), 'this take dropped its own record');
   });
 }
