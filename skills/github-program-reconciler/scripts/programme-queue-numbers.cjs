@@ -188,4 +188,4 @@ function keepNumbers(previous, outcomes) {
   return { outcomes: outcomes.map(outcome => (outcome && typeof outcome === 'object' ? { ...outcome, order: numberOf(outcome) } : outcome)) };
 }
 
-module.exports = Object.freeze({ SHIFT_AGREED, NO_NUMBER, RETIRED_FIELDS, WHY_LIMIT, byNumber, numberOf, clearAutomatic, dueText, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, startPicks });
+module.exports = Object.freeze({ SHIFT_AGREED, NO_NUMBER, RETIRED_FIELDS, WHY_LIMIT, byNumber, numberOf, clearAutomatic, dueText, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, setArgs, startPicks });

@@ -86,7 +86,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "**Work queue:**",
-      "rule_sha": "d09958f9cf33",
+      "rule_sha": "2f59b63a4625",
       "covers": "The reconciler lists every open task by its queue number, whatever its status, which only the controller's number command sets, and raises QUEUE_NUMBER_DUE for an open task with none or a shared one; keeps QUEUED for tasks never started; works each started task's band out at render time from session facts (WORKING · IN PROGRESS only while a session or an agent UAT is at work, its live gate is quiet or its own pull request is open; NEXT UP, AWAITING SIGN-OFF, BLOCKED or ON HOLD with its reason otherwise); raises TASK_IDLE and TASK_MERGED_OPEN for started tasks nothing is moving, UNBLOCKED once a blocked task's readable blockers are met, and, following each task blocker through the graph, BLOCKER_LOOP, BLOCKER_CLOSED and BLOCKER_CHAIN_STUCK for waits that can never clear; refuses to acknowledge them and lists them first. A wait on the whole of a task that keeps gaining rows raises BLOCKER_WHOLE_TASK, a net finding acknowledged with its reason. Each task's queue number, and its next step, are the controller's judgement. Nothing checks that the owner agreed before an open task's number changed: the command takes the reason and keeps it in queue_numbers, and naming the agreement there is the controller's.",
       "enforced_by": [
         {
@@ -113,11 +113,12 @@
     },
     {
       "file": "repo/CONTROLLER.md",
-      "rule": "**Split to fill lanes:**",
-      "rule_sha": "32369220be4b",
+      "rule": "**Lane order:**",
+      "rule_sha": "baff073feb72",
       "instruction_only": {
-        "basis": "judgement",
-        "why": "Which remaining task is biggest and where it splits along file lines is the controller's call at each pick; the owner chose a written rule applied by hand over coding it into the turn-end check (INT-TK421-1713)."
+        "basis": "planned",
+        "why": "No code yet refuses a start that skips a lower queue number, or a slice that shares a file with a live slice of the same task; the controller applies the order and judges each slice's files by hand at hand-out (owner, 21 Dec 2026, INT-TK1808-9, -10; replaces the split-to-fill-lanes rule of INT-TK421-1713).",
+        "planned": "#1808 row 198 (g0-1808-lanes slice A): assign refuses a new G0 or G1 while a lower queue number can start with no live work (QUEUE_ORDER, passed only by a logged owner record); #1808 row 196 (slice S4): planned slices, with SLICE_CONFLICT for same-task file overlap and one pick per free lane."
       }
     },
     {
