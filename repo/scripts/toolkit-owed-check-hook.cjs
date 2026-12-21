@@ -308,7 +308,7 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
   const results = new Map();
   // When this chat itself began: its first assistant row that was not carried over.
   let beganMs = null;
-  const { turnOpening } = require('./toolkit-message-sender.cjs'), { ownerOpening, sideEventOpening } = require('./toolkit-claude-waiting-launches.cjs');
+  const { turnOpening } = require('./toolkit-message-sender.cjs'), { ownerOpening, sideEventOpening, turnRefused } = require('./toolkit-claude-waiting-launches.cjs');
   // The messages sessions sent here (peer rows), in order.
   const peers = [];
   for (const [index, line] of lines.entries()) {
@@ -361,6 +361,8 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
       out.starts.calls.push(call);
       if (results.has(call.id)) out.starts.results.set(call.id, results.get(call.id));
       if (errors.has(call.id)) out.starts.errors.add(call.id);
+      // The app's own answer on this turn decides over who opened it: the owner's message may have joined one under way.
+      if (call.turn && errors.has(call.id) && turnRefused(results.get(call.id))) out.turns[call.turn - 1].starts = false;
     }
     if (/(?:^|__)set_session_effort$/.test(name)) for (const launch of out.launches) if (launch.session === input.session_id) launch.raise = { failed: errors.has(call.id) || input.effort !== launch.pin };
     if (errors.has(call.id)) {
@@ -383,7 +385,7 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
       const target = messageTarget(name, input);
       if (target) out.messages.push({ target, at: call.at });
       // The first message after the launch is the go-ahead, and the day to record in starts there.
-      for (const launch of out.launches) if (launch.held && target && launch.names.includes(target)) Object.assign(launch, { held: false, age, goAheadAt: call.at, prs: launch.prs.length ? launch.prs : messagePrs(input.message) });
+      for (const launch of out.launches) if (launch.held && target && launch.names.includes(target)) Object.assign(launch, { held: false, age, goAheadAt: call.at, prs: launch.prs.length ? launch.prs : messagePrs(input.message, launch.gate) });
     } else if (/(?:^|__)archive_session$/.test(name)) {
       if (age <= ARCHIVE_WINDOW_MS && CLAUDE_SESSION.test(String(input.session_id))) out.archived.push(input.session_id);
     } else if (/^(?:Bash|PowerShell)$/.test(name) && typeof input.command === 'string' && runsAsController(name, input.command)) {
@@ -587,7 +589,7 @@ function finishedSideSessions(self, env, deps) {
     if (typeof doc.isArchived !== 'boolean' || (doc.prs !== undefined && !Array.isArray(doc.prs)) || !CLAUDE_SESSION.test(String(doc.sessionId))) return none(FORMAT_NOTE);
     if (doc.isArchived) archived.add(doc.sessionId);
     started.push({ session: doc.sessionId, names: [doc.sessionId, doc.title, doc.spawnedFrom.title].filter(Boolean).map(String), title: oneLine(doc.spawnedFrom.title || doc.title), at: Number(doc.createdAt), askedAt: Number(doc.latestUserFrameAt || doc.createdAt),
-      archived: doc.isArchived, turns: Number(doc.completedTurns) || 0, endedAt: Number(doc.lastTurnEdgeAt), running: !(Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0)),
+      archived: doc.isArchived, effort: typeof doc.effort === 'string' ? doc.effort : null, turns: Number(doc.completedTurns) || 0, endedAt: Number(doc.lastTurnEdgeAt), running: !(Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0)),
       // Its own transcript's ids: the one its last reply went to first.
       cli: [...new Set([doc.lastAssistantCliSessionId, doc.cliSessionId].map(String).filter(id => UUID.test(id)))],
       // The pull requests the app shows as its own work (FIX_DUE's builder where no gate record names one).
@@ -990,6 +992,11 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const landing = controller ? landingRead({ root, repository, env, deps, gate }) : { read: false, items: [], notes: [] };
   unread.addAll(landing.notes);
   if (landing.failed) unread.live(landing.failed.what, landing.failed);
+  // A builder whose every pull request has a verdict at the head it returned waits for no review, whoever gave it.
+  for (const item of items.filter(entry => entry.covers?.length && !entry.parked && entry.covers.every(key => (landing.posted || []).some(one => `${one.number}:${one.head}` === key && Date.parse(one.at) > entry.since)))) {
+    items.splice(items.indexOf(item), 1);
+    results.gates.unsettle(item.builder);
+  }
   const held = new Set((cache?.held_landings || []).map(entry => `${entry.pr}:${entry.head}`));
   const waiting = landing.items.filter(item => !held.has(`${item.pr}:${item.head}`));
   items.push(...waiting.map(({ pr, head, ...item }) => item));
@@ -1027,7 +1034,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     items.push(...heads.items);
     for (const head of heads.unfinished) unread.live(head.what, head);
   }
-  for (const item of items) delete item.covers;
+  for (const item of items) for (const key of ['covers', 'builder', 'since']) delete item[key];
 
   // The codes the live landing read restates, left to it once it worked; and what a failed one leaves to the
   // cache. A review of the task started after a moved head was found answers it, as movedHeads reads it.
@@ -1142,7 +1149,8 @@ const LIVE_WORK = 'If it refuses because the session still has live work, first 
 const UAT_EVIDENCE = 'Before naming an owner test (UAT), check whether evidence you can read settles it (an agent UAT that passed, the merged pull request\'s UAT: line, the checks at its head); if it does, record that instead of asking.';
 const SECTIONS = Object.freeze({
   waitmiss: { title: 'Owner turn ended without the waiting session starts', step: () => `Start each first at the owner's next message, before any other tool call, with its same title and brief (${require('./toolkit-claude-waiting-launches.cjs').listCommand()} prints them); the prompt hook lists them at the top of that turn. Never retry it in this turn: a start after this stop may be refused because of the stop. While starts wait keep chained background work short: an owner message sent into a running turn opens no turn. It is not the owner's step: keep it off the Needs you list: the owner owes no go-ahead for it.` },
-  denied: { title: 'Gate starts the app\'s safety check refused', step: () => 'Never start one again on your own, under this or another name: only the owner\'s yes allows it, and this check asks for it no more. If it is still needed, put it once on the **Needs you:** list: say that the app\'s safety check refused the start, what that chat would do, and ask for their yes; then start it in the turn their yes opens. If it is not, say so on its task.' },
+  denied: { title: 'Gate starts the app\'s safety check refused', step: () => require('./toolkit-claude-waiting-launches.cjs').HELD_STEPS.denied },
+  declined: { title: 'Work that waits on a start the owner said no to', step: () => require('./toolkit-claude-waiting-launches.cjs').HELD_STEPS.declined },
   winddown: { title: 'This chat\'s transcript passed the owed check\'s read window', step: () => `Ask the owner once, in plain words, whether to wind this chat down and hand over to a fresh controller chat; this check never asks again in this chat. Record their answer: \`${windDownCommand('yes')}\` or \`${windDownCommand('no')}\`. On yes this chat starts no new gate or session, lets the ones in flight finish their turns and lands what is ready, and this check asks for the handover at the first quiet point (no landing in flight, no session this chat started still working). On no nothing more is asked.` },
   windstart: { title: 'Sessions started after the owner chose to wind down', step: () => 'The owner chose to wind this chat down: start no new gate or session here. Let each one listed finish its turn or stop it; new work waits for the next controller chat.' },
   takeover: { title: 'Wind-down reached a quiet point', step: () => 'Ask the owner, in one plain line, to type `controller takeover` as their whole message in a new chat; that chat takes over as controller. This check asks once.' },
@@ -1343,7 +1351,7 @@ function ownerStartedChat(env, deps = {}) {
   } catch { return false; }
 }
 
-// The daily slow-CI result (toolkit-slow-ci.cjs) as an item of the controller's list, once per result. It reads this
+// The daily slow-CI findings (toolkit-slow-ci.cjs) as items of the controller's list, each once. It reads this
 // computer's record only and may start the day's check in the background. Not in a cloud session, whose computer
 // is thrown away.
 function slowCiItems(root, env, deps) {
@@ -1351,7 +1359,7 @@ function slowCiItems(root, env, deps) {
   const slowCi = require('./toolkit-slow-ci.cjs');
   const record = deps.slowCi || new slowCi.SlowCiRecord({ environment: env, ...(deps.home ? { registryOptions: { userHome: deps.home, testOnly: true } } : {}) });
   const found = record.current(root);
-  return found ? [{ key: `slowci:${found.result}`, section: 'slowci', text: slowCi.gainText(found) }] : [];
+  return found ? slowCi.turnEndEntries(found).map(({ key, text }) => ({ key: `slowci:${key}`, section: 'slowci', text })) : [];
 }
 
 // The owed check, with the permissions line added to whatever it says. Its memory is saved by `commit`, once the
@@ -1503,7 +1511,8 @@ function owedCheck(input, deps = {}) {
   // The wind-down's asks are made once each: a stop that lists one remembers it.
   const remember = () => {
     const wind = (judged.decision.list ? windDown.after(judged.items, nowMs) : windDown).state;
-    return { ...turn.after(judged.decision, judged.items, { liveFailed: unread.liveFailed, slow: gate.slow || cutOff, finishedAt: clock() }), ...(untried.length ? { starts: untried.map(({ name, id }) => ({ name, ...(id ? { id } : {}) })) } : {}), ...(Object.values(wind).some(value => value !== null) ? { wind_down: wind } : {}) };
+    return { ...turn.after(judged.decision, judged.items, { liveFailed: unread.liveFailed, slow: gate.slow || cutOff, finishedAt: clock() }), ...(untried.length ? { starts: untried.map(({ name, id }) => ({ name, ...(id ? { id } : {}) })) } : {}),
+      ...(owed.waiting.length ? { refused: owed.waiting.map(({ title, proposal, fallback }) => ({ title, ...(proposal ? { proposal } : {}), ...(fallback ? { fallback } : {}) })) } : {}), ...(Object.values(wind).some(value => value !== null) ? { wind_down: wind } : {}) };
   };
   const prepared = memory.prepare(remember());
   if (!prepared && says.saved) {

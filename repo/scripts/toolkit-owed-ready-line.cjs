@@ -34,27 +34,35 @@ function taskOf(assignment) {
 // ran. A plain mention elsewhere in the brief is not read (PR 2079 G2 M2): a brief that cites a sibling ("builds
 // on the rows PR 1891 left open") would clear that sibling's ready line. A mention is the word PR (any case) or "pull
 // request" standing on its own, then the number, so an id part (`-pr5`) or a longer number is not one. The id
-// is the line's first word (backticks dropped), so `g2-7-pr5 (round 2)` names PR 5 as `g2-7-pr5` does.
+// is the line's first word (backticks dropped), so `g2-7-pr5 (round 2)` names PR 5 as `g2-7-pr5` does. A planner's or
+// builder's brief links the work it follows, never its own pull request, so its links are not read (PR 2219 G2 L12:
+// another pull request's failed review decided for it); the app shows its own.
 const PLAIN_PR = /(?<![\w-])(?:pr|pull request)[ \t]*#?(\d+)(?!\w)/gi;
 const plainPrs = text => [...new Set([...String(text || '').matchAll(PLAIN_PR)].map(match => Number(match[1])))];
 function launchPrs(brief) {
-  const assignment = require('./toolkit-gate-route.cjs').parseBrief(brief, { opening: false }).assignment;
+  const { declaredGate, parseBrief } = require('./toolkit-gate-route.cjs');
+  const parsed = parseBrief(brief, { opening: false });
+  const { assignment } = parsed;
   const id = assignmentId(assignment);
   const linked = () => [...new Set([...String(brief || '').matchAll(/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)\b/g)].map(match => Number(match[1])))];
-  for (const read of [() => assignmentPrs(id), () => plainPrs(assignment), linked]) {
+  for (const read of [() => assignmentPrs(id), () => plainPrs(assignment), ...(Object.hasOwn(NEXT_GATE, declaredGate(parsed)) ? [] : [linked])]) {
     const found = read();
     if (found.length) return found;
   }
   return [];
 }
 
-// The pull request a message names, as launchPrs gives them: its `Job: PR <n>` line's, else the first it names. A
-// parked gate whose brief names none is for this one from its go-ahead on.
-function messagePrs(text) {
+// The pull request a go-ahead gives a parked `gate`, as launchPrs gives them: its `Job: PR <n>` line's. A review's
+// else names it as what to review (the pull request after "review" or "recheck", or with the commit to read), so one
+// it only mentions first never takes it (PR 2219 G2 L6), and last the first pull request it names. A planner or builder
+// is given work, not a pull request, so only a Job line counts there.
+const REVIEWS_PR = [/\b(?:re-?)?(?:review|check|delta)(?:[ \t]+of)?[ \t:]+(?:the[ \t]+)?(?:pr|pull request)[ \t]*#?(\d+)(?!\w)/i, /(?<![\w-])(?:pr|pull request)[ \t]*#?(\d+)[ \t]+at[ \t]+(?:head[ \t]+)?`?[0-9a-f]{7,40}\b/i];
+function messagePrs(text, gate) {
   const body = String(text || '');
   const job = /^[ \t]*`?Job:[ \t]*`?PR (\d+)\b/m.exec(body);
-  const first = job ? Number(job[1]) : plainPrs(body)[0] ?? Number(/\/pull\/(\d+)\b/.exec(body)?.[1] ?? NaN);
-  return Number.isInteger(first) ? [first] : [];
+  const reviewed = () => REVIEWS_PR.map(pattern => pattern.exec(body)?.[1]).find(Boolean) ?? plainPrs(body)[0] ?? /\/pull\/(\d+)\b/.exec(body)?.[1];
+  const found = job ? job[1] : gate === 'G2' ? reviewed() : undefined;
+  return found === undefined ? [] : [Number(found)];
 }
 
 // Whether a planner's or builder's closing `text` hands its work over in plain words: it opens with the verdict its next
@@ -142,18 +150,22 @@ function readyLine({ entry, launch, turns, quiet, transcript, own, cover, gates 
   // A start of the next gate that waits for the owner's next message covers it too (#2069 S2).
   if (consumed || next.some(item => !item.held && (item.goAheadAt ?? item.at) > since) || cover?.next(gate.next, task, prs, since)) return { item: null, started: !consumed };
   // A launch still held waits for its go-ahead whenever it was made (a review parked beside its builder).
-  const parked = next.filter(item => item.held).at(-1);
+  const parked = gates.turnOf(next, launch);
   // One the app's safety check refused is never asked for again: the work that now waits on it is said once.
-  const refused = parked ? null : cover?.refused(gate.next, task, prs);
+  const refused = parked ? null : cover?.refused(gate.next, task, prs, { since: launch.at, served: next.length > 0, sole: at => gates.soleTask(at) });
   if (parked) gates.give(parked, launch);
   const state = parked ? `its ${launch.gate === 'G1' ? 'review' : 'build'} ${parked.title || '(no title)'} (session_id ${parked.session}) is parked with no go-ahead`
     : `its ${launch.gate === 'G1' ? 'review' : 'build'} has not started`;
   const what = launch.gate === 'G1'
     ? `${prs.length ? `PR ${prs.map(number => `#${number}`).join(', ')} (#${task})` : `#${task}`} is ready for review at ${block.at_head.slice(0, 7)}`
     : `#${task}'s plan is ready (${block.return_id})`;
-  if (refused) return { item: refused.at > since ? null : { key: `denied:${entry.session}:${block.return_id}:${block.at_head || ''}`, section: 'denied', daily: false, text: `${what}; the app's safety check refused its ${launch.gate === 'G1' ? 'review' : 'build'}` }, started: false };
+  if (refused) {
+    const name = launch.gate === 'G1' ? 'review' : 'build';
+    const item = { key: `${refused.kind}:${entry.session}:${block.return_id}:${block.at_head || ''}`, section: refused.kind, daily: false, text: `${what}; ${refused.kind === 'declined' ? `the owner said no to its ${name}'s start` : `the app's safety check refused its ${name}`}` };
+    return { item: refused.kind === 'denied' && refused.at > since ? null : item, started: false };
+  }
   return { item: { key: `ready:${entry.session}:${block.return_id}:${block.at_head || ''}:${parked ? parked.session : ''}`, section: 'ready', parked: Boolean(parked), name: parked ? null : `the ${launch.gate === 'G1' ? 'review' : 'build'} of ${prs.length ? `PR ${prs.map(number => `#${number}`).join(', ')} (#${task})` : `#${task}`}`, text: `${what}; ${state}`,
-    covers: launch.gate === 'G1' ? prs.map(number => `${number}:${block.at_head}`) : [] } };
+    covers: launch.gate === 'G1' ? prs.map(number => `${number}:${block.at_head}`) : [], builder: entry.session, since } };
 }
 
-module.exports = Object.freeze({ NEXT_GATE, assignmentId, firstClosing, launchPrs, messagePrs, readyLine, reports, taskOf });
+module.exports = Object.freeze({ NEXT_GATE, assignmentId, firstClosing, launchPrs, messagePrs, plainPrs, readyLine, reports, taskOf });

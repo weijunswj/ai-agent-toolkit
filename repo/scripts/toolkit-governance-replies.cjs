@@ -127,8 +127,8 @@ class ChatReplies {
     } catch { return false; }
   }
 
-  // Whether this chat was asked if its yeses that stand still go ahead.
-  askedYes(repositoryId) { return Boolean(this.#waiting(repositoryId)?.kinds); }
+  // The reference of the question whether this chat's yeses that stand still go ahead, or null where it was not asked.
+  askedYes(repositoryId) { const entry = this.#waiting(repositoryId); return entry?.kinds ? entry.question : null; }
 
   // Ends the answer kept for this chat: a newer one takes its place.
   drop() { try { this.#kept.drop(this.session); } catch { /* the newer words are asked about before it is ever used */ } }
@@ -143,10 +143,16 @@ class ChatReplies {
     this.rearm(entry, { bankReference: entry.bank_reference, parts: entry.shown_parts || null });
   }
 
-  // The owner's answer typed in their own terminal, heard as any words of theirs; the mark it is given under.
-  typed(text, repositoryId) {
-    try { this.words.heard({ text, repositories: [repositoryId] }); } catch { this.#kept.endAll(); }
+  // The owner's answer typed in their own terminal to the question `to`, heard as any words of theirs; the mark it is
+  // given under.
+  typed(text, repositoryId, to) {
+    try { this.words.heard({ text, repositories: [repositoryId], to }); } catch { this.#kept.endAll(); }
     return this.words.mark(repositoryId);
+  }
+
+  // The owner's message `sender` points to kept governance on for `repositories` (OwnerWords.keptOn).
+  keptOn(sender, repositories, only) {
+    try { this.words.keptOn({ sender, sessionId: this.session }, repositories, only); } catch { this.#kept.endAll(); }
   }
 
   // Notes that this chat was shown the one line about a table, so what the owner says under it counts.

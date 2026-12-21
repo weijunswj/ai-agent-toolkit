@@ -1,5 +1,77 @@
 # Toolkit Changelog
 
+## 3.337.1
+
+### Fixed
+
+- **More update steps that run out of time are no longer called failures:** on a computer at full load, the git steps of Toolkit's update, the hub sync after it and Codex's setup helper can reach their time limit before they finish. Each is now told as out of time, like the update's checks: the report and the session line say so and that Toolkit tries again at the next start, no window opens and nobody is asked to act until the same step keeps running out of time for an hour. A slow fetch no longer blames the internet connection at once, and a late git step no longer says the folder is not set up or the update could not be applied. A late git step proves none of the git steps passed, so an earlier problem with them stays open.
+- **A deleted update report is written again:** when a report that holds an open problem's details had been deleted by hand, the next late start pointed the problem at its own report, which only says where the details were, so no later start wrote them again. The problem now keeps its own report, and the next start that checks it writes the details again; until then the session line names the report that start wrote, which says the details are gone.
+- **Codex quick screen reads lines cmd.exe joins:** on Codex, a comment line ending in a cmd.exe caret, followed by a quote mark, hid a later long run of brace groups from the quick screen, so the command ran if the closing check stalled. The screen now also reads the command with those lines joined, as the check does.
+- **A board edit that lands just before a controller command's own edit is kept:** GitHub has no compare-and-swap on an issue edit, so a pass edit landing between the command's page read and its edit was dropped and the command still said it drew the page. The command now reads the page's two newest edits with its read-back, in the same request; when the edit under its own is not the page it read, it draws the page once more from that writer's text, or marks it for the next pass.
+- **A page read GitHub refuses under a rate limit stops the drawing:** a 429, a 403 that asks to retry later or shows the limit spent, or a GraphQL error that names the limit, on the command's page read or read-back, now sends no more page reads or edits and marks both pages for the next pass. Before, it read each page again over REST and still sent both edits into the limit. A 403 for want of permission still reads over REST.
+- **A busy controller no longer keeps the programme page from being drawn:** a pass catches up on newer stored documents up to three times in its write step, so controller writes landing in both short windows of a pass no longer leave the programme page skipped until a quiet pass. A page that keeps moving under every drawing is still skipped, never drawn over.
+- A review start that the app's safety check denied, or that you said no to, stays refused until you say yes: when its builder returns, and at your next message, the controller is told to ask you instead of to start it.
+- A start that the safety check could not judge waits for your next message instead of being listed nowhere.
+- With a first review and its next round both parked, the one whose turn it is starts.
+- A builder that hands over in plain words counts as returned, though an old background job of its is still open.
+- The effort a review chat really runs at decides whether it is named as too low.
+- A go-ahead that mentions another pull request no longer gives the parked review to that one, and another pull request's verdict no longer decides a builder's next round.
+- A finished review still counts after its chat is archived, each of a builder's pull requests is judged by its own last review, and an old verdict edited later no longer decides a new round.
+- The words "failed checks" or "the raise failed" in a review's closing text are no longer read as its verdict.
+- The line that names the starts waiting for your message shows on a busy computer too. Once a start was tried in a turn whose end was not saved, it names none of what the last saved end listed.
+- A denied start that names no task and no number no longer holds the reviews of every task at work: with two tasks at work it holds neither.
+- After the app refused a start in a turn, that turn's end names every further start as waiting for your next message.
+- Your own steps that speak of a start, such as a standing OK, a lane cap or an owner test, stay on your list. A plain ask to say "start" is still sent back, also when it only adds that a cap has room, a promise of the controller's own or that auto mode only lets it start on your words.
+- A source-watch notice is told to be reviewed, never to be merged, and stays quiet while an open task row names it. Only a body that opens with the notice line is one.
+
+### Changed
+
+- **The board painter's GitHub limits are written down:** GitHub's docs allow about 80 content-generating requests a minute and 500 an hour, web actions included, without saying which requests count. The painter takes every issue edit and store write as one, so a very busy hour can reach the limit; the pages then wait for the next pass, and a refused store write stops only its own command.
+
+## 3.337.0 (a description edit reuses the passed run, and speed checks count work)
+
+### Fixed
+
+- **A Toolkit refresh you merge yourself gets its landing notice and closing story:** when a pull request that refreshes a repository's Toolkit copies or its programme file was merged by hand, nobody was left to post either, and a programme file update was never even named as missing. The next programme refresh now posts both in one comment, once, whoever merged it, and a story already there stands. A repository's first programme refresh covers the ones merged in the week before it. If the comment could not be posted on two refreshes in a row, the controller is asked for it.
+- **The task Toolkit files for a CI weakness has every part a task page needs:** it now has PROBLEM, FIX and IF WE SKIP parts, so it no longer raises a `PAGE_SHAPE` finding the moment it is filed. A workflow or job name can no longer open a hidden comment in that page.
+- **A pull request title or description edit reuses the passed Validate run again:** GitHub cuts a job name at 100 characters, and the long hook pack group names were looked up in full, so no earlier run could be reused and every edit, the sweep's own status block included, ran the whole hook pack again. The groups now have short names (the first family and how many more), and the CI check fails when any job name a light run reuses would pass 100 characters.
+- **The slow-CI note no longer calls a job unsharded when it only waits for other jobs:** the CI check-up takes a job as a wait only when every command it runs is one, so a script that waits and then does work of its own, loads the repository's own files or cannot be read in full is still reported. Toolkit's own waiting job now runs a script that loads nothing else.
+- **A recorded wait on lopsided shards holds its 24 hours:** the turn-end check gives each slow-CI finding its own entry, named by the job and not by its minutes or its slowest shard, so new numbers no longer ask again, and a new slow job still shows.
+- **Every merge in a command has its closing words read:** a merge behind `cmd /c` or `cmd //c` was found twice and stood in for a second merge the check could not see, such as one behind `$x =` or `stdbuf`, which then ran with its closing words unread. Each approved merge must now be found by itself, or the command is refused and the approval is kept.
+- **More ways to start Claude or Codex are read:** a launch whose prompt mentions merge is now also refused behind `cmd /r`, `cmd /q/c` and other options written together, `yarn claude`, `bun x claude`, a wrapper behind another program (`setsid sudo claude`, `find . -exec timeout 5 claude`), `start "" /d"C:/x y"`, the second shell `tee` writes to, and `bash /dev/stdin`.
+- **What stands behind `cmd` keeps its pipe:** `echo "claude -p merge" | cmd /c more | bash` is now read through to the last shell.
+- **Argument lists that start `cmd` are read in their quotes first:** a quote mark inside one word no longer hides the command after it.
+- **A merge through `gh api` with its method in a variable is read past the options beside it:** `O="-X PUT"; gh api $O -H "Accept: x" "$P/5/merge"` is refused like the same call with the method written out.
+- **Shells inside one another are read faster:** four `cmd //c` inside one another, with a quoted word and a later `/c` in each, took 10 to 20 seconds at 128 KB; each text is now read once, so it takes about a third of that.
+
+### Changed
+
+- **Toolkit's own speed tests count processor work, not time on the clock:** a busy computer can no longer fail them. Each side is weighed until the clock's steps cannot decide, or for 8 seconds of work, so a reader that really is too slow still fails.
+
+### Added
+
+- **Separate pieces of one task run side by side:** `programme.cjs assign --slice <name>` gives a piece of a task its own assignment, gate chats, returns, review verdicts and pull request beside the task's own job. Before, a second live assignment on one task was refused, so a merge train's shared-file review could not be recorded while the task's fix round was at work without replacing the builder's. One slice's return, verdict, interrupt or close never touches another's, and two never share an assignment, a return ID or a pull request (`PR_HELD`). Whose pull request is whose rests on what each job named, read from GitHub when the command runs, never on which one opened first: one that two builders could have opened is shown as nobody's until one of them names it.
+- **Every count and page reads each slice:** each live slice takes one lane, each build one build slot and each finished build's review the lane it waits for, the board row names each slice with what it is doing, a takeover and the handover file list each one, and a task closes only once all of them ended.
+- **No guessing between two jobs:** `interrupt`, `reopen` and `assign --supersede` act without `--slice` only when one job alone can take them, else they refuse with `SLICE_UNNAMED` and the names to pick from. A return that names no head is accepted only on a pull request its own job holds (`PR_AMBIGUOUS` otherwise). The turn-end reminder that a moved pull request needs a recheck no longer takes a review that names another pull request as that recheck.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release before a slice is written:** a task with a slice stores `jobs` in its private part and the key `job` on that slice's gate sessions, which older copies refuse. `assign --slice` waits for `PARALLEL_JOBS_READERS_SINCE`; a task without a slice is stored as before.
+
+## 3.336.1
+
+### Fixed
+
+- **An answer counts only for the question it was typed to:** an `A` or a bare `yes` to "Put Toolkit's rulesets back?" in another chat is no longer read as Turn off all in `remove toolkit`. Toolkit asks once whether the first answer still goes ahead.
+- **`migrate` stops on newer words:** `toolkit governance migrate` checks what the owner said since their Enter before it writes to each repository, quotes it, and goes on only after another Enter. It names the repositories it left alone.
+- **A half-finished turn-off is said plainly:** when `remove toolkit` stops part way, the stop, the reply, the plan and the removal all say which repositories have Toolkit's rulesets off, with the open pull request. Words said after the last repository's first change are quoted too, and no merge is run before the owner answers.
+- **What else a message says beside an answer counts:** after `1A, but leave the rulesets as they are` or `A, but not the second one`, sent on by the agent as the answer alone, Toolkit writes nothing and asks, quoting the whole message; only the owner's yes to that question lets the answer go on, not another run of setup. In Codex, in Projects threads and in a question card's own text box Toolkit cannot read more words beside an answer, so there the answer is used as the agent sends it. `C, and do not touch my GitHub settings` to `remove toolkit` is asked about before an agreed settings fix or the rest of `migrate` is written.
+- **Keeping governance on ends only a turn-off:** a plain `C` to `remove toolkit` leaves an agreed settings fix as it was, and Toolkit quotes the `C`, never a "no" the owner did not say.
+- **Words Toolkit could not save mean ask, not write:** when the owner's newer words cannot be saved, every answer given before them is asked about.
+- **"Branch rules" is heard, an app's settings page is not:** in a chat that was shown nothing, "do not touch branch rules" now counts for a governance answer, and "the settings page does not load" ends none. "Leave the settings page alone" still counts.
+- **No question asked twice:** a no to "Still go ahead?" about a yes that stands ends it also where the agent only runs setup again, and a `C` to `remove toolkit` in between does not make Toolkit ask again.
+- **A takeover does not repeat an unchanged table:** where another chat on this computer already showed the same governance table, a controller takeover says it in one line.
+
 ## 3.336.0
 
 ### Added

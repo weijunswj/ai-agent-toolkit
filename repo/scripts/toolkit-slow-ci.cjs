@@ -11,8 +11,8 @@
 // - A session start or a turn end only reads that record (local files, no git, gh or network): it
 //   gives the line when the last result has a finding and differs from the one last shown, and it
 //   saves the result as shown before it returns the line, so a line is never given twice; a record
-//   that cannot be saved gives no line. A result is its findings' codes and job names (or leg pairs),
-//   so new times or a shard count that moves are the same result. A result with no finding is saved
+//   that cannot be saved gives no line. A result is its findings (findingKey), so new times, a shard count
+//   that moves or another leg that is now the slowest are the same result. A result with no finding is saved
 //   as shown with no line, so the same finding coming back later is new again.
 // - When the last successful check is a day old it starts the check in a background process and never
 //   waits for it. The start takes an exclusive lock file first, so chats starting together start one.
@@ -71,10 +71,20 @@ function cleanFinding(finding) {
   return null;
 }
 
-// What a result says, without its times or shard counts (they move a little every day): the same
-// digest means the same result, so it is not shown again.
+// Which finding this is, without what moves a little at every run: its times, its shard count and, for lopsided
+// shards, which leg is the slowest. Those are named by their job and the matrix values both legs share (a system, a
+// version), so a split on one system is never taken for the one on another.
+function findingKey(f) {
+  if (f.code === 'speed.shards') return `${f.code}|${f.job}`;
+  const [slow, fast] = [f.slow, f.fast].map(name => /^(.*) \((.*)\)$/.exec(name));
+  if (!slow || !fast || slow[1] !== fast[1]) return `${f.code}|${f.slow}|${f.fast}`;
+  const other = fast[2].split(', ');
+  return `${f.code}|${slow[1]} (${slow[2].split(', ').map((value, at) => (value === other[at] ? value : '#')).join(', ')})`;
+}
+
+// What a result says: the same digest means the same result, so it is not shown again.
 function digestOf(findings) {
-  const keys = findings.map(f => (f.code === 'speed.shards' ? `${f.code}|${f.job}` : `${f.code}|${f.slow}|${f.fast}`)).sort();
+  const keys = findings.map(findingKey).sort();
   return crypto.createHash('sha256').update(JSON.stringify(keys)).digest('hex').slice(0, 16);
 }
 
@@ -172,8 +182,8 @@ class SlowCiRecord {
     } catch { return null; }
   }
 
-  // The last result for the repository at `cwd` while it has a finding, shown before or not: { name, findings,
-  // result }, else null. The controller's turn end lists it until it clears. Starts the daily check when it is
+  // The last result for the repository at `cwd` while it has a finding, shown before or not: { name, findings },
+  // else null. The controller's turn end lists it until it clears. Starts the daily check when it is
   // due. Never throws.
   current(cwd) {
     try {
@@ -182,7 +192,7 @@ class SlowCiRecord {
       this.#startIfDue(repository);
       const entry = this.read().repositories[repository.id] || null;
       const findings = entry && Array.isArray(entry.findings) && typeof entry.result === 'string' ? entry.findings.map(cleanFinding).filter(Boolean) : [];
-      return findings.length ? { name: repository.name, findings, result: entry.result } : null;
+      return findings.length ? { name: repository.name, findings } : null;
     } catch { return null; }
   }
 
@@ -296,7 +306,12 @@ function sessionStartLine(note) {
   return `Toolkit CI check: ${gainText(note)}. If this repository's CI is part of your work here, arrange or rebalance the shards (${PLAYBOOK}), or record why not with a reason in .github/ci-checkup.json; otherwise carry on, since nothing waits on it.`;
 }
 
-// What the controller's turn end lists, and its step.
+// What the controller's turn end lists: one entry per finding, each with a key that stays while the finding does, so
+// a wait recorded on one holds its 24 hours and a new slow job is an entry of its own. Named failure: one key for the
+// whole list, with the leg names in it, so an answer lapsed at the next run (20 December 2026).
+const turnEndEntries = found => found.findings.map(finding => ({ key: findingKey(finding), text: gainText({ name: found.name, findings: [finding] }) }));
+
+// The controller's step for them.
 const CONTROLLER_STEP = `put the slow file on its CI task, to arrange or rebalance the shards (${PLAYBOOK}), or record why not with a reason in .github/ci-checkup.json`;
 
 function main(argv = process.argv.slice(2)) {
@@ -307,6 +322,6 @@ function main(argv = process.argv.slice(2)) {
   return 0;
 }
 
-module.exports = Object.freeze({ CONTROLLER_STEP, SlowCiRecord, gainText, sessionStartLine });
+module.exports = Object.freeze({ CONTROLLER_STEP, SlowCiRecord, gainText, sessionStartLine, turnEndEntries });
 
 if (require.main === module) process.exitCode = main();

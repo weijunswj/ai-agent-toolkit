@@ -216,11 +216,11 @@ function commandLine(prompt) {
 
 // The session starts the app refused earlier and the gates nobody started yet, for the top of a turn the app allows
 // starts in: advice only, so the message passes without it if it cannot be read. Who opened the turn is that
-// module's to say (openedBy).
-function waitingStarts(input, options) {
+// module's to say (openedBy). Without `room` for its full read it says what the last turn end saved.
+function waitingStarts(input, options, room) {
   try {
     return require('./toolkit-claude-waiting-launches.cjs').promptContext(input, { environment: options.environment || process.env,
-      ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}), localAppData: options.localAppData, home: options.home, governanceState: options.governanceState });
+      ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}), localAppData: options.localAppData, home: options.home, governanceState: options.governanceState, room });
   } catch { return ''; }
 }
 
@@ -287,7 +287,7 @@ function respondSteady(event, input, options) {
       // Session starts the app refused lead, since they go before any other tool call (#1467 S1).
       const typed = decision.context || sent.author === 'other' ? '' : sent.author ? unprovenCommand(sent) : commandLine(sent.prompt);
       const room = () => options.deadline === undefined || options.deadline - require('node:perf_hooks').performance.now() >= OPTIONAL_READ_MS;
-      const said = [cloud || !room() ? '' : waitingStarts(input, options), decision.context, approvalNote, typed,
+      const said = [cloud ? '' : waitingStarts(input, options, room()), decision.context, approvalNote, typed,
         cloud ? '' : openQuestions(input, sent, options, { governance: Boolean(decision.context), room: room() })].filter(Boolean).join('\n');
       // The chat's governed rules: whole with its first message, or the new ones once Toolkit moved.
       const refresh = cloud ? null : messageRules(input, gate, options, HOST_TEXT_LIMIT - (said ? Buffer.byteLength(`${said}\n\n`, 'utf8') : 0), states);

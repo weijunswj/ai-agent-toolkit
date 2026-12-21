@@ -85,6 +85,19 @@ class StartedSessions {
   }
 }
 
+// What came back and what to do about it: work whose next gate is held (the app's safety check or the owner refused its
+// start) gets the turn end's own step, never "start its next gate" (PR 2219 G2 M2).
+function returnedText(items) {
+  const { HELD_STEPS } = require('./toolkit-claude-waiting-launches.cjs');
+  const list = rows => rows.map(item => `- ${item.text}`).join('\n');
+  const free = items.filter(item => !HELD_STEPS[item.section]);
+  return [
+    ...(free.length ? [`${list(free)}\nAct on each now: read its final report, record it, then send its next step, start its next gate, or archive it once its work is stored.${free.some(item => item.parked) ? ` ${require('./toolkit-owed-parked-gates.cjs').GO_AHEAD}.` : ''}`] : []),
+    ...Object.entries(HELD_STEPS).map(([section, step]) => [items.filter(item => item.section === section), step]).filter(([rows]) => rows.length)
+      .map(([rows, step]) => `${list(rows)}\nRead its final report and record it. ${step}`),
+  ].join('\n');
+}
+
 class SessionWaiter {
   #sessions; #watch; #settleMs; #limitMs;
   #id = crypto.randomUUID();
@@ -150,7 +163,7 @@ class SessionWaiter {
     const { items, working } = this.#read();
     this.#reported.push(...items.map(item => hashOf(item.key)));
     if (items.length) this.#claim(this.#sessions.claim);
-    if (items.length) return this.#end('RETURNED', `work came back here.\n${items.map(item => `- ${item.text}`).join('\n')}\nAct on each now: read its final report, record it, then send its next step, start its next gate, or archive it once its work is stored.${items.some(item => item.parked) ? ` ${require('./toolkit-owed-parked-gates.cjs').GO_AHEAD}.` : ''}${working.length ? ` Still at work: ${titles(working)}. ${startStep()}` : ''}`);
+    if (items.length) return this.#end('RETURNED', `work came back here.\n${returnedText(items)}${working.length ? ` Still at work: ${titles(working)}. ${startStep()}` : ''}`);
     if (atLimit && working.length) return this.#end('LIMIT', `its time limit passed, ${Math.round(this.#limitMs / 60000)} minutes with no return. Still at work: ${titles(working)}. Check that each still runs. ${startStep()}`);
     if (atLimit) this.#end('LIMIT', 'no session this chat started is at work any more. Nothing to do.');
   }

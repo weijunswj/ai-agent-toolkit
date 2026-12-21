@@ -15,13 +15,25 @@
 // put back in order, so the numbers and the places on the page always come from one read. The number
 // command draws the whole column the same way (paintNumbers). A page whose text would not change gets no
 // edit, so an ordinary write makes at most two edits. GitHub has no compare-and-swap on an issue
-// edit, so each written page is read back; a page another writer changed in between is drawn once
-// more from what it now holds, and if it still does not read back, a redraw-due mark goes into the
-// task's (or, for CURRENT, the parent's) pending effects, which makes the next pass read and redraw it.
-// The painter never fails the command: the state write already stands.
+// edit, so each written page is read back with its two newest edits, in the same request. A page another
+// writer changed after this edit, or before it (the edit under this one is not the page the painter read,
+// so this edit dropped that writer's change), is drawn once more from that writer's text, and if it still
+// does not read back, a redraw-due mark goes into the task's (or, for CURRENT, the parent's) pending
+// effects, which makes the next pass read and redraw it. The painter never fails the command: the state
+// write already stands.
+//
+// GitHub's limits: its REST and GraphQL rate-limit docs allow about 80 content-generating requests a
+// minute and 500 an hour, web actions included, and do not say which requests are content-generating.
+// The painter takes every issue edit and every store write as one, so on a busy hour (162 controller
+// writes in one, each with its store writes and up to two edits) the hour can pass 500. Then GitHub
+// refuses with a 403 or 429: from the first refused edit or page read under a rate limit the command sends
+// no more edits or page reads and marks the pages for the next pass, which the cloud sweep runs with the
+// governance App's tokens, not this computer's sign-in; a store write GitHub refuses stops its own command with
+// GitHub's answer, so nothing is lost, and the same command run again later goes through.
 
 const state = require('./programme-state.cjs');
 const { byNumber } = require('./programme-queue-numbers.cjs');
+const { rateLimited } = require('./required-checks.cjs');
 
 // A graph row: Task, Child #, Status, Waiting on, Last Updated and Queue #. A row of an older layout
 // (no Queue #) does not read, so the painter leaves that page to the pass, which draws the new layout.
@@ -33,8 +45,11 @@ const GENERATED_LINE = /^_Generated from the programme state \(revision \d+\)\./
 // status is an open task's, a word of another Toolkit release included, so a page that release drew keeps its
 // numbers and its order.
 const FINISHED = Object.freeze(['COMPLETED', 'RETIRED']);
-// The answers GitHub gives an edit it refuses under its content and secondary rate limits.
+// The answers GitHub gives an edit it refuses: under its content and secondary rate limits, or for want of
+// permission; either way no further edit would land.
 const REFUSED_EDIT = new Set([403, 429]);
+// The newest edits a page's read-back reads: this painter's own edit and the one under it.
+const READ_BACK_EDITS = 2;
 const sameText = (a, b) => String(a ?? '').replace(/\r\n/g, '\n') === String(b ?? '').replace(/\r\n/g, '\n');
 
 // A `YYYY-MM-DD HH:MM` Singapore time from a graph row, in milliseconds, or null.
@@ -122,6 +137,9 @@ class RowPainter {
     this.now = now;
     this.reader = new state.ProgrammeGraphReader({ transport, repository });
     this.mutator = new state.GitHubMutator({ transport, repository });
+    // Why GitHub stopped this command's drawing, once it refused an edit or refused a page read under a
+    // rate limit: no further edit or page read is sent, rather than retrying into the limit.
+    this.stopped = null;
   }
 
   // After a write to task `issue`: its STATE block and its row, from `child` (the document just
@@ -132,12 +150,10 @@ class RowPainter {
     const outcome = (parentDoc.outcomes || []).find(entry => entry.issue === issue);
     if (!outcome || !child) return { task: { outcome: 'SKIPPED', detail: 'no catalogued task or document' }, parent: { outcome: 'SKIPPED', detail: 'no catalogued task or document' } };
     const parentNumber = parentDoc.parent_issue;
-    // The status rule reads the gate's newest checkpoint time while a gate is live (BoardFactsReader).
-    const journals = new Map();
-    if (state.journalNeeded(outcome, child)) {
-      const assignment = child.gate.assignment.id;
-      journals.set(issue, { assignment, at: this.store.journalTimes([{ issue, assignment }]).get(`${issue}:${assignment}`) ?? null });
-    }
+    // The status rule reads each live gate's newest checkpoint time (BoardFactsReader).
+    const wanted = state.journalsNeeded(outcome, child).map(assignment => ({ issue, assignment }));
+    const times = wanted.length ? this.store.journalTimes(wanted) : new Map();
+    const journals = new Map([[issue, new Map(wanted.map(({ assignment }) => [assignment, times.get(`${issue}:${assignment}`) ?? null]))]]);
     const pages = this.readPages([issue, parentNumber]);
     const taskPage = pages.get(issue) || null;
     const plans = [
@@ -291,40 +307,49 @@ class RowPainter {
     // The parent's fence, read again just before the first edit: a takeover since the command's own
     // write leaves the pages to the new holder.
     let fenced = null;
-    // GitHub refused an edit (403 or 429, a content or secondary rate limit): the command sends no more
-    // edits and leaves the pages marked for the next pass, rather than retrying into the limit.
-    let refused = null;
+    // GitHub refused an edit (403 or 429): the command sends no more edits or page reads and leaves the
+    // pages marked for the next pass, rather than retrying into the limit.
     const send = (number, body) => {
       const status = this.mutator.writeBody(number, body)?.status;
-      if (REFUSED_EDIT.has(status)) refused = `GitHub refused the edit (${status}); the next pass draws the page`;
-      return !refused;
+      if (REFUSED_EDIT.has(status)) this.stopped = `GitHub refused the edit (${status}); the next pass draws the page`;
+      return !this.stopped;
     };
     for (const result of results) {
       const { plan, page } = result;
+      // GitHub refused the page read under a rate limit (readPages): nothing is drawn, and both pages are marked.
+      if (this.stopped && !page) { result.outcome = { outcome: 'NOT_DONE', detail: this.stopped }; result.plan = { ...plan, mark: true }; continue; }
       if (plan.decision !== 'write') { result.outcome = { outcome: 'SKIPPED', detail: plan.detail }; continue; }
       if (sameText(plan.next, page.body)) { result.outcome = { outcome: 'UNCHANGED' }; continue; }
       if (fenced === null) fenced = state.isHolder(this.store.read('parent', parentDoc.parent_issue).doc, this.writer);
       if (!fenced) { result.outcome = { outcome: 'NOT_DRAWN', detail: 'the parent changed holder after the write; the next pass draws the pages' }; continue; }
-      if (refused || !send(result.entry.number, plan.next)) { result.outcome = { outcome: 'NOT_DONE', detail: refused }; plan.mark = true; continue; }
+      if (this.stopped || !send(result.entry.number, plan.next)) { result.outcome = { outcome: 'NOT_DONE', detail: this.stopped }; plan.mark = true; continue; }
       written.push(result);
     }
     if (written.length) {
-      const back = this.readPages(written.map(result => result.entry.number));
+      const back = this.readPages(written.map(result => result.entry.number), READ_BACK_EDITS);
       for (const result of written) {
-        const page = back.get(result.entry.number) || null;
-        if (page && sameText(page.body, result.plan.next)) { result.outcome = { outcome: 'DONE' }; continue; }
-        // Another writer changed the page between the read and the write: draw once more from it.
+        let page = back.get(result.entry.number) || null;
+        let base = page;
+        if (page && sameText(page.body, result.plan.next)) {
+          // GitHub keeps each edit's whole text, newest first: the edit under this one holds the page it
+          // replaced. When that is not the page the plan was drawn from, another writer edited the page
+          // between the read and this edit, and this edit dropped that change: drawn once more from it.
+          const [own, replaced] = page.edits || [];
+          if (typeof replaced !== 'string' || !sameText(own, page.body) || sameText(replaced, result.page.body)) { result.outcome = { outcome: 'DONE' }; continue; }
+          base = { ...page, body: replaced };
+        }
+        // Another writer changed the page between the read and the write: draw once more from what it wrote.
         let retry;
-        try { retry = page ? result.entry.plan(page) : { decision: 'skip', detail: 'the page could not be read back', mark: true }; }
+        try { retry = base ? result.entry.plan(base) : { decision: 'skip', detail: this.stopped || 'the page could not be read back', mark: true }; }
         catch (error) { if (error.code === 'STALE_WRITER') throw error; retry = { decision: 'skip', detail: error.code || 'error', mark: true }; }
         if (retry.decision === 'write' && sameText(retry.next, page.body)) { result.outcome = { outcome: 'DONE', detail: 'drawn by another writer' }; continue; }
-        if (retry.decision === 'write' && (refused || !send(result.entry.number, retry.next))) retry = { ...retry, decision: 'skip', detail: refused };
+        if (retry.decision === 'write' && (this.stopped || !send(result.entry.number, retry.next))) retry = { ...retry, decision: 'skip', detail: this.stopped };
         if (retry.decision === 'write') {
-          const again = this.readPages([result.entry.number]).get(result.entry.number) || null;
-          if (again && sameText(again.body, retry.next)) { result.outcome = { outcome: 'DONE', detail: 'drawn again after another writer changed the page' }; continue; }
+          page = this.readPages([result.entry.number]).get(result.entry.number) || null;
+          if (page && sameText(page.body, retry.next)) { result.outcome = { outcome: 'DONE', detail: 'drawn again after another writer changed the page' }; continue; }
           result.plan = { ...retry, mark: true };
         } else result.plan = retry;
-        result.outcome = { outcome: 'NOT_DONE', detail: retry.detail || 'the page did not read back as written' };
+        result.outcome = { outcome: 'NOT_DONE', detail: this.stopped || retry.detail || 'the page did not read back as written' };
         result.plan.mark = true;
       }
     }
@@ -351,20 +376,30 @@ class RowPainter {
   }
 
   // The pages, in one GraphQL request: Map(number -> { number, title, body, state, closed_at }), a
-  // number that is not an issue left out. A refused request reads each page over REST instead.
-  readPages(numbers) {
+  // number that is not an issue left out; with `edits`, each page also carries the texts of its newest
+  // edits, newest first (`edits`, null for an edit GitHub keeps no text of). A request GitHub refuses under
+  // a rate limit (required-checks.cjs rateLimited) stops this command's drawing and reads nothing more; one
+  // refused otherwise (a permission 403, a failed request) reads each page over REST instead.
+  readPages(numbers, edits = 0) {
+    const pages = new Map();
+    if (this.stopped) return pages;
     const unique = [...new Set(numbers)];
     const [owner, name] = this.repository.split('/');
-    const fields = unique.map(number => `i${number}: issueOrPullRequest(number:${number}) { __typename ... on Issue { number title body state closedAt } }`).join(' ');
+    const history = edits ? ` userContentEdits(first:${edits}) { nodes { diff } }` : '';
+    const fields = unique.map(number => `i${number}: issueOrPullRequest(number:${number}) { __typename ... on Issue { number title body state closedAt${history} } }`).join(' ');
     const response = this.transport.request('POST', 'graphql', { query: `query paintPages($owner:String!,$name:String!){repository(owner:$owner,name:$name){${fields}}}`, variables: { owner, name } });
     if (response.status === 401) throw new state.ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
+    if (rateLimited({ status: response.status, message: response.json?.message, headers: response.headers, errors: response.json?.errors })) {
+      this.stopped = `GitHub refused the page read (${response.status}) under its rate limit; the next pass draws the page`;
+      return pages;
+    }
     const repo = response.json?.data?.repository;
-    const pages = new Map();
     if (response.status === 200 && repo && !(response.json.errors || []).some(error => error?.type !== 'NOT_FOUND')) {
       for (const number of unique) {
         const node = repo[`i${number}`];
         if (node?.__typename === 'Issue' && node.number === number && typeof node.body === 'string') {
-          pages.set(number, { number, title: node.title, body: node.body, state: String(node.state).toLowerCase(), closed_at: node.closedAt || null, is_pull_request: false });
+          pages.set(number, { number, title: node.title, body: node.body, state: String(node.state).toLowerCase(), closed_at: node.closedAt || null, is_pull_request: false,
+            ...(edits ? { edits: Array.isArray(node.userContentEdits?.nodes) ? node.userContentEdits.nodes.map(edit => (typeof edit?.diff === 'string' ? edit.diff : null)) : [] } : {}) });
         }
       }
       return pages;

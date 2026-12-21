@@ -264,21 +264,26 @@ function repositoryIdOf(slug) {
 
 // The repositories that read governed on GitHub, one programme file read each: those this computer has
 // read as governed (its merged-binding cache) and, with `account`, every repository the account
-// administers (administeredRepositories). [{ repository, state, unprotected? }], sorted; one that reads
+// administers (administeredRepositories). [{ repository, state, unprotected?, url? }], sorted; one that reads
 // off is left out, and an account listing that could not be read is one not-checked entry, last.
-// `unprotected` is true where a turn-off here took Toolkit's rulesets off and none finished since.
+// `unprotected` is true where a turn-off here took Toolkit's rulesets off and none finished since, and `url` is the
+// turn-off pull request opened here.
 function governedRepositories({ registryOptions = {}, run = ghRun, known = null, records = null, account = false } = {}) {
   let names = known;
   if (!names) { try { names = require('./toolkit-governance-state.cjs').enabledRepositories(registryOptions); } catch { names = []; } }
   const administered = account ? administeredRepositories({ run }) : [];
-  const offHere = repository => { try { return records?.get(repositoryIdOf(repository))?.stage === 'unprotected'; } catch { return false; } };
+  const offHere = repository => {
+    let record = null;
+    try { record = records?.get(repositoryIdOf(repository)); } catch { /* nothing known in progress */ }
+    return { ...(rulesetsOff(record) ? { unprotected: true } : {}), ...(record?.url ? { url: record.url } : {}) };
+  };
   // GitHub names are case-insensitive: one read per repository however it was spelt.
   const unique = new Map();
   for (const name of [...names, ...(administered || [])].filter(item => SLUG.test(String(item)))) if (!unique.has(name.toLowerCase())) unique.set(name.toLowerCase(), name);
   const entries = [...unique.values()].sort()
     .map(repository => ({ repository, state: programmeFileState(repository, { run }) }))
     .filter(entry => entry.state !== 'off')
-    .map(entry => (offHere(entry.repository) ? { ...entry, unprotected: true } : entry));
+    .map(entry => ({ ...entry, ...offHere(entry.repository) }));
   return administered === null ? [...entries, { repository: ACCOUNT_UNREAD, state: 'not-checked' }] : entries;
 }
 
@@ -288,13 +293,13 @@ function governedRepositories({ registryOptions = {}, run = ghRun, known = null,
 // opened, read back. No local no is written, since there may be no clone. With `records`
 // (TurnOffRecords), rulesets that came off with no pull request after them are noted `unprotected`, and
 // an opened one `pr`, so `toolkit governance` in a clone carries on from there. { ok, pr: { number, url },
-// kept, reused } or { ok: false, reason, unprotected }: `unprotected` when Toolkit's rulesets are off.
+// kept, reused, unprotected? } or { ok: false, reason, unprotected }: `unprotected` when Toolkit's rulesets are off.
 // `beforeWrite` is called just before the first change on GitHub, as in removeRulesets.
 function turnOffByName(slug, { transport, rulesets = ghRulesets, records = null, beforeWrite = () => {} } = {}) {
   if (!SLUG.test(String(slug))) return { ok: false, reason: 'not a repository name' };
   const id = records ? repositoryIdOf(slug) : null;
   const note = value => { if (records) { try { records.set(id, value); } catch { /* the result still says it */ } } };
-  const before = () => { try { return Boolean(records) && records.get(id)?.stage === 'unprotected'; } catch { return false; } };
+  const before = () => { try { return Boolean(records) && rulesetsOff(records.get(id)); } catch { return false; } };
   let open;
   try {
     if (transport.canWrite && transport.canWrite(slug) === false) return { ok: false, unprotected: before(), reason: 'this account cannot write to it' };
@@ -315,7 +320,7 @@ function turnOffByName(slug, { transport, rulesets = ghRulesets, records = null,
   try { read = transport.read(slug, published.number); } catch (error) { return { ok: false, unprotected, reason: `the turn-off pull request could not be read back (${error.code || 'unavailable'})` }; }
   if (read.answer !== 'no' || read.head !== published.head) return { ok: false, unprotected, reason: 'the turn-off pull request did not read back as opened' };
   note({ stage: 'pr', pr: read.number, url: read.url });
-  return { ok: true, pr: { number: read.number, url: read.url }, kept: published.kept || [], reused: Boolean(open[0]) };
+  return { ok: true, pr: { number: read.number, url: read.url }, kept: published.kept || [], reused: Boolean(open[0]), ...(unprotected ? { unprotected } : {}) };
 }
 
 // ---- the cards ------------------------------------------------------------------------------------
@@ -364,8 +369,9 @@ const MAX_RECORDS = 32;
 const STAGES = Object.freeze(['asked', 'pr', 'unprotected', 'app']);
 
 // One record per repository id: { stage: 'asked' | 'pr' | 'unprotected' (Toolkit's rulesets came off but
-// no turn-off pull request followed) | 'app', pr (number), url, at }. Never a token
-// or anything else GitHub returned. An unreadable file reads as nothing in progress.
+// no turn-off pull request followed) | 'app', pr (number), url, unprotected (a 'pr' whose turn-off took Toolkit's
+// rulesets off), at }. Never a token or anything else GitHub returned. An unreadable file reads as nothing in progress.
+const rulesetsOff = record => record?.stage === 'unprotected' || record?.unprotected === true;
 class TurnOffRecords {
   #file; #now;
 
@@ -397,13 +403,15 @@ class TurnOffRecords {
     const out = { stage: entry.stage };
     if (Number.isSafeInteger(entry.pr) && entry.pr > 0) out.pr = entry.pr;
     if (typeof entry.url === 'string' && /^https:\/\/github\.com\/[^\s]+$/.test(entry.url)) out.url = entry.url;
+    if (entry.stage === 'pr' && entry.unprotected === true) out.unprotected = true;
     return out;
   }
 
+  // A pull request that follows rulesets taken off keeps that they are off.
   set(repositoryId, value) {
     if (typeof repositoryId !== 'string' || !repositoryId || !STAGES.includes(value?.stage)) return false;
-    const data = this.#read();
-    data.repositories[repositoryId] = { ...value, at: this.#now().toISOString() };
+    const unprotected = value.stage === 'pr' && rulesetsOff(this.get(repositoryId)), data = this.#read();
+    data.repositories[repositoryId] = { ...value, ...(unprotected ? { unprotected } : {}), at: this.#now().toISOString() };
     this.#write(data);
     return true;
   }

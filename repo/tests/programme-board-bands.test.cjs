@@ -58,7 +58,7 @@ function shape(issue, { lifecycle = 'ACTIVE', gate = null, pr = null, prs = unde
 // The board facts for one task, built as the reader gives them: the clock, the journal time of the
 // current assignment, the UNBLOCKED tasks and the finished ones.
 function factsFor({ outcome, doc }, { now = T0, journal, unblocked = false, finished = [], fixOwed = null, owedMerged = new Map(), reviewHeld = new Map(), rowsDue = false, closeHanded = false } = {}) {
-  const journals = new Map(journal !== undefined ? [[outcome.issue, { assignment: doc.gate.assignment.id, at: journal === null ? null : iso(journal) }]] : []);
+  const journals = new Map(journal !== undefined ? [[outcome.issue, new Map([[doc.gate.assignment.id, journal === null ? null : iso(journal)]])]] : []);
   return { now, journals, unblocked: new Set(unblocked ? [outcome.issue] : []), finished: new Set(finished), fixOwed, owedMerged, reviewHeld, rowsDue: new Set(rowsDue ? [outcome.issue] : []), closesHanded: new Set(closeHanded ? [outcome.issue] : []) };
 }
 
@@ -346,7 +346,7 @@ test('red-first (#1467 R2, row 49): prerequisiteWaits marks a wait on the task\'
 test('a board read that left out a live gate\'s journal throws instead of reading the task idle', () => {
   const task = shape(20, { gate: { role: 'G1', id: 'g1-20-build', state: 'ACTIVE', session: 'open' } });
   assert.throws(() => state.statusCell(task.outcome, task.doc, factsFor(task)), /no journal read for #20 assignment g1-20-build/);
-  assert.throws(() => state.statusCell(task.outcome, task.doc, { ...factsFor(task, { journal: T0 }), journals: new Map([[20, { assignment: 'g1-20-other', at: iso(T0) }]]) }), /no journal read/);
+  assert.throws(() => state.statusCell(task.outcome, task.doc, { ...factsFor(task, { journal: T0 }), journals: new Map([[20, new Map([['g1-20-other', iso(T0)]])]]) }), /no journal read/);
 });
 
 test('boardFacts reads the UNBLOCKED findings still standing (open or disposed, #1256 on 3 Dec) and the finished tasks, and needs a clock', () => {
@@ -587,7 +587,7 @@ test('readers first: one assignment may hold several gate sessions, never two al
   assert.ok(state.validateChild(listed([first, { ...first }])).some(error => error.startsWith('private.gate_sessions')), 'the same session twice');
   assert.ok(state.validateChild(listed([first, { ...second, extra: 1 }])).some(error => error.startsWith('private.gate_sessions')), 'an unknown key');
   // Either open session keeps the gate's session open on the board.
-  const facts = { now: T0, journals: new Map([[31, { assignment: 'g1-31-build', at: iso(T0 - HOUR) }]]), unblocked: new Set(), finished: new Set() };
+  const facts = { now: T0, journals: new Map([[31, new Map([['g1-31-build', iso(T0 - HOUR)]])]]), unblocked: new Set(), finished: new Set() };
   const closedFirst = listed([{ ...first, closed_at: '2026-12-02T16:30:00.000Z' }, second]);
   assert.equal(state.statusCell(shape(31).outcome, closedFirst, facts), 'WORKING · IN PROGRESS');
 });
@@ -687,7 +687,7 @@ function laneBoard(tasks, { unblocked = [] } = {}) {
   const parent = { outcomes: tasks.map(task => task.outcome) };
   const docs = new Map(tasks.map(task => [task.outcome.issue, task.doc]));
   // No checkpoint journal for any gate, as the reader gives it for a gate that never wrote one.
-  const journals = new Map(tasks.filter(task => task.doc.gate?.assignment?.id).map(task => [task.outcome.issue, { assignment: task.doc.gate.assignment.id, at: null }]));
+  const journals = new Map(tasks.filter(task => task.doc.gate?.assignment?.id).map(task => [task.outcome.issue, new Map([[task.doc.gate.assignment.id, null]])]));
   const facts = { ...factsFor(tasks[0]), journals, unblocked: new Set(unblocked) };
   const band = issue => state.statusCell(docs.get(issue) && parent.outcomes.find(outcome => outcome.issue === issue), docs.get(issue), facts);
   return { parent, docs, facts, band };
@@ -848,7 +848,7 @@ test('a Codex gate launched 2 h ago is IN PROGRESS through the sweep with no TAS
   f.run();
   assert.deepEqual(f.row(60), ['#60', 'WORKING · IN PROGRESS', 'G1 quiet since 2026-12-02 23:00 SGT, controller to confirm']);
   assert.equal(idle().length, 1, 'the quiet gate reaches the controller at once');
-  const work = state.liveWork(f.parent().outcomes[0], f.child(60), state.boardFacts(f.parent(), new Map([[60, f.child(60)]]), { now: T0 + 23 * HOUR, journals: new Map([[60, { assignment: 'g1-60-build', at: null }]]) }));
+  const work = state.liveWork(f.parent().outcomes[0], f.child(60), state.boardFacts(f.parent(), new Map([[60, f.child(60)]]), { now: T0 + 23 * HOUR, journals: new Map([[60, new Map([['g1-60-build', null]])]]) }));
   assert.equal(work.kind, 'quiet');
   // Seen working: the stamp is its checkpoint, and the next pass resolves the finding.
   f.mutate(60, doc => state.recordGateSession(doc, { assignment: 'g1-60-build', seen: true, readersReady: true, now: iso(T0 + 23 * HOUR) }));
@@ -1359,7 +1359,7 @@ test('red-first (#1808 row: CURRENT shows no merged pull request beside new work
   const open = shape(131, { gate: { role: 'G1', id: 'g1-131-build', state: 'ACTIVE', at: T0 - HOUR, session: 'open' }, pr: { number: 1310, state: 'OPEN', head: SHA } });
   const parent = { ...state.newParent({ repository: REPO, parentIssue: 1, outcomes: [merged.outcome, open.outcome] }), revision: 1 };
   const docs = new Map([[130, merged.doc], [131, open.doc]]);
-  const journals = new Map([[130, { assignment: 'g1-130-build', at: null }], [131, { assignment: 'g1-131-build', at: null }]]);
+  const journals = new Map([[130, new Map([['g1-130-build', null]])], [131, new Map([['g1-131-build', null]])]]);
   const current = state.renderCurrentBlockBody(parent, docs, new Map(), iso(T0), null, state.boardFacts(parent, docs, { now: T0, journals }));
   const lines = current.split('\n').filter(line => line.startsWith('- #'));
   assert.deepEqual(lines, ['- #130 #130 · G1 starting', '- #131 #131 · PR #1310 · G1 starting']);

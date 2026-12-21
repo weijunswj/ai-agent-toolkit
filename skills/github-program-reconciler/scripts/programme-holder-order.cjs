@@ -28,9 +28,9 @@ const OPS = Object.freeze({
   'update-parent': { required: ['patch'], optional: [] },
   // Queue numbers: `set` as the command line takes it (1467=1,1546=2).
   number: { required: ['set', 'reason'], optional: ['shift'] },
-  reopen: { required: ['issue', 'reason'], optional: ['assignment', 'for-pr'] },
-  interrupt: { required: ['issue', 'reason'], optional: [] },
-  assign: { required: ['issue', 'role', 'assignment'], optional: ['supersede', 'reason', 'for-pr'] },
+  reopen: { required: ['issue', 'reason'], optional: ['assignment', 'for-pr', 'slice'] },
+  interrupt: { required: ['issue', 'reason'], optional: ['slice'] },
+  assign: { required: ['issue', 'role', 'assignment'], optional: ['supersede', 'reason', 'for-pr', 'slice'] },
   return: { required: ['issue'], optional: ['record', 'assignment', 'at-head', 'consume', 'verdict', 'reason'] },
   'mark-archive': { required: ['issue'], optional: ['before', 'remove'] },
   'gate-session': { required: ['issue', 'assignment'], optional: ['host', 'host-session', 'closed', 'seen', 'replace', 'reason'] },
@@ -82,7 +82,7 @@ function checkOp(op, at) {
     if (op[key] !== undefined && typeof op[key] !== 'boolean') throw refuse(`write ${at + 1} needs ${key} as true or false`);
   }
   if (op.set !== undefined && !text(op.set, 10000)) throw refuse(`write ${at + 1} needs set as <task>=<number>, comma-separated`);
-  for (const key of ['reason', 'assignment', 'role', 'record', 'consume', 'verdict', 'at-head', 'next', 'due', 'host', 'host-session']) {
+  for (const key of ['reason', 'assignment', 'slice', 'role', 'record', 'consume', 'verdict', 'at-head', 'next', 'due', 'host', 'host-session']) {
     if (op[key] !== undefined && !text(op[key], 500)) throw refuse(`write ${at + 1} needs ${key} as non-empty text`);
   }
   // The finding's own limits, so an order is refused whole before a run stops on one write.

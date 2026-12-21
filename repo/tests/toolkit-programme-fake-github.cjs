@@ -243,7 +243,10 @@ class FakeGitHub {
     }
     if ((match = /^commits\/([0-9a-f]{40})\/pulls$/.exec(rest)) && method === 'GET') {
       // On GitHub: the merged PR that brought the commit to the default branch, else the open PRs holding it.
-      return ok(200, (this.commitPulls.get(match[1]) || []).map(number => ({ number, state: this.prs.get(number)?.merged || this.prs.get(number)?.state === 'CLOSED' ? 'closed' : 'open' })));
+      return ok(200, (this.commitPulls.get(match[1]) || []).map(number => {
+        const pr = this.prs.get(number);
+        return { number, state: pr?.merged || pr?.state === 'CLOSED' ? 'closed' : 'open', ...(pr ? { body: pr.body, head: { ref: pr.branch || '', sha: pr.head }, base: { ref: pr.base || 'main' } } : {}) };
+      }));
     }
     if ((match = /^pulls\/(\d+)$/.exec(rest)) && method === 'GET') {
       const pr=this.prs.get(Number(match[1]));
@@ -610,15 +613,18 @@ class FakeGitHub {
     // The boarding read's task pages (boardingTasks): each issue's body, null for a number GitHub does not
     // have (with a NOT_FOUND error), and no body for a pull request; boardingTasksRefused refuses the read.
     // The row painter's page read (programme-row-paint.cjs readPages): each issue's number, title, body,
-    // state and close time; a pull request as its type alone; a number GitHub does not have as null
-    // with a NOT_FOUND error. paintPagesRefused refuses the read, so the painter reads over REST.
+    // state and close time, and its newest edits' texts when asked (userContentEdits(first:N), as pageEdits keeps
+    // them); a pull request as its type alone; a number GitHub does not have as null with a NOT_FOUND error.
+    // paintPagesRefused refuses the read, so the painter reads over REST.
     if (body.query.includes('paintPages')) {
       if (this.paintPagesRefused) return ok(502, { message: 'Bad gateway' });
       const repository = {};
       const errors = [];
+      const history = Number(/userContentEdits\(first:(\d+)\)/.exec(body.query)?.[1] || 0);
       for (const [, alias, number] of body.query.matchAll(/(i\d+): issueOrPullRequest\(number:(\d+)\)/g)) {
         const issue = this.issues.get(Number(number));
-        if (issue) repository[alias] = { __typename: 'Issue', number: issue.number, title: issue.title, body: issue.body, state: issue.state === 'closed' ? 'CLOSED' : 'OPEN', closedAt: issue.closed_at || null };
+        if (issue) repository[alias] = { __typename: 'Issue', number: issue.number, title: issue.title, body: issue.body, state: issue.state === 'closed' ? 'CLOSED' : 'OPEN', closedAt: issue.closed_at || null,
+          ...(history ? { userContentEdits: { nodes: this.pageEdits(issue).slice(0, history).map(edit => ({ diff: edit.diff })) } } : {}) };
         else if (this.prs.has(Number(number))) repository[alias] = { __typename: 'PullRequest' };
         else { repository[alias] = null; errors.push({ type: 'NOT_FOUND', path: ['repository', alias] }); }
       }

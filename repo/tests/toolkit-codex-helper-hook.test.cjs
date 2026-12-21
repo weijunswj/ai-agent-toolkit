@@ -1,5 +1,6 @@
 'use strict';
 const test = require('node:test');
+const hostile = require('./support/hostile-inputs.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -921,6 +922,17 @@ test('6A: the Codex quick screen flags a command whose brace expansions may spen
   for (const command of ["cat <<A \"\nA\nls src/{a,b}", "x}# it's\nls src/{a,b}", "`' ls src/{a,b}", `echo {,} '${groups}'`, `echo {a,b}'${groups}'`]) {
     assert.equal(hook.flagged(shell(command)), false, JSON.stringify(command));
   }
+  // PR 2223 G2 L1 (#1005): cmd.exe joins a line that ends in a caret with the next, and the closing check reads
+  // the command so wherever the shell may be cmd.exe, so the quote mark on the next line stands inside the comment
+  // and the braces after it count. The screen read the lines apart, saw an open quote and counted none. Red
+  // before: each of these.
+  for (const command of [`# a^\n'b\necho ${groups}`, `true # it^\n's\necho ${groups}`, `# a^\r\n'b\r\necho ${groups}`, `# a^\n"b\necho ${groups}`, `echo "$(# a^\n'b\necho ${groups})"`]) {
+    assert.equal(hook.flagged(shell(command)), true, JSON.stringify(command));
+  }
+  // Controls: a few groups after a joined line cost little, and a caret inside a line joins nothing.
+  for (const command of ["# a^\n'b\nls src/{a,b}", `# a^b\n'c'\necho '${groups}'`]) {
+    assert.equal(hook.flagged(shell(command)), false, JSON.stringify(command));
+  }
   // The bound: no group, no cost; each group multiplies it.
   assert.equal(hook.braceCost('echo hello world'), 0);
   assert.equal(hook.braceCost('a{b,c}'), 2 * 2 * 2 * 7);
@@ -937,10 +949,8 @@ test('6A: the quick screens stay linear on long commands', () => {
   for (const unit of ['git ', 'gh ', 'claude ', '{,', '{', 'cd', '.ai-agent', 'issue close ', 'merge ', 'pwsh -x ', '$1', 'g ', 'a/', '{a,b}', "'", '"\\', 'iex ', '"$(', '$(', '`', '"`', '$({,}', '# ', '#\n', '$(#\n', '`#', '<<A\n', 'cat <<A\nA\n', '<<-A\n\tA\n', "@'\n", "@' ", "@'\n'@\n", '`\\', '$(a)', '`a`', '$($(', 'a}#', '<<A "\n', '{,}" "']) {
     const command = unit.repeat(Math.ceil(200000 / unit.length));
     for (const [name, screen] of [['codex', hook.flagged], ['claude', claude.flagged]]) {
-      const started = process.hrtime.bigint();
-      screen({ tool_name: 'Bash', tool_input: { command } });
-      const ms = Number(process.hrtime.bigint() - started) / 1e6;
-      assert.ok(ms < 3000, `${name}: ${JSON.stringify(unit)} x ${command.length / unit.length} took ${Math.round(ms)} ms`);
+      const read = hostile.paceWithin(text => screen({ tool_name: 'Bash', tool_input: { command: text } }), command, 3000);
+      assert.ok(read.ok, `${name}: ${JSON.stringify(unit)}: ${read.message}`);
     }
   }
 });
@@ -1006,8 +1016,9 @@ test('6A: every call the merge hold or the issue closure check refuses on Codex 
     commands.push(count % 3 ? lines : `echo "$(${lines})"`);
   }
   // The same braces after lines made of any of these pieces, so quotes, comments, spans and documents open and
-  // close in every order, with quoted blanks inside the braced word too (PR 2198 G2 L1 and L2).
-  const mixed = [...commentPieces, '$(', '"', "'", '`', '}#', '\n', '\n', 'cat <<A', '\nA\n', 'cat <<EOF "', '\nEOF\n', "@'\n", "\n'@\n", '<<-EOF', '{a,b}', '<', '>', '&'];
+  // close in every order, with quoted blanks inside the braced word too (PR 2198 G2 L1 and L2), and lines that
+  // cmd.exe joins at a caret (PR 2223 G2 L1).
+  const mixed = [...commentPieces, '$(', '"', "'", '`', '}#', '\n', '\n', 'cat <<A', '\nA\n', 'cat <<EOF "', '\nEOF\n', "@'\n", "\n'@\n", '<<-EOF', '{a,b}', '<', '>', '&', '^\n', '# a^\n'];
   for (let count = 0; count < 120; count += 1) {
     const noise = (most) => Array.from({ length: pick(most) }, () => mixed[pick(mixed.length)]).join('');
     commands.push(`${noise(9)}${count % 2 ? '\n' : ' '}${count % 5 ? groups : '{,}" "'.repeat(40)}${noise(4)}`);
