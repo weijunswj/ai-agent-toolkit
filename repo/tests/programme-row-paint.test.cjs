@@ -185,14 +185,15 @@ for (const writer of ['refresh', 'sweep', 'audit']) {
 // lands: before the pass reads the page, or while its write intent is recorded, before the re-read.
 const ATTENTION_LINE = fx => (state.findStateBlock(fx.page(PARENT), state.CURRENT_BLOCK_NAME).block?.body || '').split('\n').find(line => line.includes(' · Holds: ')) || '';
 // The store moves on before each pass (`arm`), so the pass has the programme page to draw; with
-// `every`, a write lands on each re-read of the page after `after`, not only the first.
+// `every`, a write lands on each re-read of the page after `after`, not only the first (with a number, on
+// that many re-reads).
 function busyBoard(fx, after, every = false) {
   let armed = false, firing = false, writes = 0, arms = 0;
   fx.github.intercept(call => {
     if (firing || !armed) return undefined;
     if (call.method === after.method && call.path.includes(after.path)) { armed = 'due'; return undefined; }
     if (armed === 'due' && call.method === 'GET' && call.path === `repos/acme/app/issues/${PARENT}`) {
-      firing = true; armed = every;
+      firing = true; armed = typeof every === 'number' ? writes + 1 < every : every;
       fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ lifecycle: 'ACTIVE', next_action: `Controller: step ${writes += 1}` })]);
       firing = false;
     }
@@ -252,14 +253,36 @@ for (const [at, after] of Object.entries(WRITE_LANDS)) {
   });
 }
 
-test('busy board, the page moving again under the second drawing is skipped once, never drawn over', () => {
+// Writes in both short windows of a pass, under the first drawing's write and under the second's, are each
+// caught up: the third drawing draws the page, rather than skipping it until a quiet pass.
+test('busy board, writes under the first and the second drawing\'s write: the page is drawn in the same pass', () => {
+  const fx = fixture();
+  breakBlock(fx, LIVE);
+  // Under the first write (caught up), before the second drawing's read (caught up there) and under its write.
+  const busy = busyBoard(fx, WRITE_LANDS['while the pass records its write'], 3);
+  for (let pass = 1; pass <= 2; pass += 1) {
+    busy.arm(pass === 1);
+    fx.github.clock += 600000;
+    const before = busy.writes();
+    const report = fx.pass('sweep');
+    assert.equal(busy.writes() - before, pass === 1 ? 3 : 0, 'the writes landed in both windows');
+    const effects = report.results.filter(entry => entry.kind === 'replace_block' && entry.target?.issue === PARENT);
+    assert.ok(effects.length && effects.every(entry => entry.outcome !== 'SKIPPED'), `pass ${pass}: ${JSON.stringify(effects)}`);
+    assert.equal(report.holds.length, 0, JSON.stringify(report.holds));
+    assert.ok(ATTENTION_LINE(fx).includes(state.attentionLine(fx.parent().attention, new Date(fx.github.clock).toISOString())), `pass ${pass}: ${ATTENTION_LINE(fx)}`);
+    assert.equal(shownRow(fx.page(PARENT), TASK), fx.child(TASK).revision, `pass ${pass}: the newest row is drawn`);
+    assert.equal(fx.parent().pending_effects.length, 0, 'no write intent is left open');
+  }
+});
+
+test('busy board, the page moving again under every drawing is skipped after the last, never drawn over', () => {
   const fx = fixture();
   const busy = busyBoard(fx, WRITE_LANDS['while the pass records its write'], true);
   busy.arm();
   fx.github.clock += 600000;
   const report = fx.pass('sweep');
-  // Under the first write (caught up), before the second drawing's read (caught up there) and under its write.
-  assert.equal(busy.writes(), 3);
+  // Under the first write, then before each further drawing's read and under its write: three drawings in all.
+  assert.equal(busy.writes(), 5);
   const effects = report.results.filter(entry => entry.kind === 'replace_block' && entry.target?.issue === PARENT);
   assert.deepEqual(effects.map(entry => entry.outcome), ['SKIPPED'], JSON.stringify(effects));
   assert.equal(report.holds.length, 0);
@@ -345,6 +368,95 @@ for (const status of [403, 429]) {
     assert.ok(result.paint.task.detail.includes(`refused the edit (${status})`), result.paint.task.detail);
   });
 }
+
+// GitHub refuses a request under a rate limit in several shapes (its REST and GraphQL rate-limit docs): a 429,
+// a 403 that asks to retry later or shows the limit spent, or a GraphQL 200 whose errors name the limit.
+const withHeaders = (answer, headers) => Object.defineProperty(answer, 'headers', { value: headers, enumerable: false });
+const LIMITED_READS = {
+  '429': () => ({ status: 429, json: { message: 'You have exceeded a secondary rate limit.' } }),
+  '403 asking to retry later': () => withHeaders({ status: 403, json: { message: 'Forbidden' } }, { 'retry-after': '60' }),
+  '403 with the limit spent': () => withHeaders({ status: 403, json: { message: 'Forbidden' } }, { 'x-ratelimit-remaining': '0' }),
+  'GraphQL 200 that names the limit': () => ({ status: 200, json: { data: null, errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded for user ID 1.' }] } }),
+};
+const pageReads = (calls, issue) => calls.filter(call => call.method === 'GET' && call.path === `repos/acme/app/issues/${issue}`);
+const paintReads = calls => calls.filter(call => call.path === 'graphql' && String(call.body?.query || '').includes('paintPages'));
+for (const [shape, answer] of Object.entries(LIMITED_READS)) {
+  test(`a page read GitHub refuses under a rate limit (${shape}) stops the drawing: no REST reads, no edits, both pages marked`, () => {
+    const fx = fixture();
+    fx.github.intercept(call => (call.path === 'graphql' && String(call.body?.query || '').includes('paintPages') ? answer() : undefined));
+    const drawn = [fx.page(TASK), fx.page(PARENT)];
+    const before = fx.github.calls.length;
+    const result = fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ lifecycle: 'ACTIVE', next_action: 'Controller: assign G0' })]);
+    const calls = afterWrite(fx, before, TASK);
+    assert.equal(paintReads(calls).length, 1, 'the refused read is sent once');
+    assert.deepEqual([...pageReads(calls, TASK), ...pageReads(calls, PARENT)], [], 'no REST page reads into the limit');
+    assert.equal(edits(calls, TASK).length + edits(calls, PARENT).length, 0, 'no edits after a refused read');
+    assert.deepEqual([result.paint?.task?.outcome, result.paint?.parent?.outcome], ['NOT_DONE', 'NOT_DONE'], JSON.stringify(result.paint));
+    assert.deepEqual([result.paint.task.marked, result.paint.parent.marked], [true, true], 'both pages are marked for the next pass');
+    assert.match(result.paint.task.detail, /refused the page read \(\d+\) under its rate limit/);
+    assert.deepEqual([fx.page(TASK), fx.page(PARENT)], drawn);
+    // The next pass draws both pages and clears the marks.
+    const pass = fx.pass('sweep');
+    assert.equal(pass.holds.length, 0, JSON.stringify(pass.holds));
+    assert.equal(shownTask(fx.page(TASK)), fx.child(TASK).revision);
+    assert.equal(shownRow(fx.page(PARENT), TASK), fx.child(TASK).revision);
+    assert.deepEqual(fx.child(TASK).pending_effects, []);
+  });
+}
+
+test('a page read GitHub refuses for want of permission (a 403 with no rate-limit sign) is read over REST and drawn', () => {
+  const fx = fixture();
+  fx.github.intercept(call => (call.path === 'graphql' && String(call.body?.query || '').includes('paintPages') ? { status: 403, json: { message: 'Resource not accessible by integration' } } : undefined));
+  const before = fx.github.calls.length;
+  const result = fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ lifecycle: 'ACTIVE', next_action: 'Controller: assign G0' })]);
+  const calls = afterWrite(fx, before, TASK);
+  assert.ok(pageReads(calls, TASK).length && pageReads(calls, PARENT).length, 'the pages are read over REST');
+  assert.deepEqual([result.paint?.task?.outcome, result.paint?.parent?.outcome], ['DONE', 'DONE'], JSON.stringify(result.paint));
+  assert.equal(shownRow(fx.page(PARENT), TASK), fx.child(TASK).revision);
+});
+
+test('a read-back GitHub refuses under a rate limit reads nothing more and marks the written pages', () => {
+  const fx = fixture();
+  let reads = 0;
+  fx.github.intercept(call => (call.path === 'graphql' && String(call.body?.query || '').includes('paintPages') && (reads += 1) === 2 ? { status: 429, json: { message: 'You have exceeded a secondary rate limit.' } } : undefined));
+  const before = fx.github.calls.length;
+  const result = fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ lifecycle: 'ACTIVE', next_action: 'Controller: assign G0' })]);
+  const calls = afterWrite(fx, before, TASK);
+  assert.equal(edits(calls, TASK).length + edits(calls, PARENT).length, 2, 'both edits were sent before the refusal');
+  assert.equal(paintReads(calls).length, 2, 'the page read and the refused read-back');
+  assert.deepEqual([...pageReads(calls, TASK), ...pageReads(calls, PARENT)], [], 'no REST page reads into the limit');
+  assert.deepEqual([result.paint?.task?.outcome, result.paint?.parent?.outcome], ['NOT_DONE', 'NOT_DONE'], JSON.stringify(result.paint));
+  assert.deepEqual([result.paint.task.marked, result.paint.parent.marked], [true, true]);
+});
+
+// GitHub has no compare-and-swap on an issue edit: an edit another writer (a pass) makes between the painter's
+// page read and its edit is replaced by the painter's whole page. The read-back's edit history shows the edit
+// under the painter's own was not the page it read, so the painter draws once more from that writer's text.
+test('another writer\'s edit landing between the painter\'s read and its edit is drawn again, not dropped and reported done', () => {
+  const fx = fixture();
+  const note = '\nA line a pass drew.\n';
+  let landed = false;
+  fx.github.intercept((call, github) => {
+    if (landed || call.method !== 'PATCH' || call.path !== `repos/acme/app/issues/${PARENT}`) return undefined;
+    // The other writer's edit lands just before the painter's own.
+    landed = true;
+    const issue = github.issues.get(PARENT);
+    github.pageEdits(issue);
+    issue.body = `${issue.body}${note}`;
+    github.pageEdits(issue);
+    return undefined;
+  });
+  const before = fx.github.calls.length;
+  const result = fx.run(['update', '--issue', String(TASK), '--patch', fx.patch({ lifecycle: 'ACTIVE', next_action: 'Controller: assign G0' })]);
+  assert.ok(landed, 'the other writer\'s edit landed');
+  const calls = afterWrite(fx, before, TASK);
+  assert.ok(calls.length <= 8, `${calls.length} requests: ${calls.map(call => `${call.method} ${call.path}`).join(', ')}`);
+  assert.equal(edits(calls, PARENT).length, 2, 'drawn, then drawn once more over the other writer\'s text');
+  assert.equal(result.paint.parent.outcome, 'DONE', JSON.stringify(result.paint));
+  assert.match(result.paint.parent.detail || '', /another writer/);
+  assert.ok(fx.page(PARENT).includes(note.trim()), 'the other writer\'s text is on the page');
+  assert.equal(shownRow(fx.page(PARENT), TASK), fx.child(TASK).revision, 'and so is the newer row');
+});
 
 test('a frozen task page is never drawn by the painter', () => {
   const fx = fixture();
