@@ -10,9 +10,8 @@
 //                                                   the test config), which the leg jobs' matrix reads
 //   node repo/scripts/ci-validate-route.cjs legs validate|tests    the gate or tests-gate job: the test job
 //                                                   results and the run whose summaries to read
-//   node repo/scripts/ci-validate-route.cjs tests-result           the tests-result job: waits for the
-//                                                   newest Toolkit Tests run of this event on HEAD_SHA
-//                                                   and fails unless its tests job passed
+//
+// The tests-result job, which waits for the Toolkit Tests run, has a script of its own (ci-tests-result.cjs).
 //
 // A pull request title or body edit changes no code, so when an earlier run of the same workflow
 // already tested exactly the same code, the edit run reuses that run's results of the workflow's
@@ -42,22 +41,13 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const shards = require('./ci-test-shards.cjs');
+const { RUN_ID, RouteError, SHA, SLUG, apiClient } = require('./ci-tests-result.cjs');
 
-const SHA = /^[0-9a-f]{40}$/;
-const SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const RUN_ID = /^[1-9][0-9]{0,19}$/;
 // How many earlier runs at the same head the route job looks at, newest first.
 const MAX_CANDIDATES = 5;
 // Files whose change on the base means an older base's results do not stand for today's run.
 const RUN_INPUTS = Object.freeze([/^repo\/tests\//, /^repo\/contracts\/ci\//, /^\.github\/workflows\//, /^\.github\/actions\//, /^\.github\/toolkit-tests\.json$/, /^package(?:-lock)?\.json$/, /^\.nvmrc$/]);
-// How long the tests-result job waits for the Toolkit Tests run of its commit: for it to start, and in all.
-const TESTS_START_WAIT_MS = 5 * 60 * 1000;
-const TESTS_WAIT_MS = 40 * 60 * 1000;
-const TESTS_POLL_MS = 20 * 1000;
-
-class RouteError extends Error {}
-
-// The workflow a route, legs or tests-result call serves, by name (ci-test-shards.cjs WORKFLOWS).
+// The workflow a route or legs call serves, by name (ci-test-shards.cjs WORKFLOWS).
 function workflowProfile(name) {
   if (!Object.hasOwn(shards.WORKFLOWS, name)) throw new RouteError(`unknown workflow ${name}`);
   return shards.WORKFLOWS[name];
@@ -82,19 +72,6 @@ function eventVerdict(env, event) {
   const tested = env.GITHUB_SHA;
   if (!SHA.test(head || '') || !SLUG.test(headRepository || '') || !SHA.test(tested || '')) return { light: false, reason: 'the event does not name the head, its repository or the tested commit' };
   return { light: true, head, headRepository, tested };
-}
-
-function apiClient(env, fetchImpl) {
-  const repository = env.GITHUB_REPOSITORY || '';
-  if (!SLUG.test(repository) || !env.GH_TOKEN) throw new RouteError('GITHUB_REPOSITORY and GH_TOKEN are needed to read earlier runs.');
-  const base = (env.GITHUB_API_URL || 'https://api.github.com').replace(/\/$/, '');
-  return async (route) => {
-    const response = await fetchImpl(`${base}/repos/${repository}/${route}`, {
-      headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${env.GH_TOKEN}`, 'x-github-api-version': '2022-11-28' },
-    });
-    if (!response.ok) throw new RouteError(`GitHub answered ${response.status} for ${route.split('?')[0]}.`);
-    return response.json();
-  };
 }
 
 // Why the earlier run `run` cannot stand in for this run's test jobs, or null when it can. `jobs` is
@@ -239,55 +216,17 @@ function legOutputs(manifest, discovered) {
   return Object.fromEntries(shards.SYSTEMS.map((system) => [system, JSON.stringify(shards.shardIds(manifest, system))]));
 }
 
-const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
-
-// The tests-result job's read of the Toolkit Tests result on this commit: { ok, line }. It waits for the
-// newest Toolkit Tests run of this event on HEAD_SHA to finish and passes only when that run's tests
-// job concluded success in its newest attempt. No run within TESTS_START_WAIT_MS, a run still going
-// after TESTS_WAIT_MS, or any read that fails, fails it.
-async function testsResult({ env = process.env, fetchImpl = globalThis.fetch, sleep = pause, now = Date.now, startWaitMs = TESTS_START_WAIT_MS, waitMs = TESTS_WAIT_MS, pollMs = TESTS_POLL_MS } = {}) {
-  const head = env.HEAD_SHA || '';
-  const event = env.GITHUB_EVENT_NAME || '';
-  if (!SHA.test(head) || !/^[a-z_]+$/.test(event)) throw new RouteError('HEAD_SHA and GITHUB_EVENT_NAME are needed to find the Toolkit Tests run.');
-  const call = apiClient(env, fetchImpl);
-  const file = path.posix.basename(shards.WORKFLOWS.tests.path);
-  const started = now();
-  for (;;) {
-    const listed = (await call(`actions/workflows/${file}/runs?event=${event}&head_sha=${head}&per_page=20`)).workflow_runs;
-    const runs = (Array.isArray(listed) ? listed : []).filter((run) => run && RUN_ID.test(String(run.id)) && run.head_sha === head && run.event === event);
-    const newest = runs.sort((a, b) => (Date.parse(b.created_at) - Date.parse(a.created_at)) || (b.id - a.id))[0];
-    const waited = now() - started;
-    if (!newest && waited >= startWaitMs) return { ok: false, line: `No Toolkit Tests run started for ${head.slice(0, 12)} (${event}) within ${Math.round(startWaitMs / 60000)} minutes, so the tests did not pass.` };
-    if (newest && newest.status === 'completed') {
-      const jobs = (await call(`actions/runs/${newest.id}/jobs?filter=latest&per_page=100`)).jobs;
-      const tests = (Array.isArray(jobs) ? jobs : []).filter((job) => job && job.name === 'tests');
-      if (tests.length !== 1) return { ok: false, line: `Toolkit Tests run ${newest.id} has ${tests.length} tests jobs, not one, so the tests did not pass.` };
-      if (tests[0].conclusion !== 'success') return { ok: false, line: `Toolkit Tests run ${newest.id} finished its tests job as ${tests[0].conclusion || tests[0].status}, not success; see that run.` };
-      return { ok: true, line: `Toolkit Tests run ${newest.id} passed its tests job on ${head.slice(0, 12)}.` };
-    }
-    if (waited >= waitMs) return { ok: false, line: `Toolkit Tests run ${newest.id} was still ${newest.status} after ${Math.round(waitMs / 60000)} minutes, so the tests did not pass in time; re-run this job once it finishes.` };
-    await sleep(pollMs);
-  }
-}
-
 function writeOutputs(env, values) {
   const text = Object.entries(values).map(([name, value]) => `${name}=${value}\n`).join('');
   if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, text);
 }
 
-const USAGE = 'Usage: node repo/scripts/ci-validate-route.cjs route validate|tests | legs validate|tests | tests-result';
+const USAGE = 'Usage: node repo/scripts/ci-validate-route.cjs route validate|tests | legs validate|tests';
 
-async function main(argv = process.argv.slice(2), { env = process.env, fetchImpl = globalThis.fetch, out = process.stdout, err = process.stderr, root = shards.ROOT, sleep = pause, now = Date.now } = {}) {
+async function main(argv = process.argv.slice(2), { env = process.env, fetchImpl = globalThis.fetch, out = process.stdout, err = process.stderr, root = shards.ROOT } = {}) {
   const [command, workflow] = argv;
-  const usable = command === 'tests-result' ? argv.length === 1 : ['route', 'legs'].includes(command) && argv.length === 2 && Object.hasOwn(shards.WORKFLOWS, workflow);
+  const usable = ['route', 'legs'].includes(command) && argv.length === 2 && Object.hasOwn(shards.WORKFLOWS, workflow);
   if (!usable) { err.write(`${USAGE}\n`); return 2; }
-  if (command === 'tests-result') {
-    let result;
-    try { result = await testsResult({ env, fetchImpl, sleep, now }); }
-    catch (error) { result = { ok: false, line: `The Toolkit Tests result could not be read: ${error.message}` }; }
-    (result.ok ? out : err).write(`${result.line}\n`);
-    return result.ok ? 0 : 1;
-  }
   const profile = shards.WORKFLOWS[workflow];
   let manifest;
   try { manifest = shards.loadManifest(root); }
@@ -320,4 +259,4 @@ async function main(argv = process.argv.slice(2), { env = process.env, fetchImpl
 
 if (require.main === module) main().then((code) => { process.exitCode = code; });
 
-module.exports = Object.freeze({ MAX_CANDIDATES, RUN_INPUTS, TESTS_START_WAIT_MS, TESTS_WAIT_MS, eventVerdict, legOutputs, legs, main, reuseProblem, route, testsResult });
+module.exports = Object.freeze({ MAX_CANDIDATES, RUN_INPUTS, eventVerdict, legOutputs, legs, main, reuseProblem, route });

@@ -1,5 +1,6 @@
 'use strict';
 const test = require('node:test');
+const hostile = require('./support/hostile-inputs.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -937,10 +938,8 @@ test('6A: the quick screens stay linear on long commands', () => {
   for (const unit of ['git ', 'gh ', 'claude ', '{,', '{', 'cd', '.ai-agent', 'issue close ', 'merge ', 'pwsh -x ', '$1', 'g ', 'a/', '{a,b}', "'", '"\\', 'iex ', '"$(', '$(', '`', '"`', '$({,}', '# ', '#\n', '$(#\n', '`#', '<<A\n', 'cat <<A\nA\n', '<<-A\n\tA\n', "@'\n", "@' ", "@'\n'@\n", '`\\', '$(a)', '`a`', '$($(', 'a}#', '<<A "\n', '{,}" "']) {
     const command = unit.repeat(Math.ceil(200000 / unit.length));
     for (const [name, screen] of [['codex', hook.flagged], ['claude', claude.flagged]]) {
-      const started = process.hrtime.bigint();
-      screen({ tool_name: 'Bash', tool_input: { command } });
-      const ms = Number(process.hrtime.bigint() - started) / 1e6;
-      assert.ok(ms < 3000, `${name}: ${JSON.stringify(unit)} x ${command.length / unit.length} took ${Math.round(ms)} ms`);
+      const read = hostile.paceWithin(text => screen({ tool_name: 'Bash', tool_input: { command: text } }), command, 3000);
+      assert.ok(read.ok, `${name}: ${JSON.stringify(unit)}: ${read.message}`);
     }
   }
 });
