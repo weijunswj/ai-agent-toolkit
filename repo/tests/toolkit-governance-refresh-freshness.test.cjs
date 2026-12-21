@@ -199,11 +199,10 @@ test('the default branch moving once during a read is read again; moving twice h
 
 // ---- one refresh per repository at a time (DONE WHEN 3) ----------------------------------------------
 
-function runChildren(count, repo, folder, log) {
-  const startAt = Date.now() + 1500;
+function runChildren(count, repo, folder, log, { startAt = Date.now() + 1500, refuseMarkerMs = 0 } = {}) {
   const child = path.join(__dirname, 'support', 'governance-refresh-child.cjs');
   return Promise.all(Array.from({ length: count }, () => new Promise((resolve, reject) => {
-    const run = childProcess.spawn(process.execPath, [child, repo, folder, log, String(startAt)], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const run = childProcess.spawn(process.execPath, [child, repo, folder, log, String(startAt), String(refuseMarkerMs)],{ stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let out = '';
     let err = '';
     run.stdout.on('data', data => { out += data; });
@@ -230,6 +229,27 @@ test('two session starts refreshing one repository together fetch one at a time,
   assert.equal(sorted.length + results.filter(result => result.shared).length, 2, JSON.stringify({ sorted, results }));
   const entry = entryOf(repo);
   assert.deepEqual([entry.commit, entry.refresh_error], [SHA, undefined], 'the cache holds the new read, with no failure');
+});
+
+// #1983 PR 2230 G2 M1. Windows refused the removal of the lock's recovery marker for longer than one 50 ms
+// wait: the removal threw out of the try that had just taken the lock, the next try reclaimed its own marker
+// and left that marker's reclaim record behind, and every later session, in any process, was refused until the
+// record was a day old. A session whose marker removal is refused keeps the lock it took and reads; once it
+// has ended, the next session in another process takes the lock and reads.
+test('a session whose lock marker Windows will not let it remove for a while keeps its lock, and later sessions take it', async (t) => {
+  const repo = governed(t, 'marker-refused');
+  const folder = bindingCache.refreshLockFolder(stateFolder(), governance.readIdentity(repo).repository_id);
+  const log = path.join(scratch(t), 'fetches.log');
+  fs.writeFileSync(log, '');
+  const [first] = await runChildren(1, repo, stateFolder(), log, { startAt: Date.now(), refuseMarkerMs: 400 });
+  assert.ok(first.refusals > 0, 'the removal was refused');
+  assert.deepEqual([first.refreshed, first.error], [true, null], JSON.stringify(first));
+  for (const later of ['second', 'third']) {
+    const [result] = await runChildren(1, repo, stateFolder(), log, { startAt: Date.now() });
+    assert.deepEqual([result.refreshed, result.error], [true, null], `${later}: ${JSON.stringify(result)}`);
+  }
+  assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').filter(line => line.startsWith('start ')).length, 3, 'each session read');
+  assert.deepEqual(fs.readdirSync(folder).filter(name => /^update\.lock(\.recovery)?$/.test(name)), [], 'no lock or marker is left');
 });
 
 test('a refresh lock whose session ended is taken over; a live one past the deadline is refresh-busy and changes nothing', async (t) => {
@@ -316,25 +336,28 @@ test('a refresh that waited for another session reads only in the time left, and
   assert.deepEqual(fs.readFileSync(bindingCache.cacheFileFor(stateFolder(), governance.readIdentity(repo).repository_id)), cached, 'the cache is unchanged');
 });
 
-// The system the refresh runs on, for one test.
+// The system the refresh runs on, for one test. Each call's restore puts back the real one, so a test that sets it
+// more than once still leaves the real system to the tests after it (each test checks it starts on the real one).
+const REAL_PLATFORM = Object.getOwnPropertyDescriptor(process, 'platform');
+test.beforeEach(() => assert.equal(process.platform, REAL_PLATFORM.value, 'an earlier test left a platform stand-in in place'));
 function onPlatform(t, value) {
-  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
-  t.after(() => Object.defineProperty(process, 'platform', platform));
-  Object.defineProperty(process, 'platform', { ...platform, value });
+  t.after(() => Object.defineProperty(process, 'platform', REAL_PLATFORM));
+  Object.defineProperty(process, 'platform', { ...REAL_PLATFORM, value });
 }
 const thrown = code => () => { throw Object.assign(new Error(code), { code }); };
 
-test('a lock folder that cannot be written is a transient cache-unwritable, with no read', (t) => {
+// A lock try that throws what a folder that cannot be written throws ends at once: one try, no wait, no read.
+// Elsewhere than Windows even an error Windows gives while a file is held means what it says; on Windows an error
+// it never gives for a held file does too.
+test('a lock folder that cannot be written is a transient cache-unwritable at once, with no read', (t) => {
   const repo = governed(t, 'lock-unwritable');
-  let gitCalls = 0;
-  const runGit = () => { gitCalls += 1; return failed(); };
-  onPlatform(t, 'linux');
-  let result = refresh(repo, { refreshLock: thrown('EACCES'), runGit });
-  assert.deepEqual([result.refreshed, result.error, gitCalls], [false, 'cache-unwritable', 0]);
-  // On Windows too, where the error is not one Windows gives while another program has the file open.
-  onPlatform(t, 'win32');
-  result = refresh(repo, { refreshLock: thrown('ENOTDIR'), runGit });
-  assert.deepEqual([result.refreshed, result.error, gitCalls], [false, 'cache-unwritable', 0]);
+  for (const [platform, code] of [['win32', 'ENOTDIR'], ['linux', 'EACCES'], ['win32', 'ENOENT'], ['darwin', 'EBUSY'], ['linux', 'EPERM']]) {
+    onPlatform(t, platform);
+    let at = 0, tries = 0, slept = 0, gitCalls = 0;
+    const result = refresh(repo, { deadline: 2000, clock: () => at, sleep: ms => { at += ms; slept += 1; },
+      refreshLock: () => { tries += 1; return thrown(code)(); }, runGit: () => { gitCalls += 1; return failed(); } });
+    assert.deepEqual([result.refreshed, result.error, gitCalls, tries, slept], [false, 'cache-unwritable', 0, 1, 0], `${platform} ${code}`);
+  }
   assert.equal(entryOf(repo).refresh_error, undefined);
 });
 
@@ -385,7 +408,7 @@ test('a lock try Windows refuses every time is cache-unwritable at the limit, wi
 // where this account may not write in the folder. Red before: the second read as another session being busy, and the
 // waits inside each try took the read up to 1.6 s past its limit.
 function onWindows(t, refused) {
-  const platform = Object.getOwnPropertyDescriptor(process, 'platform'), write = fs.writeFileSync, wait = Atomics.wait;
+  const platform = REAL_PLATFORM, write = fs.writeFileSync, wait = Atomics.wait;
   let waits = 0;
   t.after(() => { Object.defineProperty(process, 'platform', platform); fs.writeFileSync = write; Atomics.wait = wait; });
   Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
