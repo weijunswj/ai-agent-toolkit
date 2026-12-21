@@ -6,7 +6,8 @@
 // A bot's login: GitHub Apps and Actions.
 const BOT_ACCOUNT = /(?:\[bot\]$|^app\/)/i;
 const isBot = pr => BOT_ACCOUNT.test(String(pr?.author || ''));
-const reviewNotice = pr => isBot(pr) && /^This PR is a review notification only\./m.test(String(pr?.body || ''));
+// Read from the body's opening only: release notes a bot quotes may carry the line further down (PR 2225 G2 L3).
+const reviewNotice = pr => isBot(pr) && /^This PR is a review notification only\./.test(String(pr?.body || ''));
 
 // Which open task tracks each review notice among the pull requests `open`: one with an open row on its page that names
 // the pull request. Gives the issue number, null where none does, and no entry where a page that could hold the row was

@@ -112,7 +112,7 @@ function readyLine({ entry, launch, turns, quiet, transcript, own, cover, gates 
   // A launch still held waits for its go-ahead whenever it was made (a review parked beside its builder).
   const parked = gates.turnOf(next, launch);
   // One the app's safety check refused is never asked for again: the work that now waits on it is said once.
-  const refused = parked ? null : cover?.refused(gate.next, task, prs, { since: launch.at, served: next.length > 0 });
+  const refused = parked ? null : cover?.refused(gate.next, task, prs, { since: launch.at, served: next.length > 0, sole: at => gates.soleTask(at) });
   if (parked) gates.give(parked, launch);
   const state = parked ? `its ${launch.gate === 'G1' ? 'review' : 'build'} ${parked.title || '(no title)'} (session_id ${parked.session}) is parked with no go-ahead`
     : `its ${launch.gate === 'G1' ? 'review' : 'build'} has not started`;

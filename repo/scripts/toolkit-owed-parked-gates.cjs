@@ -99,6 +99,12 @@ class ParkedGates {
   }
   // Whether more may come of a launch: not archived, not landed, and it moved in the last day or has an open pull request.
   #goesOn(launch) { return !this.#gone(launch) && !this.#landed(launch) && (this.#active(launch) || this.#shown(launch).length > 0); }
+  // Whether the work this chat started before `at` that may go on is of one task at most: a held start that names no
+  // task or number is that task's then, and may be anyone's once two are at work (coverOf `refused`, PR 2225 G2 L2).
+  soleTask(at) {
+    const tasks = this.#launches.filter(item => NEXT_GATE[item.gate] && !item.held && item.at < at && taskOf(item.assignment) && this.#goesOn(item)).map(item => taskOf(item.assignment));
+    return new Set(tasks).size <= 1;
+  }
   #pullRequests(launch) {
     const shown = this.#shown(launch).filter(pr => pr.repo === this.#own);
     return [...new Set([...shown.map(pr => pr.number), ...launch.prs])];
@@ -204,7 +210,7 @@ class ParkedGates {
       const next = this.nextOf(launch, task, prs, landing).filter(item => item.held || item.at > launch.at);
       const started = next.filter(item => !item.held);
       const last = started.at(-1);
-      const covered = (numbers, since) => cover?.next(gate.next, task, numbers, since) || cover?.refused(gate.next, task, numbers, { since: launch.at, served: Boolean(last) });
+      const covered = (numbers, since) => cover?.next(gate.next, task, numbers, since) || cover?.refused(gate.next, task, numbers, { since: launch.at, served: Boolean(last), sole: at => this.soleTask(at) });
       const named = numbers => (numbers.length ? `PR ${numbers.map(number => `#${number}`).join(', ')} (#${task})` : `#${task}`);
       const base = numbers => `g2-${task}${numbers.map(number => `-pr${number}`).join('')}`;
       const parked = this.turnOf(next, launch);

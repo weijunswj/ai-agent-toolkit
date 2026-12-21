@@ -141,6 +141,14 @@ test('red-first (#1808 row 164): a review notice is told to be reviewed, never l
   assert.deepEqual(state.validateParent(fx.parent()), []);
 });
 
+test('red-first (PR 2225 G2 L3): only a bot body that opens with the notice line is a review notice', () => {
+  // Release notes a bot quotes can carry the line further down: that pull request is no notice, so red is red.
+  const fx = fixture([{ issue: 500 }]);
+  fx.pr(1900, { hours: 2, author: 'app/github-actions', branch: 'tools/update', title: 'Update a tool', body: 'Updates a tool.\n\nThis PR is a review notification only.\n', checks: RED });
+  fx.pass();
+  assert.deepEqual(fx.flagged(), ['PR_RED_UNOWNED 1900']);
+});
+
 test('T2 M1: under 24 hours nothing is raised, at 24 hours it is, and an unread open time counts as old', () => {
   const fx = fixture([{ issue: 500 }]);
   fx.pr(1471, { hours: 24 - 1 / 60, author: PERSON, branch: 'toolkit/500-slice' });

@@ -291,8 +291,10 @@ function deniedText(entry) {
 // The held starts (`denied`: the safety check refused them, or the owner said No) cover the same things, whenever they
 // were made, since a later start that went through has cleared them; `next` leaves them to `refused(gate, task, prs,
 // { since, served })`, which gives the held start or null. One whose Assignment line names no task is read by the
-// numbers its title and brief name; with none, it covers the gate of any work that began before it (`since`). One that
-// another start of its task passed covers only work with no start of its own (`served` false).
+// numbers its title and brief name; with none, it covers the gate of work that began before it (`since`), and only
+// while that work is the one task at work then (`sole(at)`, the caller's read): with two, it may be either's, so it
+// holds neither (PR 2225 G2 L2) and is named on its own. One that another start of its task passed covers only work
+// with no start of its own (`served` false).
 function coverOf(entries, denied = []) {
   const { plainPrs, taskOf, launchPrs } = require('./toolkit-owed-ready-line.cjs');
   const read = entry => ({ gate: entry.gate, task: taskOf(entry.assignment), prs: launchPrs(entry.brief), agentUat: entry.agentUat, at: entry.at });
@@ -309,9 +311,9 @@ function coverOf(entries, denied = []) {
     build: issue => list.some(item => (item.gate === 'G0' || item.gate === 'G1') && (item.task === issue || (item.task === null && item.named?.includes(issue)))),
     agentUat: (issue, head) => list.some(item => item.agentUat?.issue === issue && (item.agentUat.head === null || item.agentUat.head === head)),
     review: (pr, since) => list.some(item => item.gate === 'G2' && item.prs.includes(pr) && after(item, since)),
-    refused: (gate, task, prs = [], { since = -Infinity, served = false } = {}) => refused.find(item => item.gate === gate && !(item.passed && served)
+    refused: (gate, task, prs = [], { since = -Infinity, served = false, sole = () => true } = {}) => refused.find(item => item.gate === gate && !(item.passed && served)
       && (item.task !== null ? item.task === task && (!prs.length || !item.prs.length || item.prs.some(number => prs.includes(number)))
-        : item.named.length ? item.named.some(number => number === task || prs.includes(number)) : item.at > since && !served)) ?? null,
+        : item.named.length ? item.named.some(number => number === task || prs.includes(number)) : item.at > since && !served && sole(item.at))) ?? null,
     next: (gate, task, prs = [], since) => waits.some(item => item.gate === gate && item.task === task && (!prs.length || item.prs.some(number => prs.includes(number))) && after(item, since)),
   });
 }
@@ -527,8 +529,6 @@ function refusedText(entries, by) {
     `If one is refused again, never retry it in this turn${desktop.length ? `; for ${titlesOf(desktop, toldAs)}, tell the owner in one plain line to start it in the desktop app (the app's own fallback)` : ''}. The owner owes no go-ahead for them.`].join(' ');
 }
 
-// The gates the last turn end named and nobody started (the owed check's `memory`, `starts`: { name, id }), less those
-// a start here named since.
 // Whether a session start in `rows`, a transcript tail, came in a turn after the one whose end was saved (`mark`, its
 // `turn` as "<turn index>:<opening ms>"), or may have where the tail does not reach that turn. Then the saved turn end no
 // longer says what waits: a start denied since must never be asked for again, nor one made since asked for twice
@@ -547,6 +547,8 @@ function overtaken(rows, mark) {
   return false;
 }
 const memoryOf = (sessionId, home) => require('./toolkit-owed-check-hook.cjs').chatMemory(sessionId, { home }).read();
+// The gates the last turn end named and nobody started (the owed check's `memory`, `starts`: { name, id }), less those
+// a start here named since.
 function untriedStarts(memory, { assigned, denied } = {}) {
   // A start denied since that turn end (its own end was cut off) may be one of them under another name.
   if ((denied || []).some(entry => lastTry(entry) > memory?.checked_at)) return [];

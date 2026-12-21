@@ -43,16 +43,19 @@ const CHOICE_OR_MONEY = /\*\*[A-H]\.|\([A-H][,)]|\b[A-H](?:\/| or )[B-H]\b|\?(?=
 const START_DENIED = /\bsafety check\b|\b(?:denied|refused) permission\b|\bpermission (?:check|rules?)\b[^.\n]{0,20}\b(?:said no|refus|deni|block)/i;
 // A message for another chat, or a chat of their own to open, as in an owner test.
 const THEIR_CHAT = /\bin (?:the|another|its) (?!desktop\b|app\b)[^.:;,\n]{0,60}?\b(?:chat|session)\b|\bin a (?:new|fresh) (?:\w+ )?chat,? (?:type|say|send|run|paste)\b|(?:[:.,][\s*]*|\b(?:then|and) )(?:start|open) a (?:new|fresh) (?:\w+ )?chat\b/i;
-// A limit of theirs, a standing OK, or a plan they say is right.
-const THEIR_LIMIT = /\bcap\b|\bopen (?:a|another|one more)\b[^.:;\n]{0,20}\blane\b|\bstanding (?:ok|okay|yes|permission)\b|\bfrom now on\b|\bwhen(?:ever)? they(?:['\u2019]re| are) ready\b|\bif (?:it|that|this|the plan) (?:is|looks) (?:right|fine|good|ok)\b/i;
+// A limit of theirs, a standing OK, or a plan they say is right. The ask must be the limit or the OK itself: a cap they
+// raise or one the work is past, or "from now on" in the words they say. A cap with room, or a promise of the
+// controller's own, is no step of theirs (PR 2225 G2 L1).
+const STANDING_WORDS = '\\b(?:from now on|when(?:ever)? they(?:[\'\u2019]re| are) ready)\\b';
+const THEIR_LIMIT = new RegExp(`\\b(?:raise|raising|lift|increase|bump|change|past|over|above|beyond|reached|hit|exceeds?)\\b[^.:;,()\\n]{0,30}\\bcap\\b|\\bopen (?:a|another|one more)\\b[^.:;\\n]{0,20}\\blane\\b|\\bstanding (?:ok|okay|yes|permission)\\b|"[^"\\n]*?${STANDING_WORDS}[^"\\n]*"|\u201c[^\u201d\\n]*?${STANDING_WORDS}[^\u201d\\n]*\u201d|\`[^\`\\n]*?${STANDING_WORDS}[^\`\\n]*\`|\\bif (?:it|that|this|the plan) (?:is|looks) (?:right|fine|good|ok)\\b`, 'i');
 // A step only they can do, which the item opens with.
 const THEIR_STEP = /\*\*(?:Update|Install|Sign in|Log in|Trust)\b/i;
 // Always the owner's, as their own kinds (#1808 row 169: a standing OK, a short third lane and a denied start were
 // sent back as start asks).
 const OWNERS_CALL = [CHOICE_OR_MONEY, START_DENIED, THEIR_CHAT, THEIR_LIMIT, THEIR_STEP];
-// Auto mode's refusal of a start needs their yes too, unless the item says that any message will do: then the app only
-// waits for a turn of theirs, which is no step.
-const AUTO_MODE_NO = /\bauto[- ]mode\b[^.\n]{0,60}\b(?:refus|deni|block|stop|only lets|lets? me)/i;
+// Auto mode's refusal of a start needs their yes too, unless the item says that any message will do, or that it "only
+// lets me" start on their words: then the app only waits for a turn of theirs, which is no step.
+const AUTO_MODE_NO = /\bauto[- ]mode\b[^.\n]{0,60}(?:\b(?:refus|deni|block|stop)|(?<!\bonly )\blets? me\b)/i;
 const ANY_MESSAGE = /\bany (?:new )?message\b/i;
 // A Needs-you heading line (emptyNeedsYou): "Needs you" at the start of a line, bold or not, as a Markdown
 // heading or not, then a colon inside or after the bold; a Markdown heading may leave the colon out. The

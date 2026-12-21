@@ -585,6 +585,27 @@ test('red-first (#1808 row 168): a denied start whose brief names no assignment 
   assert.match(items(sectionOf(early.run(), PARK)), /the review of PR #21/);
 });
 
+test('red-first (PR 2225 G2 L2): a denied start that names no task and no number holds no review while two tasks are at work', t => {
+  // Builders of #11 and #12 at work, then a review start for some other work, its brief thin, that the safety check
+  // denied before #11's builder returned.
+  const fx = opens(fixture(t).controller(), 'owner', 5);
+  for (const n of [1, 2]) { gate(fx, n, 'G1', `g1-${10 + n}-a1`, { hoursAgo: 4 }); fx.record(n, `g1-${10 + n}-a1`, { issue: 10 + n }); isWorking(fx, n); }
+  deny(fx, { id: 'none', title: 'Merge-train review', hoursAgo: 3 });
+  opens(fx.net([]), 'owner', 0.3).desktop({}, [1, 2].map(n => builder(n, AT_WORK))).writeTranscript();
+  const stop = fx.run();
+  assert.match(items(sectionOf(stop, SAFETY)), /^- "Merge-train review" /, 'the denial is named');
+  const park = items(sectionOf(stop, PARK));
+  assert.match(park, /the review of PR #21 \(#11\)/, park);
+  assert.match(park, /the review of PR #22 \(#12\)/, park);
+  // Once #11's builder returns, its ready line asks for its review, not the owner's yes.
+  isReady(fx, 1);
+  fx.desktop({}, [builder(1), builder(2, AT_WORK)]);
+  opens(idle(fx), 'owner', 0.1).writeTranscript();
+  const ready = fx.run();
+  assert.doesNotMatch(items(sectionOf(ready, SAFETY)), /PR #21 \(#11\)/);
+  assert.match(items(sectionOf(ready, READY)), /^- PR #21 \(#11\) is ready for review at ccccccc; its review has not started$/);
+});
+
 test('red-first (#1808 row 173): a start the owner pressed No on is asked for by nobody until one goes through', t => {
   const SAID_NO = 'Work that waits on a start the owner said no to';
   const fx = parkCase(t, { then: fx2 => { deny(fx2, { hoursAgo: 4, result: OWNER_NO }); return []; } });
@@ -844,6 +865,22 @@ test('red-first (#1808 row 169): a step that is the owner\'s own passes though i
     '**Start the waiting gate chats:** Send me any new message, for example "go". Three are waiting: the PR 602 fix round, and fresh reviews of PR 579 and PR 604 after their updates from main.',
     '**Start 1 session:** Say go in the desktop app to start: G2 #1546: capped delta review PR 1787 (1a2ce9c to 1e7e6b6).',
     '**Start the PR 1788 round-2 review:** Say "go" in the desktop app. This chat can only start a review chat in a turn you began.']) assert.equal(outcome(ask), 'START_ASK', ask);
+});
+
+test('red-first (PR 2225 G2 L1): a plain start ask that only mentions a cap, a promise or the turn rule is still sent back', () => {
+  const { ownerFormat } = require('../scripts/toolkit-owner-format.cjs');
+  const outcome = item => ownerFormat.replyNote(`**Needs you:**\n\n1. ${item}`)?.outcome ?? null;
+  for (const ask of ['Reply "start" and I\'ll start the G2 review of PR 2225; the lane cap has room.',
+    'Say "go" to start the G1 build of #1807 (the PR cap has one slot).',
+    'Reply "start" to start the review of PR 2225 now, and I\'ll do the same from now on.',
+    'Say "go" and I\'ll start the reviews whenever they\'re ready.',
+    'Reply "go" to start the G2 review of PR 2225: auto mode only lets me start sessions on your own words.']) assert.equal(outcome(ask), 'START_ASK', ask);
+  // The ask is the cap, the standing OK or the denial itself: the owner's own.
+  for (const own of ['Raise the lane cap to 3? Reply yes and I\'ll start the third build.',
+    'PR 2219 is past its review round cap. Reply "go" to start a third review round, or stop here.',
+    'Reply "go" to raise the lane cap to 2 so I can start the next build.',
+    'Reply "yes, start reviews from now on" and I start each review once its build is ready.',
+    'Auto mode blocked the G2 review start for PR 2225. Reply yes to start it.']) assert.equal(outcome(own), null, own);
 });
 
 // ---- (a) at the start itself ----
