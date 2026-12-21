@@ -10,7 +10,7 @@
 //   node repo/scripts/toolkit-controller-settings.cjs show   --here|--file <settings.json> [--json]
 //   node repo/scripts/toolkit-controller-settings.cjs render --here|--file <settings.json> [--json]
 //   node repo/scripts/toolkit-controller-settings.cjs set    --here|--file <settings.json> --owner-said "<the owner's words>"
-//          [--repository <owner/name>] [--live-lanes <1-9>|uncapped] [--stack-profile <id> [--app <name>]]
+//          [--repository <owner/name>] [--live-lanes <1-9>] [--stack-profile <id> [--app <name>]]
 //          [--device <name> | --device none] [--folder <path> | --folder none] [--json]
 //
 // The stack profile follows the app the controller runs in (profileFor): one saved for that app wins,
@@ -34,7 +34,7 @@
 // `--here` names the one for the repository the command runs in). Only the controller takeover makes a
 // missing file (localSettings): once from the copy an older Toolkit kept in the evidence store, which it
 // then removes, else from Toolkit's default file (repo/contracts/controller-kernel/
-// controller-settings-default.json: no lane cap). `show` and `render --here` with no file say so and
+// controller-settings-default.json: 9 live lanes). `show` and `render --here` with no file say so and
 // write nothing. `set --here` refuses with no file, so nothing here can make a default file that would keep
 // the store copy from being moved; the owner's change in the governance table makes the file the way the
 // takeover does (programme.cjs ownerSettings), then sets it. A damaged file is refused, never replaced.
@@ -51,12 +51,24 @@ const SCHEMA = 'toolkit.controller-settings.v1';
 const REGISTRY_REL = 'repo/contracts/controller-kernel/stack-registry-v3.json';
 const PLACES = Object.freeze(['remote_control', 'cloud', 'any']);
 const GATES = Object.freeze(['G0', 'G1', 'G2']);
+// The live lane cap: the most live lanes at once, a live lane being one working gate chat (G0, G1 or G2),
+// whichever task it is on; every reader counts them with programme-state.cjs lanesInUse. It is 1 to MAX_LANES,
+// MAX_LANES by default, and a settings file has no no-cap value: a stored number below 1 reads as 1 and one
+// above MAX_LANES as MAX_LANES (clampLanes), and the controller takeover rewrites such a number to the one it
+// reads as and says so (ControllerSettings.fixDrift).
 const MAX_LANES = 9;
-// A live lane is one working gate chat (G0, G1 or G2), whichever task it is on (INT-TK421-1738), and the
-// setting is the most of them at once. Every reader counts them with programme-state.cjs lanesInUse. The one
-// word for no cap, which every reader takes as "no cap", never as a number.
+// The no-cap word. In a settings file it is a one-time cleanup of what an older install left on a computer: it
+// reads as MAX_LANES and the takeover rewrites it; that reading goes once every computer's settings file has
+// been through a takeover on a release with this reader (the owner confirms it). programme.cjs laneCapOf still
+// hands it back where a start check has no settings home at all (the cloud sweep), until that check uses
+// MAX_LANES too; no settings file yields it.
 const UNCAPPED = 'uncapped';
-const lanesValue = value => value === UNCAPPED || (Number.isInteger(value) && value >= 1 && value <= MAX_LANES);
+const inRange = value => Number.isInteger(value) && value >= 1 && value <= MAX_LANES;
+const storedLanes = value => value === UNCAPPED || Number.isSafeInteger(value);
+const clampLanes = value => (value === UNCAPPED ? MAX_LANES : Math.min(MAX_LANES, Math.max(1, value)));
+// The words kept with the takeover's rewrite of a number outside 1 to MAX_LANES: the owner's rule, not words
+// they said that day.
+const DRIFT_SAID = `Toolkit's rule (the owner's): live lanes outside 1 to ${MAX_LANES} are rewritten to 1 or ${MAX_LANES}`;
 const MAX_CHANGES = 20;
 const MAX_BYTES = 64 * 1024;
 const KEYS = Object.freeze(['schema', 'repository', 'stack_profiles', 'stack_profile', 'live_lanes', 'placement', 'said', 'changes', 'guidance']);
@@ -166,7 +178,7 @@ function readSettings(bytes, profiles) {
   if (value.stack_profiles !== undefined && (!plainObject(value.stack_profiles) || !Object.keys(value.stack_profiles).length
     || !Object.entries(value.stack_profiles).every(([app, profile]) => APP.test(app) && knownProfile(profile)))) bad('a stack profile the stack registry does not have, or for an app Toolkit cannot name');
   if (value.guidance !== undefined && (typeof value.guidance !== 'string' || !GUIDANCE.test(value.guidance))) bad('unreadable guidance text');
-  if (!lanesValue(value.live_lanes)) bad(`a live lanes count outside 1 to ${MAX_LANES}, and not ${UNCAPPED}`);
+  if (!storedLanes(value.live_lanes)) bad('a live lanes value that is not a whole number');
   // Placement holds the device and folder a Remote Control gate opens on; the retired choice (default,
   // gates) still reads from an older file and is never used.
   const placement = value.placement === undefined ? {} : value.placement;
@@ -202,10 +214,16 @@ function profileFor({ settings = null, app }) {
 // The step that saves the owner's answer where an app has no single profile: the takeover's one question.
 const askProfile = app => `ask the owner once which stack profile the controller uses in ${appLabel(app)}, then save their answer with toolkit-controller-settings.cjs set --here --stack-profile <id>${Object.hasOwn(APP_LABELS, app) ? '' : ' --app <this app\'s name>'} --owner-said "<their words>"`;
 
-// The lane cap `settings` (null for no file) give: the owner's value, else Toolkit's default. Only a value the
-// owner said counts: a file an older Toolkit made holds its old default of 1 with no words of the owner's
-// beside it, and that number was never the owner's cap.
-function lanesFrom(settings, root) { return settings?.said.live_lanes ? settings.live_lanes : defaultSettings(root).live_lanes; }
+// The lane cap `settings` (null for no file) give, 1 to MAX_LANES: the owner's value as it reads (clampLanes),
+// else Toolkit's default. Only a value the owner said counts: a file an older Toolkit made holds its old
+// default of 1 or the retired no-cap word with no words of the owner's beside it, and neither was the owner's cap.
+function lanesFrom(settings, root) { return settings?.said.live_lanes ? clampLanes(settings.live_lanes) : defaultSettings(root).live_lanes; }
+
+// The stored number the takeover rewrites (fixDrift), { from, to }, or null: a live lanes value outside 1 to
+// MAX_LANES, rewritten to the number it reads as (lanesFrom).
+function laneDrift(settings, root) {
+  return settings && !inRange(settings.live_lanes) ? { from: settings.live_lanes, to: lanesFrom(settings, root) } : null;
+}
 
 // The values this computer's settings give, stated in one line for the takeover and `show`: the live
 // lanes and the stack profile with where each comes from. `settings` is null where there is no file
@@ -217,8 +235,9 @@ function stated({ settings = null, app, root } = {}) {
   const profileText = source === 'saved' ? `stack profile ${profile} (saved for ${appLabel(app)})`
     : source === 'app' ? `stack profile ${profile} (from ${appLabel(app)})` : `no stack profile yet for ${appLabel(app)}`;
   // `text` holds the values; `ask` the one step left where this app has no profile, else null.
-  const lanesText = lanes === UNCAPPED ? 'no live-lane cap' : `${lanes} live lane${lanes === 1 ? '' : 's'}`;
-  return { live_lanes: lanes, stack_profile: profile, source, text: `${lanesText} (${lanesSource}), ${profileText}`, ask: source ? null : askProfile(app) };
+  const drift = laneDrift(settings, root);
+  const driftText = drift ? `; saved as ${drift.from}, outside 1 to ${MAX_LANES}, so the next controller takeover rewrites it to ${drift.to}` : '';
+  return { live_lanes: lanes, stack_profile: profile, source, text: `${lanes} live lane${lanes === 1 ? '' : 's'} (${lanesSource}${driftText}), ${profileText}`, ask: source ? null : askProfile(app) };
 }
 
 // The lines rendered from the settings: the project instructions' lines and the GATE ROUTE memory line.
@@ -259,10 +278,10 @@ function localFile(repositoryId, registryOptions = {}) {
   return path.join(require('./toolkit-user-state.cjs').userStateDirectory(registryOptions), LOCAL_DIR, `${repositoryId}.json`);
 }
 
-// Toolkit's default settings: { live_lanes, guidance }, live_lanes being no cap.
+// Toolkit's default settings: { live_lanes, guidance }, live_lanes being MAX_LANES.
 function defaultSettings(root = path.resolve(__dirname, '..', '..')) {
   const value = JSON.parse(fs.readFileSync(path.join(root, DEFAULT_REL), 'utf8'));
-  if (value.schema !== DEFAULT_SCHEMA || !lanesValue(value.live_lanes) || !GUIDANCE.test(String(value.guidance || ''))) {
+  if (value.schema !== DEFAULT_SCHEMA || !inRange(value.live_lanes) || !GUIDANCE.test(String(value.guidance || ''))) {
     throw new SettingsError('SETTINGS_INVALID', 'Toolkit\'s default controller settings file is not readable.');
   }
   return { live_lanes: value.live_lanes, guidance: value.guidance };
@@ -303,9 +322,9 @@ function localSettings({ repositoryId, repository, registryOptions = {}, storeTe
   return { file, settings: next, made };
 }
 
-// The lane cap this computer's settings give `repository`, for a local check that must never write: the
-// owner's count, UNCAPPED for no cap (Toolkit's default, with no file or no number the owner said), or null
-// for a file that cannot be used: damaged, or another repository's. Never throws.
+// The lane cap this computer's settings give `repository`, for a local check that must never write: 1 to
+// MAX_LANES, the owner's count as it reads (lanesFrom) or Toolkit's default with no file or no number the owner
+// said, or null for a file that cannot be used: damaged, or another repository's. Never throws.
 function liveLanes({ repositoryId, repository, registryOptions = {} }) {
   try {
     let bytes = null;
@@ -414,6 +433,24 @@ class ControllerSettings {
     replaceFile(this.#file, bytes, text);
     return { changed, settings: next, ...renderLines(next) };
   }
+
+  // Rewrites a live lanes value outside 1 to MAX_LANES to the number it reads as (laneDrift), on the owner's
+  // decision (DRIFT_SAID, kept as the change's words), writes once and reads back. Returns { from, to }, or
+  // null when the file is missing or already in range. Only the controller writes (refusedSession).
+  fixDrift() {
+    const refused = refusedSession(this.#environment);
+    if (refused) throw new SettingsError('SETTINGS_ROLE', `${refused} cannot change controller settings: only the controller does, on the owner's word.`);
+    const bytes = this.#bytes();
+    const before = bytes && readSettings(bytes, this.#profiles);
+    const drift = laneDrift(before);
+    if (!drift) return null;
+    const next = { ...JSON.parse(JSON.stringify(before)), live_lanes: drift.to };
+    next.changes = [...next.changes, { at: this.#now().toISOString(), keys: ['live_lanes'], owner_said: DRIFT_SAID }].slice(-MAX_CHANGES);
+    const text = Buffer.from(toText(next));
+    readSettings(text, this.#profiles);
+    replaceFile(this.#file, bytes, text);
+    return drift;
+  }
 }
 
 function parseArgs(argv) {
@@ -445,8 +482,8 @@ function parseArgs(argv) {
       if (!APP.test(text)) throw new SettingsError('SETTINGS_ARGUMENTS', '--app is the app\'s name in lowercase letters, digits and hyphens, such as claude-code or codex.');
       options.changes.app = text;
     } else if (flag === '--live-lanes') {
-      if (!/^[1-9]$/.test(text) && text !== UNCAPPED) throw new SettingsError('SETTINGS_ARGUMENTS', `--live-lanes is a whole number from 1 to ${MAX_LANES}, or ${UNCAPPED} for no cap.`);
-      options.changes.live_lanes = text === UNCAPPED ? UNCAPPED : Number(text);
+      if (!/^[1-9]$/.test(text)) throw new SettingsError('SETTINGS_ARGUMENTS', `--live-lanes is a whole number from 1 to ${MAX_LANES}; there is no no-cap value.`);
+      options.changes.live_lanes = Number(text);
     } else if (flag === '--placement') throw new SettingsError('SETTINGS_ARGUMENTS', '--placement is retired: where gates run is not a setting, they prefer Remote Control, then cloud (the owner\'s rule). --device and --folder still name where a Remote Control gate opens.');
     else if (flag === '--device') options.changes.device = text === 'none' ? null : text;
     else if (flag === '--folder') options.changes.folder = text === 'none' ? null : text;
@@ -468,7 +505,7 @@ function hereUnread(state) {
   if (state.state === 'UNAVAILABLE') return 'Toolkit could not read this repository\'s governance here because GitHub could not be checked: the next controller takeover once it can be checked makes them';
   return 'Toolkit could not read this repository\'s governance here because its programme file on the default branch is not valid: the next controller takeover after it is fixed makes them';
 }
-const USAGE = 'Usage: toolkit-controller-settings.cjs show|render|set --here|--file <settings.json> [set: --owner-said "<words>" and --repository, --live-lanes <1-9|uncapped>, --stack-profile [--app], --device or --folder] [--json]';
+const USAGE = 'Usage: toolkit-controller-settings.cjs show|render|set --here|--file <settings.json> [set: --owner-said "<words>" and --repository, --live-lanes <1-9>, --stack-profile [--app], --device or --folder] [--json]';
 
 function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = process.stderr, environment = process.env, now, cwd = process.cwd(), registryOptions = {} } = {}) {
   let options;
@@ -514,5 +551,5 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
   }
 }
 
-module.exports = Object.freeze({ APP_PROFILES, MAX_LANES, UNCAPPED, ControllerSettings, DEFAULT_REL, defaultSettings, deviceName, gatePin, lanesFrom, liveLanes, localFile, localSettings, profileFor, readSettings, refusedSession, renderLines, replaceFile, stated, storePath, main });
+module.exports = Object.freeze({ APP_PROFILES, MAX_LANES, UNCAPPED, ControllerSettings, DEFAULT_REL, clampLanes, defaultSettings, deviceName, gatePin, laneDrift, lanesFrom, liveLanes, localFile, localSettings, profileFor, readSettings, refusedSession, renderLines, replaceFile, stated, storePath, main });
 if (require.main === module) process.exitCode = main();

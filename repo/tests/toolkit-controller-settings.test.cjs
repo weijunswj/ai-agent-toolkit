@@ -97,11 +97,11 @@ test('row 1: live lanes change in the file, and the rendered project lines and G
 test('show states the live lanes and the stack profile with where each comes from, with or without a file', t => {
   const file = path.join(scratch(t), 'settings.json');
   const first = text => text.split('\n')[0];
-  assert.equal(first(cli(['show', '--file', file], { environment: CLAUDE }).out), 'Controller settings: no live-lane cap (Toolkit\'s default), stack profile owner-claude (from Claude Code).');
-  assert.equal(first(cli(['show', '--file', file], { environment: CODEX }).out), 'Controller settings: no live-lane cap (Toolkit\'s default), stack profile owner-gpt (from Codex).');
-  assert.equal(first(cli(['show', '--file', file], { environment: {} }).out), 'Controller settings: no live-lane cap (Toolkit\'s default), no stack profile yet for an app Toolkit cannot name by its markers; ask the owner once which stack profile the controller uses in an app Toolkit cannot name by its markers, then save their answer with toolkit-controller-settings.cjs set --here --stack-profile <id> --app <this app\'s name> --owner-said "<their words>".');
+  assert.equal(first(cli(['show', '--file', file], { environment: CLAUDE }).out), 'Controller settings: 9 live lanes (Toolkit\'s default), stack profile owner-claude (from Claude Code).');
+  assert.equal(first(cli(['show', '--file', file], { environment: CODEX }).out), 'Controller settings: 9 live lanes (Toolkit\'s default), stack profile owner-gpt (from Codex).');
+  assert.equal(first(cli(['show', '--file', file], { environment: {} }).out), 'Controller settings: 9 live lanes (Toolkit\'s default), no stack profile yet for an app Toolkit cannot name by its markers; ask the owner once which stack profile the controller uses in an app Toolkit cannot name by its markers, then save their answer with toolkit-controller-settings.cjs set --here --stack-profile <id> --app <this app\'s name> --owner-said "<their words>".');
   assert.equal(set(file, [...FIRST, '--owner-said', 'set it up']).code, 0);
-  assert.equal(first(cli(['show', '--file', file], { environment: CLAUDE }).out), 'Controller settings: no live-lane cap (Toolkit\'s default), stack profile owner-claude (from Claude Code).', 'the owner gave no number');
+  assert.equal(first(cli(['show', '--file', file], { environment: CLAUDE }).out), 'Controller settings: 9 live lanes (Toolkit\'s default), stack profile owner-claude (from Claude Code).', 'the owner gave no number');
   // The owner says the number that is also the default: it is theirs now.
   assert.equal(set(file, ['--live-lanes', '1', '--owner-said', 'one lane'], { now: DAY('2026-11-26') }).code, 0);
   assert.equal(set(file, ['--stack-profile', 'owner-gpt', '--owner-said', 'gpt in claude code'], { environment: CLAUDE }).code, 0);
@@ -115,37 +115,43 @@ test('show states the live lanes and the stack profile with where each comes fro
   assert.deepEqual(stored(file).said.live_lanes, { at: '2026-11-27T08:00:00.000Z', owner_said: 'lanes 3' });
 });
 
-// INT-TK421-1673: the owner wants no lane cap, only builds waiting while more than 8 PRs are open, but the
-// settings stopped at 9 live lanes, so checks fired above 9. The owner can now say "no cap":
-// `--live-lanes uncapped` stores the one word `uncapped`, show and liveLanes say so, and a number above 9
-// is still refused. Red on cac1ca1: `--live-lanes uncapped` was refused as not a number from 1 to 9.
-test('no lane cap: set --live-lanes uncapped stores it, show and liveLanes say there is no cap, and a count above 9 is still refused', t => {
+// INT-TK1808-6 (#1808 row 185): the lane cap is 1 to 9, 9 by default; there is no no-cap value. A saved number
+// outside 1 to 9, or the retired `uncapped` word, reads as 1 or 9, show says so, and the takeover rewrites it
+// (fixDrift) with the owner's decision as its words. Red on 5c7124e: `--live-lanes uncapped` was stored and read
+// as no cap, and a file holding 12 could not be read at all.
+test('red-first (#1808 row 185): live lanes are 1 to 9, 9 by default; a saved value outside that reads as 1 or 9 and the takeover rewrites it', t => {
   const file = settingsFile(t);
-  const changed = set(file, ['--live-lanes', 'uncapped', '--owner-said', 'its supposed to be uncapped'], { now: DAY('2026-12-09') });
-  assert.equal(changed.code, 0, changed.err);
-  assert.match(changed.out, /^Changed and read back: live_lanes\.$/m);
-  assert.equal(stored(file).live_lanes, 'uncapped');
-  assert.deepEqual(stored(file).said.live_lanes, { at: '2026-12-09T08:00:00.000Z', owner_said: 'its supposed to be uncapped' });
-  const shown = JSON.parse(cli(['show', '--file', file, '--json'], { environment: CLAUDE }).out);
-  assert.equal(shown.stated.live_lanes, 'uncapped');
-  assert.equal(shown.stated.text, 'no live-lane cap (the owner), stack profile owner-claude (from Claude Code)');
-  assert.match(cli(['show', '--file', file], { environment: CLAUDE }).out, /^Controller settings: no live-lane cap \(the owner\), stack profile owner-claude \(from Claude Code\)\.$/m);
-  // The rendered lines still only point to the file.
-  assert.deepEqual(render(file).project_lines[0], POINTER);
-  // The local reader the checks use hands back the word, never a number or null.
-  const home = scratch(t);
-  const registryOptions = { userHome: home, testOnly: true };
-  const made = settingsModule.localSettings({ repositoryId: 'repo-id-uncapped', repository: 'example-owner/example-repo', registryOptions });
-  assert.equal(set(made.file, ['--live-lanes', 'uncapped', '--owner-said', 'no cap']).code, 0);
-  assert.equal(settingsModule.liveLanes({ repositoryId: 'repo-id-uncapped', repository: 'example-owner/example-repo', registryOptions }), 'uncapped');
-  // A number again puts a cap back; anything else stays refused.
-  assert.equal(set(file, ['--live-lanes', '4', '--owner-said', 'four lanes']).code, 0);
-  assert.equal(stored(file).live_lanes, 4);
-  for (const word of ['10', '0', 'Uncapped', 'none', 'unlimited', 'uncapped ', '-1']) {
+  for (const word of ['uncapped', '10', '0', 'Uncapped', 'none', 'unlimited', '4 ', '-1']) {
     const refused = set(file, ['--live-lanes', word, '--owner-said', 'lanes']);
     assert.equal(refused.code, 2, word);
-    assert.match(refused.err, /^--live-lanes is a whole number from 1 to 9, or uncapped for no cap\.$/m, word);
+    assert.match(refused.err, /^--live-lanes is a whole number from 1 to 9; there is no no-cap value\.$/m, word);
   }
+  assert.equal(set(file, ['--live-lanes', '4', '--owner-said', 'four lanes']).code, 0);
+  assert.equal(stored(file).live_lanes, 4);
+  const said = { at: '2026-12-09T08:00:00.000Z', owner_said: 'its supposed to be uncapped' };
+  for (const [saved, reads] of [['uncapped', 9], [12, 9], [0, 1], [-3, 1]]) {
+    const old = JSON.parse(fs.readFileSync(file, 'utf8'));
+    fs.writeFileSync(file, pretty({ ...old, live_lanes: saved, said: { ...old.said, live_lanes: said } }));
+    const shown = JSON.parse(cli(['show', '--file', file, '--json'], { environment: CLAUDE }).out);
+    assert.equal(shown.stated.live_lanes, reads, String(saved));
+    assert.equal(shown.stated.text, `${reads} live lane${reads === 1 ? '' : 's'} (the owner; saved as ${saved}, outside 1 to 9, so the next controller takeover rewrites it to ${reads}), stack profile owner-claude (from Claude Code)`);
+    const fixed = new settingsModule.ControllerSettings({ file, environment: {}, now: () => new Date('2026-12-21T08:00:00.000Z') }).fixDrift();
+    assert.deepEqual(fixed, { from: saved, to: reads }, String(saved));
+    assert.equal(stored(file).live_lanes, reads);
+    assert.deepEqual(stored(file).changes.at(-1), { at: '2026-12-21T08:00:00.000Z', keys: ['live_lanes'], owner_said: "Toolkit's rule (the owner's): live lanes outside 1 to 9 are rewritten to 1 or 9" });
+    assert.deepEqual(stored(file).said.live_lanes, said, 'the owner\'s own words stay');
+    assert.equal(new settingsModule.ControllerSettings({ file, environment: {} }).fixDrift(), null, 'in range: nothing to rewrite');
+  }
+  // A chat that is not the controller rewrites nothing.
+  assert.throws(() => new settingsModule.ControllerSettings({ file, environment: { TOOLKIT_GATE_ROLE: 'G1' } }).fixDrift(), error => error.code === 'SETTINGS_ROLE');
+  // The local reader the checks use hands back the number, never a word.
+  const home = scratch(t);
+  const registryOptions = { userHome: home, testOnly: true };
+  const made = settingsModule.localSettings({ repositoryId: 'repo-id-capped', repository: 'example-owner/example-repo', registryOptions });
+  assert.equal(settingsModule.liveLanes({ repositoryId: 'repo-id-capped', repository: 'example-owner/example-repo', registryOptions }), 9, 'Toolkit\'s default');
+  const old = JSON.parse(fs.readFileSync(made.file, 'utf8'));
+  fs.writeFileSync(made.file, pretty({ ...old, live_lanes: 'uncapped', said: { live_lanes: said }, changes: [{ at: said.at, keys: ['live_lanes'], owner_said: said.owner_said }] }));
+  assert.equal(settingsModule.liveLanes({ repositoryId: 'repo-id-capped', repository: 'example-owner/example-repo', registryOptions }), 9);
 });
 
 // INT-TK421-1513: the stack profile follows the app the controller runs in, never asked where the app
@@ -348,8 +354,6 @@ test('the settings reader is default-deny: unknown keys, types, characters and f
     ['prototype key', JSON.parse(`{"__proto__":{},${JSON.stringify(good).slice(1)}`)],
     ['other schema', { ...good, schema: 'toolkit.controller-settings.v2' }],
     ['lanes as text', { ...good, live_lanes: '2' }],
-    ['lanes zero', { ...good, live_lanes: 0 }],
-    ['lanes ten', { ...good, live_lanes: 10 }],
     ['lanes one and a half', { ...good, live_lanes: 1.5 }],
     ['no cap in another case', { ...good, live_lanes: 'Uncapped' }],
     ['no cap as another word', { ...good, live_lanes: 'none' }],
@@ -390,8 +394,10 @@ test('the settings reader is default-deny: unknown keys, types, characters and f
     ['empty', ''],
   ]) assert.equal(read(form), false, name);
   assert.equal(read(Buffer.concat([bytes.subarray(0, 20), Buffer.from([0xe9]), bytes.subarray(20)])), false, 'not UTF-8');
-  // The one word for no cap reads (INT-TK421-1673); every hostile value in its place does not.
-  assert.equal(read(pretty({ ...good, live_lanes: 'uncapped' })), true, 'no cap');
+  // The retired no-cap word and a number outside 1 to 9 still read, as 9 or 1, so the takeover can rewrite them
+  // (INT-TK1808-6); every hostile value in their place does not.
+  assert.equal(read(pretty({ ...good, live_lanes: 'uncapped' })), true, 'the retired no-cap word');
+  for (const lanes of [0, 10, 12, -3]) assert.equal(read(pretty({ ...good, live_lanes: lanes })), true, `${lanes}, outside 1 to 9`);
   hostile.expectDefaultDeny(assert, value => read(pretty({ ...good, live_lanes: value })), hostile.shapes.filter(shape => typeof shape.text === 'string' && shape.text.length < 4000));
 });
 
@@ -481,24 +487,24 @@ test('this computer\'s settings file: made from the default or the store copy, n
   assert.ok(where.startsWith(home), 'inside the fake home');
   assert.throws(() => settingsModule.localFile('../escape', registryOptions), error => error.code === 'SETTINGS_ARGUMENTS');
   const lanes = (id, repository = 'example-owner/example-repo') => settingsModule.liveLanes({ repositoryId: id, repository, registryOptions });
-  assert.equal(lanes('repo-id-one'), 'uncapped', 'none yet: Toolkit\'s default, no cap');
-  // Made from the default: no lane cap, the guidance text, no profile (it follows the app), nothing said.
+  assert.equal(lanes('repo-id-one'), 9, 'none yet: Toolkit\'s default');
+  // Made from the default: 9 lanes, the guidance text, no profile (it follows the app), nothing said.
   const made = settingsModule.localSettings({ repositoryId: 'repo-id-one', repository: 'example-owner/example-repo', registryOptions });
   assert.equal(made.made, 'default');
   const value = stored(made.file);
-  assert.deepEqual([value.live_lanes, value.stack_profile, value.said, value.changes], ['uncapped', undefined, {}, []]);
+  assert.deepEqual([value.live_lanes, value.stack_profile, value.said, value.changes], [9, undefined, {}, []]);
   assert.equal(value.guidance, settingsModule.defaultSettings().guidance);
   assert.equal(render(made.file).gate_route, ROUTE);
-  assert.equal(lanes('repo-id-one'), 'uncapped');
-  // A file an older Toolkit made holds its old default of 1, which the owner never said: no cap too, shown as
+  assert.equal(lanes('repo-id-one'), 9);
+  // A file an older Toolkit made holds its old default of 1, which the owner never said: 9 lanes too, shown as
   // Toolkit's default, and the next change of any setting leaves today's default in its place. A 1 the owner
   // said stays (INT-TK421-1738 point 4). Red on 8e3bcb7: the old default capped this computer at 1.
   const aged = settingsModule.localFile('repo-id-aged', registryOptions);
   fs.writeFileSync(aged, pretty({ ...value, live_lanes: 1 }));
-  assert.equal(lanes('repo-id-aged'), 'uncapped');
-  assert.match(cli(['show', '--file', aged], { environment: CLAUDE }).out, /^Controller settings: no live-lane cap \(Toolkit's default\), /);
+  assert.equal(lanes('repo-id-aged'), 9);
+  assert.match(cli(['show', '--file', aged], { environment: CLAUDE }).out, /^Controller settings: 9 live lanes \(Toolkit's default\), /);
   assert.equal(set(aged, ['--device', 'work-pc', '--owner-said', 'this pc']).code, 0);
-  assert.deepEqual([stored(aged).live_lanes, stored(aged).said.live_lanes], ['uncapped', undefined]);
+  assert.deepEqual([stored(aged).live_lanes, stored(aged).said.live_lanes], [9, undefined]);
   assert.equal(set(aged, ['--live-lanes', '1', '--owner-said', 'one lane']).code, 0);
   assert.equal(lanes('repo-id-aged'), 1, 'the owner\'s own 1');
   assert.equal(lanes('repo-id-one', 'example-owner/other'), null, 'another repository\'s file is not used');
@@ -597,7 +603,7 @@ test('--here with no file names, for each governance state that is not ENABLED, 
     assert.equal(shown.code, 0, item.name);
     assert.match(shown.out, new RegExp(`^No controller settings file on this computer yet: ${quote(item.show || item.words)}\\.$`, 'm'), item.name);
     // The values are stated alike, governed or not (an ungoverned takeover runs this same show).
-    assert.match(shown.out, /^Controller settings: no live-lane cap \(Toolkit's default\), no stack profile yet for /, item.name);
+    assert.match(shown.out, /^Controller settings: 9 live lanes \(Toolkit's default\), no stack profile yet for /, item.name);
     if (item.words) assert.doesNotMatch(`${changed.err}${shown.out}`, /governance is not on/, `${item.name}: Toolkit could not tell, so it does not say governance is off`);
     assert.equal(fs.existsSync(settingsModule.localFile(state.repository_id, registryOptions)), false, `${item.name}: nothing is written`);
   }

@@ -524,8 +524,8 @@ test('show --queue lists the gate chats working now against this computer\'s lan
   assert.deepEqual((({ next, more, then }) => [next, more, then])(show(3, true).queue), [2, true, 4]);
   assert.match(show(3), / Next: another conflict-free slice of #2 beside its running one, if it has one, then #4\.$/m);
   assert.match(show(2), /^Gate chats working now: #2 G1 \(1; cap: 2 at once\)\.\nReviews that go first: #3 \(a finished build waits\)\.$/m);
-  assert.match(show('uncapped'), /^Gate chats working now: #2 G1 \(1; cap: no cap\)\.$/m);
-  assert.match(show(null), /^Gate chats working now: #2 G1 \(1; cap: no cap\)\.$/m, 'with no settings there is no cap');
+  assert.match(show(9), /^Gate chats working now: #2 G1 \(1; cap: 9 at once\)\.$/m);
+  assert.match(show(null), /^Gate chats working now: #2 G1 \(1; cap: no cap\)\.$/m, 'with no settings home (the cloud sweep) there is no cap yet');
   fs.writeFileSync(settings.localFile(home.repositoryId, home.registryOptions), 'damaged');
   assert.match(show(null, false, home), /^Gate chats working now: #2 G1 \(1; cap: not known \(the controller settings file on this computer cannot be used\)\)\.$/m);
 });

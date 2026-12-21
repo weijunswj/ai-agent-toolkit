@@ -1963,13 +1963,13 @@
             36,
             37
           ],
-          "live": "uncapped"
+          "live": 9
         }
       },
       "expect": {
         "decision": "deny",
         "context_contains": [
-          "Free lanes while a merge waits for the owner (1):\n- no lane cap (1 in use) while PR #2 waits only for the owner's merge card: start #6, the lowest queue number that can start (a task that waits"
+          "Free lanes while a merge waits for the owner (1):\n- 8 of 9 lanes free (1 in use) while PR #2 waits only for the owner's merge card: start #6, the lowest queue number that can start (a task that waits"
         ],
         "context_excludes": [
           "Free build slots",
@@ -2150,14 +2150,14 @@
             35,
             36
           ],
-          "live": "uncapped"
+          "live": 9
         },
         "landing": "ready_owner"
       },
       "expect": {
         "decision": "deny",
         "context_contains": [
-          "Free lanes while a merge waits for the owner (1):\n- no lane cap (8 in use) while PR #2 waits only for the owner's merge card: start #6, the lowest queue number that can start (a task that waits"
+          "Free lanes while a merge waits for the owner (1):\n- 1 of 9 lanes free (8 in use) while PR #2 waits only for the owner's merge card: start #6, the lowest queue number that can start (a task that waits"
         ],
         "context_excludes": [
           "Free build slots",
@@ -12206,7 +12206,7 @@
           ],
           "builds": [],
           "working": [],
-          "live": "uncapped"
+          "live": 9
         }
       },
       "expect": {
@@ -12218,7 +12218,7 @@
       "note": "Task #41 is not at work and has no build: the free build slot names it ahead of the queue picks #6 and #9.",
       "status": "pass"
     },
-    {"id": "GOV.owed-check-closed-governance-task-is-not-named-first", "source": "PR 2186 G2 L6 on #1546: a task closed since the last governance table was still named first for a lane", "hosts": ["claude"], "event": "Stop", "payload": {"stop_hook_active": false}, "kind": "hostile", "fixture": {"repo": {"governance": "enabled", "name": "owed"}, "transcript": [{"type": "assistant", "timestamp": "{now}", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_owed_1", "name": "Bash", "input": {"command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"}}]}}], "attention_net": [], "governance_parts": {"owed": [{"label": "Dependabot auto-merge", "who": "your controller fixes this: task #41"}], "closed": [41]}, "lanes": {"in_use": 0, "picks": [6, 9], "builds": [], "working": [], "live": "uncapped"}}, "expect": {"decision": "deny", "context_contains": ["fill from the lowest queue number that can start: #6, then #9"], "context_excludes": ["as governance waits on"]}, "note": "The last table here still names task #41, which GitHub shows closed: the free build slots go to the queue picks.", "status": "pass"},
+    {"id": "GOV.owed-check-closed-governance-task-is-not-named-first", "source": "PR 2186 G2 L6 on #1546: a task closed since the last governance table was still named first for a lane", "hosts": ["claude"], "event": "Stop", "payload": {"stop_hook_active": false}, "kind": "hostile", "fixture": {"repo": {"governance": "enabled", "name": "owed"}, "transcript": [{"type": "assistant", "timestamp": "{now}", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_owed_1", "name": "Bash", "input": {"command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"}}]}}], "attention_net": [], "governance_parts": {"owed": [{"label": "Dependabot auto-merge", "who": "your controller fixes this: task #41"}], "closed": [41]}, "lanes": {"in_use": 0, "picks": [6, 9], "builds": [], "working": [], "live": 9}}, "expect": {"decision": "deny", "context_contains": ["fill from the lowest queue number that can start: #6, then #9"], "context_excludes": ["as governance waits on"]}, "note": "The last table here still names task #41, which GitHub shows closed: the free build slots go to the queue picks.", "status": "pass"},
     {"id": "GOV.owed-check-names-a-paused-lane-until-resumed", "source": "PR 2186 G2 L3 on #1546: nothing remembered a lane paused for governance work, so nothing said to start it again", "hosts": ["claude"], "event": "Stop", "payload": {"stop_hook_active": false}, "kind": "hostile", "fixture": {"repo": {"governance": "enabled", "name": "owed"}, "transcript": [{"type": "assistant", "timestamp": "{now}", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_owed_1", "name": "Bash", "input": {"command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"}}]}}], "attention_net": [], "governance_parts": {"owed": [{"label": "Dependabot auto-merge", "who": "your controller fixes this: task #41"}], "paused": [{"issue": 5, "for": 41, "because": "governance goes first"}]}, "lanes": {"in_use": 2, "picks": [6], "builds": [5, 8], "working": [{"issue": 5, "session": "fixture-chat-a", "queue": 7}, {"issue": 8, "session": "fixture-chat-b", "queue": 3}], "live": 2}}, "expect": {"decision": "deny", "context_contains": ["Lanes paused for governance work", "for #41 (governance goes first)"], "context_excludes": ["Governance work waits for a lane"]}, "note": "Lane #5 is paused for #41 with its reason: the stop names it, and no second lane is named to pause for the same task.", "status": "pass"},
     {
       "id": "GOV.owed-check-pauses-the-highest-queue-lane-for-governance",
