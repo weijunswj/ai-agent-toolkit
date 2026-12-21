@@ -52,11 +52,12 @@ class Computer {
       hub_version: '', update_report_retention_days: 7, repo_path: 'C:\\work\\toolkit', ...extra };
   }
 
-  start(app, context, { checksum = `${app}-files`, open = false, after = 1 } = {}) {
+  // `nextReportPath` picks the report's file; by default its name holds the real second, as on a computer.
+  start(app, context, { checksum = `${app}-files`, open = false, after = 1, nextReportPath } = {}) {
     this.#minute += after;
     const result = maybeWriteUpdateReport({
       args: { hook: true, repoUpdateNow: false, openUpdateReport: open, suppressUpdateReport: false, syncSource: app },
-      hubPath: 'unused', state: this.state, checksum,
+      hubPath: 'unused', state: this.state, checksum, ...(nextReportPath ? { nextReportPath } : {}),
       context: { ...context, timestamp: new Date(Date.UTC(2026, 11, 16, 1, this.#minute)).toISOString() },
       openReport: (reportPath) => { this.opened.push(reportPath); return { ok: true }; },
     });
@@ -402,7 +403,11 @@ const lateInstall = checked({ status: 'action-required', outOfTime: true, checks
 const LATE_CHECKS = [
   ['the update checks', CLAUDE, lateUpdate(), repoFailure('validation-failed', `${RAW} check`, { toCommit: COMMIT_B }), /checks on its own files ran out of time/, /checks on its own files keep running out of time/, /checks on its own files did not pass/],
   ['the install check', CLAUDE, lateInstall, checked({ status: 'action-required', checks: [], actions: [`${RAW} no result`] }), /check of its own installation ran out of time/, /check of its own installation keeps running out of time/, /could not check its own installation/],
-  ['the checks before the Codex copy is refreshed', CODEX, { ...codexCopy('refresh-out-of-time'), nativePluginCache: { status: 'refresh-out-of-time', errors: [LATE] } }, codexCopy('refresh-failed'), /copy in Codex ran out of time/, /copy in Codex keep running out of time/, /could not update its copy in Codex/],
+  ['the Codex copy update', CODEX, { ...codexCopy('refresh-out-of-time'), nativePluginCache: { status: 'refresh-out-of-time', errors: [LATE] } }, codexCopy('refresh-failed'), /ran out of time while it updated its copy in Codex/, /keeps running out of time while it updates its copy in Codex/, /could not update its copy in Codex/],
+  // PR 2216 G2 L3 (#1005): the hub sync and the git steps only ran out of time, but were told as failures, opened a
+  // window and asked the owner to act at once (a slow fetch blamed the internet connection). Red before: each.
+  ['the hub sync', CLAUDE, repoFailure('sync-out-of-time', LATE, { toCommit: COMMIT_B }), repoFailure('sync-delegation-failed', `${RAW} last step`, { toCommit: COMMIT_B }), /last step of its update ran out of time/, /last step of its update keeps running out of time/, /last step of its update did not finish/],
+  ['a git step of the update', CLAUDE, repoFailure('git-out-of-time', LATE), skipped(REPO_ERRORS.FETCH_FAILED), /update ran out of time/, /update keeps running out of time/, /could not check for updates/],
 ];
 
 for (const [name, app, late, failed, happened, keeps, didFail] of LATE_CHECKS) {
@@ -429,7 +434,8 @@ for (const [name, app, late, failed, happened, keeps, didFail] of LATE_CHECKS) {
     const spent = computer.start(app, late, { after: 60 });
     assert.deepEqual(computer.opened, [spent.reportPath]);
     assert.match(field(topOf(spent.text), 'What happened'), keeps);
-    assert.match(field(topOf(spent.text), 'What to do'), /^Close the programs you are not using, then start a new session\.$/);
+    // A git step may also wait on the network.
+    assert.match(field(topOf(spent.text), 'What to do'), /^(?:Check your internet connection\. )?Close the programs you are not using, then start a new session\.$/);
     assert.match(topOf(spent.text), /^If that does not help, paste this line to your AI agent:$/m);
     assert.match(spent.line, /action needed \(6 session starts in a row since 2026-12-16\).* Tell the owner before other work\.$/);
     assert.match(computer.start(app, late).line, /action needed \(7 session starts/);
@@ -468,6 +474,9 @@ const HELD = [
   ['a problem both apps share, then the update checks late in the other app', CLAUDE, checked(failingCheck('antigravity-skills')), lateUpdate(), /could not refresh its skills in Antigravity/, CODEX],
   ['a failed hub sync, then the update checks late', CLAUDE, STEPS_AT_END(), lateUpdate(), /the last step of its update did not finish/],
   ['an error at an unknown step, then the update checks late', CLAUDE, skipped('read current branch failed: fatal: the index file is damaged'), lateUpdate(), /update did not finish/],
+  // A git step out of time may be any of them, so it proves none passed: an earlier one's failure stays open.
+  ['a changed folder, then a git step late', CLAUDE, skipped(REPO_ERRORS.DIRTY), repoFailure('git-out-of-time', LATE), /files in its own folder were changed/],
+  ['a fetch that failed, then a git step late', CLAUDE, skipped(REPO_ERRORS.FETCH_FAILED), repoFailure('git-out-of-time', LATE), /could not check for updates/],
 ];
 for (const [name, app, failure, late, happened, other = app] of HELD) {
   test(`a failure this start did not look at again is still named: ${name}`, () => {
@@ -507,6 +516,41 @@ for (const [name, app, failure, late, happened, other = app] of HELD) {
 // The whole install check passing, with the check that failed among those that looked.
 function passingWith(failure) { return installCheck([], { looked: ['install-check', ...CHECKS, ...(failure.installCheck?.looked || [])] }); }
 function STEPS_AT_END() { return repoFailure('sync-delegation-failed', `${RAW} last step`, { toCommit: COMMIT_B }); }
+
+test('a git step out of time is closed by a start that got past every git step, and by no earlier stop', () => {
+  const late = repoFailure('git-out-of-time', LATE);
+  const open = (computer) => Object.keys(computer.state.open_action_report || {});
+  for (const [past, closes] of [[skipped(REPO_ERRORS.FETCH_FAILED), false], [skipped(REPO_ERRORS.MERGE_FAILED), false], [lateUpdate(), true], [STEPS_AT_END(), true]]) {
+    const computer = new Computer();
+    computer.start(CLAUDE, late);
+    computer.start(CLAUDE, past);
+    assert.equal(open(computer).includes('update:git-out-of-time'), !closes, `${past.repo.status} ${past.repo.error}`);
+  }
+});
+
+// PR 2216 G2 L4 (#1005): a late start wrote a new report for a failure whose report had been deleted by hand, and
+// moved the record to it, though that report says only where the details were; a later start that found the same
+// failure then never wrote its details again. Red before: the record pointed at the new report.
+test('a failure a late start did not look at keeps its own report, so a deleted one is written again', () => {
+  const folder = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'toolkit-deleted-report-'));
+  let made = 0;
+  // A new file for every report, as reports written a second or more apart get.
+  const nextReportPath = () => path.join(folder, `toolkit-update-${++made}.md`);
+  for (const late of [lateUpdate(), lateInstall, repoFailure('sync-out-of-time', LATE), repoFailure('git-out-of-time', LATE)]) {
+    const computer = new Computer();
+    const first = computer.start(CLAUDE, checked(failingCheck('plugin')), { nextReportPath });
+    const record = () => computer.state.open_action_report['claude-plugin:check:plugin'].path;
+    fs.rmSync(first.reportPath);
+    const second = computer.start(CLAUDE, late, { nextReportPath });
+    assert.match(second.line, /safety checks may be off/);
+    assert.equal(record(), first.reportPath, 'the record still names the report that held the details');
+    const third = computer.start(CLAUDE, checked(failingCheck('plugin')), { nextReportPath });
+    assert.ok(third.reportPath, 'the start that looks again writes a report');
+    assert.ok(third.text.includes(`${RAW} action for plugin`), 'with the details');
+    assert.equal(record(), third.reportPath);
+    assert.equal(computer.opened.length, 1, 'no second window');
+  }
+});
 
 test('a late check in one app still says nothing about the other app\'s own failure', () => {
   const computer = new Computer();
@@ -635,6 +679,50 @@ test('a check that hangs on a busy computer is told as out of time, at a session
     assert.equal(failed.state.last_repo_update_status, 'validation-failed', failed.stdout + failed.stderr);
     assert.match(failed.stdout, /action needed .*did not pass.* Tell the owner before other work\.$/m);
   }
+});
+
+// PR 2216 G2 L3 (#1005): a hub sync stopped at its limit was told as a failure, with a window and "Tell the owner".
+// The real bridge and a real sync stopped by a limit of a few milliseconds, set by a module loaded before the bridge.
+// Red before: the run was recorded as sync-delegation-failed.
+const SHORT_SYNC_LIMIT = `'use strict';
+const children = require('node:child_process');
+const { spawnSync } = children;
+children.spawnSync = (program, args, options) => {
+  const sync = Array.isArray(args) && args.includes('--skip-repo-auto-update');
+  return spawnSync(program, args, sync && process.env.TEST_SYNC_LIMIT ? { ...options, timeout: Number(process.env.TEST_SYNC_LIMIT) } : options);
+};
+`;
+test('a hub sync that runs out of time is told as out of time, and the next start runs it again and closes it', () => {
+  const fixture = createRepoAutoUpdateFixture();
+  const hub = path.join(fixture.root, 'hub', 'current');
+  const preload = path.join(fixture.root, 'short-sync-limit.cjs');
+  writeFile(preload, SHORT_SYNC_LIMIT);
+  writeFile(path.join(fixture.upstream, 'repo', 'scripts', 'validate-toolkit.cjs'), HANGING_CHECK);
+  commitAll(fixture.upstream, 'update');
+  git(fixture.upstream, ['push', 'origin', 'main']);
+  const setup = run(['--hub', hub, '--repo-path', fixture.repo, '--repo-remote', fixture.origin, '--enable-auto-sync', '--write'], { env: isolatedHomeEnv(fixture.root, { PATH: process.env.PATH }) });
+  assert.equal(setup.status, 0, setup.stderr);
+  const start = (extra = {}) => {
+    const result = spawnSync(process.execPath, ['--require', preload, script, '--hub', hub, '--hook', '--sync-enabled', '--write'], { cwd: repoRoot, encoding: 'utf8', timeout: 300000,
+      env: { ...process.env, TEST_SYNC_LIMIT: '', TEST_CHECK_LIMIT: '', ...isolatedHomeEnv(fixture.root, { PATH: process.env.PATH }), ...extra } });
+    assert.equal(result.error, undefined);
+    return { ...result, state: readJson(path.join(hub, 'state.json')) };
+  };
+  const late = start({ TEST_SYNC_LIMIT: '5' });
+  assert.equal(late.state.last_repo_update_status, 'sync-out-of-time', late.stdout + late.stderr);
+  assert.equal(late.state.last_repo_update_error, 'delegated repo sync ran out of time after 120 seconds (ETIMEDOUT)');
+  const report = fs.readFileSync(late.state.last_update_report_path, 'utf8');
+  assert.match(report, /^What happened: Toolkit's own folder is up to date, but the last step of its update ran out of time/m);
+  assert.match(report, /^What to do: Nothing now\. Toolkit tries again at the next start\.$/m);
+  assert.doesNotMatch(report, /did not finish|paste this line/);
+  assert.match(late.stdout, /^Toolkit: no action needed yet \(this session start\): .*ran out of time/m);
+  assert.doesNotMatch(late.stdout + late.stderr, /Tell the owner/);
+
+  const retry = start();
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.equal(retry.state.last_repo_update_status, 'up-to-date', retry.stdout + retry.stderr);
+  assert.equal(retry.state.open_action_report, null);
+  assert.doesNotMatch(retry.stdout, /action needed/);
 });
 
 test('only a check with no exit code and no printed failure ran out of time', () => {
