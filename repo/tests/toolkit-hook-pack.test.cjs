@@ -45,6 +45,22 @@ test('a remotes entry with a key it does not know is refused', () => {
   ]) assert.ok(pack.rowErrors(remotes(entries)).includes(message), JSON.stringify(entries));
 });
 
+// #1983 row 31 (PR 2197 G2 L1): a group member that names no remote in the row builds a group git cannot push
+// to, so a misspelt member (`stroe`) left the hostile row green while proving nothing. Origin is always there.
+test('a remotes group member that names no remote in the row is refused', () => {
+  const remotes = entries => row({ fixture: { repo: { governance: 'enabled', remote_main: true, remotes: entries } } });
+  for (const entries of [
+    [{ name: 'all', repo: 'hook-pack-real', group: ['store'] }, { name: 'store', repo: 'TRANSPORT-hook-pack' }],
+    [{ name: 'all', group: ['origin', 'store'] }, { name: 'store', repo: 'TRANSPORT-hook-pack' }],
+  ]) assert.deepEqual(pack.rowErrors(remotes(entries)), [], JSON.stringify(entries));
+  for (const [entries, message] of [
+    [[{ name: 'all', repo: 'hook-pack-real', group: ['stroe'] }, { name: 'store', repo: 'TRANSPORT-hook-pack' }], 'fixture.repo.remotes entry all has group member stroe, which names no remote in the row'],
+    [[{ name: 'all', group: ['store'] }], 'fixture.repo.remotes entry all has group member store, which names no remote in the row'],
+    // A name that is only a group is no remote to push to.
+    [[{ name: 'all', group: ['stores'] }, { name: 'stores', group: ['origin'] }], 'fixture.repo.remotes entry all has group member stores, which names no remote in the row'],
+  ]) assert.ok(pack.rowErrors(remotes(entries)).includes(message), `${JSON.stringify(entries)}: ${JSON.stringify(pack.rowErrors(remotes(entries)))}`);
+});
+
 // A row reaches Toolkit's folder by a path that never names it through a link beside the fixture home;
 // the link name is a plain name that cannot replace one of the fixture's own folders.
 test('a toolkit link is a plain name beside the fixture home, linked to its Toolkit folder', (t) => {
