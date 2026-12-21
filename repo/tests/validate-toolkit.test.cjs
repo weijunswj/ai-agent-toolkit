@@ -418,7 +418,7 @@ function jobCheckoutErrors(source, jobName) {
     step.source.includes('node skills/secure-ci-cd/scripts/personal-data-guard.cjs ci') ||
     step.source.includes('node repo/scripts/toolkit-hook-pack.cjs run') ||
     step.source.includes('node repo/scripts/toolkit-issue-closure.cjs') ||
-    step.source.includes('node repo/scripts/ci-validate-route.cjs') || step.source.includes('node repo/scripts/ci-tests-result.cjs')
+    step.source.includes('node repo/scripts/ci-validate-route.cjs')
   ));
   if (validationIndex === -1) errors.push('existing validation floor is missing');
   else if (parsed.steps.indexOf(checkout) >= validationIndex) errors.push('checkout must precede the existing validation floor');
@@ -692,7 +692,7 @@ test('source locks are discovered only from canonical source-watch provenance', 
 });
 
 // The test legs run in the Toolkit Tests workflow, rendered from its template; Validate keeps the
-// repository checks and requires the Toolkit Tests result. Neither runs the other's work.
+// repository checks; each has its own required check. Neither runs the other's work.
 test('automatic validation keeps the canonical full gate across Validate and Toolkit Tests, with no manual duplicate', () => {
   const validate = readText('.github/workflows/validate.yml');
   const tests = readText('.github/workflows/toolkit-tests.yml');
@@ -706,7 +706,6 @@ test('automatic validation keeps the canonical full gate across Validate and Too
   assert.match(validate, /node repo\/scripts\/audit-published-surfaces\.cjs --check/);
   assert.match(validate, /node repo\/scripts\/validate-toolkit\.cjs/);
   assert.match(validate, /node repo\/scripts\/run-tests\.cjs --verify-jobs validate$/m);
-  assert.match(validate, /node repo\/scripts\/ci-tests-result\.cjs toolkit-tests\.yml$/m);
   assert.doesNotMatch(validate, /run-tests\.cjs --shard |run-tests\.cjs --verify-ci /, 'validate runs no test leg and no leg check');
   for (const text of [tests, readText('repo/contracts/ci/toolkit-tests.yml')]) {
     assert.match(text, /^on:\n  pull_request:\n/m);
@@ -738,7 +737,7 @@ test('the Toolkit runs the plain-text check and the personal data guard only fro
 });
 
 const VALIDATION_WORKFLOWS = [
-  { relPath: '.github/workflows/validate.yml', required: 'validate', jobs: ['route', 'tests-clock-ahead', 'hook-pack', 'hook-pack-windows', 'issue-closure', 'gate', 'tests-result', 'validate'] },
+  { relPath: '.github/workflows/validate.yml', required: 'validate', jobs: ['route', 'tests-clock-ahead', 'hook-pack', 'hook-pack-windows', 'issue-closure', 'gate', 'validate'] },
   { relPath: '.github/workflows/toolkit-tests.yml', required: 'tests', jobs: ['route', 'tests-linux', 'tests-windows', 'tests-gate', 'tests'] },
 ];
 
@@ -758,10 +757,10 @@ test('every validation job fetches full history before its own validation floor'
 
 test('validation workflow checkout regressions reject missing, shallow, misplaced, overridden, or bypassed acquisition', () => {
   // Each mutation covers, in Validate, the route job, the first test job, the closure backstop, the
-  // gate, the wait for the Toolkit Tests result and the aggregate validator, and in Toolkit Tests, its route job, a leg, the tests-gate and
-  // the required tests job.
+  // gate and the aggregate validator, and in Toolkit Tests, its route job, a leg, the tests-gate and the
+  // required tests job.
   const targets = [];
-  const jobsToMutate = { validate: ['tests-clock-ahead', 'issue-closure', 'gate', 'tests-result', 'validate'], tests: ['tests-linux', 'tests-gate', 'tests'] };
+  const jobsToMutate = { validate: ['tests-clock-ahead', 'issue-closure', 'gate', 'validate'], tests: ['tests-linux', 'tests-gate', 'tests'] };
   for (const { relPath, required } of VALIDATION_WORKFLOWS) {
     const full = readText(relPath);
     targets.push([`${relPath} first job`, '', full, required]);

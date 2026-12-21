@@ -471,9 +471,9 @@ done
   ];
   const seen = new Set(shown(slow));
   assert.deepEqual(slow.filter((one) => !seen.has(one)), [], 'a job that does work of its own still shows');
-  // Toolkit's own workflow: the job that waits, and a real one that could be slow.
+  // Toolkit's own workflow: a real job that could be slow still shows.
   const root = path.join(__dirname, '..', '..');
-  const own = hits(checkup.checkup(root, { github: false, jobTimes: new Map([['Validate / tests-result', 720], ['Validate / tests-clock-ahead', 720]]) }).items, 'speed.shards');
+  const own = hits(checkup.checkup(root, { github: false, jobTimes: new Map([['Validate / tests-clock-ahead', 720]]) }).items, 'speed.shards');
   assert.deepEqual(own.map((e) => e.facts.job), ['Validate / tests-clock-ahead']);
 });
 
@@ -1057,8 +1057,6 @@ test('speed: a job with the default condition anywhere after a gated one is rais
 test('speed: the Toolkit Validate workflow passes the edit check', () => {
   const text = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'validate.yml'), 'utf8');
   assert.deepEqual(hits(report({ '.github/workflows/validate.yml': text }), 'speed.edits'), []);
-  const unconditioned = text.replace(/(\n {2}tests-result:\r?\n {4}needs: .*\r?\n) {4}if: .*\r?\n/, '$1');
-  assert.match(hits(report({ '.github/workflows/validate.yml': unconditioned }), 'speed.edits')[0]?.message || '', /job tests-result comes after/, 'without its condition the waiting job is raised');
 });
 
 test('speed: concurrency that keeps stale runs or cancels useful ones is raised', () => {
