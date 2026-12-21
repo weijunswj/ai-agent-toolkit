@@ -780,11 +780,11 @@ function summaryRows(facts) {
   if (finish.fix) step({ part: 'GitHub settings', text: `They have drifted from what governance needs, as the table shows, and one yes fixes them the way a turn-on sets them up. Answer question ${questions.fix} below.` }, null);
   for (const entry of later) step(entry, entry.next ?? null);
 
-  // The most gate chats the controller works at once, from this computer's controller settings file
-  // (toolkit-controller-settings.cjs; Toolkit's default, no cap, while there is none).
+  // The live lane cap, the most gate chats working at once (1 to 9), from this computer's controller settings
+  // file (toolkit-controller-settings.cjs; Toolkit's default, 9, while there is none). The controller's start check
+  // reads this same setting.
   const lanesRow = (text, other) => tableRow('lanes', text, { other, does: require('../../skills/github-program-reconciler/scripts/landing-route.cjs').OPEN_PR_CAP });
-  if (facts.liveLanes === 'uncapped') add(lanesRow(status('ON', 'no cap'), 'B. SET A NUMBER'), { change: { lanes: facts.maxLanes, say: lanesNumber(facts.maxLanes) } });
-  else if (Number.isSafeInteger(facts.liveLanes) && facts.liveLanes > 0) add(lanesRow(status('ON', String(facts.liveLanes)), 'B. NO CAP'), { change: { lanes: facts.maxLanes, b: { liveLanes: 'uncapped' } } });
+  if (Number.isSafeInteger(facts.liveLanes) && facts.liveLanes > 0) add(lanesRow(status('ON', String(facts.liveLanes)), 'B. SET A NUMBER'), { change: { lanes: facts.maxLanes, say: lanesNumber(facts.maxLanes) } });
   else if (facts.liveLanes === 'unreadable') add(lanesRow(notRead('lanes', 'the controller settings file here cannot be used', 'this computer\'s controller settings file cannot be used'), '-'), { change: { say: 'the controller settings file on this computer cannot be used, and Toolkit never replaces it; tell your agent to look at it' } });
 
   // The parts below show only while they need something.
@@ -1160,10 +1160,9 @@ function changeByNumber(said, rows, refuse) {
   const fine = row.recommended === CURRENT;
   const point = () => refuse(say ? `${name}: ${say}.` : `${name} has nothing to change${fine ? ': it is fine as it is' : ' by its number now'}.`);
   if (lanes && rest && !/^[ab]$/.test(rest)) {
-    if (/^(?:uncapped|no cap|none|no limit)$/.test(rest)) return { liveLanes: 'uncapped' };
     const count = /^\d{1,3}$/.test(rest) ? Number(rest) : 0;
     if (count >= 1 && count <= lanes) return { liveLanes: count };
-    throw refuse(`${name}: ${lanesNumber(lanes)}, or ${number} no cap.`);
+    throw refuse(`${name}: ${lanesNumber(lanes)}; there is no no-cap value.`);
   }
   if (say && !a && !b && !lanes) throw point();
   if (key === 'task-auto-merge' && /^(?:on|off)$/.test(rest || '')) return { taskAutoMerge: rest };
@@ -1181,7 +1180,7 @@ function changeByNumber(said, rows, refuse) {
 }
 
 // A change the owner asked for after the summary, in words or by a row's number: { governance: 'off' } |
-// { taskAutoMerge } | { changeStore: true } | { liveLanes: 1 to 9 or 'uncapped', said } | { cleanCopies: true } |
+// { taskAutoMerge } | { changeStore: true } | { liveLanes: 1 to 9, said } | { cleanCopies: true } |
 // { convertRows: true } | { kept: row } | { update: 'yes' | 'no' } | { fix: 'yes' | 'no' }, or an
 // AnswerError. `table` is the rows shown; `copies`, `rows`, `update` and `fix` say whether the summary offers
 // the cleanup, the DONE WHEN backfill, the programme file update and the settings fix. Its questions are

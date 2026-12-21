@@ -66,7 +66,7 @@ function fixture({ minToolkit = readers.PARALLEL_JOBS_READERS_SINCE || '3.337.0'
   const fx = { github, store, binding, attentionDir: tmp(), sessionsDir: tmp(), output: '' };
   const lanesDir = tmp();
   fx.lanes = live => { fx.lanesHome = laneSettingsHome({ repository: REPOSITORY, directory: lanesDir, live, repositoryId: 'parallel-jobs' }); };
-  fx.lanes('uncapped');
+  fx.lanes(9);
   fx.parent = () => store.read('parent', 421).doc;
   fx.child = (issue = TASK) => store.read('child', issue).doc;
   fx.deps = () => ({ transport: github, binding, originUrl: 'https://github.com/acme/app.git', settingsHome: fx.lanesHome, repoRoot: tmp(), toolkitVersion: '9.9.9', lockFile: path.join(tmp(), 'pass.lock'),
@@ -465,7 +465,10 @@ test('a holder order carries --slice for the same three commands', () => {
 
 test('a task keeps a bounded list of slices: the oldest wholly over makes room, a live one never does', () => {
   const fx = fixture();
-  for (let n = 1; n <= JOBS_LIMIT; n += 1) fx.ok(assign(`g0-${n}`, 'G0', `s${n}`));
+  // At most 9 chats work at once (the lane cap), so three chats close first: their jobs stay live, their lanes free.
+  for (let n = 1; n <= 9; n += 1) fx.ok(assign(`g0-${n}`, 'G0', `s${n}`));
+  for (const n of [4, 5, 6]) fx.ok(`gate-session --issue ${TASK} --assignment g0-${n} --closed`);
+  for (let n = 10; n <= JOBS_LIMIT; n += 1) fx.ok(assign(`g0-${n}`, 'G0', `s${n}`));
   assert.match(fx.refuses('GATE_STATE', assign('g0-x', 'G0', 'extra')), /none is wholly over/);
   fx.ok(`interrupt --issue ${TASK} --slice s3 --reason dropped`);
   assert.match(fx.refuses('GATE_STATE', assign('g0-x', 'G0', 'extra')), /its chats closed/, 'its chat is still open');

@@ -53,7 +53,7 @@ function fixture({ quiet = 0 } = {}) {
   store.write('child', TASK, state.newChild({ repository, outcome: catalogue[1] }), { sha: null, previous: null });
   store.write('child', LANE, state.newChild({ repository, outcome: catalogue[2] }), { sha: null, previous: null });
   for (const outcome of catalogue.slice(3)) store.write('child', outcome.issue, state.newChild({ repository, outcome }), { sha: null, previous: null });
-  // Gate starts on several tasks: this computer has no lane cap.
+  // Gate starts on several tasks: this computer has 9 lanes, Toolkit's default.
   // `pauses` holds every wait the painter asked for (no test sleeps); `writesFile`, when a test sets it, is this
   // computer's hourly count of content writes (programme-row-paint.cjs ContentWrites).
   const fx = { github, store, binding, output: '', errors: '', lanesHome: laneSettingsHome({ repository, directory: tmp() }), pauses: [], writesFile: null };

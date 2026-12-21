@@ -281,11 +281,15 @@ test('a takeover shows this computer\'s controller settings, makes them when the
     { label: 'no app', app: 'unknown', local: settingsText(), store: null, dry: `2 live lanes (the owner), no stack profile yet for an app Toolkit cannot name by its markers (this computer); ${ASK_UNNAMED}` },
     { label: 'moved', local: null, store: OLD_STORE_TEXT, dry: 'none on this computer yet; the takeover moves the evidence store\'s copy here (2 live lanes (the owner), stack profile owner-claude (from Claude Code))',
       done: '2 live lanes (the owner), stack profile owner-claude (from Claude Code) (this computer, moved from the evidence store, whose copy was removed)' },
-    { label: 'default', local: null, store: null, dry: 'none on this computer yet; the takeover makes them from Toolkit\'s default (no live-lane cap (Toolkit\'s default), stack profile owner-claude (from Claude Code))',
-      done: 'no live-lane cap (Toolkit\'s default), stack profile owner-claude (from Claude Code) (this computer, made from Toolkit\'s default)' },
+    { label: 'default', local: null, store: null, dry: 'none on this computer yet; the takeover makes them from Toolkit\'s default (9 live lanes (Toolkit\'s default), stack profile owner-claude (from Claude Code))',
+      done: '9 live lanes (Toolkit\'s default), stack profile owner-claude (from Claude Code) (this computer, made from Toolkit\'s default)' },
     { label: 'default, no app', app: 'unknown', local: null, store: null,
-      dry: 'none on this computer yet; the takeover makes them from Toolkit\'s default (no live-lane cap (Toolkit\'s default), no stack profile yet for an app Toolkit cannot name by its markers)',
-      done: `no live-lane cap (Toolkit's default), no stack profile yet for an app Toolkit cannot name by its markers (this computer, made from Toolkit's default); ${ASK_UNNAMED}` },
+      dry: 'none on this computer yet; the takeover makes them from Toolkit\'s default (9 live lanes (Toolkit\'s default), no stack profile yet for an app Toolkit cannot name by its markers)',
+      done: `9 live lanes (Toolkit's default), no stack profile yet for an app Toolkit cannot name by its markers (this computer, made from Toolkit's default); ${ASK_UNNAMED}` },
+    // #1808 row 185: a number saved outside 1 to 9 reads as 1 or 9 and the takeover rewrites it.
+    { label: 'outside 1 to 9', local: settingsText().replace('"live_lanes": 2', '"live_lanes": 12'), store: null,
+      dry: '9 live lanes (the owner; saved as 12, outside 1 to 9, so the next controller takeover rewrites it to 9), stack profile owner-claude (from Claude Code) (this computer)',
+      done: '9 live lanes (the owner), stack profile owner-claude (from Claude Code) (this computer); live lanes was saved as 12, outside 1 to 9, so it was rewritten to 9' },
     { label: 'another repository', local: settingsText('acme/other'), store: null, dry: 'saved for acme/other, not this repository, so not used', done: 'saved for acme/other, not this repository, so not used' },
     { label: 'edited by hand', local: settingsText().replace('"live_lanes": 2', '"live_lanes": 2 '), store: OLD_STORE_TEXT,
       dry: 'not readable: The controller settings file has another form than the one set writes (a repeated key, or a hand edit); it is never replaced: fix or remove it on the owner\'s word' },
@@ -315,8 +319,11 @@ test('a takeover shows this computer\'s controller settings, makes them when the
       // Moved as it was: the retired keys stay in the file, ignored, until the next set drops them.
       assert.deepEqual([value.live_lanes, value.stack_profile, value.changes.length, value.placement.gates], [2, 'owner-gpt', 1, { G2: 'cloud' }], 'the store\'s values and history are kept');
       assert.equal(fx.github.files.has(SETTINGS_FILE), false, 'the store copy is removed once this computer holds it');
+    } else if (label === 'outside 1 to 9') {
+      assert.equal(JSON.parse(kept).live_lanes, 9, 'rewritten to the number it reads as');
+      assert.equal(JSON.parse(kept).changes.at(-1).owner_said, "Toolkit's rule (the owner's): live lanes outside 1 to 9 are rewritten to 1 or 9");
     } else if (label.startsWith('default')) {
-      assert.deepEqual([JSON.parse(kept).live_lanes, JSON.parse(kept).repository], ['uncapped', REPO]);
+      assert.deepEqual([JSON.parse(kept).live_lanes, JSON.parse(kept).repository], [9, REPO]);
     } else {
       assert.equal(kept, before, `${label}: an existing file is never replaced`);
       if (store !== null) assert.equal(fx.github.files.has(SETTINGS_FILE), true, `${label}: the store copy stays while this computer's file is not used`);
@@ -354,7 +361,7 @@ test('a settings read or change before the first takeover writes nothing, and th
   assert.equal(shown.code, 0, shown.err);
   assert.match(shown.out, /^No controller settings file on this computer yet: the next controller takeover makes them, moving the evidence store's copy where there is one, else from Toolkit's default\.$/m);
   const json = JSON.parse(cli(['show', '--here', '--json']).out);
-  assert.deepEqual([json.settings, json.stated.live_lanes, json.stated.source], [null, 'uncapped', null], 'nothing saved: Toolkit\'s default lanes, and no app named here');
+  assert.deepEqual([json.settings, json.stated.live_lanes, json.stated.source], [null, 9, null], 'nothing saved: Toolkit\'s default lanes, and no app named here');
   const rendered = cli(['render', '--here']);
   assert.equal(rendered.code, 1);
   assert.match(rendered.err, /the next controller takeover makes them/);

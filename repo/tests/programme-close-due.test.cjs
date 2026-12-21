@@ -58,7 +58,7 @@ function fixture(tasks, prs = []) {
     const doc = state.newChild({ repository, outcome: catalogue[i] });
     store.write('child', task.issue, task.build ? task.build(doc) : doc, { sha: null, previous: null });
   });
-  // Gate starts on several tasks: this computer has no lane cap.
+  // Gate starts on several tasks: this computer has 9 lanes, Toolkit's default.
   const fx = { github, store, binding, lanesHome: laneSettingsHome({ repository, directory: tmp() }) };
   fx.parent = () => store.read('parent', 421).doc;
   fx.child = issue => store.read('child', issue).doc;

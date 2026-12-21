@@ -138,26 +138,26 @@ test('a settings yes names the two settings rows in one line, and a summary prin
 // INT-TK421-1738 points 1 and 7: a row is named by its number, which stays the same when another row is
 // hidden. Red before: a number was never read as a change.
 test('a row is changed by its number, and a wrong, hidden or finished one is refused in plain words with nothing written', () => {
-  const facts = { ...COMPLETE, liveLanes: 'uncapped', copies: { files: 2 } };
+  const facts = { ...COMPLETE, liveLanes: 9, copies: { files: 2 } };
   const table = summary.summaryRows(facts).rows;
   const change = (text, options = {}) => summary.parseChange(text, { table, copies: true, ...options });
   for (const [text, want] of [
     ['change 1', { governance: 'off' }], ['Change 1 B', { governance: 'off' }], ['change 1.1', { taskAutoMerge: 'off' }], ['1.1 B', { taskAutoMerge: 'off' }], ['1.1 off', { taskAutoMerge: 'off' }], ['1.1', { taskAutoMerge: 'off' }],
     ['change 1.2', { changeStore: true }], ['change row 1.13', { cleanCopies: true }], ['1.13 A', { cleanCopies: true }], ['1.1 A', { kept: 'Row 1.1 (Auto-merge)' }],
-    ['change 1.7 to 3', { liveLanes: 3, said: 'change 1.7 to 3' }], ['1.7 3', { liveLanes: 3, said: '1.7 3' }], ['change 1.7: no cap.', { liveLanes: 'uncapped', said: 'change 1.7: no cap.' }], ['live lanes 5', { liveLanes: 5, said: 'live lanes 5' }],
+    ['change 1.7 to 3', { liveLanes: 3, said: 'change 1.7 to 3' }], ['1.7 3', { liveLanes: 3, said: '1.7 3' }], ['live lanes 5', { liveLanes: 5, said: 'live lanes 5' }],
   ]) assert.deepEqual(change(text), want, text);
   for (const [text, why] of [
     ['change 1.99', /^There is no row 1\.99 in the table\.$/], ['change 2', /^There is no row 2 in the table\.$/],
     ['change 1.8', /^Row 1\.8 \(Parent issue\) is not shown, because nothing about it needs a change now\.$/],
     ['change 1.5', /^Row 1\.5 \(Branch protection and rulesets\) has nothing to change: it is fine as it is\.$/],
     ['1.5 B', /^Row 1\.5 \(Branch protection and rulesets\) offers no B\.$/], ['1.2 C', /^Row 1\.2 \(Transport Store\) does not take "c"\.$/],
-    // From no cap there is no one other choice, so the number is asked for, never picked for the owner.
+    // There is no one other choice, so the number is asked for, never picked for the owner, and there is no no-cap value.
+    ['change 1.7: no cap.', /^Row 1\.7 \(Live lanes\): say how many, from 1 to 9, for example change 1\.7 to 3; there is no no-cap value\.$/],
     ['change 1.7', /^Row 1\.7 \(Live lanes\): say how many, from 1 to 9, for example change 1\.7 to 3\.$/], ['1.7 B', /say how many, from 1 to 9/],
     ['change 1.7 to 0', /say how many, from 1 to 9/], ['change 1.7 to 10', /say how many, from 1 to 9/], ['change 1.7 to 2.5', /say how many/], ['change 1.7 to many', /say how many/],
     ['change 1.7 and 1.1', /say how many/], ['change 1.1 and 1.2', /does not take "and 1\.2"/], ['change everything', /^This was not read/],
   ]) assert.throws(() => change(text), error => error instanceof journey.AnswerError && why.test(error.message), text);
-  // A number with a set count offers no cap; a lone 1B never reaches row 1 (turning governance off).
-  assert.deepEqual(summary.parseChange('1.7 B', { table: summary.summaryRows({ ...COMPLETE, liveLanes: 4 }).rows }), { liveLanes: 'uncapped', said: '1.7 B' });
+  // A lone 1B never reaches row 1 (turning governance off).
   assert.throws(() => change('1B'), /^AnswerError: This was not read as a change/);
   assert.deepEqual(change('1B', { fix: true }), { fix: 'no' }, 'the open question takes its own number');
   // A row its question covers points to that question.
@@ -181,7 +181,7 @@ test('Live lanes is changed from the table on a computer with no settings file y
   const id = governance.governanceState(ctx.repo, ctx.registryOptions).repository_id;
   const file = settings.localFile(id, ctx.registryOptions);
   ctx.cli = { ...QUIET, settingsMaker: () => ({ state: 'unread', text: 'the evidence store could not be read' }) };
-  assert.equal(rowOf((await run(ctx, ['setup'])).out, 'Live lanes'), '| 1.7 | Live lanes | Max gate chats working at once (open PRs are capped at 9) | ON - no cap | A. CURRENT | B. SET A NUMBER |');
+  assert.equal(rowOf((await run(ctx, ['setup'])).out, 'Live lanes'), '| 1.7 | Live lanes | Max gate chats working at once (open PRs are capped at 9) | ON - 9 | A. CURRENT | B. SET A NUMBER |');
   const stopped = await reply(ctx, 'change 1.7 to 3');
   assert.match(stopped.out, /^Live lanes: not changed, because the evidence store could not be read\. Nothing was written\.$/m);
   assert.equal(fs.existsSync(file), false);
@@ -194,9 +194,9 @@ test('Live lanes is changed from the table on a computer with no settings file y
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.deepEqual([saved.live_lanes, saved.said.live_lanes.owner_said], [3, 'change 1.7 to 3'], 'the owner\'s own words are kept beside the value');
   askAgain(ctx);
-  assert.equal(rowOf((await run(ctx, ['setup'])).out, 'Live lanes'), '| 1.7 | Live lanes | Max gate chats working at once (open PRs are capped at 9) | ON - 3 | A. CURRENT | B. NO CAP |');
-  assert.match((await reply(ctx, '1.7 B')).out, /^Live lanes: no cap from now on\./m);
-  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).live_lanes, 'uncapped');
+  assert.equal(rowOf((await run(ctx, ['setup'])).out, 'Live lanes'), '| 1.7 | Live lanes | Max gate chats working at once (open PRs are capped at 9) | ON - 3 | A. CURRENT | B. SET A NUMBER |');
+  assert.match((await reply(ctx, 'change 1.7 to 9')).out, /^Live lanes: 9 from now on\./m);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).live_lanes, 9);
   assert.equal(made, 1, 'the file there is used, never made again');
   // A settings file that cannot be used is never replaced.
   fs.writeFileSync(file, '{');

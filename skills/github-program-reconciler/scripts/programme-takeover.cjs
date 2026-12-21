@@ -361,8 +361,10 @@ const appOf = local => (local && local.app) || require('../../../repo/scripts/ag
 
 // Makes this computer's settings file where settingsOf found none: from the store's copy (its values and
 // history kept), which is then removed from the store once the file here reads back equal, else from
-// Toolkit's default. Returns the settings fact for the done line. Never a hold: a failure is said.
-function settleSettings(fact, { local, binding, transport }) {
+// Toolkit's default. A file that is there with live lanes outside 1 to 9 is rewritten to the number it reads as,
+// and the done line says so. Returns the settings fact for the done line. Never a hold: a failure is said.
+function settleSettings(fact, { local, binding, transport, environment = process.env }) {
+  if (fact?.state === 'set' && local) return fixLaneDrift(fact, local, environment);
   if (!fact || fact.state !== 'none' || !local) return fact;
   const settings = require('../../../repo/scripts/toolkit-controller-settings.cjs');
   let made;
@@ -387,6 +389,22 @@ function settleSettings(fact, { local, binding, transport }) {
     removed = answer.status === 200 && transport.request('GET', `${where}?ref=${encodeURIComponent(store.branch || 'main')}`).status === 404;
   } catch (error) { if (!error.code) throw error; }
   return { lanes, state: 'set', text: `${describe} (this computer, moved from the evidence store${removed ? ', whose copy was removed' : `; remove its copy at ${settings.storePath(binding.repository)} with toolkit-store.cjs`})${then}`, store: null };
+}
+
+// The settings fact once a live lanes value outside 1 to 9 is rewritten (ControllerSettings.fixDrift), with the
+// rewrite said, or as it was when nothing needed it. A failed rewrite is said too; the start check still reads
+// the number as it reads (1 or 9).
+function fixLaneDrift(fact, local, environment) {
+  const settings = require('../../../repo/scripts/toolkit-controller-settings.cjs');
+  let drift;
+  try { drift = new settings.ControllerSettings({ file: settings.localFile(local.repositoryId, local.registryOptions), environment }).fixDrift(); }
+  catch (error) {
+    if (!error.code) throw error;
+    return { ...fact, text: `${fact.text}; live lanes outside 1 to ${settings.MAX_LANES} not rewritten (${error.message.replace(/\.$/, '')})` };
+  }
+  if (!drift) return fact;
+  const before = fact.text.split(`; saved as ${drift.from}, outside 1 to ${settings.MAX_LANES}, so the next controller takeover rewrites it to ${drift.to}`).join('');
+  return { ...fact, lanes: drift.to, text: `${before}; live lanes was saved as ${drift.from}, outside 1 to ${settings.MAX_LANES}, so it was rewritten to ${drift.to}` };
 }
 
 // This computer's settings file for the owner's own change in the governance table: the one there, or made as
@@ -1009,7 +1027,7 @@ class TakeoverRun {
     result.parent = { ...result.parent, epoch: back.fence.epoch, next_epoch: null, taken_from: facts.fence.epoch };
     result.record = { record_id: record.record_id, line: record.line, comment_id: record.id, url: record.url, created_at: record.created_at, author: record.login, resumed: record.resumed, ...(record.renumbered_from ? { renumbered_from: record.renumbered_from } : {}) };
     result.claim = { commit: sent.landed.commit, acting: { prefix: this.writer.prefix, session: this.writer.session } };
-    facts.settings = settleSettings(facts.settings, { local: this.settingsHome, binding: this.binding, transport: this.transport });
+    facts.settings = settleSettings(facts.settings, { local: this.settingsHome, binding: this.binding, transport: this.transport, environment: this.here.environment || process.env });
     result.settings = { state: facts.settings.state, text: facts.settings.text };
     // Read after the claim, so a gate the old controller assigned in its last minutes is listed too.
     this.owe(result, back, facts, { claimed: true });
