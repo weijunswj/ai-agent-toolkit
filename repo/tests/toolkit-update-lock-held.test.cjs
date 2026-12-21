@@ -221,6 +221,13 @@ test('a removal refused on another system, or for a reason that does not pass, i
     const refused = refusingRemoval(t, /^update\.lock\.recovery$/, 1, { platform, code });
     assert.throws(() => take(hub), error => error.code === code && !error.refused, `${platform} ${code}`);
     assert.equal(refused(), 1, `${platform} ${code}`);
+    // The lock's own release too: only a Windows refusal is reported and left; anything else is thrown.
+    const lock = take(hub);
+    assert.equal(lock.acquired, true, JSON.stringify(lock));
+    const release = refusingRemoval(t, /^update\.lock$/, 1, { platform, code });
+    assert.throws(() => releaseLock(lock), error => error.code === code && !error.refused, `release: ${platform} ${code}`);
+    assert.equal(release(), 1, `release: ${platform} ${code}`);
+    releaseLock(lock);
   }
 });
 
@@ -383,4 +390,35 @@ test('a reclaim record whose bytes name itself is passed over, so a take always 
   const taken = JSON.parse(run.stdout);
   assert.equal(taken.acquired, false, run.stdout);
   assert.match(taken.skipReason, /already reclaimed by another process/);
+});
+
+// #1983 PR 2243 G2 L2: the retirement of a displaced lock takes over a record an ended run left, as a marker reclaim
+// does; with a plain create instead, the record refused every later take for a day.
+test('a retirement record a run left when it ended is taken over, and the next take retires the displaced lock and takes the lock', t => {
+  const hub = emptyHub(t);
+  const displaced = path.join(hub, `update.lock.displaced.${crypto.randomUUID()}`);
+  fs.writeFileSync(displaced, JSON.stringify({ created_at: new Date().toISOString(), pid: endedPid(), token: 'ended' }));
+  const of = identity(fs.readFileSync(displaced, 'utf8'));
+  const record = `${displaced}.retired-${of}`;
+  fs.writeFileSync(record, JSON.stringify({ created_at: new Date().toISOString(), pid: endedPid(), retired_identity: of }));
+  const taken = take(hub);
+  assert.equal(taken.acquired, true, JSON.stringify(taken));
+  assert.equal(fs.existsSync(displaced), false, 'the displaced lock was retired');
+  assert.equal(fs.existsSync(record), true, 'the ended record is taken over, never removed');
+  assert.equal(claims(hub).length, 2, 'the ended record and the one that took it over');
+  releaseLock(taken);
+});
+
+test('a record that took over an ended one, left in turn by a run that ended, is taken over the same way', t => {
+  const hub = emptyHub(t);
+  const marker = markerFrom(hub);
+  const first = recordFor(marker, endedPid());
+  const raw = fs.readFileSync(first, 'utf8');
+  const second = `${marker}.claim-${identity(raw)}`;
+  fs.writeFileSync(second, JSON.stringify({ created_at: new Date().toISOString(), pid: endedPid(), token: 'ended-too', took_over: path.basename(first) }));
+  const taken = take(hub);
+  assert.equal(taken.acquired, true, JSON.stringify(taken));
+  assert.equal(fs.existsSync(marker), false, 'the marker the ended runs left was reclaimed');
+  assert.equal(claims(hub).length, 3, 'both ended records and the one that took the second over');
+  releaseLock(taken);
 });
