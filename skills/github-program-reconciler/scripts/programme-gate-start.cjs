@@ -2,8 +2,16 @@
 
 // What refuses a gate's start, each refusal naming the command that works instead (#1030 row 113):
 // - refuseAssign: what the task's own gate refuses (programme-state.cjs assignGate).
-// - refuseNewBuild: layer 2 of the start check, the open-PR cap and ready pull requests
-//   (programme.cjs refuseStart, after the lane cap).
+// - The start check (programme.cjs refuseStart, INT-TK421-1673), three layers in order:
+//   1. The lane cap (programme.cjs laneCapRefusal) holds every start (G0, G1 and G2) and always comes first: the
+//      start must not take the gate chats working now (programme-state.cjs lanesInUse: one lane each, whichever task
+//      it is on, INT-TK421-1738) past this computer's lane cap (toolkit-controller-settings.cjs liveLanes). While a
+//      finished build waits for a review nobody started, a new plan or build also leaves that review its lane.
+//      Nothing running is ever stopped. A start that adds no lane (a successor, a repeated order) passes; so does
+//      every start with no lane cap, the default. The later layers never get around it, and never free or add a lane.
+//   2. refuseOutOfOrder: the queue order, for a new plan or build.
+//   3. refuseNewBuild: the open-PR cap and ready pull requests, for G1 builds; fix rounds with --for-pr and
+//      successors of a live G1 pass it.
 // Nothing is written here: the document and the live reads are passed in, and a refusal is thrown. The scripts
 // that start gates require this one, so it requires none of them back.
 
@@ -72,4 +80,44 @@ function refuseNewBuild({ role, forPr = null, successor = false, again }, { fixR
   if (refusal) throw new ProgrammeError(refusal.code, refusal.message);
 }
 
-module.exports = Object.freeze({ SUCCESSOR_STATES, assignCommand, reopenCommand, refuseAssign, refuseNewBuild });
+// The owner's decision record a start ahead of the queue names (--queue-skip): INT-<tag>-<number> (INT-TK1808-8),
+// nothing else. Default-deny: any other text, spacing or character is refused. parseArgs checks it with `needs`.
+const QUEUE_SKIP = /^INT-[A-Z][A-Z0-9]{0,19}-[1-9][0-9]{0,6}$/;
+function checkQueueSkip(command, args, needs) {
+  needs(command === 'assign' || (command === 'reopen' && args.assignment), '--queue-skip goes with assign, or reopen with --assignment: it names the owner\'s decision record that let a new plan or build start ahead of the queue.');
+  needs(typeof args['queue-skip'] === 'string' && QUEUE_SKIP.test(args['queue-skip']), '--queue-skip takes the owner\'s decision record ID that ordered the start out of queue order, as INT-<tag>-<number> (INT-TK1808-8), and nothing else.');
+}
+
+// The queue order check (owner, 21 Dec 2026, INT-TK1808-9, -10; #1808 row 195): lanes fill the lowest queue number
+// first, so a new plan or build (`newWork`: a G0, or a G1 with no --for-pr that succeeds or replaces no live gate) is
+// refused (QUEUE_ORDER) while a task ahead of it in the queue can start with nothing at work on it. A review, a fix
+// round, a successor or a repeated order never is, and a task ahead with live work never refuses: its next slice is
+// the controller's judgement. `aheadOf()` reads { ahead: { issue, number } | null, own } (programme.cjs, from
+// state.queueAhead), only for new work. `queueSkip` (an owner's decision record ID that ordered this start ahead)
+// lets it pass: it returns that ID, which the start keeps in its gate session entry, or null when nothing was ahead.
+// The failure it prevents: on 21 Dec 2026 the controller started work out of queue order by hand.
+function refuseOutOfOrder({ issue, role, newWork, queueSkip, again }, aheadOf) {
+  if (!newWork) return null;
+  const { ahead, own } = aheadOf();
+  if (!ahead) return null;
+  if (queueSkip) return queueSkip;
+  throw new ProgrammeError('QUEUE_ORDER', `${role} not assigned on #${issue} (${own === null ? 'no queue number' : `queue ${own}`}): lanes fill the lowest queue number first, and #${ahead.issue} (queue ${ahead.number}) comes before it and can start with nothing at work on it. Start #${ahead.issue} instead; if it cannot start, record a readable blocker on it (update --issue ${ahead.issue} --patch with its blockers) or put it on hold; where the owner ordered this start ahead of it, run ${again} --queue-skip <the owner's decision record ID, INT-...>. Nothing was written.`);
+}
+
+// The gate session entry of a start that passed a task ahead by --queue-skip keeps the record ID as its reason (an
+// optional field every Toolkit reader takes), so the gate log says why it went ahead of the queue.
+function noteQueueSkip(doc, assignment, queueSkip) {
+  if (!queueSkip || !doc) return doc;
+  const sessions = doc.private?.gate_sessions;
+  if (!Array.isArray(sessions) || !sessions.some(entry => entry.assignment === assignment)) return doc;
+  return { ...doc, private: { ...doc.private, gate_sessions: sessions.map(entry => (entry.assignment === assignment ? { ...entry, reason: `started ahead of the queue: ${queueSkip}` } : entry)) } };
+}
+
+// Where the next free lane goes, as the LANE_CAP refusal says it: `row` is state.lanePickRow, the lowest queue
+// number that can start, by its number alone (INT-TK1808-10), or null.
+function nextLaneText(row) {
+  if (!row) return '';
+  return ` When a lane frees, it goes to ${row.more ? `another conflict-free slice of #${row.outcome.issue} beside its running one, if it has one` : `#${row.outcome.issue}`} (queue ${row.number}).`;
+}
+
+module.exports = Object.freeze({ SUCCESSOR_STATES, assignCommand, reopenCommand, refuseAssign, refuseNewBuild, checkQueueSkip, refuseOutOfOrder, noteQueueSkip, nextLaneText });

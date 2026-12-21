@@ -60,11 +60,7 @@
 //                                         (programme-jobs.cjs); on reopen and interrupt it names which job is meant
 //   reopen --issue <n> --reason <text> [--slice <name>] [--assignment <new id> [--role G0|G1|G2] [--for-pr <n>] [--queue-skip <record ID>]]
 //                                                      every start needs a free lane under this computer's lane
-//                                                      cap first; a new plan or build then goes in queue order:
-//                                                      it is refused (QUEUE_ORDER) while a task with a lower
-//                                                      queue number can start with nothing at work on it, unless
-//                                                      --queue-skip names the owner's decision record (INT-...)
-//                                                      that ordered otherwise; a new G1 build then waits while a ready PR
+//                                                      cap first, then the queue order (QUEUE_ORDER); a new G1 build then waits while a ready PR
 //                                                      of its own task waits to land or open task work is
 //                                                      at the cap of 9
 //                                                      (landing-route.cjs);
@@ -249,10 +245,7 @@ function parseArgs(argv) {
     needs(/^[1-9][0-9]{0,9}$/.test(args['for-pr']), '--for-pr takes the number of the open PR the fix round works on.');
     args['for-pr'] = Number(args['for-pr']);
   }
-  if (args['queue-skip'] !== undefined) {
-    needs(command === 'assign' || (command === 'reopen' && args.assignment), '--queue-skip goes with assign, or reopen with --assignment: it names the owner\'s decision record that let a new plan or build start ahead of the queue.');
-    needs(queueSkipValid(args['queue-skip']), '--queue-skip takes the owner\'s decision record ID that ordered the start out of queue order, as INT-<tag>-<number> (INT-TK1808-8), and nothing else.');
-  }
+  if (args['queue-skip'] !== undefined) gateStart.checkQueueSkip(command, args, needs);
   if (command === 'return') {
     needs(args.issue !== undefined && Boolean(args.record) !== Boolean(args.consume), 'return needs --issue <n> and either --record <id> --assignment <id> or --consume <id> --verdict ACCEPT|REOPEN|WAITING_OWNER.');
     needs(!args.record || args.assignment, 'return --record needs --assignment <id>.');
@@ -616,27 +609,16 @@ function refuseUnstartedAgentUat(context, parentDoc, role) {
   throw new ProgrammeError('AGENT_UAT_UNSTARTED', `${role} not assigned: the agent UAT of ${named} has not started. Controller: start it now in its own lane, in parallel with the gate lane, and record its start (update --issue <n> --patch with private.agent_uat state STARTED, at_head <the full head> and where it runs), then assign again; or dispose --finding ${waiting.map(entry => entry.id).join(' / ')} --reason <why>. A started agent UAT never blocks.`);
 }
 
-// The one start check for a gate (INT-TK421-1673: one feature, two layers). Layer 1, the lane cap, holds
-// every start (G0, G1 and G2) and always comes first: the start must not take the gate chats working now
-// (programme-state.cjs lanesInUse: one lane each, whichever task it is on, INT-TK421-1738) past this
-// computer's lane cap (toolkit-controller-settings.cjs liveLanes). While a finished build waits for a review
-// nobody started, a new plan or build also leaves that review its lane. Nothing running is ever stopped. A
-// start that adds no lane (a successor, a repeated order) passes; so does every start with no lane cap, which
-// is the default. Layer 2, the PR cap, runs only once layer 1 passes and holds G1 builds (programme-gate-start.cjs refuseNewBuild); its
-// exceptions (fix rounds with --for-pr, successors of a live G1) never get around layer 1, and it never frees or
-// adds a lane. One refusal names the layer that stopped the start. `next` turns the task's document into the
-// one the start would write, so the count is the real one; nothing is written here.
-// Between the two layers, a new plan or build goes in queue order (queueOrderRefusal, #1808 row 195).
-// It returns { lane, skipped }: what the start does to the task's borrow record (programme-lane-home.cjs
-// startDecision), and the owner's record ID when --queue-skip let it pass a task ahead (else null).
-// `slice` is the job it starts: a review that waits on another job of the same task keeps its lane. `replaces`
-// marks a start that supersedes a live gate of the same job (it takes that gate's place, never a new one), and
-// `queueSkip` the owner's decision record a start ahead of the queue names.
+// The one start check for a gate: the lane cap (laneCapRefusal), the queue order and the PR cap, in that order, as
+// programme-gate-start.cjs says. One refusal names the layer that stopped the start; nothing is written here. `next`
+// turns the task's document into the one the start would write, so the lane count is the real one. `slice` is the
+// job it starts; `replaces` marks a start that supersedes a live gate of the same job. It returns { lane, skipped }:
+// the borrow record decision (programme-lane-home.cjs startDecision) and the --queue-skip ID it used.
 function refuseStart(context, parentDoc, { issue, slice, role, forPr = null, successor = false, replaces = false, queueSkip = null, again, next }, deps) {
   const newWork = role === 'G0' || (role === 'G1' && forPr === null && !successor);
   const lanes = laneCapRefusal(context, parentDoc, { issue, slice, role, newWork, next }, deps);
   if (lanes?.code) throw new ProgrammeError(lanes.code, lanes.message);
-  const skipped = queueOrderRefusal(context, parentDoc, { issue, role, newWork: newWork && !replaces, queueSkip, again }, deps);
+  const skipped = gateStart.refuseOutOfOrder({ issue, role, newWork: newWork && !replaces, queueSkip, again }, () => queueAheadRead(context, parentDoc, issue, deps));
   gateStart.refuseNewBuild({ role, forPr, successor, again }, {
     fixRoundPr: number => buildCapReader(context, deps).fixRoundPr({ issue, doc: context.store.read('child', issue).doc, number }),
     buildRefusal: () => {
@@ -673,48 +655,15 @@ function laneCapRefusal(context, parentDoc, { issue, slice, role, newWork, next 
   const said = `${before} of ${live}${working.length ? `: ${working.map(gate => `#${gate.issue} ${gate.role}${gate.quiet ? ' (quiet for a day, so counted until you confirm or close it)' : ''}`).join(', ')}` : ''}`;
   const reviews = due.length ? ` The review of ${refs(due)} goes before a new plan or build.` : '';
   const why = full ? `every lane is in use (${said}).${reviews}` : `${live - before === 1 ? 'the one free lane is' : `the ${live - before} free lanes are`} for finished builds that wait for their review (${said}).${reviews}`;
-  return { code: 'LANE_CAP', message: `${role} not assigned: the lane cap comes first, and ${why} A lane is one working gate chat (G0, G1 or G2), whichever task it is on; parked chats, chats waiting for the owner and the controller take none.${takeoverWork.unseenNote(context, docs, { deps, now: nowText(deps) })} The open-PR cap never frees a lane, and fix rounds still need one. Nothing running is stopped: wait for a gate to end, or the owner raises the cap (toolkit governance, Live lanes).${nextLaneText(parentDoc, docs, board)} Nothing was written.` };
+  return { code: 'LANE_CAP', message: `${role} not assigned: the lane cap comes first, and ${why} A lane is one working gate chat (G0, G1 or G2), whichever task it is on; parked chats, chats waiting for the owner and the controller take none.${takeoverWork.unseenNote(context, docs, { deps, now: nowText(deps) })} The open-PR cap never frees a lane, and fix rounds still need one. Nothing running is stopped: wait for a gate to end, or the owner raises the cap (toolkit governance, Live lanes).${gateStart.nextLaneText(state.lanePickRow(parentDoc, docs, board))} Nothing was written.` };
 }
 
-// Where the next free lane goes, as the LANE_CAP refusal says it (state.lanePickRow): the lowest queue number that
-// can start, by its number alone (INT-TK1808-10).
-function nextLaneText(parentDoc, docs, board) {
-  const row = state.lanePickRow(parentDoc, docs, board);
-  if (!row) return '';
-  return ` When a lane frees, it goes to ${row.more ? `another conflict-free slice of #${row.outcome.issue} beside its running one, if it has one` : `#${row.outcome.issue}`} (queue ${row.number}).`;
-}
-
-// The owner's decision record a start ahead of the queue names: INT-<tag>-<number> (INT-TK1808-8), nothing else.
-// Default-deny: any other text, spacing or character is refused.
-const QUEUE_SKIP = /^INT-[A-Z][A-Z0-9]{0,19}-[1-9][0-9]{0,6}$/;
-const queueSkipValid = text => typeof text === 'string' && QUEUE_SKIP.test(text);
-
-// The queue order check (owner, 21 Dec 2026, INT-TK1808-9, -10; #1808 row 195): lanes fill the lowest queue number
-// first, so a new plan or build (a G0, or a G1 with no --for-pr that succeeds no live G1) is refused (QUEUE_ORDER) while
-// a task ahead of it in the queue can start with nothing at work on it (state.queueAhead). A review, a fix round, a
-// successor or a repeated order never is, and a task ahead with live work never refuses: its next slice is the
-// controller's judgement. `queueSkip` (an owner's decision record ID that ordered this start ahead) lets it pass:
-// it returns that ID, which the start keeps in its gate session entry, or null when nothing was ahead. The failure it
-// prevents: on 21 Dec 2026 the controller started work out of queue order by hand. Nothing is written here.
-function queueOrderRefusal(context, parentDoc, { issue, role, newWork, queueSkip, again }, deps) {
-  if (!newWork) return null;
+// The task ahead of `issue` in the queue (state.queueAhead) and its own queue number, for gateStart.refuseOutOfOrder.
+function queueAheadRead(context, parentDoc, issue, deps) {
   const snapshot = context.store.readSnapshot();
   const docs = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
   const board = new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs);
-  const ahead = state.queueAhead(parentDoc, docs, board, issue);
-  if (!ahead) return null;
-  if (queueSkip) return queueSkip;
-  const own = queueNumbers.numberOf(parentDoc, issue);
-  throw new ProgrammeError('QUEUE_ORDER', `${role} not assigned on #${issue} (${own === null ? 'no queue number' : `queue ${own}`}): lanes fill the lowest queue number first, and #${ahead.issue} (queue ${ahead.number}) comes before it and can start with nothing at work on it. Start #${ahead.issue} instead; if it cannot start, record a readable blocker on it (update --issue ${ahead.issue} --patch with its blockers) or put it on hold; where the owner ordered this start ahead of it, run ${again} --queue-skip <the owner's decision record ID, INT-...>. Nothing was written.`);
-}
-
-// The gate session entry of a start that passed a task ahead by --queue-skip keeps the record ID as its
-// reason (an optional field every Toolkit reader takes), so the gate log says why it went ahead of the queue.
-function noteQueueSkip(doc, assignment, queueSkip) {
-  if (!queueSkip || !doc) return doc;
-  const sessions = doc.private?.gate_sessions;
-  if (!Array.isArray(sessions) || !sessions.some(entry => entry.assignment === assignment)) return doc;
-  return { ...doc, private: { ...doc.private, gate_sessions: sessions.map(entry => (entry.assignment === assignment ? { ...entry, reason: `started ahead of the queue: ${queueSkip}` } : entry)) } };
+  return { ahead: state.queueAhead(parentDoc, docs, board, issue), own: queueNumbers.numberOf(parentDoc, issue) };
 }
 
 // The lane cap a start is held to (toolkit-controller-settings.cjs liveLanes): the owner's count, 'uncapped'
@@ -1876,7 +1825,7 @@ const commands = {
     const result = context.store.mutate('child', args.issue, {
       writer, parentDoc, create: () => state.newChild({ repository: context.repository, outcome }),
       change: doc => {
-        const next = noteQueueSkip(state.assignGate(doc, { ...start, seen: forPrHeads(heads, doc, start) }), args.assignment, skipped);
+        const next = gateStart.noteQueueSkip(state.assignGate(doc, { ...start, seen: forPrHeads(heads, doc, start) }), args.assignment, skipped);
         sessionsDropped = gateSessionDrops(doc, next);
         return next && markJournalsSeen(laneHome.applyStart(next, lane, nowText(deps)), files);
       },
@@ -1907,7 +1856,7 @@ const commands = {
     let sessionsDropped = [];
     const heads = jobHeads(context);
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => {
-      const next = noteQueueSkip(state.reopenGate(doc, { ...again, seen: forPrHeads(heads, doc, again) }), args.assignment, skipped);
+      const next = gateStart.noteQueueSkip(state.reopenGate(doc, { ...again, seen: forPrHeads(heads, doc, again) }), args.assignment, skipped);
       sessionsDropped = gateSessionDrops(doc, next);
       return markJournalsSeen(laneHome.applyStart(next, lane, nowText(deps)), files);
     } });

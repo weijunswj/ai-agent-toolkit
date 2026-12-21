@@ -3183,7 +3183,7 @@ function controllerChore(outcome, child, facts) {
 // starting or returned, a running agent UAT, workLive) is neither picked nor ahead of a later start. Queued
 // tasks whose `after` name each other in a loop (`cycles`) set those aside. Returns { rows: [{ outcome, number,
 // band, waits, chore, working, live, more }], cycles }; a task with no number has `number` null, sorts last and is never
-// picked (nextPick).
+// picked (lanePick).
 function pickOrder(parent, children, facts) {
   const active = parent.outcomes.filter(outcome => !isFinished(outcome, children.get(outcome.issue))).sort(queueNumbers.byNumber);
   const open = new Set(active.map(outcome => outcome.issue));
@@ -3210,10 +3210,9 @@ function pickOrder(parent, children, facts) {
   return { rows, cycles };
 }
 
-// A row of the pick order that can start now: it neither waits, is a controller chore nor is at work. The next pick
-// also has a number: a task nobody has placed is never picked.
+// A row of the pick order that can start now: it neither waits, is a controller chore nor is at work. A pick also
+// has a number (lanePick): a task nobody has placed is never picked.
 const canStart = row => !row.waits && !row.chore && !row.working;
-const nextPick = row => row.number !== null && canStart(row);
 // A row a free lane takes (INT-TK1808-9): a new start on a task with no live work, or another conflict-free slice of
 // one with a session at work (`more`), lowest queue number first.
 const lanePick = row => row.number !== null && (row.more || (canStart(row) && !row.live));

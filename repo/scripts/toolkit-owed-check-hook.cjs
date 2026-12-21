@@ -653,8 +653,7 @@ function slotsHere({ root, repository, cache, landing, ready, deps, cover, gover
 // live landing read finds a merge that waits only for the owner and fewer gate chats work than live_lanes
 // allows (the attention cache's `lanes`, programme-state.cjs lanesInUse; a waiting review takes its lane first), the lowest queue number that can start
 // (freeLanePick; a task whose own pull request is the one waiting, or that the sweep already names to start
-// stacked, is left out) is named to start in a free lane, by queue number alone (a task with a chat at work is named for
-// another conflict-free slice beside its running one), with the controller's chores as its own to-do. With every lane in use, the sweep's stacked-wait findings read "start it when a lane
+// stacked, is left out) is named to start in a free lane, by queue number alone (a task with a chat at work for another slice), with the controller's chores as its own to-do. With every lane in use, the sweep's stacked-wait findings read "start it when a lane
 // frees" (`full`). Lanes or settings that cannot be read are a note while it matters, never a guess. With no
 // lane cap (the settings say `uncapped`, INT-TK421-1673) every lane is free, so the next pick is named.
 function freeLanes({ root, repository, cache, landing, deps, cover, governed = [] }) {
@@ -678,7 +677,6 @@ function freeLanes({ root, repository, cache, landing, deps, cover, governed = [
   const free = uncapped ? Infinity : live - cache.lanes.in_use - reviews.length;
   out.full = free <= 0 ? `every lane is in use (${cache.lanes.in_use} of ${live} gate chats working${reviews.length ? `; the review of ${reviews.map(issue => `#${issue}`).join(', ')} goes first` : ''})` : null;
   // A pick whose start already waits for the owner's next message is not asked for again (#2069 S2).
-  // The queue number alone decides; no lane goes back to a home (INT-TK1808-10).
   const { startPicks } = require(path.join(SCRIPTS, 'programme-queue-numbers.cjs'));
   // Work a governance row waits on goes before any queue pick (#1546 row 161).
   const first = governed.find(issue => !cover?.task(issue)) ?? null;
