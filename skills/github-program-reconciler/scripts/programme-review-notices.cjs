@@ -7,7 +7,12 @@
 const BOT_ACCOUNT = /(?:\[bot\]$|^app\/)/i;
 const isBot = pr => BOT_ACCOUNT.test(String(pr?.author || ''));
 // Read from the body's opening only: release notes a bot quotes may carry the line further down (PR 2225 G2 L3).
-const reviewNotice = pr => isBot(pr) && /^This PR is a review notification only\./.test(String(pr?.body || ''));
+// The open pull request list joins the title and the body into `body`, so a first line that is the title is skipped.
+const opening = pr => {
+  const lines = String(pr?.body || '').split('\n');
+  return pr?.title && lines[0].trim() === pr.title ? lines.slice(1).join('\n') : lines.join('\n');
+};
+const reviewNotice = pr => isBot(pr) && /^This PR is a review notification only\./.test(opening(pr));
 
 // Which open task tracks each review notice among the pull requests `open`: one with an open row on its page that names
 // the pull request. Gives the issue number, null where none does, and no entry where a page that could hold the row was
