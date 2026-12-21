@@ -652,7 +652,7 @@ function slotsHere({ root, repository, cache, landing, ready, deps, cover, gover
 // live landing read finds a merge that waits only for the owner and fewer gate chats work than live_lanes
 // allows (the attention cache's `lanes`, programme-state.cjs lanesInUse; a waiting review takes its lane first), the lowest queue number that can start
 // (freeLanePick; a task whose own pull request is the one waiting, or that the sweep already names to start
-// stacked, is left out) is named to start in a free lane, with the controller's chores as its own to-do. With every lane in use, the sweep's stacked-wait findings read "start it when a lane
+// stacked, is left out) is named to start in a free lane, by queue number alone (a task with a chat at work for another slice), with the controller's chores as its own to-do. With every lane in use, the sweep's stacked-wait findings read "start it when a lane
 // frees" (`full`). Lanes or settings that cannot be read are a note while it matters, never a guess. With no
 // lane cap (the settings say `uncapped`, INT-TK421-1673) every lane is free, so the next pick is named.
 function freeLanes({ root, repository, cache, landing, deps, cover, governed = [] }) {
@@ -677,10 +677,11 @@ function freeLanes({ root, repository, cache, landing, deps, cover, governed = [
   out.full = free <= 0 ? `every lane is in use (${cache.lanes.in_use} of ${live} gate chats working${reviews.length ? `; the review of ${reviews.map(issue => `#${issue}`).join(', ')} goes first` : ''})` : null;
   // A pick whose start already waits for the owner's next message is not asked for again (#2069 S2).
   const { startPicks } = require(path.join(SCRIPTS, 'programme-queue-numbers.cjs'));
-  const returning = cache.lanes.returning || [];
   // Work a governance row waits on goes before any queue pick (#1546 row 161).
   const first = governed.find(issue => !cover?.task(issue)) ?? null;
-  const pick = first ?? startPicks(cache.lanes.picks.filter(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr) && !cover?.task(entry.issue)), { returning, lanesFree: free, limit: 1 })[0]?.issue;
+  const pick = first ?? startPicks(cache.lanes.picks.filter(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr) && !cover?.task(entry.issue)), { lanesFree: free, limit: 1 })[0]?.issue;
+  // A pick with a chat at work stays in its place: its lane is for another conflict-free slice (INT-TK1808-9).
+  const running = !first && (cache.lanes.working || []).some(entry => entry.issue === pick);
   if (free <= 0 || !waits.length || !pick) return out;
   const prs = waits.map(number => `#${number}`).join(', ');
   // The controller's chores (INT-TK421-1529): its own to-do now, never a lane's.
@@ -689,7 +690,7 @@ function freeLanes({ root, repository, cache, landing, deps, cover, governed = [
   const more = chores.count > chores.items.length ? `, and ${chores.count - chores.items.length} more` : '';
   const todo = chores.items.length ? `; the controller's to-do now, never a lane's: ${chores.items.map(entry => `#${entry.issue} ${CONTROLLER_CHORES[entry.kind]}`).join(', ')}${more}` : '';
   out.items.push({ key: `freelane:${pick}:${waits.join(',')}`, section: 'freelane', daily: true, live: true, name: `the next gate of #${pick}`,
-    text: `${uncapped ? 'no lane cap' : `${free} of ${live} lanes free`} (${cache.lanes.in_use} in use) while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: start #${pick}, ${first ? 'first, as governance waits on it (it goes before any queue pick)' : 'the lowest queue number that can start (a task that waits, is at work or is a controller chore is skipped)'}, ${returning.includes(pick) ? 'in the lane it lent, which goes back to it' : 'in a free lane'}${todo}` });
+    text: `${uncapped ? 'no lane cap' : `${free} of ${live} lanes free`} (${cache.lanes.in_use} in use) while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: start ${running ? `another conflict-free slice of #${pick} beside its running one, if it has one, else the next task in queue order` : `#${pick}`}, ${first ? 'first, as governance waits on it (it goes before any queue pick)' : 'the lowest queue number that can start (a task that waits or is a controller chore is skipped)'}, in a free lane${todo}` });
   return out;
 }
 
