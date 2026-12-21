@@ -543,9 +543,10 @@ const FINDING_CODES = Object.freeze({
   // kind `store` marks one in the evidence store. One of the two per pull request: red wins over age.
   PR_UNOWNED: { source: 'reconcile', net: true, no_dispose: true, ack_max_hours: 24, next_action: 'Controller: today, land this open pull request (a train, or the owner\'s merge), hand it to the task that acts on it (its `Refs` line, or update --patch), or close it with a closing comment on the owner\'s OK (an evidence-store one needs no OK); else ack with the next step, at most 24 hours ahead' },
   PR_RED_UNOWNED: { source: 'reconcile', net: true, no_dispose: true, ack_max_hours: 24, next_action: 'Controller: read the failing job attention names under Open PRs (gh pr checks <n>) and put its cause in the ack, then fix it or rerun every job of that run, never `--failed`' },
-  // A bot's pull request (the shard timings refresh, a source-watch notice; not a dependency update,
-  // which its own workflow lands) that no task owns, raised on the first sweep that sees it.
-  BOT_PR_OPEN: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: today, run `node <Toolkit>/repo/scripts/toolkit-merge-train.cjs find --pr <n> --out <file>`: when it can land (a scripted carry the auto-merge check accepts), bring it up to date with main (`gh pr update-branch <n>`), and once green run `node <Toolkit>/repo/scripts/toolkit-auto-merge-eligible.cjs --base origin/<default branch> --head <its full head> --body-file <file holding its body>` alone and land it only on exit 0, with one notice after (on exit 2 do what it names and run the check again); else hand it to the task that acts on it (its `Refs` line) today' },
+  // A bot's pull request (the shard timings refresh, a review notice; not a dependency update,
+  // which its own workflow lands) that no task owns, raised on the first sweep that sees it. A review notice
+  // (reviewNotice) never lands, and is quiet while an open task row names it (#1808 row 164).
+  BOT_PR_OPEN: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: today, read how its body opens. A review notice ("This PR is a review notification only") is never brought up to date or merged: review what it names and record the reviews, or give each review a row that names the pull request on the task that does it; it closes itself once all are recorded. For any other, run `node <Toolkit>/repo/scripts/toolkit-merge-train.cjs find --pr <n> --out <file>`: when it can land (a scripted carry the auto-merge check accepts), bring it up to date with main (`gh pr update-branch <n>`), and once green run `node <Toolkit>/repo/scripts/toolkit-auto-merge-eligible.cjs --base origin/<default branch> --head <its full head> --body-file <file holding its body>` alone and land it only on exit 0, with one notice after (on exit 2 do what it names and run the check again); else hand it to the task that acts on it (its `Refs` line) today' },
   // A dependency update (DEPENDENCY_BOTS) that no task owns and that auto-merge is not landing (row 11,
   // INT-TK421-1504): the merged programme file leaves Dependabot off, or it is patch-minor and the pull
   // request is still not armed an hour after it opened (its workflow left it for the owner with one
@@ -7763,7 +7764,7 @@ function boardingOf(read, open, required, now, options = {}) {
   const { repository = null, trainsOff = false, account } = options;
   const { OwnAccount } = require('./own-account.cjs');
   if (!(account instanceof OwnAccount)) throw new TypeError('boardingOf needs the controller\'s own account (own-account.cjs)');
-  const { movedPast, newestVerdict, verdictFor, verdictHeads } = require('./g2-verdict.cjs');
+  const { movedPast, postedVerdicts, verdictFor, verdictHeads } = require('./g2-verdict.cjs');
   const { mainCheckMayStart } = require('./issue-closure.cjs');
   const { TRAIN_CAP, ejectedAt, failedBoardings, landingRoute, theirLandings } = require('./landing-route.cjs');
   const branch = read.main.branch;
@@ -7822,9 +7823,9 @@ function boardingOf(read, open, required, now, options = {}) {
   // Every head a writer's verdict names on each open pull request, its current head or an older one
   // (REVIEW_DUE: a review was written for that head).
   const reviewed = [...pulls].flatMap(([number, pr]) => verdictHeads(pr.comments).map(head => ({ number, head }))).sort((a, b) => a.number - b.number);
-  // The newest verdict on each open pull request, whatever head it names: a fix pushed after a FAIL moves the head,
-  // and the turn-end owed check still has to know that the review failed (toolkit-owed-parked-gates.cjs).
-  const newest = [...pulls].map(([number, pr]) => ({ number, ...newestVerdict(pr.comments) })).filter(entry => entry.verdict).sort((a, b) => a.number - b.number);
+  // Every verdict on each open pull request, as written, whatever head it names: a fix pushed after a FAIL moves the
+  // head, and the turn-end owed check still has to know that the review failed (toolkit-owed-parked-gates.cjs).
+  const posted = [...pulls].sort((a, b) => a[0] - b[0]).flatMap(([number, pr]) => postedVerdicts(pr.comments).map(entry => ({ number, ...entry })));
   // With `options.carries` (the turn-end owed check's carry reader, programme-owner-steps.cjs carryReader):
   // each open pull request, not a draft or a train, whose head moved past its last passing review and needs
   // a delta review (g2-verdict.cjs movedPast, the merge train finder's judge: the PASS does not carry over
@@ -7862,7 +7863,7 @@ function boardingOf(read, open, required, now, options = {}) {
     const waiting = lone.length ? Math.min(...lone) : null;
     return { inflight: waiting ? `#${waiting} landing alone` : null, main: waiting ? 'lone' : running ? 'running' : 'free', route: waiting ? 'WAIT_FOR' : ready.length ? 'LAND_ALONE' : 'NONE',
       ready: waiting ? [] : ready.map(({ tier, ...entry }) => ({ ...entry, code: 'LAND_DUE', detail: `ready at ${shortSha(entry.head)} ${basis} with merge trains off here: it merges alone` })),
-      owner_wait: ownerMergeWaits(read, [], ready, required, options), verdicts, reviewed, newest, moved, main_red: mainRedOf(read.main, required), ...accounts };
+      owner_wait: ownerMergeWaits(read, [], ready, required, options), verdicts, reviewed, posted, moved, main_red: mainRedOf(read.main, required), ...accounts };
   }
   const trains = trainPrs.map(pr => ({ pr: pr.number, branch: read.pulls.get(pr.number)?.branch || pr.branch || null, base: read.pulls.get(pr.number)?.base || branch,
     head: pr.head, aboard: pr.train.length, closed: failed.get(pr.number).length > 0 }));
@@ -7876,7 +7877,7 @@ function boardingOf(read, open, required, now, options = {}) {
     }
     return { ...entry, code: 'TRAIN_BOARD_DUE', detail: `${at} while ${inflight} ${inflight.startsWith('train') ? 'is open' : 'run'}, and no train holds it` };
   });
-  return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), ejected, owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts, reviewed, newest,
+  return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), ejected, owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts, reviewed, posted,
     moved, main_red: mainRedOf(read.main, required), ...accounts };
 }
 
@@ -8138,7 +8139,7 @@ function buildLoad({ open, builds, blocked, repository, account }) {
   const claims = referencedIssues(mine, { repository });
   const tasksOf = number => [...new Set([...[...claims].filter(([, prs]) => prs.includes(number)).map(([issue]) => issue), ...[...builds, ...blocked].filter(entry => entry.pr === number).map(entry => entry.issue)])].sort((a, b) => a - b);
   return openPrLoad({ open: open.map(pr => ({ ...pr, tasks: tasksOf(pr.number) })), blocked, builds: builds.map(build => ({ issue: build.issue, prs: ownPrs(build, mine.filter(pr => pr.number === build.pr || claims.get(build.issue)?.includes(pr.number))) })),
-    repository, isBot: author => BOT_ACCOUNT.test(author), account });
+    repository, isBot: author => reviewNotices().isBot({ author }), account });
 }
 
 // The tasks each ready pull request belongs to, for the open-PR cap (INT-TK1467-1: a ready PR holds only its
@@ -8205,21 +8206,26 @@ class BuildCapReader {
 // included; the controller, while the finding below is acknowledged and not past due; else none. A bare
 // mention, a task's free-text next action and a queued task own nothing: each has let a pull request
 // hang. Finding (`code`), only where no task owns it: red at its head, else open PR_UNOWNED_HOURS or
-// more (an unread open time counts as old), and a bot's pull request (BOT_ACCOUNT, not a dependency
+// more (an unread open time counts as old), and a bot's pull request (isBot, not a dependency
 // update) at once (BOT_PR_OPEN). A dependency update that auto-merge is not landing (`binding`, the merged
 // programme file, gives dependencyPolicy: { auto_merge, ready }) at once while Dependabot is off, else once it has
 // stayed un-armed DEPENDENCY_ARM_HOURS (DEPENDENCY_PR_OWNER); only when `ready` (readersReady), else it
 // goes by age as before. An un-armed read (`auto_merge` false) counts; an unread one (null) never does.
 // Check results not known keep a red finding already open at that head.
 // The evidence store has no tasks and no checks, so its rows go by age alone.
-// A bot's login (GitHub Apps and Actions), and the dependency bots whose pull requests a governed
-// repository's dependency auto-merge workflow lands by itself.
-const BOT_ACCOUNT = /(?:\[bot\]$|^app\/)/i;
+// A review notice (reviewNotice) belongs to the task whose open row names it (`notices`, trackedNotices), and owes
+// BOT_PR_OPEN when none does, whatever its checks say; where the pages were not read its open finding stands as it is.
+// The dependency bots, whose pull requests a governed repository's dependency auto-merge workflow lands by itself.
 const DEPENDENCY_BOTS = new Set(['dependabot[bot]', 'app/dependabot', 'renovate[bot]']);
 // The dependency workflow arms a pull request within minutes of it opening; one still un-armed this long
 // after is waiting for the owner.
 const DEPENDENCY_ARM_HOURS = 1;
 function dependencyUpdate(pr) { return DEPENDENCY_BOTS.has(String(pr?.author || '').toLowerCase()); }
+// A bot's pull requests and review notices, and which open task tracks each notice.
+function reviewNotices() {
+  return require('./programme-review-notices.cjs');
+}
+const trackedNotices = ({ open, parent, docs, issues }) => reviewNotices().noticeTasks({ open, outcomes: parent.outcomes, issues, finished: outcome => isFinished(outcome, docs.get(outcome.issue) || null), rowsOf: body => rowsReader().closureRows.open(body) });
 // What the merged programme file says about dependency updates, for openPrRows: anything but
 // patch-minor is off, as the dependency workflow reads it.
 function dependencyPolicy(binding) {
@@ -8229,7 +8235,7 @@ function dependencyPolicy(binding) {
 // and owes no finding (`elsewhere` true); with no account given, every one is read. While the account is unknown
 // a person's pull request keeps only the claims on record, and one no task owns decides no finding (`held` true:
 // diffOpenPrs holds its open finding, so a pass that cannot tell whose it is never raises or clears one).
-function openPrRows({ open = [], storeOpen = [], parent, docs, checks = new Map(), now, binding = null, account = null }) {
+function openPrRows({ open = [], storeOpen = [], parent, docs, checks = new Map(), now, binding = null, account = null, notices = new Map() }) {
   const time = Date.parse(now);
   const dependency = binding ? dependencyPolicy(binding) : null;
   const claims = referencedIssues(open, { repository: parent.repository, account, recorded: recordedOn(issue => docs.get(issue)) });
@@ -8238,28 +8244,31 @@ function openPrRows({ open = [], storeOpen = [], parent, docs, checks = new Map(
     const scope = where === 'repo' && account ? account.claims(pr) : 'all';
     if (scope === 'none') return require('./own-account.cjs').unclaimedRow(where, pr, account, scope);
     const tasks = where === 'store' ? [] : parent.outcomes.filter(outcome => docs.get(outcome.issue)?.pr?.number === pr.number || claims.get(outcome.issue)?.includes(pr.number));
+    const notice = where === 'repo' && reviewNotices().reviewNotice(pr);
     const task = tasks.find(outcome => statusText(outcome, docs.get(outcome.issue)) === 'IN PROGRESS')
-      || tasks.find(outcome => !docs.get(outcome.issue) && !isFinished(outcome, null)) || null;
+      || tasks.find(outcome => !docs.get(outcome.issue) && !isFinished(outcome, null))
+      || (notice && notices.get(pr.number) ? parent.outcomes.find(outcome => outcome.issue === notices.get(pr.number)) : null) || null;
     if (scope === 'recorded' && !task) return require('./own-account.cjs').unclaimedRow(where, pr, account, scope);
     const facts = where === 'store' || task ? null : checks.get(pr.number) || null;
     const head = facts?.head || pr.head_sha || null;
     const known = Boolean(facts) && facts.state !== 'UNKNOWN';
     const idOf = code => findingId('reconcile', code, pr.number, code === 'PR_RED_UNOWNED' ? head : null, where === 'store' ? 'store' : null);
-    const red = where === 'repo' && !task && (known ? facts.state === 'RED' : findings.has(idOf('PR_RED_UNOWNED')));
+    const red = where === 'repo' && !task && !notice && (known ? facts.state === 'RED' : findings.has(idOf('PR_RED_UNOWNED')));
     const opened = Date.parse(pr.created_at || '');
     const old = !Number.isFinite(opened) || time - opened >= PR_UNOWNED_HOURS * HOUR_MS;
-    const bot = where === 'repo' && BOT_ACCOUNT.test(String(pr.author || '')) && !dependencyUpdate(pr);
+    const bot = where === 'repo' && reviewNotices().isBot(pr) && !dependencyUpdate(pr);
     const waits = where === 'repo' && dependency?.ready === true && dependencyUpdate(pr) && pr.auto_merge === false
       && (dependency.auto_merge !== 'patch-minor' || !Number.isFinite(opened) || time - opened >= DEPENDENCY_ARM_HOURS * HOUR_MS);
-    const code = task ? null : red ? 'PR_RED_UNOWNED' : bot ? 'BOT_PR_OPEN' : waits ? 'DEPENDENCY_PR_OWNER' : old ? 'PR_UNOWNED' : null;
+    const unread = notice && !task && !notices.has(pr.number) && !findings.has(idOf('BOT_PR_OPEN'));
+    const code = task || unread ? null : red ? 'PR_RED_UNOWNED' : bot ? 'BOT_PR_OPEN' : waits ? 'DEPENDENCY_PR_OWNER' : old ? 'PR_UNOWNED' : null;
     const finding = code ? findings.get(idOf(code)) || null : null;
     const acked = finding?.state === 'acknowledged' && !ackOverdue(finding, time);
     return { where, number: pr.number, title: pr.title || '', draft: pr.draft === true, opened_at: pr.created_at || null,
       task: task?.issue ?? null, owner: task ? `#${task.issue}` : acked ? 'controller' : 'none',
       next: task ? docs.get(task.issue)?.next_action ?? 'not read yet' : acked ? parent.private?.attention_notes?.[finding.id] ?? null
-        : finding ? `flagged ${finding.id}` : code ? 'flagged by the next sweep' : `flagged after ${new Date(opened + PR_UNOWNED_HOURS * HOUR_MS).toISOString()}`,
+        : finding ? `flagged ${finding.id}` : unread ? 'a review notice: flagged by the next sweep unless an open task row names it' : code ? 'flagged by the next sweep' : `flagged after ${new Date(opened + PR_UNOWNED_HOURS * HOUR_MS).toISOString()}`,
       ...(acked ? { due: finding.due ?? null } : {}),
-      red, failing: facts?.failing || [], code, head: code === 'PR_RED_UNOWNED' ? head : null };
+      red, failing: facts?.failing || [], code, ...(notice ? { notice } : {}), head: code === 'PR_RED_UNOWNED' ? head : null };
   };
   return [...open.map(pr => row('repo', pr)), ...storeOpen.map(pr => row('store', pr))];
 }
@@ -9843,7 +9852,8 @@ class Reconciler {
       }
     }
     const now = this.now();
-    for (const row of openPrRows({ open: openRead ? observed.prGraph.openListed : [], storeOpen: facts.store || [], parent, docs, checks: facts.checks, now, binding: this.binding, account: this.reader.ownAccount() })) {
+    const open = openRead ? observed.prGraph.openListed : [];
+    for (const row of openPrRows({ open, storeOpen: facts.store || [], parent, docs, checks: facts.checks, now, binding: this.binding, account: this.reader.ownAccount(), notices: trackedNotices({ open, parent, docs, issues: observed.issues }) })) {
       // A pull request whose opener could not be judged (the login unread) keeps its open finding as it stands.
       if (row.held) this.openPrHolds.push(...attentionEntries(parent).filter(entry => OPEN_PR_CODES.has(entry.code) && !LANDING_CODES.has(entry.code) && entry.kind !== 'store' && entry.issue === row.number).map(entry => entry.id));
       if (!row.code) continue;
@@ -9853,6 +9863,7 @@ class Reconciler {
           ? `red at ${shortSha(row.head)}${row.failing.length ? ` (failing: ${row.failing.join(', ')})` : ''}, and no task in progress owns it`
           : row.code === 'DEPENDENCY_PR_OWNER'
             ? `a dependency update, open ${row.opened_at ? `since ${row.opened_at}` : 'at an unread time'} and not armed for auto-merge (${dependencyPolicy(this.binding).auto_merge === 'patch-minor' ? 'its workflow left it for the owner' : 'the programme file leaves Dependabot off'}), and no task in progress owns it`
+            : row.notice ? `a review notice, open ${row.opened_at ? `since ${row.opened_at}` : 'at an unread time'}, and no open task row names it: review what it names and record the reviews, never merge it`
             : `${row.code === 'BOT_PR_OPEN' ? 'a bot\'s pull request, ' : ''}open ${row.opened_at ? `since ${row.opened_at}` : 'at an unread time'}, and no task in progress owns it` });
     }
   }
@@ -12525,7 +12536,7 @@ class Reconciler {
     const number = this.binding.parent_issue;
     const facts = observed.openPrs;
     const now = this.now();
-    const rows = openPrRows({ open: observed.prGraph.openListed, storeOpen: facts.store || [], parent, docs, checks: facts.checks, now, binding: this.binding, account: this.reader.ownAccount() });
+    const rows = openPrRows({ open: observed.prGraph.openListed, storeOpen: facts.store || [], parent, docs, checks: facts.checks, now, binding: this.binding, account: this.reader.ownAccount(), notices: trackedNotices({ open: observed.prGraph.openListed, parent, docs, issues: observed.issues }) });
     const issue = observed.issues.get(number);
     const writer = new (require('./programme-handover.cjs').ParentHandover)({ binding: this.binding, state: module.exports });
     const result = writer.render({ parent, docs, unreadable, rows, storeUnread: facts.store_unread, comments: observed.comments.get(number) || [], earlier: earlier?.text ?? null,
