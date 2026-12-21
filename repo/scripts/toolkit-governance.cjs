@@ -1178,7 +1178,7 @@ class ToolkitGovernanceCli {
     // the same block again, so a block that did not change is settled by this setup's finished run instead:
     // without that, nothing would ever end the wait.
     const drawn = () => { const now = journey.drawnBlock(page()); return now !== null && now !== answers.old_block && answers.old_block !== 'unread'; };
-    const settled = () => { try { return journey.pageSettled(page(), parent, this.#parentHolder(state.root)); } catch { return false; } };
+    const settled = () => { try { return journey.pageSettled(page(), parent, this.#parentHolder(state.root), answers.tasks); } catch { return false; } };
     let startedNow = false;
     if (!controllerHolds && !answers.sweep_started) {
       // What the page shows, and GitHub's newest run, before this setup's sweep: neither is this setup's. The

@@ -195,28 +195,36 @@ test('a page that grew too long to draw since the earlier period still stops, th
   assert.match(last.out, DONE, last.out);
 });
 
-// The sweep holds a page whose markers were damaged by hand and still ends green, with a warning on the run:
-// that page is not drawn, so setup never says Done for it, and finishes once the markers are repaired.
-test('a page the sweep held for damaged markers is not accepted as drawn, though its run ended green', async t => {
-  // The earlier period ended before #41 was filed; its page shows a revision this setup's record reaches.
-  const old = world(t, [], { children: OLDER.filter(([number]) => number !== 41) });
-  await old.setup();
-  const left = old.github.issues.get(PARENT).body;
-  const damaged = left.replace(/<!-- AI-AGENT-TOOLKIT:programme-state:END CURRENT -->\n?/, '');
-  assert.notEqual(damaged, left);
-  const w = world(t, [{ issue: 41 }], { page: damaged });
-  const sweepRunReader = w.finishedRuns();
-  let said = await w.setup({ sweepRunReader });
-  if (RUNNING.test(said.out)) said = await w.setup({ sweepRunReader });
-  assert.doesNotMatch(said.out, DONE, said.out);
-  assert.match(said.out, /^Stopped: the first sweep finished \(success\) without drawing parent issue #3 /m, said.out);
-  assert.ok(!/#41\b/.test(w.github.issues.get(PARENT).body), 'the held page leaves the task out');
-  // Repaired, the next run draws the page and finishes.
-  w.github.issues.get(PARENT).body = left;
-  let last = await w.setup({ sweepRunReader });
-  if (RUNNING.test(last.out)) last = await w.setup({ sweepRunReader });
-  assert.match(last.out, DONE, last.out);
-});
+// The sweep holds a page and still ends green, with a warning on the run: for markers damaged by hand (a
+// stored finding), and for a page a newer Toolkit drew (a TOOLKIT_REF pin; its run report only). Neither
+// page is drawn, so setup never says Done for it, and finishes once the page is put right.
+const HOLDS = [
+  ['damaged markers', page => page.replace(/<!-- AI-AGENT-TOOLKIT:programme-state:END CURRENT -->\n?/, '')],
+  ['a newer Toolkit', page => page.replace(/(<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN [A-Z]+ v2 toolkit=)[^ ]+/g, '$19.0.0')],
+];
+for (const [why, hold] of HOLDS) {
+  test(`a page the sweep held for ${why} is not accepted as drawn, though its run ended green`, async t => {
+    // The earlier period ended before #41 was filed; its page shows a revision this setup's record reaches.
+    const old = world(t, [], { children: OLDER.filter(([number]) => number !== 41) });
+    await old.setup();
+    const left = old.github.issues.get(PARENT).body;
+    const held = hold(left);
+    assert.notEqual(held, left);
+    const w = world(t, [{ issue: 41 }], { page: held });
+    const sweepRunReader = w.finishedRuns();
+    let said = await w.setup({ sweepRunReader });
+    if (RUNNING.test(said.out)) said = await w.setup({ sweepRunReader });
+    assert.doesNotMatch(said.out, DONE, said.out);
+    assert.match(said.out, /^Stopped: the first sweep finished \(success\) without drawing parent issue #3 /m, said.out);
+    assert.equal(w.github.issues.get(PARENT).body, held, 'the sweep held the page as it was');
+    assert.ok(!/#41\b/.test(held), 'the held page leaves the task out');
+    // Put right, the next run draws the page and finishes.
+    w.github.issues.get(PARENT).body = left;
+    let last = await w.setup({ sweepRunReader });
+    if (RUNNING.test(last.out)) last = await w.setup({ sweepRunReader });
+    assert.match(last.out, DONE, last.out);
+  });
+}
 
 // The two other checks on an unchanged page: this setup's run must have succeeded, and must be listed.
 test('an unchanged page is not accepted as drawn after a failed run, or after an older green run with none of setup\'s own listed', async t => {
@@ -329,26 +337,40 @@ for (const [name, answer, stop, next] of [
 
 // The first sweep starts on the repository's own default branch, and a start GitHub refused says GitHub's
 // reason; only what passes by itself says to try again. `gh api` answers as gh gives them.
+// GitHub's secondary rate limit answer, over 200 characters with its request ID and time.
+const SECONDARY = 'You have exceeded a secondary rate limit. Please wait a few minutes before you try again. If you reach out to GitHub Support for help, please include the request ID 0A1B:2C3D:4E5F6:7A8B9C:6789ABCD and timestamp 2026-12-21 05:12:34 UTC.';
 test('step 7 starts the first sweep on the default branch, and says GitHub\'s reason when it cannot', async t => {
+  assert.ok(SECONDARY.length > 200);
   const calls = [];
-  const gh = dispatch => (file, args) => {
+  const gh = (dispatch, read = { status: 0, stdout: 'trunk\n', stderr: '' }) => (file, args) => {
     calls.push(args);
-    if (args[1] === `repos/${REPOSITORY}`) return { status: 0, stdout: 'trunk\n', stderr: '' };
+    if (args[1] === `repos/${REPOSITORY}`) return read;
     return dispatch;
   };
   assert.deepEqual(steps.startSweep(REPOSITORY, { spawn: gh({ status: 0, stdout: '', stderr: '' }) }), { ok: true });
   assert.deepEqual(calls.at(-1), ['api', '--method', 'POST', `repos/${REPOSITORY}/actions/workflows/toolkit-programme-sweep.yml/dispatches`, '-f', 'ref=trunk']);
-  for (const [stderr, stop, next] of [
-    ['gh: Workflow does not have \'workflow_dispatch\' trigger (HTTP 422)\n', 'GitHub refused it (422: Workflow does not have \'workflow_dispatch\' trigger)', 'fix what GitHub names, then say toolkit governance'],
-    ['gh: Not Found (HTTP 404)\n', 'GitHub did not find the programme sweep workflow, or this account cannot see it (404: Not Found)', 'check that .github/workflows/toolkit-programme-sweep.yml is on the default branch'],
-    ['gh: Server Error (HTTP 502)\n', 'GitHub answered 502: Server Error', 'say toolkit governance again in a moment'],
-    ['error connecting to api.github.com\n', 'GitHub could not be reached', 'say toolkit governance again in a moment'],
+  const failed = stderr => ({ status: 1, stdout: '', stderr });
+  const later = 'say toolkit governance again in a moment';
+  for (const [spawn, stop, next] of [
+    [gh(failed('gh: Workflow does not have \'workflow_dispatch\' trigger (HTTP 422)\n')), 'GitHub refused the start (422: Workflow does not have \'workflow_dispatch\' trigger)', 'fix what GitHub names, then say toolkit governance'],
+    [gh(failed('gh: Not Found (HTTP 404)\n')), 'GitHub did not find the programme sweep workflow, or this account cannot see it (404: Not Found)', 'check that .github/workflows/toolkit-programme-sweep.yml is on the default branch'],
+    [gh(failed('gh: Server Error (HTTP 502)\n')), 'GitHub answered 502: Server Error', later],
+    [gh(failed('error connecting to api.github.com\n')), 'GitHub could not be reached', later],
+    // A rate limit is named however long GitHub's answer, by 403 or 429, and only the first sentence is said.
+    [gh(failed(`gh: ${SECONDARY} (HTTP 403)\n`)), 'GitHub answered 403: You have exceeded a secondary rate limit', later],
+    [gh(failed(`gh: ${SECONDARY} (HTTP 429)\n`)), 'GitHub answered 429: You have exceeded a secondary rate limit', later],
+    // A refusal with no plain reason names what to check instead of a reason that is not there.
+    [gh(failed('gh: Resource not accessible by personal access token \u2014 see the docs (HTTP 403)\n')), 'GitHub refused the start (403)', 'check on GitHub that this account can run its workflows'],
+    // The read of the default branch is named as that read, never as the sweep workflow.
+    [gh(null, failed('gh: Not Found (HTTP 404)\n')), 'GitHub did not find the repository when reading its default branch, or this account cannot see it (404: Not Found)', 'check that this computer\'s GitHub sign-in (gh auth status) is the account you set governance up with'],
+    [gh(null, failed('gh: Must have admin rights to Repository. (HTTP 403)\n')), 'GitHub refused the read of the repository\'s default branch (403: Must have admin rights to Repository)', 'fix what GitHub names, then say toolkit governance'],
   ]) {
     const w = world(t, [{ issue: 41 }]);
-    const stopped = await w.setup({ sweepStarter: slug => steps.startSweep(slug, { spawn: gh({ status: 1, stdout: '', stderr }) }) });
+    const stopped = await w.setup({ sweepStarter: slug => steps.startSweep(slug, { spawn }) });
     assert.equal(stopped.code, 2, stopped.out);
     assert.ok(stopped.out.includes(`Stopped: the first sweep could not be started: ${stop}.\n\n**Next: ${next}`), stopped.out);
-    if (!next.endsWith('in a moment')) assert.doesNotMatch(stopped.out, /in a moment/);
+    if (next !== later) assert.doesNotMatch(stopped.out, /in a moment/);
+    assert.doesNotMatch(stopped.out, /programme sweep workflow/.test(stop) ? /default branch \(/ : /did not find the programme sweep/);
   }
 });
 

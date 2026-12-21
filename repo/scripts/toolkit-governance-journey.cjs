@@ -336,10 +336,13 @@ function drawnBlock(body) { return /<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN 
 
 // Whether a page whose status block did not change is up to date all the same, once this setup's sweep
 // finished with success: it shows no newer parent revision than the stored record (`stored`, programme.cjs
-// ownerParentHolder), and no open finding says the sweep held the page (damaged markers, a held layout or its size).
-function pageSettled(body, parent, stored) {
+// ownerParentHolder), no open finding says the sweep held the page (damaged markers, a held layout or its size),
+// and it lists every task setup filed (`tasks`). The sweep keeps its other holds (a page a newer Toolkit
+// drew, archive moves that wait) in its run report only, and a held page leaves setup's new tasks out.
+function pageSettled(body, parent, stored, tasks = []) {
   const shown = require('../../skills/github-program-reconciler/scripts/programme-state.cjs').shownRevisions(body).parent;
-  return Boolean(shown && stored && shown.issue === parent && shown.revision <= stored.revision && stored.page_held === false);
+  return Boolean(shown && stored && shown.issue === parent && shown.revision <= stored.revision && stored.page_held === false
+    && (tasks || []).every(task => shown.children.has(task.issue)));
 }
 
 // Why a programme command stopped: [why, fix], from its code and error text, where `again` is what the
