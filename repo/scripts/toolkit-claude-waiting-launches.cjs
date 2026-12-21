@@ -529,6 +529,23 @@ function refusedText(entries, by) {
 
 // The gates the last turn end named and nobody started (the owed check's `memory`, `starts`: { name, id }), less those
 // a start here named since.
+// Whether a session start in `rows`, a transcript tail, came in a turn after the one whose end was saved (`mark`, its
+// `turn` as "<turn index>:<opening ms>"), or may have where the tail does not reach that turn. Then the saved turn end no
+// longer says what waits: a start denied since must never be asked for again, nor one made since asked for twice
+// (PR 2225 G2 M1: a turn interrupted, or whose check crashed or was cut off, saves nothing). Turns, not clocks, decide.
+function overtaken(rows, mark) {
+  const name = row => (turnOpening(row) ? `${row.turnPosition.turnIndex}:${Date.parse(row.timestamp)}` : null);
+  const saved = rows.findLastIndex(row => typeof mark?.turn === 'string' && name(row) === mark.turn);
+  if (saved < 0) return true;
+  const index = rows[saved].turnPosition.turnIndex;
+  let later = false;
+  for (const row of rows.slice(saved + 1)) {
+    if (turnOpening(row) && row.turnPosition.turnIndex !== index) later = true;
+    else if (later && row?.type === 'assistant' && Array.isArray(row.message?.content)
+      && row.message.content.some(part => part?.type === 'tool_use' && START.test(String(part.name || '')))) return true;
+  }
+  return false;
+}
 const memoryOf = (sessionId, home) => require('./toolkit-owed-check-hook.cjs').chatMemory(sessionId, { home }).read();
 function untriedStarts(memory, { assigned, denied } = {}) {
   // A start denied since that turn end (its own end was cut off) may be one of them under another name.
@@ -584,14 +601,16 @@ function promptContext(input, { environment = process.env, nowMs = Date.now(), l
     };
     if (!room) {
       const memory = by === 'event' ? null : memoryOf(sessionId, home);
-      return answer(Array.isArray(memory?.refused) ? memory.refused : [], untriedStarts(memory));
+      if (!memory || overtaken(own, memory.mark)) return '';
+      return answer(Array.isArray(memory.refused) ? memory.refused : [], untriedStarts(memory));
     }
     if (gateChat(file)) return '';
     const { entries, denied, note, controller, starts, assigned } = read(environment, { nowMs, localAppData, home, cwd: input.cwd, file, sessionId });
     if (note || controller !== true) return '';
     // `starts` is the newest turn's: the one before an event whose row is not written yet, else the event's own.
     if (by === 'event' && (!starts || entries.some(entry => entry.kind === 'desktop'))) return '';
-    return answer(entries, untriedStarts(memoryOf(sessionId, home), { assigned, denied }));
+    const memory = memoryOf(sessionId, home);
+    return answer(entries, memory && !overtaken(own, memory.mark) ? untriedStarts(memory, { assigned, denied }) : []);
   } catch { return ''; }
 }
 

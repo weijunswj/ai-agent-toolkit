@@ -335,6 +335,42 @@ test('red-first (#1808 row 163): the line about waiting starts is there at the o
   assert.equal(message(idle(started), 'thanks', { hook: at(1000) }), '');
 });
 
+test('red-first (PR 2225 G2 M1): a late hook never repeats a turn end that a later start overtook, denied or made', t => {
+  const governance = require('../scripts/toolkit-governance-hook.cjs');
+  const real = require('../scripts/toolkit-governance-gate.cjs');
+  const at = left => (input, options) => governance.respond('UserPromptSubmit', { ...input, hook_event_name: 'UserPromptSubmit' }, { ...options, deadline: require('node:perf_hooks').performance.now() + left,
+    gate: { ...real, PromptHold: class { decide() { return { action: 'pass' }; } }, sessionIdOf: () => SESSION }, mergeHold: { recordPromptNote: () => ({ count: 0, note: '' }) }, sessionRules: { given: () => null } }).hookSpecificOutput?.additionalContext || '';
+  const G1_30 = { title: 'G1 #30', prompt: 'Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-30-1' };
+  const REVIEW = { title: 'Review 11', prompt: 'Gate: G2\nRoute: owner-claude REVIEWER fixture-model/xhigh\nAssignment: g2-11-pr21-1\nFirst turn: reply only READY, then stop. The controller sends the go-ahead.' };
+  // The last saved turn end named G1 #30 (refused for its turn) and the review of PR 21. The owner's next turn
+  // tried them and ended with nothing saved (interrupted, or the check crashed or was cut off).
+  const overtaken = calls => {
+    const fx = parkCase(t, { by: 'task', then: fx2 => { fx2.call({ name: START, hoursAgo: 2, error: true, result: REFUSED, input: G1_30 }); return []; } });
+    fx.run();
+    idle(fx);
+    opens(fx, 'owner', 0.3);
+    calls(fx);
+    return idle(fx);
+  };
+  const saidLate = fx => message(fx, 'thanks', { id: 'late', hook: at(1000) });
+  const denied = overtaken(fx => {
+    fx.call({ name: START, hoursAgo: 0.25, error: true, result: DENIED, input: G1_30 });
+    fx.call({ name: START, hoursAgo: 0.2, error: true, result: DENIED, input: REVIEW });
+  });
+  assert.doesNotMatch(message(denied, 'thanks', { id: 'full', hook: at(60000) }), /G1 #30|the last turn end named/, 'with time for the full read');
+  const late = saidLate(denied);
+  assert.doesNotMatch(late, /G1 #30/, 'a start denied since is never asked for again');
+  assert.doesNotMatch(late, /the last turn end named/, 'nor is the rest of that turn end');
+  const made = overtaken(fx => fx.call({ name: START, hoursAgo: 0.25, input: G1_30, result: `Started session "G1 #30" (session_id: ${CHILD(60)}, name: g1-30).` }));
+  assert.doesNotMatch(saidLate(made), /G1 #30/, 'a start made since is not asked for twice');
+  // The full read keeps to the same rule: a start made since, with no assignment id to match it by, is not asked for twice.
+  const plain = overtaken(fx => fx.call({ name: START, hoursAgo: 0.25, input: { title: 'Review 11', prompt: 'Gate: G2\nReview PR 21.' }, result: `Started session "Review 11" (session_id: ${CHILD(61)}, name: review-11).` }));
+  assert.doesNotMatch(message(plain, 'thanks', { id: 'full2', hook: at(60000) }), /the last turn end named/, 'the full read');
+  // With nothing tried since, the late line still says what the last turn end saved.
+  const quiet = overtaken(() => {});
+  assert.match(saidLate(quiet), /G1 #30/);
+});
+
 test('(f): a refused start and a gate nobody tried share the one line, and a recorded wait leaves it', t => {
   const fx = parkCase(t, { by: 'task', then: fx2 => { fx2.call({ name: START, hoursAgo: 2, error: true, result: REFUSED, input: { title: 'G1 #30', prompt: 'Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-30-1' } }); return []; } });
   fx.run();
