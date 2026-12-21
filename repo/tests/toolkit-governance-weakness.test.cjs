@@ -112,7 +112,9 @@ test('an open task with no parent is linked under the parent on the next run; on
   assert.equal(filedWords(relinked), ' Already filed as #50, still open, and now linked under #1.');
   parents.set(50, 7);
   const [moved] = new WeaknessTasks({ request }).file(REPO, 1, [SKIPPABLE]);
-  assert.equal(moved.state, 'open');
+  assert.deepEqual([moved.state, moved.under], ['open', 7], 'named as under the issue the controller chose, so setup\'s parent record leaves it out');
+  parents.set(50, 1);
+  assert.equal(new WeaknessTasks({ request }).file(REPO, 1, [SKIPPABLE])[0].under, undefined, 'one under the parent is not moved');
   assert.equal(github.links.length, 1, 'never moved from the parent the controller chose');
 });
 

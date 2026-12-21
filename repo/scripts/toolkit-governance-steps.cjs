@@ -15,6 +15,7 @@ const { resolvePathExecutable } = require('./claude-process-launch.cjs');
 const PROGRAMME = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts', 'programme.cjs');
 const TIMEOUT_MS = 120000;
 const SWEEP_WORKFLOW = 'toolkit-programme-sweep.yml';
+const SWEEP_PATH = `.github/workflows/${SWEEP_WORKFLOW}`;
 const SLUG = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
 
 // { ok: true } once written, else { ok: false, code, message } from the command's error line, `CODE: text`
@@ -31,11 +32,32 @@ function seedParent(root, catalogue, { spawn = spawnSync } = {}) {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
-// Starts the programme sweep on main; true when GitHub accepted it.
-function startSweep(slug) {
-  if (!SLUG.test(String(slug))) return false;
-  const run = spawnSync(resolvePathExecutable('gh'), ['workflow', 'run', SWEEP_WORKFLOW, '--ref', 'main', '-R', slug], { encoding: 'utf8', timeout: TIMEOUT_MS, windowsHide: true, shell: false });
-  return run.status === 0;
+// Why GitHub did not do what `gh api` asked: { why, fix }, with GitHub's own reason when it is plain words.
+// Only an answer that can pass by itself (no answer, a server error or GitHub's rate limit) says to try again.
+function ghRefusal(run) {
+  const text = String(run?.stderr || '');
+  const status = Number(/\(HTTP (\d{3})\)/.exec(text)?.[1]) || null;
+  const said = /^gh: (.{1,200}?) \(HTTP \d{3}\)$/m.exec(text)?.[1] || '';
+  const reason = /^[A-Za-z0-9 ,:;'"()_./-]+$/.test(said) ? `: ${said.replace(/\.$/, '')}` : '';
+  const later = 'say toolkit governance again in a moment';
+  if (!status) return { why: 'GitHub could not be reached', fix: later };
+  if (status >= 500 || /rate limit/i.test(said)) return { why: `GitHub answered ${status}${reason}`, fix: later };
+  if (status === 401) return { why: `GitHub did not accept the sign-in on this computer (${status})`, fix: 'sign in to GitHub\'s command line tool again, then say toolkit governance' };
+  if (status === 404) return { why: `GitHub did not find the programme sweep workflow, or this account cannot see it (${status}${reason})`, fix: `check that ${SWEEP_PATH} is on the default branch and that this account can run its workflows, then say toolkit governance` };
+  return { why: `GitHub refused it (${status}${reason})`, fix: 'fix what GitHub names, then say toolkit governance' };
+}
+
+// Starts the programme sweep on the repository's default branch: { ok: true } once GitHub accepted it, else
+// { ok: false, why, fix } (ghRefusal).
+function startSweep(slug, { spawn = spawnSync } = {}) {
+  if (!SLUG.test(String(slug))) return { ok: false, why: 'the repository\'s name could not be read', fix: 'say toolkit governance in the repository\'s own folder' };
+  const gh = args => spawn(resolvePathExecutable('gh'), ['api', ...args], { encoding: 'utf8', timeout: TIMEOUT_MS, windowsHide: true, shell: false });
+  const repository = gh([`repos/${slug}`, '--jq', '.default_branch']);
+  const branch = repository.status === 0 ? String(repository.stdout || '').trim() : '';
+  if (repository.status !== 0) return { ok: false, ...ghRefusal(repository) };
+  if (!branch) return { ok: false, why: 'GitHub did not name the repository\'s default branch', fix: 'say toolkit governance again in a moment' };
+  const run = gh(['--method', 'POST', `repos/${slug}/actions/workflows/${SWEEP_WORKFLOW}/dispatches`, '-f', `ref=${branch}`]);
+  return run.status === 0 ? { ok: true } : { ok: false, ...ghRefusal(run) };
 }
 
 // The programme sweep's runs, newest first, each { status, conclusion, url, created_at }; null when they could

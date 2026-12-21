@@ -319,6 +319,11 @@ class FakeGitHub {
       this.link(parent.number, child.number);
       return ok(201, this.issueJson(parent));
     }
+    // An issue's own parent: the parent issue, or 404 when it has none.
+    if ((match = /^issues\/(\d+)\/parent$/.exec(rest)) && method === 'GET') {
+      const issue = this.issues.get(Number(match[1]));
+      return issue?.parent ? ok(200, this.issueJson(this.issues.get(issue.parent))) : ok(404, { message: 'Not Found' });
+    }
     if ((match = /^issues\/(\d+)\/sub_issue$/.exec(rest)) && method === 'DELETE') {
       const parent = this.issues.get(Number(match[1]));
       const child = this.byId(body.sub_issue_id);

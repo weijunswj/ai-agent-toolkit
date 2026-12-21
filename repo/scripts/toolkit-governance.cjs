@@ -1071,8 +1071,8 @@ class ToolkitGovernanceCli {
         if (outcome.result !== 'not-ready' && entry) finishing.record(this.#registryOptions, id, outcome, { shown: true });
         step = journey.protectionLines(outcome, { parent });
         // The controller's tasks step 5 filed, the ones a held setting waits for marked first, for the parent
-        // step 7 writes.
-        const tasks = (outcome.controller || []).filter(item => Number.isSafeInteger(item.task?.number)).map(item => ({ issue: item.task.number }));
+        // step 7 writes. One the controller moved under another issue stays out, so the sweep leaves it there.
+        const tasks = (outcome.controller || []).filter(item => Number.isSafeInteger(item.task?.number) && !Number.isSafeInteger(item.task.under)).map(item => ({ issue: item.task.number }));
         if (step.done) records.keep(id, { protection: 'done', tasks });
       } finally { lock.release(); }
       this.#print(false, {}, [...step.lines, '']);
@@ -1186,8 +1186,8 @@ class ToolkitGovernanceCli {
       if (!answers.old_block) { const body = page(); answers.old_block = body === null ? 'unread' : journey.drawnBlock(body) || 'none'; }
       const earlier = lastRun()?.created_at;
       let started;
-      try { started = this.#sweepStarter(state.repository); } catch { started = false; }
-      if (!started) return stop('the first sweep could not be started', 'say toolkit governance again in a moment');
+      try { started = this.#sweepStarter(state.repository); } catch { started = null; }
+      if (started?.ok !== true) return stop(`the first sweep could not be started: ${started?.why || 'the start gave no answer'}`, started?.fix || 'say toolkit governance again in a moment');
       records.keep(id, { sweep_started: records.stamp(), old_block: answers.old_block, old_run: earlier });
       startedNow = true;
     }

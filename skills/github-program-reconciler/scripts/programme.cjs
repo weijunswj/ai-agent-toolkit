@@ -830,14 +830,16 @@ function ownerDoneWhenBackfill(root, { apply = false, beforeWrite } = {}, deps =
 }
 
 // The parent document, for governance setup, the summary's Controller row and memory tidy: { holder (the holding session's
-// name, null when unheld), epoch (the fence epoch, null when absent), revision, too_long (whether the last pass held the page
-// as too long to draw) }; null when there is no parent document yet. Read only.
+// name, null when unheld), epoch (the fence epoch, null when absent), revision, page_held (whether an open finding says the
+// last pass held the page undrawn: damaged markers, a held layout or a page too long to write; a page over its budget is still
+// drawn) }; null when there is no parent document yet. Read only.
+const PAGE_HOLDS = new Set(['MANAGED_BLOCK_BROKEN', 'PAGE_LAYOUT_HELD', 'BODY_TOO_LARGE']);
 function ownerParentHolder(root, deps = {}) {
   const context = openContext({ command: 'show', parent: true, 'repo-root': root }, deps);
   const { doc } = context.store.read('parent', context.binding.parent_issue);
   if (!doc) return null;
   return { holder: doc.fence?.holder_session || null, epoch: Number.isSafeInteger(doc.fence?.epoch) ? doc.fence.epoch : null, revision: doc.revision,
-    too_long: (doc.attention || []).some(entry => entry.code === 'BODY_TOO_LARGE' && entry.issue === doc.parent_issue && ['new', 'acknowledged'].includes(entry.state)) };
+    page_held: (doc.attention || []).some(entry => PAGE_HOLDS.has(entry.code) && entry.issue === doc.parent_issue && ['new', 'acknowledged'].includes(entry.state)) };
 }
 
 // programme-takeover.cjs ownerSettings for the governed checkout at root.

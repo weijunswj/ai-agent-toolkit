@@ -39,15 +39,16 @@ const RUNNING = /^Running: the first sweep is drawing parent issue #3\./m;
 
 // The live case: a parent issue with a long hand-written page and older children, governed once before
 // and turned off since, so the store still holds that period's task files but no parent record.
-function world(t, tasks, { page = HAND, refuse = catalogue => catalogue, sweepLater = false, children = OLDER } = {}) {
-  const ctx = merged(t);
+// `tasks` null: step 5 has not run yet, and runs on the merged `files`.
+function world(t, tasks, { page = HAND, refuse = catalogue => catalogue, sweepLater = false, children = OLDER, files = {} } = {}) {
+  const ctx = merged(t, { files });
   const binding = state.validateBinding(JSON.parse(fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8')));
   const github = new FakeGitHub({ repository: REPOSITORY, store: STORE });
   github.addIssue(PARENT, { title: 'Programme: automation', body: page });
   for (const [number, issue] of children) github.addIssue(number, { parent: PARENT, ...issue });
   const store = new state.StateStore({ transport: github, store: binding.store, now: () => '2026-11-01T00:00:00.000Z', toolkitVersion: '3.200.0' });
   if (children === OLDER) store.write('child', 13, state.newChild({ repository: REPOSITORY, outcome: { issue: 13, class: 'COMMITTED', parent: PARENT, order: 1 } }), { sha: null, previous: null });
-  new journey.JourneyRecords({ registryOptions: ctx.registryOptions }).keep(ctx.id, { merged: ctx.commit, protection: 'done', shown: ['permissions', 'app'], tasks });
+  new journey.JourneyRecords({ registryOptions: ctx.registryOptions }).keep(ctx.id, { merged: ctx.commit, shown: ['permissions', 'app'], ...(tasks ? { protection: 'done', tasks } : {}) });
 
   const deps = (environment = {}) => ({ transport: github, binding, originUrl: `https://github.com/${REPOSITORY}.git`, repoRoot: ctx.repo, toolkitVersion: '3.316.0', lockFile: null, leasePause: () => {}, environment });
   // The programme's own entry, as its process runs it: its arguments, its exit code and its error line.
@@ -67,7 +68,7 @@ function world(t, tasks, { page = HAND, refuse = catalogue => catalogue, sweepLa
       assert.equal(path.basename(script), 'programme.cjs');
       return programme(args);
     } }),
-    sweepStarter: slug => { assert.equal(slug, REPOSITORY); starts += 1; if (!sweepLater) sweep(); return true; },
+    sweepStarter: slug => { assert.equal(slug, REPOSITORY); starts += 1; if (!sweepLater) sweep(); return { ok: true }; },
     sweepRunReader: () => null,
     parentPageReader: (slug, issue) => github.issues.get(issue).body,
   };
@@ -77,6 +78,45 @@ function world(t, tasks, { page = HAND, refuse = catalogue => catalogue, sweepLa
     created_at: new Date(Date.now() - ahead - (starts ? 0 : 5 * 60000)).toISOString() });
   return { ctx, github, store, seed: readers.parentSeed, sweeps, finishedRuns, sweep, setup: (more = {}) => setupRun(ctx, { ...readers, ...more }), parent: () => store.read('parent', PARENT).doc, records: () => new journey.JourneyRecords({ registryOptions: ctx.registryOptions }).answers(ctx.id) };
 }
+
+// The GitHub command line tool as the weakness filer runs it (`gh api <endpoint> --method <M> [--input -]`),
+// answered by the fake GitHub with gh's own exit code and error line.
+const ghOver = github => (file, args, options) => {
+  const [api, endpoint, , method] = args;
+  assert.equal(api, 'api');
+  const answer = github.request(method, endpoint, options.input === undefined ? undefined : JSON.parse(options.input));
+  return answer.status < 300 ? { status: 0, stdout: JSON.stringify(answer.json), stderr: '' } : { status: 1, stdout: '', stderr: `gh: ${answer.json.message} (HTTP ${answer.status})\n` };
+};
+
+// Step 5 on GitHub Free, its CI weaknesses filed by the real weakness filer through `gh api` on the fake GitHub.
+function step5Readers(w) {
+  const weakness = require(path.join(scripts, 'toolkit-governance-weakness.cjs'));
+  const security = () => ({ ok: true, binding: { status: 'ok', text: fs.readFileSync(path.join(w.ctx.repo, '.github', 'toolkit-programme.json'), 'utf8') }, visibility: 'private', allow_auto_merge: false, delete_branch_on_merge: 'enabled', alerts: 'enabled', security_updates: 'enabled',
+    secret_scanning: 'not-on-plan', push_protection: 'not-on-plan', code_scanning: 'not-on-plan', private_reporting: 'not-on-plan', advanced_codeql: null });
+  return { rulesetReader: () => ({ ok: false, reason: 'plan-has-no-rulesets' }), protectionReader: () => ({ ok: false, reason: 'plan-has-no-protection' }), securityReader: security,
+    weaknessTasks: new weakness.WeaknessTasks({ request: (method, endpoint, input) => weakness.ghRequest(method, endpoint, input, { spawn: ghOver(w.github) }) }) };
+}
+
+// PR 2133 G2 L1: step 5 names an open task again and leaves one the controller moved where it is; step 7
+// then lists only the tasks still under the parent, so the first sweep never moves it back.
+test('a filed task the controller moved under another task keeps its place through steps 5 and 7', async t => {
+  // A Dependabot file that misses npm: a CI weakness step 5 files for the controller, filed before as #41.
+  const files = { '.github/dependabot.yml': 'version: 2\nupdates:\n  - package-ecosystem: "github-actions"\n    directory: "/"\n    schedule:\n      interval: "weekly"\n', 'package.json': '{"name":"example","version":"1.0.0"}\n' };
+  const key = require(path.join(scripts, 'toolkit-governance-weakness.cjs')).keyOf({ kind: 'dependabot-ecosystem', check: null, file: '.github/dependabot.yml' });
+  const children = OLDER.map(([number, issue]) => [number, number === 41 ? { ...issue, body: `${TASK}\n<!-- toolkit-weakness:${key} -->\n` } : issue]);
+  const w = world(t, null, { children, files });
+  w.github.link(12, 41);
+  const catalogues = [];
+  const done = await w.setup({ ...step5Readers(w), parentSeed: (root, catalogue) => { catalogues.push(catalogue); return w.seed(root, catalogue); } });
+  assert.match(done.out, /Already filed as #41, still open\./, done.out);
+  assert.match(done.out, DONE, done.out);
+  assert.deepEqual(catalogues.map(catalogue => catalogue.outcomes.map(outcome => outcome.issue)), [[]], 'the moved task is not listed under the parent');
+  assert.equal(w.github.issues.get(41).parent, 12, 'the sweep left it under the task the controller chose');
+  // A nested task joins the catalogue once its own parent is listed: on the next sweep, where it is.
+  w.sweep();
+  assert.equal(w.github.issues.get(41).parent, 12);
+  assert.equal(w.parent().outcomes.find(outcome => outcome.issue === 41)?.parent, 12, 'catalogued where it is');
+});
 
 for (const [name, tasks] of [
   ['filed CI tasks', [{ issue: 42 }, { issue: 41 }]],
@@ -155,6 +195,49 @@ test('a page that grew too long to draw since the earlier period still stops, th
   assert.match(last.out, DONE, last.out);
 });
 
+// The sweep holds a page whose markers were damaged by hand and still ends green, with a warning on the run:
+// that page is not drawn, so setup never says Done for it, and finishes once the markers are repaired.
+test('a page the sweep held for damaged markers is not accepted as drawn, though its run ended green', async t => {
+  // The earlier period ended before #41 was filed; its page shows a revision this setup's record reaches.
+  const old = world(t, [], { children: OLDER.filter(([number]) => number !== 41) });
+  await old.setup();
+  const left = old.github.issues.get(PARENT).body;
+  const damaged = left.replace(/<!-- AI-AGENT-TOOLKIT:programme-state:END CURRENT -->\n?/, '');
+  assert.notEqual(damaged, left);
+  const w = world(t, [{ issue: 41 }], { page: damaged });
+  const sweepRunReader = w.finishedRuns();
+  let said = await w.setup({ sweepRunReader });
+  if (RUNNING.test(said.out)) said = await w.setup({ sweepRunReader });
+  assert.doesNotMatch(said.out, DONE, said.out);
+  assert.match(said.out, /^Stopped: the first sweep finished \(success\) without drawing parent issue #3 /m, said.out);
+  assert.ok(!/#41\b/.test(w.github.issues.get(PARENT).body), 'the held page leaves the task out');
+  // Repaired, the next run draws the page and finishes.
+  w.github.issues.get(PARENT).body = left;
+  let last = await w.setup({ sweepRunReader });
+  if (RUNNING.test(last.out)) last = await w.setup({ sweepRunReader });
+  assert.match(last.out, DONE, last.out);
+});
+
+// The two other checks on an unchanged page: this setup's run must have succeeded, and must be listed.
+test('an unchanged page is not accepted as drawn after a failed run, or after an older green run with none of setup\'s own listed', async t => {
+  const children = open([12]);
+  const { page: left } = await earlier(t, { children });
+  const failed = world(t, [], { page: left, children });
+  const red = () => ({ ...failed.finishedRuns()(), conclusion: 'failure' });
+  assert.match((await failed.setup({ sweepRunReader: red })).out, RUNNING);
+  const stopped = await failed.setup({ sweepRunReader: red });
+  assert.match(stopped.out, /^Stopped: the first sweep finished \(failure\) without drawing parent issue #3 /m, stopped.out);
+
+  const older = world(t, [], { page: left, children });
+  const before = { status: 'completed', conclusion: 'success', url: `https://github.com/${REPOSITORY}/actions/runs/1`, created_at: new Date(Date.now() - 30 * 60000).toISOString() };
+  assert.match((await older.setup({ sweepRunReader: () => before })).out, RUNNING);
+  // Past the wait, with only the run from before setup listed: no run of setup's own drew the page.
+  const kept = older.records();
+  new journey.JourneyRecords({ registryOptions: older.ctx.registryOptions }).keep(older.ctx.id, { sweep_started: new Date(Date.parse(kept.sweep_started) - (journey.SWEEP_WAIT_MINUTES + 1) * 60000).toISOString() });
+  const none = await older.setup({ sweepRunReader: () => before });
+  assert.match(none.out, /^Stopped: no sweep run started in 15 minutes, so parent issue #3 was not drawn\./m, none.out);
+});
+
 test('a run that finished with success but swept nothing is no drawing of an unchanged page', async t => {
   const children = open([12]);
   const w = world(t, [], { page: (await earlier(t, { children })).page, children, sweepLater: true });
@@ -222,6 +305,51 @@ test('a refused parent record is said with its failing check, never as something
   const done = await w.setup();
   assert.equal(done.code, 0, done.out);
   assert.match(done.out, /^Done: the App is set up and the first sweep drew parent issue #3\.$/m);
+});
+
+// PR 2133 G2 L2: an evidence store that refuses writes for good names its cause and what to do; only what
+// passes by itself (GitHub's rate limit, a server error) says to try again. GitHub's answers as it gives them.
+for (const [name, answer, stop, next] of [
+  ['archived', { status: 403, json: { message: 'Repository was archived so is read-only.' } }, 'the evidence store is archived, so GitHub keeps it read-only (STORE_ARCHIVED)', 'unarchive the store on GitHub'],
+  ['missing', { status: 404, json: { message: 'Not Found' } }, 'the evidence store or its branch was not found, or this account cannot see it (STORE_MISSING)', 'check on GitHub that the store named in the programme file exists'],
+  ['held by a ruleset', { status: 409, json: { message: 'Repository rule violations found\n\nChanges must be made through a pull request.\n\n' } }, 'a branch rule on the evidence store refuses direct writes (STORE_BRANCH_RULE)', 'let this account write to the store\'s branch directly'],
+  ['held by branch protection', { status: 422, json: { message: 'Changes must be made through a pull request.' } }, 'a branch rule on the evidence store refuses direct writes (STORE_BRANCH_RULE)', 'let this account write to the store\'s branch directly'],
+  ['refused for this account', { status: 403, json: { message: 'Resource not accessible by personal access token' } }, 'GitHub refused this account\'s write to the evidence store (STORE_WRITE_REFUSED)', 'check that this account can write to the store'],
+  ['at GitHub\'s rate limit', { status: 403, json: { message: 'API rate limit exceeded for user ID 1.' } }, 'a GitHub request failed (GH_FAILED)', 'say toolkit governance again in a moment'],
+  ['down for a moment', { status: 502, json: { message: 'Bad gateway' } }, 'a GitHub request failed (GH_FAILED)', 'say toolkit governance again in a moment'],
+]) test(`step 7 says a store write that GitHub refused by its cause: ${name}`, async t => {
+  const w = world(t, [{ issue: 41 }]);
+  w.github.intercept(call => (call.method === 'PUT' && call.path.startsWith(`repos/${STORE}/contents/`) ? answer : undefined));
+  const stopped = await w.setup();
+  assert.equal(stopped.code, 2, stopped.out);
+  assert.ok(stopped.out.includes(`Stopped: the parent's programme state could not be written: ${stop}.\n\n**Next: ${next}`), stopped.out);
+  if (!next.endsWith('in a moment')) assert.doesNotMatch(stopped.out, /in a moment/);
+  assert.ok(!stopped.out.includes(STORE), 'the store is never named');
+});
+
+// The first sweep starts on the repository's own default branch, and a start GitHub refused says GitHub's
+// reason; only what passes by itself says to try again. `gh api` answers as gh gives them.
+test('step 7 starts the first sweep on the default branch, and says GitHub\'s reason when it cannot', async t => {
+  const calls = [];
+  const gh = dispatch => (file, args) => {
+    calls.push(args);
+    if (args[1] === `repos/${REPOSITORY}`) return { status: 0, stdout: 'trunk\n', stderr: '' };
+    return dispatch;
+  };
+  assert.deepEqual(steps.startSweep(REPOSITORY, { spawn: gh({ status: 0, stdout: '', stderr: '' }) }), { ok: true });
+  assert.deepEqual(calls.at(-1), ['api', '--method', 'POST', `repos/${REPOSITORY}/actions/workflows/toolkit-programme-sweep.yml/dispatches`, '-f', 'ref=trunk']);
+  for (const [stderr, stop, next] of [
+    ['gh: Workflow does not have \'workflow_dispatch\' trigger (HTTP 422)\n', 'GitHub refused it (422: Workflow does not have \'workflow_dispatch\' trigger)', 'fix what GitHub names, then say toolkit governance'],
+    ['gh: Not Found (HTTP 404)\n', 'GitHub did not find the programme sweep workflow, or this account cannot see it (404: Not Found)', 'check that .github/workflows/toolkit-programme-sweep.yml is on the default branch'],
+    ['gh: Server Error (HTTP 502)\n', 'GitHub answered 502: Server Error', 'say toolkit governance again in a moment'],
+    ['error connecting to api.github.com\n', 'GitHub could not be reached', 'say toolkit governance again in a moment'],
+  ]) {
+    const w = world(t, [{ issue: 41 }]);
+    const stopped = await w.setup({ sweepStarter: slug => steps.startSweep(slug, { spawn: gh({ status: 1, stdout: '', stderr }) }) });
+    assert.equal(stopped.code, 2, stopped.out);
+    assert.ok(stopped.out.includes(`Stopped: the first sweep could not be started: ${stop}.\n\n**Next: ${next}`), stopped.out);
+    if (!next.endsWith('in a moment')) assert.doesNotMatch(stopped.out, /in a moment/);
+  }
 });
 
 test('step 7 says to try again only for what can pass by itself, and never repeats a private name', () => {

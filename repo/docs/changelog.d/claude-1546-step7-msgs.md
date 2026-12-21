@@ -1,0 +1,7 @@
+### Fixed
+
+- **Setup's first sweep starts on the repository's own default branch:** step 7 started it on a branch named `main` only. When GitHub refuses the start, step 7 now gives GitHub's reason and says to try again only when a retry can pass (no answer, a server error or GitHub's rate limit).
+- **An evidence store that refuses writes says why:** an archived store, a store or branch that is gone or hidden, a branch rule that takes only pull requests, or another refusal of this account now each name their cause (`STORE_ARCHIVED`, `STORE_MISSING`, `STORE_BRANCH_RULE`, `STORE_WRITE_REFUSED`) and what to do, in step 7 and in `convert done-when rows`, instead of "try again in a moment" or "another run changed it at the same time".
+- **`convert done-when rows` says why it stopped:** a stop names its cause and what to do, as step 7 does, and says "again in a moment" only where a retry can pass. A page the store refused is said by its cause, never by GitHub's text.
+- **A task the controller moved keeps its place:** step 5 notes a filed task that the controller moved under another issue, and step 7 leaves it out of the parent's first list, so the first sweep no longer moves it back under the programme parent.
+- **A page the sweep held is not taken as drawn:** step 7 accepted an unchanged parent page after a green sweep that held it for damaged markers or its layout, so setup said Done while the page left the task out. It now accepts it only when no open finding says the page was held.
