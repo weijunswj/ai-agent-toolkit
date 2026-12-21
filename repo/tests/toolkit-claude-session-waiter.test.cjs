@@ -149,6 +149,28 @@ for (const [name, rows, role] of [
   });
 }
 
+// PR 2229 G2 M1: a review's progress line with "pass" or "fail" in lower case read as its verdict, so the controller was
+// told a review still at work had come back and it dropped from "Still at work". The review lines are real progress
+// lines of reviews still at work (20 Dec 2026); the builder line reads READY_FOR_G2 and a commit but still waits.
+for (const [text, role] of [
+  ['Head tests pass; the red-first run is still going in the background.', 'G2'],
+  ['`hostile-inputs` really ran: 7 of 7 pass, none skipped. Still running.', 'G2'],
+  ['Waiting for CI to pass before I post the verdict.', 'G2'],
+  ["Red-first: 33 of 270 fail on main's code; the rest of the run goes on.", 'G2'],
+  [`READY_FOR_G2: waiting on CI at ${READY_HEAD.slice(0, 7)} before I hand over.`, 'G1'],
+]) {
+  test(`red-first (PR 2229 G2 M1): a ${role} still at work beside its own job is no return: ${text}`, { timeout: 30000 }, async t => {
+    const fx = controller(t, { role });
+    fx.run();
+    // The look at the time limit reads every return too, so a short limit decides nothing by timing.
+    const waiter = fx.wait({ limitMs: 2000 });
+    fx.returnsRows(1, [...pushed(), ...closes(text)]);
+    const { text: said } = await waiter.done;
+    assert.doesNotMatch(said, /Gate 1: session_id \S+, its turn ended at/);
+    assert.match(said, /Still at work: Gate 1; Gate 2\./);
+  });
+}
+
 test('(#1030 row 136): a promise to hand over, and the same hand-over said again, are no return while a job runs', { timeout: 30000 }, async t => {
   const fx = controller(t);
   fx.run();

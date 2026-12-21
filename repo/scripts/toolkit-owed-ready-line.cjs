@@ -60,19 +60,36 @@ function messagePrs(text) {
 // Whether a planner's or builder's closing `text` hands its work over in plain words: it opens with the verdict its next
 // gate waits for and, for a builder, names a commit. All 113 such closings of the 30 days to 20 Dec 2026 read so, 56 of
 // them with an old background job still open (PR 2218 waited 2 hours as paused); a note that only promises one ("I'll
-// send READY_FOR_G2 once CI is green") does not.
+// send READY_FOR_G2 once CI is green") does not, nor does one whose verdict word is followed by a wait ("READY_FOR_G2:
+// waiting on CI at abc1234", PR 2229 G2 M1). No real hand-over of those 30 days opens its words after the verdict so.
 const HANDS_OVER = { G0: /^[\s*_`#>-]*PLAN_READY\b[*_`.]*(?=\s*(?:[:([`*]|$))/, G1: /^[\s*_`#>-]*READY_FOR_G2\b[*_`.]*(?=\s*(?:[:([`*]|at\b|PR\b|https:|[0-9a-f]{7,40}\b|$))/ };
+const STILL_WAITS = /^[\s*_`#>-]*(?:PLAN_READY|READY_FOR_G2)\b[\s*_`.:]*(?:not|wait(?:s|ing)?|pending|once|when|after|until|as soon as|still|soon|blocked|hold(?:s|ing)?|held)\b/i;
 function handsOver(text, gate) {
   const opening = String(text || '').split('\n').find(line => line.trim()) || '';
-  return Boolean(HANDS_OVER[gate]?.test(opening)) && (gate !== 'G1' || /\b[0-9a-f]{7,40}\b/.test(text));
+  return Boolean(HANDS_OVER[gate]?.test(opening)) && !STILL_WAITS.test(opening) && (gate !== 'G1' || /\b[0-9a-f]{7,40}\b/.test(text));
 }
 
-// Whether a review's closing `text` gives its verdict: the machine line anywhere, or its opening line says PASS or FAIL,
-// or that the review or its pull request passes or fails (570 of 577 real closings read so).
+// Whether a review's closing `text` gives its verdict: the machine line anywhere, or its opening line says PASS or FAIL
+// in capitals, or says in words that reviews or pull requests pass or fail. The bare word is read in capitals only (PR
+// 2229 G2 M1): progress lines say "Head tests pass" or "33 of 270 fail" in lower case. In words, the first pass or fail
+// of the opening clause is a verdict when the words before it name a review or pull request and no CI, checks or tests
+// ("All four PRs pass their round 3 recheck", not "Still on the checks: all five rows pass"). Of 2,179 closings of
+// reviews on this computer in the 30 days to 21 Dec 2026, this reads every verdict the plain words gave and none of
+// 30 progress lines with "pass" or "fail" in them.
 const VERDICT_LINE = /\bToolkit-G2:[ \t]*(?:PASS|FAIL)\b|^verdict_requested:[ \t]*(?:PASS|FAIL)\b/m;
-const REVIEW_SAYS = /\b(?:PASS|FAIL)\b|^(?![^.;]*\b(?:CI|checks?|tests?)\b[^.;]*\b(?:pass|fail))[^;]*\b(?:PRs?|pull request|(?:re-?)?review|recheck|G2|round)\b[^;]*\b(?:pass(?:es|ed)|fail(?:s|ed))\b/i;
+const VERDICT_WORD = /\b(?:PASS|FAIL)\b/;
+const VERDICT_VERB = /\b(?:pass(?:es|ed)?|fail(?:s|ed)?)\b/i;
+const REVIEWED = /\b(?:PRs?|pull requests?|(?:re-?)?reviews?|rechecks?|G2s?|rounds?)\b/i;
+const RUN_WORD = /\b(?:CI|checks?|tests?)\b/i;
+function reviewSays(opening) {
+  const clause = opening.split(';')[0];
+  const verb = VERDICT_VERB.exec(clause);
+  const before = verb ? clause.slice(0, verb.index) : '';
+  return REVIEWED.test(before) && !RUN_WORD.test(before);
+}
 function givesVerdict(text) {
-  return VERDICT_LINE.test(String(text || '')) || REVIEW_SAYS.test(String(text || '').split('\n').find(line => line.trim())?.slice(0, 500) || '');
+  const opening = String(text || '').split('\n').find(line => line.trim())?.slice(0, 500) || '';
+  return VERDICT_LINE.test(String(text || '')) || VERDICT_WORD.test(opening) || reviewSays(opening);
 }
 
 // A turn whose end is a result whatever still runs: it carries a return block or hands its work over in plain words

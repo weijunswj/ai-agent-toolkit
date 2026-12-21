@@ -43,3 +43,27 @@ test('red-first PR 2079 G2 M2: a review that only cites a sibling pull request i
   // Control: the Assignment line naming PR 1892 in plain text makes it that pull request's review.
   assert.deepEqual(readyLines(t, { assignment: assignment.replace('#1808, round 1', '#1808, PR 1892, round 1'), text: 'It builds on the rows PR 1891 left open.' }), [LINE_1891]);
 });
+
+// PR 2229 G2 M1: which closing words end a gate's turn as a result (firstClosing). Every line is the opening of a real
+// closing of 20 Dec 2026 or before; red before: the reader matched "pass" and "fail" in any case anywhere, so a review's
+// progress line read as its verdict, and a READY_FOR_G2 that still waits on CI read as a hand-over.
+test('red-first PR 2229 G2 M1: progress lines are no closing, and verdicts and hand-overs in plain words still are', () => {
+  const { firstClosing } = require('../scripts/toolkit-owed-ready-line.cjs');
+  const closes = (text, gate) => firstClosing({ text }, [{ text }], { gate });
+  for (const text of [
+    'Head tests pass; the red-first run is still going in the background.',
+    'Still on the checks: all five new hook rows pass on the new code and the four fixes fail on the old code as they should.',
+    "Red-first: 33 of 270 fail on main's code, every new row test among them.",
+    'Waiting for CI to pass before I post the verdict.',
+    'Checks: 25 pass, 7 skipped, 0 failing. Main moved again (29a0ed5).',
+  ]) assert.equal(closes(text, 'G2'), false, text);
+  for (const text of ['READY_FOR_G2: waiting on CI at 0a5a3af before I hand over.', '**READY_FOR_G2:** not yet, CI is red at 0a5a3af.']) assert.equal(closes(text, 'G1'), false, text);
+  for (const text of [
+    'PASS at 0a5a3af.',
+    'All four PRs pass their round 3 recheck: verdicts are posted.',
+    'PR 2011 passed its delta review at 976bbd2 (RISKY): M1 and L1 are fixed, and their tests fail on the old code (28318b1).',
+    'Both delta G2s pass, tier RISKY:',
+    'The review is done: a pass with two small leftovers.',
+  ]) assert.equal(closes(text, 'G2'), true, text);
+  for (const text of ['READY_FOR_G2: I opened PR 5 at 0a5a3af with CI green.', '**READY_FOR_G2:** [PR 21](https://github.com/toolkit-test-fixture/owed/pull/21) at `0a5a3af`.']) assert.equal(closes(text, 'G1'), true, text);
+});
