@@ -1,4 +1,0 @@
-### Fixed
-
-- **A lock run whose removals Windows refuses for its whole life no longer blocks the next run for a day:** this covers the bridge's update lock, the Antigravity refresh lock and the governance refresh lock. When Windows refused both the removal of a recovery marker and of the reclaim record a run made for it, until that run ended, the record stayed and every later run was refused as "already reclaimed by another process". A later run now takes over a record whose run has ended, and of two later runs exactly one goes ahead. The same holds for the record of a displaced lock being retired.
-- **A finished bridge run no longer fails on a lock release Windows refuses:** releasing the lock threw a bare `EPERM` when Windows would not let go of the lock file, after the run's work was done. The release now tries again after short waits; still refused, it says so in one plain line, and the next run takes the lock over once this one has ended.
