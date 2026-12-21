@@ -6,6 +6,7 @@
 // callers retry on. Here another process really holds the file that way.
 
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -73,5 +74,73 @@ test('one held past the waits is refused in plain words: a hook run skips, a man
       { cwd: path.join(__dirname, '..', '..'), encoding: 'utf8', windowsHide: true, env: { ...process.env, PATH: '', USERPROFILE: root, HOME: root, LOCALAPPDATA: root } });
     assert.notEqual(bridge.status, 0);
     assert.match(bridge.stderr, /Toolkit bridge lock file .*could not be created \(EPERM\)/);
+  }
+});
+
+// #1983 PR 2230 G2 M1: Windows also refuses to remove a file another program has open (a scanner reading a file
+// just written). A refused removal threw a bare error out of the lock: after a take, it lost the lock just taken;
+// under a reclaim record (tombstone), it left the record behind, so that generation could not be reclaimed for a
+// day. Every removal the lock makes is now a plain refusal that leaves no record behind, and a take keeps its lock.
+// Each stand-in restores the real ones, so a test that sets several leaves none behind.
+const REAL_PLATFORM = Object.getOwnPropertyDescriptor(process, 'platform');
+const remove = fs.rmSync;
+function refusingRemoval(t, pattern, times = 1) {
+  let left = times, refused = 0;
+  Object.defineProperty(process, 'platform', { ...REAL_PLATFORM, value: 'win32' });
+  fs.rmSync = (file, ...rest) => {
+    if (left > 0 && pattern.test(path.basename(String(file)))) {
+      left -= 1; refused += 1;
+      throw Object.assign(new Error('EPERM: operation not permitted, unlink'), { code: 'EPERM' });
+    }
+    return remove(file, ...rest);
+  };
+  t.after(() => { fs.rmSync = remove; Object.defineProperty(process, 'platform', REAL_PLATFORM); });
+  return () => refused;
+}
+function emptyHub(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-lock-refused-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+const endedPid = () => spawnSync(process.execPath, ['-e', ''], { windowsHide: true }).pid;
+const take = hub => acquireLock(hub, { hook: true, syncSource: 'test' });
+const claims = hub => fs.readdirSync(hub).filter(name => /\.(claim|retired)-[0-9a-f]{16}$/.test(name));
+
+test('a take whose recovery marker Windows will not let it remove keeps the lock, and the next take clears the marker', t => {
+  const hub = emptyHub(t);
+  const refused = refusingRemoval(t, /^update\.lock\.recovery$/);
+  const lock = take(hub);
+  assert.equal(refused(), 1);
+  assert.equal(lock.acquired, true, JSON.stringify(lock));
+  assert.equal(JSON.parse(fs.readFileSync(lock.lockPath, 'utf8')).token, lock.token, 'the lock on disk is this take\'s');
+  releaseLock(lock);
+  const next = take(hub);
+  assert.equal(next.acquired, true, JSON.stringify(next));
+  releaseLock(next);
+  assert.deepEqual(fs.readdirSync(hub).filter(name => /^update\.lock(\.recovery)?$/.test(name)), [], 'no lock or marker is left');
+});
+
+test('a reclaim Windows refuses is a plain refusal that leaves no reclaim record, and the next take reclaims', t => {
+  const cases = [
+    // A recovery marker an ended session left.
+    ['update.lock.recovery', /^update\.lock\.recovery$/],
+    // A displaced lock an ended session left.
+    [`update.lock.displaced.${crypto.randomUUID()}`, /^update\.lock\.displaced\.[0-9a-f-]+$/],
+    // A lock an ended session left: it is displaced, and the displaced copy's removal is refused.
+    ['update.lock', /^update\.lock\.displaced\.[0-9a-f-]+$/],
+  ];
+  for (const [name, pattern] of cases) {
+    const hub = emptyHub(t);
+    fs.writeFileSync(path.join(hub, name), JSON.stringify({ created_at: new Date().toISOString(), pid: endedPid(), token: 'ended' }));
+    const refused = refusingRemoval(t, pattern);
+    const first = take(hub);
+    assert.equal(refused(), 1, name);
+    assert.deepEqual([first.acquired, first.refused], [false, true], `${name}: ${JSON.stringify(first)}`);
+    assert.match(first.skipReason, /could not be removed \(EPERM\)/, name);
+    assert.deepEqual(claims(hub), [], `${name}: no reclaim record is left`);
+    const next = take(hub);
+    assert.equal(next.acquired, true, `${name}: ${JSON.stringify(next)}`);
+    releaseLock(next);
+    assert.deepEqual(fs.readdirSync(hub).filter(entry => !/\.(claim|retired)-[0-9a-f]{16}$/.test(entry)), [], `${name}: only spent records are left`);
   }
 });
