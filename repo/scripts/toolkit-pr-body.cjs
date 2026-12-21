@@ -208,7 +208,9 @@ const USAGE = 'Usage: node repo/scripts/toolkit-pr-body.cjs --body-file <file|->
   + 'the tasks the body names. In the Toolkit repository it also notes\n'
   + 'a branch with no changelog fragment; a note never fails the body.\n';
 
-function main(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = process.stderr, stdin, guard: guardScript = GUARD } = {}) {
+// `write` puts the passing body at --out; a caller that must own the file makes it there, so the file exists only once
+// the checks pass. Its errors that are not the file system's (a caller's refusal, a bug) go on to the caller.
+function main(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = process.stderr, stdin, guard: guardScript = GUARD, write = fs.writeFileSync } = {}) {
   const value = (name) => { const at = argv.indexOf(name); return at >= 0 && at + 1 < argv.length ? argv[at + 1] : undefined; };
   const bodyFile = value('--body-file');
   const title = value('--title');
@@ -230,7 +232,7 @@ function main(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = pro
     ...(guard.unread ? ['the personal-data guard blocked the title or body, but its report could not be read: run its pr mode directly to see why'] : []),
   ];
   const ok = problems.length === 0;
-  if (ok) { try { fs.writeFileSync(path.resolve(cwd, out), body); } catch (error) { stderr.write(`The cleaned body could not be written to ${out}: ${error.code || error.message}\n`); return 2; } }
+  if (ok) { try { write(path.resolve(cwd, out), body); } catch (error) { if (!error.syscall) throw error; stderr.write(`The cleaned body could not be written to ${out}: ${error.code || error.message}\n`); return 2; } }
   const notes = toolkit && !fragmentFiles(root).length ? [NO_FRAGMENT] : [];
   const checked = ['the personal-data guard', 'the UAT line rule', ...(governed ? ['the page budget', 'the rows lines'] : [])];
   if (json) {

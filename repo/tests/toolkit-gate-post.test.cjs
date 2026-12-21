@@ -438,3 +438,91 @@ for (const command of ['body', 'verdict']) {
     assert.equal(fs.existsSync(out), false);
   });
 }
+
+// PR 2242 G2 L1: a run stopped part way. Red when the body's file is made before its pre-flight runs: the pre-flight is most
+// of a run, so a run stopped there left an empty file and the same command was refused. The pre-flight writes its
+// default guard config right before the guard runs; at that moment no file stands at --out.
+test('PR 2242 G2 L1 body: no file stands at --out while the pre-flight runs, so a run stopped there leaves none', t => {
+  const { out, run } = bench(t);
+  const real = fs.writeFileSync;
+  const during = [];
+  t.mock.method(fs, 'writeFileSync', (file, data, options) => {
+    if (typeof file === 'string' && path.basename(file) === 'personal-data-guard.json') during.push(fs.existsSync(out));
+    return real(file, data, options);
+  });
+  const got = run('body');
+  t.mock.restoreAll();
+  assert.equal(got.code, 0, got.text);
+  assert.deepEqual(during, [false], 'the guard ran once, with no file at --out');
+  assert.match(fs.readFileSync(out, 'utf8'), /UAT: NOT_REQUIRED/);
+});
+
+// Red when the refusal of an empty --out does not say a stopped run may have left it, or says so of a file with text.
+for (const command of ['body', 'verdict']) {
+  test(`PR 2242 G2 L1 ${command}: an empty --out, as a stopped run leaves it, is named in the refusal and left as it was`, t => {
+    const { out, run } = bench(t);
+    fs.writeFileSync(out, '');
+    const empty = run(command);
+    assert.equal(empty.code, 1, empty.text);
+    assert.match(empty.text, /already exists and is empty, as a run of this command stopped part way leaves it: delete it if that is what it is, or name a new file/);
+    assert.equal(fs.readFileSync(out, 'utf8'), '');
+    fs.writeFileSync(out, 'not ours\n');
+    const full = run(command);
+    assert.equal(full.code, 1, full.text);
+    assert.match(full.text, /already exists\. Name a new file/);
+    assert.doesNotMatch(full.text, /is empty/);
+    assert.equal(fs.readFileSync(out, 'utf8'), 'not ours\n');
+  });
+}
+
+// Red when a body the pre-flight refuses removes whatever stands at --out: the run made no file, so a file another
+// program made there mid-run is not its own.
+test('PR 2242 G2 L1 body: a file that appears mid-run is left as it was when the pre-flight refuses', t => {
+  const { out, run } = bench(t);
+  fs.writeFileSync(path.join(path.dirname(out), 'draft.md'), '## WHY\n\nx\n\nRefs #5\n');
+  const got = run('body', { decision: () => fs.writeFileSync(out, 'not ours\n') });
+  assert.equal(got.code, 1, got.text);
+  assert.match(got.text, /no UAT line/);
+  assert.equal(fs.readFileSync(out, 'utf8'), 'not ours\n');
+});
+
+// PR 2242 G2 L2. Red when a body write that fails part way, whose part cannot be removed, does not name the file to delete.
+test('PR 2242 G2 L2 body: a failed write whose part cannot be removed names the file to delete', t => {
+  const { out, run } = bench(t);
+  const [write, remove] = [fs.writeFileSync, fs.rmSync];
+  t.mock.method(fs, 'writeFileSync', (file, data, options) => {
+    if (file !== out) return write(file, data, options);
+    write(file, String(data).slice(0, 10), options);
+    throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC', syscall: 'write' });
+  });
+  t.mock.method(fs, 'rmSync', (file, options) => {
+    if (file === out) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM', syscall: 'rm' });
+    return remove(file, options);
+  });
+  const got = run('body');
+  t.mock.restoreAll();
+  assert.equal(got.code, 2, got.text);
+  assert.match(got.text, /could not be written to .*out\.md: ENOSPC/);
+  assert.match(got.text, /out\.md could not be removed \(EPERM\): delete it before you run this again/);
+});
+
+// Red when an unexpected error's failed removal is not said before the error is thrown on.
+for (const command of ['body', 'verdict']) {
+  test(`PR 2242 G2 L2 ${command}: an unexpected error whose file cannot be removed still names the file`, t => {
+    const { out } = bench(t);
+    const real = fs.rmSync;
+    t.mock.method(fs, 'rmSync', (file, options) => {
+      if (file === out) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM', syscall: 'rm' });
+      return real(file, options);
+    });
+    let text = '';
+    const io = { write: more => { text += more; } };
+    const argv = command === 'body' ? ['body', '--body-file', 'draft.md', '--title', 'A', '--out', 'out.md'] : ['verdict', '--pr', '5', '--report', 'R.md', '--out', 'out.md'];
+    const stamp = command === 'body' ? { gate: 'G1', stamp: STAMP.G1 } : { gate: 'G2', stamp: STAMP.G2 };
+    const saved = { origin: () => 'o/r', read: () => ({ text: report([`Verdict: PASS ${HEAD} tier=RISKY`, 'Rows: none']), link: 'https://github.com/o/s/blob/abcdef0/R.md' }) };
+    assert.throws(() => post.main(argv, { cwd: path.dirname(out), stdout: io, stderr: io, report: saved, head: { note: () => null },
+      hook: { decision: () => stamp, refusal: () => { throw new TypeError('a bug'); } } }), /a bug/);
+    t.mock.restoreAll();
+    assert.match(text, /out\.md could not be removed \(EPERM\): delete it before you run this again/);
+  });
+}
