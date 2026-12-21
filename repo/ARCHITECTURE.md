@@ -20,7 +20,7 @@ Last reviewed against `main` `51c6bbe`.
 | Docs | `repo/docs/` | Human and agent docs, routed by `repo/docs/agent-playbooks/INDEX.md` |
 | Provenance | `repo/source-watch/` | Third-party source locks and the notification-only source watch |
 | Native plugins | `.claude-plugin/`, `.codex-plugin/` | Claude Code and Codex plugin metadata and hooks |
-| CI | `.github/workflows/` | `toolkit-tests.yml`, rendered from `repo/contracts/ci/toolkit-tests.yml` and the test config, runs the test files in legs on Linux and Windows (the Windows legs include the env store tests on the real Credential Manager) and its `tests` job proves each system ran every test file once; `validate.yml` runs the repository checks, the clock-ahead run, the `hook-pack` job on Linux and the `hook-pack-windows` job on Windows (each in groups of families) and the closure check, then the `validate` job checks them and waits for the Toolkit Tests result on the same commit. Both run again when a pull request's title or body is edited. |
+| CI | `.github/workflows/` | `toolkit-tests.yml`, rendered from `repo/contracts/ci/toolkit-tests.yml` and the test config, runs the test files in legs on Linux and Windows (the Windows legs include the env store tests on the real Credential Manager) and its `tests` job proves each system ran every test file once; `validate.yml` runs the repository checks, the clock-ahead run, the `hook-pack` job on Linux and the `hook-pack-windows` job on Windows (each in groups of families) and the closure check, then the `validate` job checks them; it needs only the gate and the closure check, and Toolkit Tests' `tests` job is a required check of its own. Both run again when a pull request's title or body is edited. |
 
 ## Entry points
 
