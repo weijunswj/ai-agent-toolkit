@@ -1,0 +1,4 @@
+### Fixed
+
+- **Two session starts together no longer fail one governance read on Windows:** while one session takes or releases the refresh lock, Windows can refuse the other session's try on a lock file (`EPERM`, `EBUSY`, `EACCES`). That try was read as a folder that cannot be written, so the second session failed at once and recorded `cache-unwritable`. It now tries again within its time limit and uses the read the first session finished, or reads itself. A folder that really cannot be written still reports `cache-unwritable` when the time runs out.
+- **The hook test pack refuses a remote group with a misspelt member:** a `remotes` group in a pack row must list only remotes the same row sets up (origin, or an entry with a repo). A typo such as `stroe` for `store` used to build a group git cannot push to, so the row passed while testing nothing.

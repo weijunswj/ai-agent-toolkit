@@ -23,6 +23,14 @@ function remoteProblems(repo) {
     const label = plainName(entry.name) ? entry.name : String(index + 1);
     for (const key of Object.keys(entry)) if (!ENTRY_KEYS.includes(key)) errors.push(`fixture.repo.remotes entry ${label} has unknown key ${key}`);
   }
+  // A group member must be a remote the row sets up (origin, or an entry with a repo): a misspelt member
+  // builds a group git cannot push to, so a hostile row stays green while proving nothing (#1983 row 31).
+  const entries = Array.isArray(repo.remotes) ? repo.remotes.filter(entry => entry && typeof entry === 'object' && !Array.isArray(entry)) : [];
+  const remoteNames = new Set(['origin', ...entries.filter(entry => entry.repo !== undefined).map(entry => entry.name)]);
+  for (const entry of entries) {
+    if (!plainName(entry.name) || !Array.isArray(entry.group)) continue;
+    for (const member of entry.group) if (plainName(member) && !remoteNames.has(member)) errors.push(`fixture.repo.remotes entry ${entry.name} has group member ${member}, which names no remote in the row`);
+  }
   return errors;
 }
 
