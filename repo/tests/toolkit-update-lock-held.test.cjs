@@ -153,6 +153,14 @@ const markerFrom = (hub, pid = endedPid()) => {
   fs.writeFileSync(marker, JSON.stringify({ created_at: new Date().toISOString(), pid, token: 'ended' }));
   return marker;
 };
+const identity = raw => crypto.createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 16);
+// A reclaim record as a run makes it, for the marker at `marker`.
+const recordFor = (marker, pid) => {
+  const of = identity(fs.readFileSync(marker, 'utf8'));
+  const record = `${marker}.claim-${of}`;
+  fs.writeFileSync(record, JSON.stringify({ created_at: new Date().toISOString(), pid, token: 'ended', reclaimed_marker_identity: of }));
+  return record;
+};
 const busy = () => Object.assign(new Error('EBUSY: resource busy or locked, open'), { code: 'EBUSY' });
 
 test('a reclaim that cannot re-read the marker leaves no reclaim record, and the next take reclaims', t => {
@@ -248,8 +256,7 @@ test('a release Windows refuses for a moment is tried again, and one it keeps re
 // A session of its own: it may refuse, as Windows does, removals of names matching `always` for its whole life and of
 // names matching `once` the first time. It tries the lock again on a plain refusal, as the lock's callers do (up to
 // `tries` times), prints its take, holds what it took until its input ends, then releases. It poses as Windows only
-// while it takes the lock, after Node has set up its input and output: Node's stream code reads the platform once,
-// when it loads, and a Linux session set up as Windows never printed its take.
+// while it takes the lock, and ends by itself if a test stops waiting for it.
 const LOCK = path.join(__dirname, '..', 'scripts', 'toolkit-update-lock.cjs');
 const SESSION = `
 const fs = require('node:fs');
@@ -329,8 +336,7 @@ test('a session Windows refuses every removal for its whole life leaves no wedge
 test('of two takes that find a reclaim record its maker left, only the first to claim it goes ahead', t => {
   const hub = emptyHub(t);
   const marker = markerFrom(hub, 999999);
-  const identity = raw => crypto.createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 16);
-  fs.writeFileSync(`${marker}.claim-${identity(fs.readFileSync(marker, 'utf8'))}`, JSON.stringify({ created_at: new Date().toISOString(), pid: 999999, token: 'ended' }));
+  recordFor(marker, 999999);
   // Another take runs whole between this one reading the ended record and claiming it.
   const liveness = pid => (Number(pid) === process.pid ? 'alive' : 'dead');
   let inner = null;
@@ -349,9 +355,7 @@ test('of two takes that find a reclaim record its maker left, only the first to 
 test('a take that claims an ended record which has meanwhile been replaced yields, and leaves the marker alone', t => {
   const hub = emptyHub(t);
   const marker = markerFrom(hub, 999999);
-  const identity = raw => crypto.createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 16);
-  const record = `${marker}.claim-${identity(fs.readFileSync(marker, 'utf8'))}`;
-  fs.writeFileSync(record, JSON.stringify({ created_at: new Date().toISOString(), pid: 999999, token: 'ended' }));
+  const record = recordFor(marker, 999999);
   const before = fs.readFileSync(marker, 'utf8');
   // After this take reads the ended record, it is aged out and a live run makes it again for the same marker.
   const liveness = pid => (Number(pid) === process.pid ? 'alive' : 'dead');
@@ -363,4 +367,20 @@ test('a take that claims an ended record which has meanwhile been replaced yield
   assert.match(taken.skipReason, /already reclaimed by another process/);
   assert.equal(fs.readFileSync(marker, 'utf8'), before, 'the marker the live run reclaims is not touched');
   assert.deepEqual(claims(hub), [path.basename(record)], 'this take dropped its own claim');
+});
+
+// A record whose bytes are the marker's own names itself: taking it over would mean claiming it again, without end.
+// (Two tests here once wrote such a record when the marker and it were made in the same millisecond, and the test
+// file never ended.) The take runs in a process of its own, so a walk that never ends fails here instead.
+test('a reclaim record whose bytes name itself is passed over, so a take always ends', t => {
+  const hub = emptyHub(t);
+  const marker = markerFrom(hub);
+  const raw = fs.readFileSync(marker, 'utf8');
+  fs.writeFileSync(`${marker}.claim-${identity(raw)}`, raw);
+  const run = spawnSync(process.execPath, ['-e', "process.stdout.write(JSON.stringify(require(process.argv[1]).acquireLock(process.argv[2], { hook: true, syncSource: 'test' })))", LOCK, hub],
+    { encoding: 'utf8', timeout: 20000, windowsHide: true });
+  assert.equal(run.error?.code, undefined, 'the take ended in time');
+  const taken = JSON.parse(run.stdout);
+  assert.equal(taken.acquired, false, run.stdout);
+  assert.match(taken.skipReason, /already reclaimed by another process/);
 });

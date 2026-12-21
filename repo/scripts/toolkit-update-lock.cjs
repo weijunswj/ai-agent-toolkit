@@ -339,10 +339,12 @@ function lockGenerationIdentity(rawBytes) {
 // life) is taken over, never removed: the taker exclusively makes the next record, `<base>-<hash of the ended
 // record's exact bytes>`, so of two takers that read the same ended record exactly one wins, and the other finds the
 // winner's record held by a live run. The winner goes ahead only while the ended record is still those bytes. A taken
-// over record that is in turn left by an ended run is taken over the same way.
+// over record that is in turn left by an ended run is taken over the same way. A walk that comes back to a record it
+// has read (one whose bytes name itself) yields, so it always ends.
 function holdRecord(base, identity, body, { create, liveness, overdue, testHooks }) {
   let recordPath = `${base}-${identity}`;
   let ended = null;
+  const read = new Set();
   for (;;) {
     if (create(recordPath, ended ? { ...body, took_over: path.basename(ended.path) } : body)) {
       if (!ended) return recordPath;
@@ -352,6 +354,8 @@ function holdRecord(base, identity, body, { create, liveness, overdue, testHooks
       dropOwnRecord(recordPath);
       return null;
     }
+    if (read.has(recordPath)) return null;
+    read.add(recordPath);
     const left = inspectOwnedFile(recordPath, liveness, overdue);
     if (!left.present || left.active) return null;
     if (testHooks.afterRecordInspect) testHooks.afterRecordInspect();
