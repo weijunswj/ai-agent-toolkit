@@ -45,7 +45,7 @@ function fixture({ agent = null, uat = { state: 'PENDING', at_head: HEAD }, read
   store.write('child', LANDED, landed, { sha: null, previous: null });
   store.write('child', TASK, state.newChild({ repository, outcome: catalogue[1] }), { sha: null, previous: null });
   // One attention cache folder per fixture, so a later command reads what an earlier one wrote.
-  // Gate starts on several tasks: this computer has no lane cap.
+  // Gate starts on several tasks: this computer has 9 lanes, Toolkit's default.
   const fx = { github, store, binding, output: '', attentionDir: tmp(), lanesHome: laneSettingsHome({ repository, directory: tmp() }) };
   fx.parent = () => store.read('parent', 421).doc;
   fx.child = n => store.read('child', n).doc;

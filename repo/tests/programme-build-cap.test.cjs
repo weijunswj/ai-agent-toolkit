@@ -90,11 +90,11 @@ function fixture({ uatOwed = false, lanePrefix = null } = {}) {
     github.addComment(number, { body: `Toolkit-G2: PASS ${sha(number)} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
   };
   fx.setGate = (issue, gate, extra = {}) => store.mutate('child', issue, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE', ...extra, gate: { ...doc.gate, ...gate } }) });
-  // This computer's lane cap (toolkit-controller-settings.cjs): a count, or 'uncapped'. The PR-cap tests
-  // run with no lane cap; the lane-cap tests set theirs.
+  // This computer's lane cap (toolkit-controller-settings.cjs): a count from 1 to 9. The PR-cap tests
+  // run with 9 lanes, Toolkit's default; the lane-cap tests set theirs.
   const lanesDir = tmp();
   fx.lanes = live => { fx.lanesHome = laneSettingsHome({ repository: REPOSITORY, directory: lanesDir, live, repositoryId: 'build-cap-lanes' }); };
-  fx.lanes('uncapped');
+  fx.lanes(9);
   fx.refuses = (run, code, what) => {
     assert.equal(run.error?.code, code, `${what}: ${run.error?.message || 'assigned'}`);
   };
@@ -636,9 +636,9 @@ test('a holder order carries for-pr: its fix round runs over the cap, and a new 
 });
 
 // One start check, two layers (INT-TK421-1673). Layer 1, the lane cap, holds every gate start (G0, G1 and
-// G2) first; with no lane cap every unblocked task gets a lane. Red on 5f82415: assign read no lane cap, so
+// G2) first; under the cap every unblocked task gets a lane. Red on 5f82415: assign read no lane cap, so
 // the third task's starts below were all assigned.
-test('lane cap, layer 1: past this computer\'s live lanes every role is refused; with no cap every unblocked task gets a lane', () => {
+test('lane cap, layer 1: past this computer\'s live lanes every role is refused; with 9 lanes every unblocked task gets a lane', () => {
   const fx = fixture();
   fx.lanes(2); // #423 landed with rows left, and nobody is on it: it takes no lane
   for (const issue of [OTHER, BUILDS[0]]) assert.equal(fx.assign('G0', `g0-${issue}`, { issue }).error, null, `#${issue} takes a lane`);
@@ -652,18 +652,18 @@ test('lane cap, layer 1: past this computer\'s live lanes every role is refused;
   assert.equal(snapshotOf(fx), before, 'nothing written');
   // A repeated order adds no lane and is not refused.
   assert.equal(fx.assign('G0', `g0-${OTHER}`, { issue: OTHER }).error, null, 'a repeated order');
-  fx.lanes('uncapped');
-  for (const issue of [TASK, ...BUILDS.slice(1)]) assert.equal(fx.assign('G0', `g0-${issue}`, { issue }).error, null, `no cap: #${issue} gets a lane`);
+  fx.lanes(9);
+  for (const issue of [TASK, ...BUILDS.slice(1)]) assert.equal(fx.assign('G0', `g0-${issue}`, { issue }).error, null, `9 lanes: #${issue} gets a lane`);
   for (const issue of [OTHER, TASK, ...BUILDS]) assert.equal(fx.child(issue).gate.state, 'ASSIGNED', `#${issue}`);
 });
 
-// INT-TK421-1738 point 4: the default is no cap: with no settings file, with one still holding Toolkit's old
-// default of 1 that the owner never said, and where no settings can be kept (the cloud sweep running a holder
-// order). A file that cannot be used is no default: the start is refused and says what to look at, never a guess
+// #1808 row 185: the default is 9 lanes: with no settings file, and with one still holding Toolkit's old
+// default of 1 that the owner never said; where no settings can be kept (the cloud sweep running a holder
+// order) there is still no cap until that start check uses 9 too. A file that cannot be used is no default: the start is refused and says what to look at, never a guess
 // (PR 1935 G2 L3). Red on 8e3bcb7: the first three were held to 1 lane.
-test('the lane cap is no cap until the owner sets a number; a settings file that cannot be used refuses the start in plain words', () => {
+test('the lane cap is 9 until the owner sets a number; a settings file that cannot be used refuses the start in plain words', () => {
   const settings = require('../scripts/toolkit-controller-settings.cjs');
-  assert.equal(settings.defaultSettings().live_lanes, 'uncapped');
+  assert.equal(settings.defaultSettings().live_lanes, 9);
   const file = fx => settings.localFile(fx.lanesHome.repositoryId, fx.lanesHome.registryOptions);
   const open = [
     ['no settings file made yet', fx => { fx.lanesHome = { repositoryId: 'build-cap-none', registryOptions: { testOnly: true, stateDirectory: tmp() } }; }],
@@ -684,7 +684,7 @@ test('the lane cap is no cap until the owner sets a number; a settings file that
   own.refuses(own.assign('G0', 'g0-second'), 'LANE_CAP', 'a 1 the owner said stays');
   for (const [what, shape] of [
     ['a settings file that cannot be read', fx => fs.writeFileSync(file(fx), '{"schema": "toolkit.controller-settings.v1", "live_lanes": ')],
-    ['a settings file naming another repository', fx => { fx.lanesHome = laneSettingsHome({ repository: 'acme/other', directory: tmp(), live: 'uncapped', repositoryId: 'build-cap-other' }); }],
+    ['a settings file naming another repository', fx => { fx.lanesHome = laneSettingsHome({ repository: 'acme/other', directory: tmp(), live: 9, repositoryId: 'build-cap-other' }); }],
   ]) {
     const fx = fixture();
     shape(fx);

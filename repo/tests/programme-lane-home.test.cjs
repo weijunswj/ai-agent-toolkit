@@ -117,7 +117,7 @@ test('red-first (row 41): a start on a blocked home\'s lent lane records the bor
 
 // INT-TK421-1744: with a lane free for each, the borrower and its home go by their numbers like any other task.
 test('with lanes free, show --queue and the free-lane pick take the lowest number, borrower or home alike', () => {
-  const fx = fixture({ live: 'uncapped' });
+  const fx = fixture({ live: 9 });
   fx.store.mutate('child', BORROW, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE',
     private: { ...doc.private, done_when: { ticked: 0, total: 2 }, lane_borrow: { home: HOME, at: '2026-10-23T00:00:00.000Z' } } }) });
   ok(fx.patch(HOME, { blockers: [] }), 'the home unblocks');
@@ -145,12 +145,12 @@ test('row 41: a home waiting only on CI, a review, a landing or a lane wait lend
   }
 });
 
-test('row 41: with room under the cap, or no cap, a start is a home of its own and borrows nothing', () => {
+test('row 41: with room under the cap, a start is a home of its own and borrows nothing', () => {
   const room = fixture({ live: 2 });
   ok(room.assign(BORROW, 'G1', 'g1-borrow'), 'a free lane');
   assert.equal(room.child(BORROW).private?.lane_borrow, undefined);
-  const open = fixture({ live: 'uncapped' });
-  ok(open.assign(BORROW, 'G1', 'g1-borrow'), 'no cap');
+  const open = fixture({ live: 9 });
+  ok(open.assign(BORROW, 'G1', 'g1-borrow'), '9 lanes');
   assert.equal(open.child(BORROW).private?.lane_borrow, undefined);
   // A start on a blocked home itself (a G0 to work around its prerequisite) uses its own lane: never a borrow,
   // even with another home's lane lent and spare.
@@ -159,13 +159,6 @@ test('row 41: with room under the cap, or no cap, a start is a home of its own a
     private: { ...doc.private, done_when: { ticked: 0, total: 1 } }, blockers: [`task #${PREREQ}: needs it too`] }) });
   ok(own.assign(HOME, 'G0', 'g0-home'), 'the home starts on its own lane');
   assert.equal(own.child(HOME).private?.lane_borrow, undefined);
-  // A borrow left from an earlier cap is dropped by the next start once there is no cap.
-  const left = fixture({ live: 1 });
-  ok(left.assign(BORROW, 'G1', 'g1-borrow'), 'borrows');
-  ok(left.run(['interrupt', '--issue', String(BORROW), '--reason', 'paused']), 'paused');
-  left.lanes('uncapped');
-  ok(left.assign(BORROW, 'G1', 'g1-borrow-2'), 'restart with no cap');
-  assert.equal(left.child(BORROW).private?.lane_borrow, undefined);
 });
 
 test('row 41: while its home stays blocked, a borrower between gates keeps its place and its borrow record', () => {
@@ -195,7 +188,7 @@ test('row 41: a borrow record of any other shape is refused when stored, and rea
 // COMPLETED or RETIRED, or QUEUED for a task not started; any tag sits after it, under WORKING. Red on the
 // parent: every started row, blocked ones included, read NOW · ....
 test('red-first (row 42): the programme graph leads every row with one plain state', () => {
-  const fx = fixture({ live: 'uncapped' });
+  const fx = fixture({ live: 9 });
   ok(fx.assign(BORROW, 'G1', 'g1-borrow'), 'a task at work');
   fx.store.mutate('child', OTHER, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'DONE', completed_at: new Date(fx.github.clock).toISOString() }) });
   const { docs, facts } = fx.board();
@@ -365,7 +358,7 @@ test('row 41: the row painter draws a borrower whose gate is at work on write', 
 // PR 2031 G2 L5: with only the home's document, the painter read a `pr #88` the home's page lists as its own PR,
 // though #431 tracks it, so it drew the lent home `WORKING · LANE HELD | Own PR: ...`, unmarked. Red on 716ddf9.
 test('row 41: the row painter leaves a home blocked on a listed PR another task may track to the pass', () => {
-  const fx = drawn(fixture({ live: 'uncapped' }));
+  const fx = drawn(fixture({ live: 9 }));
   const pr = { number: 88, state: 'OPEN', head: 'b'.repeat(40), checks: { state: 'UNKNOWN', required_total: 0, required_passed: 0, at_head: null } };
   fx.store.mutate('child', OTHER, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, pr }) });
   fx.store.mutate('child', HOME, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, blockers: ['pr #88: lands first'], prs: [{ number: 88, state: 'OPEN', merge_sha: null }] }) });
@@ -413,7 +406,7 @@ test('the programme graph\'s Queue # column matches show --queue, and a start mo
 
 // INT-TK421-1744: a start moves no number, whether the row painter or a full pass draws it.
 test('the row painter and the next pass both leave every Queue # as it was when a task starts', () => {
-  const fx = drawn(fixture({ live: 'uncapped' }));
+  const fx = drawn(fixture({ live: 9 }));
   const place = issue => cellsOf(fx.row(issue))[5];
   const before = { BORROW: place(BORROW), OTHER: place(OTHER) };
   assert.equal(before.BORROW, '1', fx.row(BORROW));
@@ -430,7 +423,7 @@ test('the row painter and the next pass both leave every Queue # as it was when 
 
 // #1808 row 55 and INT-TK421-1744: a row the painter moves to another band keeps its number there.
 test('the row painter keeps a task\'s Queue # when the task moves to another band', () => {
-  const fx = fixture({ live: 'uncapped' });
+  const fx = fixture({ live: 9 });
   fx.store.mutate('child', OTHER, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE', private: { ...doc.private, done_when: { ticked: 1, total: 2 } } }) });
   drawn(fx);
   const place = issue => cellsOf(fx.row(issue))[5];
@@ -447,7 +440,7 @@ test('the row painter keeps a task\'s Queue # when the task moves to another ban
 // #1808 row 56: the row painter moves a row that changes band into its new band by queue number, as the pass
 // orders it, not to the top of the band. Red on main 34a8e10: #425 went above #430 and #431.
 test('row 56: the row painter puts a row that changes band where the queue order puts it', () => {
-  const fx = fixture({ live: 'uncapped' });
+  const fx = fixture({ live: 9 });
   for (const issue of [BORROW, OTHER]) {
     fx.store.mutate('child', issue, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE', private: { ...doc.private, done_when: { ticked: 1, total: 3 } } }) });
   }

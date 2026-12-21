@@ -180,7 +180,7 @@ test('P-10 once the governance summary reads the App as set up and the store as 
 });
 
 // INT-TK421-1515: the Live lanes row reads this computer's controller settings file, never a store copy.
-test('P-13 the governance summary shows the live lanes from this computer\'s settings file, no cap while it has none', async t => {
+test('P-13 the governance summary shows the live lanes from this computer\'s settings file, 9 while it has none', async t => {
   const support = require('./toolkit-governed-fixture-support.cjs');
   const settings = require('../scripts/toolkit-controller-settings.cjs');
   const { ToolkitGovernanceCli } = require('../scripts/toolkit-governance.cjs');
@@ -198,8 +198,8 @@ test('P-13 the governance summary shows the live lanes from this computer\'s set
     await cli.main(['setup']);
     return out;
   };
-  // None here yet: no cap, Toolkit's default, and the summary writes nothing.
-  assert.match(await run(), /^\| 1\.7 \| Live lanes \| Max gate chats working at once \(open PRs are capped at 9\) \| ON - no cap \|/m);
+  // None here yet: 9, Toolkit's default, and the summary writes nothing.
+  assert.match(await run(), /^\| 1\.7 \| Live lanes \| Max gate chats working at once \(open PRs are capped at 9\) \| ON - 9 \|/m);
   const file = settings.localFile(state.repository_id, registryOptions);
   assert.equal(fs.existsSync(file), false, 'the summary only reads');
   const made = settings.localSettings({ repositoryId: state.repository_id, repository: state.repository, registryOptions });

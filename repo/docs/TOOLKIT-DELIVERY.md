@@ -48,7 +48,7 @@ Every open task has one fixed queue number, a plain whole number with 1 first. T
 
 **Lanes.** A free lane starts the lowest queue number that can start.
 
-- A live lane is one working gate chat (G0, G1 or G2), whichever task it is on. Parked chats, chats waiting for the owner and the controller take none. The cap on them is the owner's setting, no cap by default; at the cap a new gate waits, a finished build's review goes before a new plan or build, and nothing running is stopped.
+- A live lane is one working gate chat (G0, G1 or G2), whichever task it is on. Parked chats, chats waiting for the owner and the controller take none. The cap on them is the owner's setting, 1 to 9 and 9 by default; at the cap a new gate waits, a finished build's review goes before a new plan or build, and nothing running is stopped.
 - Only a prerequisite on another task sets a started task aside, recorded on the task as a readable blocker. Under a cap a blocked task may lend its lane, which goes back to it once that prerequisite clears.
 - On a task, first fix a red CI result or a failed G2, then run the G2 or recheck of a built PR, then take the task's next step.
 - A new ask from the user takes the queue number the controller gives it: number 1 when the owner says it must start first, which is the agreement for the numbers that shift. A small fix joins the lane's next slice.

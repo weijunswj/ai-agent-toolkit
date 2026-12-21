@@ -319,8 +319,8 @@ test('a row with a wrong shape is refused with the reason', () => {
 test('lanes.live takes the controller settings range: its top passes, one more is refused', () => {
   const { MAX_LANES } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-controller-settings.cjs'));
   const lanes = live => row({ fixture: { repo: { governance: 'enabled' }, attention_net: [], lanes: { in_use: 0, picks: [], builds: [], live } } });
-  for (const live of [1, MAX_LANES, 'uncapped']) assert.deepEqual(pack.rowErrors(lanes(live)), [], String(live));
-  for (const live of [0, MAX_LANES + 1, 20, 'many']) assert.match(pack.rowErrors(lanes(live)).join('\n'), new RegExp(`live, in an enabled repository, is this computer's live lanes, 1 to ${MAX_LANES} or uncapped`), String(live));
+  for (const live of [1, MAX_LANES]) assert.deepEqual(pack.rowErrors(lanes(live)), [], String(live));
+  for (const live of [0, MAX_LANES + 1, 20, 'many', 'uncapped']) assert.match(pack.rowErrors(lanes(live)).join('\n'), new RegExp(`live, in an enabled repository, is this computer's live lanes, 1 to ${MAX_LANES}$`, 'm'), String(live));
 });
 
 test('matchers read as the hosts read them: none matches all, a plain list exactly, anything else as a pattern', () => {
