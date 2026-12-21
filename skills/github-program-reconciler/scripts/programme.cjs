@@ -615,9 +615,9 @@ function refuseUnstartedAgentUat(context, parentDoc, role) {
 
 // The one start check for a gate: the lane cap (laneCapRefusal), the queue order and the PR cap, in that order, as
 // programme-gate-start.cjs says. One refusal names the layer that stopped the start; nothing is written here. `next`
-// turns the task's document into the one the start would write, so the lane count is the real one. `slice` is the
-// job it starts; `replaces` marks a start that supersedes a live gate of the same job. It returns { lane, skipped }:
-// the borrow record decision (programme-lane-home.cjs startDecision) and the --queue-skip ID it used.
+// turns the task's document into the one the start would write. `slice` is the job it starts; `replaces` marks a
+// same-role successor of its gate still at work (ASSIGNED or ACTIVE; a returned gate's next step is new work). It returns
+// { lane, skipped }: the borrow record decision (programme-lane-home.cjs startDecision) and the --queue-skip ID it used.
 function refuseStart(context, parentDoc, { issue, slice, role, forPr = null, successor = false, replaces = false, queueSkip = null, again, next }, deps) {
   const newWork = role === 'G0' || (role === 'G1' && forPr === null && !successor);
   const lanes = laneCapRefusal(context, parentDoc, { issue, slice, role, newWork, next }, deps);
@@ -638,8 +638,7 @@ function laneCapRefusal(context, parentDoc, { issue, slice, role, newWork, next 
   if (live === null) return { code: 'LANE_CAP', message: `${role} not assigned: this computer's controller settings file cannot be used, so how many gate chats may work at once is not known. See what is wrong with toolkit-controller-settings.cjs show --here, and fix or remove the file on the owner's word. Nothing was written.` };
   // With no lane cap every start has its own lane, so a start never borrows and drops any borrow record.
   if (!Number.isSafeInteger(live)) return { decision: { clear: true } };
-  const snapshot = context.store.readSnapshot();
-  const docs = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
+  const docs = snapshotChildren(context, parentDoc);
   let after;
   // A start its own write would refuse is left to that write, which names the real reason.
   try { after = next(docs.get(issue) || null); } catch (error) { if (error.code) return null; throw error; }
@@ -664,10 +663,8 @@ function laneCapRefusal(context, parentDoc, { issue, slice, role, newWork, next 
 
 // The task ahead of `issue` in the queue (state.queueAhead) and its own queue number, for gateStart.refuseOutOfOrder.
 function queueAheadRead(context, parentDoc, issue, deps) {
-  const snapshot = context.store.readSnapshot();
-  const docs = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
-  const board = new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs);
-  return { ahead: state.queueAhead(parentDoc, docs, board, issue), own: queueNumbers.numberOf(parentDoc, issue) };
+  const docs = snapshotChildren(context, parentDoc);
+  return { ahead: state.queueAhead(parentDoc, docs, new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs), issue), own: queueNumbers.numberOf(parentDoc, issue) };
 }
 
 // The lane cap a start is held to (toolkit-controller-settings.cjs liveLanes): the owner's count, 'uncapped'
@@ -691,10 +688,11 @@ function buildCapReader(context, deps) {
 // one store snapshot): { load, ready, skipped }. Assign and reopen refuse from it (refuseNewBuild), and
 // the merge train's `load` and `find` print it (buildLoadOf), so they can never disagree.
 function buildCapRead(context, parentDoc, deps) {
-  const snapshot = context.store.readSnapshot();
-  const children = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
-  return buildCapReader(context, deps).read({ parent: parentDoc, children });
+  return buildCapReader(context, deps).read({ parent: parentDoc, children: snapshotChildren(context, parentDoc) });
 }
+
+// Every child of the parent as one store snapshot holds them.
+const snapshotChildren = (context, parentDoc, snapshot = context.store.readSnapshot()) => new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
 
 // The open-PR cap's load for the repository at `root`, read only: landing-route.cjs loadReport of
 // buildCapRead, with the repository it is for. Throws GITHUB_GOVERNANCE_OFF where governance is off (no
@@ -752,8 +750,7 @@ function parentOf(issue) {
 // chore, and the result says so (`verdicts_unread`). `queue` and `lanes` are programme-number.cjs queueLanes'.
 function queueOf(context, deps = {}) {
   const parentDoc = readParent(context);
-  const snapshot = context.store.readSnapshot();
-  const children = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
+  const children = snapshotChildren(context, parentDoc);
   const read = state.readBoardVerdicts({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), binding: context.binding, now: nowText(deps) });
   const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps), verdicts: read.verdicts, verdictsUnread: read.unread }).facts(parentDoc, children);
   const unseen = takeoverWork.unseenNote(context, children, { deps, now: nowText(deps) }).trim();
@@ -770,8 +767,7 @@ function ownerWaitsOf(parentDoc, docs) {
 // Every child document from one snapshot, as `map`, or `unknown` with the code of the read that failed.
 function childDocsOf(context, parentDoc) {
   try {
-    const snapshot = context.store.readSnapshot();
-    return { map: new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc])), unknown: null };
+    return { map: snapshotChildren(context, parentDoc), unknown: null };
   } catch (error) {
     if (!error.code) throw error;
     return { map: null, unknown: error.code };
@@ -1815,12 +1811,11 @@ const commands = {
     // The gate this start goes on from: none when its slice is new.
     const gate = current ? state.jobsOf(current).views().find(({ name }) => name === state.assignedJob(current, start))?.doc.gate : null;
     // An assignment already issued (a repeated order) is not a new gate start.
-    let lane = null;
-    let skipped = null;
+    let lane = null, skipped = null;
     if (gate?.assignment?.id !== args.assignment) {
       refuseUnstartedAgentUat(context, parentDoc, args.role);
       const successor = start.supersede && gate?.role === 'G1' && gateStart.SUCCESSOR_STATES.includes(gate.state) && !state.isFinished(outcome, current);
-      const replaces = start.supersede && state.LIVE_GATE_STATES.includes(gate?.state);
+      const replaces = start.supersede && gate?.role === args.role && gateStart.SUCCESSOR_STATES.includes(gate.state);
       ({ lane, skipped } = refuseStart(context, parentDoc, { issue: args.issue, slice: current ? state.assignedJob(current, start) : start.slice ?? MAIN, role: args.role, forPr: start.forPr, successor, replaces, queueSkip: args['queue-skip'] ?? null, again: gateStart.assignCommand({ issue: args.issue, role: args.role, assignment: args.assignment, supersede: start.supersede, slice: start.slice }),
         next: doc => state.assignGate(doc || state.newChild({ repository: context.repository, outcome }), start) }, deps));
     }
@@ -1849,8 +1844,7 @@ const commands = {
     const child = context.store.read('child', args.issue).doc;
     const job = child ? state.reopenedJob(child, again) : MAIN;
     const gate = child ? state.jobsOf(child).view(job).gate : null;
-    let lane = null;
-    let skipped = null;
+    let lane = null, skipped = null;
     if (gate?.state === 'RETIRED') {
       refuseUnstartedAgentUat(context, parentDoc, args.role || gate.role);
       ({ lane, skipped } = refuseStart(context, parentDoc, { issue: args.issue, slice: job, role: args.role || gate.role, forPr: again.forPr, queueSkip: args['queue-skip'] ?? null,

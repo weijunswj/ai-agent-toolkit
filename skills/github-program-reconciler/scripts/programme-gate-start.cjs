@@ -16,6 +16,7 @@
 // that start gates require this one, so it requires none of them back.
 
 const { ProgrammeError } = require('./resolve-executable.cjs');
+const { setArgs } = require('./programme-queue-numbers.cjs');
 
 // The two commands that start a gate, as the refusals print them.
 const sliceArg = slice => (slice === null ? '' : ` --slice ${slice}`);
@@ -80,28 +81,29 @@ function refuseNewBuild({ role, forPr = null, successor = false, again }, { fixR
   if (refusal) throw new ProgrammeError(refusal.code, refusal.message);
 }
 
-// The owner's decision record a start ahead of the queue names (--queue-skip): INT-<tag>-<number> (INT-TK1808-8),
+// The owner's decision record a start ahead of the queue names (--queue-skip): INT-<tag>-<number>,
 // nothing else. Default-deny: any other text, spacing or character is refused. parseArgs checks it with `needs`.
 const QUEUE_SKIP = /^INT-[A-Z][A-Z0-9]{0,19}-[1-9][0-9]{0,6}$/;
 function checkQueueSkip(command, args, needs) {
   needs(command === 'assign' || (command === 'reopen' && args.assignment), '--queue-skip goes with assign, or reopen with --assignment: it names the owner\'s decision record that let a new plan or build start ahead of the queue.');
-  needs(typeof args['queue-skip'] === 'string' && QUEUE_SKIP.test(args['queue-skip']), '--queue-skip takes the owner\'s decision record ID that ordered the start out of queue order, as INT-<tag>-<number> (INT-TK1808-8), and nothing else.');
+  needs(typeof args['queue-skip'] === 'string' && QUEUE_SKIP.test(args['queue-skip']), '--queue-skip takes the owner\'s decision record ID that ordered the start out of queue order, as INT-<tag>-<number>, and nothing else.');
 }
 
-// The queue order check (owner, 21 Dec 2026, INT-TK1808-9, -10; #1808 row 195): lanes fill the lowest queue number
+// The queue order check (owner, 21 Dec 2026, INT-TK1808-9, -10; #1808 row 198): lanes fill the lowest queue number
 // first, so a new plan or build (`newWork`: a G0, or a G1 with no --for-pr that succeeds or replaces no live gate) is
 // refused (QUEUE_ORDER) while a task ahead of it in the queue can start with nothing at work on it. A review, a fix
 // round, a successor or a repeated order never is, and a task ahead with live work never refuses: its next slice is
 // the controller's judgement. `aheadOf()` reads { ahead: { issue, number } | null, own } (programme.cjs, from
 // state.queueAhead), only for new work. `queueSkip` (an owner's decision record ID that ordered this start ahead)
-// lets it pass: it returns that ID, which the start keeps in its gate session entry, or null when nothing was ahead.
+// lets it pass: it returns that ID, which the start keeps in its gate session entry, or null when nothing was ahead. A task
+// with no queue number is also told how to get one (number --set), as every numbered task comes before it.
 // The failure it prevents: on 21 Dec 2026 the controller started work out of queue order by hand.
 function refuseOutOfOrder({ issue, role, newWork, queueSkip, again }, aheadOf) {
   if (!newWork) return null;
   const { ahead, own } = aheadOf();
   if (!ahead) return null;
   if (queueSkip) return queueSkip;
-  throw new ProgrammeError('QUEUE_ORDER', `${role} not assigned on #${issue} (${own === null ? 'no queue number' : `queue ${own}`}): lanes fill the lowest queue number first, and #${ahead.issue} (queue ${ahead.number}) comes before it and can start with nothing at work on it. Start #${ahead.issue} instead; if it cannot start, record a readable blocker on it (update --issue ${ahead.issue} --patch with its blockers) or put it on hold; where the owner ordered this start ahead of it, run ${again} --queue-skip <the owner's decision record ID, INT-...>. Nothing was written.`);
+  throw new ProgrammeError('QUEUE_ORDER', `${role} not assigned on #${issue} (${own === null ? 'no queue number' : `queue ${own}`}): lanes fill the lowest queue number first, and #${ahead.issue} (queue ${ahead.number}) comes before it and can start with nothing at work on it. Start #${ahead.issue} instead${own === null ? `, or give #${issue} its place in the queue first (${setArgs({ missing: [issue], shared: [] })})` : ''}; if it cannot start, record a readable blocker on it (update --issue ${ahead.issue} --patch with its blockers) or put it on hold; where the owner ordered this start ahead of it, run ${again} --queue-skip <the owner's decision record ID, INT-...>. Nothing was written.`);
 }
 
 // The gate session entry of a start that passed a task ahead by --queue-skip keeps the record ID as its reason (an

@@ -69,7 +69,7 @@ test('S-1 six of nine slots in use lists three picks, lowest queue number first,
 // it has. Queue 1 has a G1 at work and queue 2 can start, with 2 lanes free: the line says to fill from #1 (another
 // conflict-free slice beside its running one) then #2, never "one start each". Red on main: "one start each: the
 // lowest queue numbers that can start are #1, #2", with nothing saying #1 is already at work.
-test('red-first (#1808 row 181): S-11 a task at work keeps its place for another conflict-free slice, then the next task', t => {
+test('red-first (#1808 rows 181, 198): S-11 a task at work keeps its place for another conflict-free slice, then the next task', t => {
   const fx = slotsCase(t, { prs: [], builds: [{ issue: 1, pr: null }], picks: [{ issue: 1, pr: null }, { issue: 2, pr: null }] });
   fx.lanes.in_use = 1;
   fx.lanes.working = [{ issue: 1, session: cache.gateSessionHash('g1-1'), queue: 1 }];

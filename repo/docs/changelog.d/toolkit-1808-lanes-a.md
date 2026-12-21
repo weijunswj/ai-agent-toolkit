@@ -1,6 +1,6 @@
 ### Added
 
-- **Starts keep the queue order:** `programme.cjs assign` and `reopen` refuse a new plan or build while a task with a lower queue number can start with nothing at work on it (`QUEUE_ORDER`), and name that task. Reviews, fix rounds, successors and repeated orders never wait. Where the owner ordered a start ahead of the queue, `--queue-skip <the owner's decision record ID>` lets it through, and the gate log keeps that ID.
+- **Starts keep the queue order:** `programme.cjs assign` and `reopen` refuse a new plan or build while a task with a lower queue number can start with nothing at work on it (`QUEUE_ORDER`), and name that task. Reviews, fix rounds, repeated orders and a successor of a same-role gate still at work never wait; `--supersede` over a returned gate or another role's gate does not get a start past the queue. Where the owner ordered a start ahead of the queue, `--queue-skip <the owner's decision record ID>` lets it through, and the gate log keeps that ID.
 
 ### Changed
 

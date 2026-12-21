@@ -3180,13 +3180,11 @@ function controllerChore(outcome, child, facts) {
 
 // The order work is taken in (INT-TK421-1744): every open task by its queue number, lowest first, and nothing
 // ahead of it: no status, size or priority. Each row says why it cannot start now, if it cannot, and keeps its
-// number: `working` (a session is at work on it), `waits` (blocked, awaiting sign-off, on hold, waiting on its own pull
-// request, or a queued task that lists a blocker or whose `after` names an unfinished task) or `chore` (its next
-// step is the controller's, controllerChore). A task with a session at work stays in its place as a pick for another
-// conflict-free slice beside its running one (`more`, INT-TK1808-9), unless it waits or its next step is a controller
-// chore: lanes fill the lowest queue number first, as many slices of it as it has. Other live work (`live`: a gate
-// starting or returned, a running agent UAT, workLive) is neither picked nor ahead of a later start. Queued
-// tasks whose `after` name each other in a loop (`cycles`) set those aside. Returns { rows: [{ outcome, number,
+// number: `working` (wholeBand atWork: a gate at work or starting, a return waiting on the owner, a running agent UAT),
+// `waits` (blocked, awaiting sign-off, on hold, waiting on its own pull request, or queued with a blocker or an unfinished
+// `after`) or `chore` (its next step is the controller's, controllerChore). A working task stays in its place as a pick for
+// another conflict-free slice (`more`, INT-TK1808-9) unless it waits or has a controller chore (a return waiting on the
+// controller); other live work (`live`: a quiet gate) is neither picked nor ahead. `after` loops (`cycles`) are set aside. Returns { rows: [{ outcome, number,
 // band, waits, chore, working, live, more }], cycles }; a task with no number has `number` null, sorts last and is never
 // picked (lanePick).
 function pickOrder(parent, children, facts) {
@@ -3198,7 +3196,7 @@ function pickOrder(parent, children, facts) {
     const child = children.get(outcome.issue);
     const read = taskBand(outcome, child, facts);
     const band = read.status;
-    // A session at work (atWork), not every IN PROGRESS row: an open pull request's next step is still picked.
+    // Live work (atWork), not every IN PROGRESS row: an open pull request's next step is still picked.
     const working = Boolean(read.atWork);
     const queuedWaits = () => Boolean(child && holdingWaits(child, parent.parent_issue).length)
       || (outcome.after || []).some(number => open.has(number) && !loopOf.get(outcome.issue)?.includes(number));
@@ -3206,11 +3204,9 @@ function pickOrder(parent, children, facts) {
     // An ON HOLD task is parked on purpose: the pick never takes it, and it keeps its number (INT-TK421-1679).
     const held = [NOW_BLOCKED, NOW_SIGN_OFF, NOW_ON_HOLD].includes(band) || (band === QUEUED ? queuedWaits() : ownWaits());
     const waits = !working && held;
-    const chore = working || waits ? null : controllerChore(outcome, child, facts);
-    const live = working || workLive(outcome, child, facts);
-    // Another slice beside the running one: never past a wait or the working task's own controller chore.
+    // `more`: another slice beside the running one, never past a wait or the working task's own controller chore.
     const more = working && !held && !controllerChore(outcome, child, facts);
-    return { outcome, number: queueNumbers.numbered(outcome) ? outcome.order : null, band, waits, chore, working, live, more };
+    return { outcome, number: queueNumbers.numbered(outcome) ? outcome.order : null, band, waits, chore: working || waits ? null : controllerChore(outcome, child, facts), working, live: working || workLive(outcome, child, facts), more };
   });
   return { rows, cycles };
 }
@@ -3218,8 +3214,7 @@ function pickOrder(parent, children, facts) {
 // A row of the pick order that can start now: it neither waits, is a controller chore nor is at work. A pick also
 // has a number (lanePick): a task nobody has placed is never picked.
 const canStart = row => !row.waits && !row.chore && !row.working;
-// A row a free lane takes (INT-TK1808-9): a new start on a task with no live work, or another conflict-free slice of
-// one with a session at work (`more`), lowest queue number first.
+// A row a free lane takes (INT-TK1808-9): a new start on a task with no live work, or another slice of a working one.
 const lanePick = row => row.number !== null && (row.more || (canStart(row) && !row.live));
 
 // The gate chats working now (INT-TK421-1738): [{ issue, role, assignment, quiet }], lowest issue first. A lane
@@ -3256,24 +3251,18 @@ function reviewsWaiting(parent, docs, now) {
 // Their task numbers: a task with two waiting reviews is there twice, as it needs two lanes.
 const reviewsDue = (...args) => reviewsWaiting(...args).map(({ issue }) => issue);
 
-// The task a free lane goes to next, or null (INT-TK421-1526, INT-TK1808-9, -10): the lowest queue number that can
-// start (pickOrder, lanePick), ties to the lowest issue number (the oldest filed); a task with a session at work stays
-// in its place, for another conflict-free slice beside its running one. A task that is finished, is in `skip` (named
-// elsewhere) or has a native blocked-by still open (`blockedBy`, when read) is skipped. No lane goes back to a home:
-// the queue number alone decides. Whether it needs a free lane is startPicks' (programme-queue-numbers.cjs).
-function freeLanePick(parent, docs, board, { skip = new Set(), blockedBy = null } = {}) {
-  return lanePickRow(parent, docs, board, { skip, blockedBy })?.outcome.issue ?? null;
-}
+// The row (lanePickRow) or task (freeLanePick) a free lane goes to next, or null (INT-TK421-1526, INT-TK1808-9, -10): the
+// lowest queue number that can start (pickOrder, lanePick), ties to the lower issue, never a lane home. A finished task, one
+// in `skip` or one with an open native blocked-by (`blockedBy`) is skipped. Free lanes are startPicks' (programme-queue-numbers.cjs).
+const freeLanePick = (...args) => lanePickRow(...args)?.outcome.issue ?? null;
 function lanePickRow(parent, docs, board, { skip = new Set(), blockedBy = null } = {}) {
   const open = outcome => !['COMPLETED', 'RETIRED'].includes(statusText(outcome, docs.get(outcome.issue)));
   const natively = outcome => (blockedBy?.(outcome.issue) || []).length > 0;
   return pickOrder(parent, docs, board).rows.find(entry => lanePick(entry) && !skip.has(entry.outcome.issue) && open(entry.outcome) && !natively(entry.outcome)) || null;
 }
 
-// The task ahead of `issue` in the queue that a new plan or build on `issue` would jump (INT-TK1808-10, #1808 row
-// 195), or null: the first task with a lower queue number (or the same number and a lower issue number, byNumber)
-// that can start with no live work. A task ahead with live work never counts: the controller judged it has no
-// further conflict-free slice. Returns { issue, number }.
+// The task a new plan or build on `issue` would jump (#1808 row 198), or null: the first with a lower queue number (or the
+// same and a lower issue, byNumber) that can start with no live work; one with live work never counts. { issue, number }.
 function queueAhead(parent, docs, board, issue) {
   const target = parent.outcomes.find(outcome => outcome.issue === issue);
   if (!target) return null;
@@ -3327,9 +3316,8 @@ function queuedOutcomes(parent, children) {
 
 // The queue for `show --queue` (pickOrder): each open task with its number, status and why it can or cannot start
 // now. `next` is where a free lane goes, or null: the lowest number that can start with the `lanesFree` (startPicks;
-// Infinity with no lane cap or where the lanes are not known), never a lane home (INT-TK1808-10). When `next` has a
-// session at work (`more`), the lane is for another conflict-free slice of it, if it has one; `then` is the first task
-// with no live work after it, for when it has none. `chores` lists the
+// Infinity with no lane cap or where the lanes are not known), never a lane home. When `next` is at work (`more`), the
+// lane is for another slice of it, if it has one; `then` is the first task with no live work after it. `chores` lists the
 // controller's to-do now, in number order, `problems` the tasks with no number or a shared one, and `cycles` any
 // loop whose `after` was set aside. `facts` are the board facts.
 function explainQueue(parent, children, facts, { lanesFree = Infinity } = {}) {
