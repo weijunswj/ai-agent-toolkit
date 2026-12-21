@@ -544,6 +544,13 @@ test('a failure a late start did not look at keeps its own report, so a deleted 
     const second = computer.start(CLAUDE, late, { nextReportPath });
     assert.match(second.line, /safety checks may be off/);
     assert.equal(record(), first.reportPath, 'the record still names the report that held the details');
+    // PR 2231 G2 L1: the line and the new report named the deleted file. Red before: both did.
+    for (const start of [second, computer.start(CLAUDE, late, { nextReportPath })]) {
+      assert.ok(start.line.includes(`Update report: ${path.basename(start.reportPath)} in`), `the line names the report this start wrote: ${start.line}`);
+      assert.ok(!start.text.includes(`written to ${path.basename(first.reportPath)}`), 'the report never sends the reader to the deleted file');
+      assert.ok(start.text.includes(`Its details were in ${path.basename(first.reportPath)}, which is gone`), 'it says the details are gone');
+    }
+    assert.equal(record(), first.reportPath, 'a second late start keeps the record too');
     const third = computer.start(CLAUDE, checked(failingCheck('plugin')), { nextReportPath });
     assert.ok(third.reportPath, 'the start that looks again writes a report');
     assert.ok(third.text.includes(`${RAW} action for plugin`), 'with the details');

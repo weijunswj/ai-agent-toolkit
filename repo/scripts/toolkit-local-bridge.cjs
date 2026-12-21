@@ -1736,7 +1736,7 @@ function triggeredFromTldr(syncSource) {
 
 function runProblems(args, state, context, open, now) {
   return problemsIn(context, { app: args.syncSource, appName: APP_NAMES[args.syncSource], retries: state.codex_plugin_auto_refresh_enabled === true,
-    open, now, folder: state.repo_path ? ` (${inlineCode(state.repo_path)})` : '' });
+    open, now, folder: state.repo_path ? ` (${inlineCode(state.repo_path)})` : '', exists: fs.existsSync });
 }
 
 const PLUGIN_VERSION_LABELS = Object.freeze({ 'codex-plugin': 'Recorded Codex plugin version', 'claude-plugin': 'Recorded Claude plugin version' });
@@ -1953,7 +1953,7 @@ function maybeWriteUpdateReport({ args, hubPath, state, checksum, context, nextR
   // Every session start that meets a problem hears about it, also when its report is already written.
   open.meet(problems, { now: reportContext.timestamp, written: unwritten, path: reportPath });
   state.open_action_report = open.value();
-  return { state, reportPath, actionRequired: open.notice(problems), stateChanged: true };
+  return { state, reportPath, actionRequired: open.notice(problems, { written: reportPath, exists: fs.existsSync }), stateChanged: true };
 }
 
 const OUTPUT_PATH_PLACEHOLDER = '<private-path>';

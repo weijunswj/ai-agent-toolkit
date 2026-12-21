@@ -528,7 +528,7 @@ A check or step that reached its time limit found nothing wrong, which is usual 
 - **When a person hears:** once the same check has run out of time at three session starts in a row, over at least an hour. The report then opens once and asks the user to close programs they are not using (for a git step, also to check the internet connection).
 - **An earlier failure is still named:** a start whose check ran out of time did not look at every problem that is still open. While one of those needs a person, the line names it first, with `action needed` and the report that holds its details, and says this start could not check it again. No second window opens for it. As everywhere, one app says nothing about the other app's own problems.
 - **What counts as out of time:** the check was stopped with no exit code and had printed no failure. One that printed a failed test or a `FAIL:` line first is a failure.
-- **A deleted report:** a problem that a start did not look at again keeps the report that holds its details, also when that file was deleted, so the next start that checks it writes the details again.
+- **A deleted report:** a problem that a start did not look at again keeps the report that holds its details, also when that file was deleted, so the next start that checks it writes the details again. Until then the session line names the report the start wrote, and that report says the details are gone.
 
 A problem that was solved and comes back opens again. When the two apps take turns, a problem already open when this behaviour arrives can open again until Codex has the new copy too, because the older copy does not read the new record.
 

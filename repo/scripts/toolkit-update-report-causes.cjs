@@ -179,7 +179,8 @@ function heldProblems(found, context, app, open) {
 // app; `facts` is a digest of its technical detail, or null when this run has none of its own; `waits` says it
 // only ran out of time, so nobody has to act yet; `held` says this run did not look at it again.
 // `open` holds the problems already on record, `now` is the time of this run.
-function problemsIn({ repo, nativePluginCache, installCheck }, { app = '', appName = 'your AI app', retries = false, folder = '', open = new OpenProblems(), now = '' } = {}) {
+// `exists` says whether a report file is still on disk.
+function problemsIn({ repo, nativePluginCache, installCheck }, { app = '', appName = 'your AI app', retries = false, folder = '', open = new OpenProblems(), now = '', exists = () => true } = {}) {
   const fill = (text) => text.replaceAll('{app}', () => appName).replaceAll('{folder}', () => folder);
   const found = [...checkProblems(installCheck, app), repoProblem(repo), copyProblem(nativePluginCache, app, retries, (key) => open.has(key))].filter(Boolean)
     .map((problem) => outOfTimeProblem(problem, open, now));
@@ -189,8 +190,16 @@ function problemsIn({ repo, nativePluginCache, installCheck }, { app = '', appNa
       const row = again ? CAUSES[ORDER.get(id)].again : CAUSES[ORDER.get(id)];
       const hint = row.hint ? fill(row.hint) : `check: ${repo?.error}`;
       return Object.freeze({ id, key, facts: facts && digest(facts), follows, waits, held, happened: fill(row.happened), todo: row.todo ? fill(row.todo) : '',
-        hint: held ? `${fill(row.happened)} ${NOT_CHECKED} Its details were written to ${open.reportName(key)}, in this folder` : hint, quiet: waits || row.quiet === true });
+        hint: held ? `${fill(row.happened)} ${NOT_CHECKED} ${heldDetails(open, key, exists)}` : hint, quiet: waits || row.quiet === true });
     });
+}
+
+// Where a held problem's details are. A report deleted by hand is named as gone, never as where to read them: the
+// next start that checks the problem writes them again.
+function heldDetails(open, key, exists) {
+  const name = open.reportName(key);
+  return exists(open.reportPath(key)) ? `Its details were written to ${name}, in this folder`
+    : `Its details were in ${name}, which is gone; the next start that checks it writes them again`;
 }
 
 // One session start's own checks, in the install check's result shape. A check is added only once it
@@ -253,7 +262,8 @@ class OpenProblems {
 
   has(key) { return this.#open.has(key); }
   keys() { return [...this.#open.keys()]; }
-  reportName(key) { return this.#open.get(key).path.split(/[\\/]/).at(-1); }
+  reportPath(key) { return this.#open.get(key).path; }
+  reportName(key) { return this.reportPath(key).split(/[\\/]/).at(-1); }
   anyUpdate() { return [...this.#open.keys()].some((key) => key.startsWith('update:')); }
 
   // The open problems a run looked at and did not find again.
@@ -307,10 +317,14 @@ class OpenProblems {
 
   // What the session line says about the leading problem. One this start did not look at again comes first, so a
   // check that ran out of time never takes its place; the line then names its own report and the others in words.
-  notice(problems) {
+  // While that report is gone (deleted by hand) the line names `written`, the report this start wrote; the record
+  // keeps the old path.
+  notice(problems, { written = '', exists = () => true } = {}) {
     const held = problems.find((problem) => problem.held);
     const lead = held || problems[0];
-    const { path, since, sessions } = this.#open.get(lead.key);
+    const { since, sessions } = this.#open.get(lead.key);
+    const stored = this.reportPath(lead.key);
+    const path = written && !exists(stored) ? written : stored;
     const rest = held ? [NOT_CHECKED, ...problems.filter((problem) => problem !== held && !problem.quiet).map((problem) => problem.happened)]
       : problems.slice(1, 2).map(() => MORE);
     const cause = [lead.happened, lead.todo, ...rest].filter(Boolean).join(' ').replace(/\.$/, '');
