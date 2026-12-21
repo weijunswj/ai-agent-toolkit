@@ -2026,7 +2026,7 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
   assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', '3', '--owner-said', 'three lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
   const first = fx.run();
   assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
-  assert.match(first.output.reason, /Free lanes while a merge waits for the owner \(1\):\n- 1 of 3 lanes free \(2 in use\) while PR #60 waits only for the owner's merge card: start #9, the lowest queue number that can start \(a task that waits, is at work or is a controller chore is skipped\), in a free lane; the controller's to-do now, never a lane's: #3 returned gate to act on, #4 quiet gate to confirm, and 9 more\n/);
+  assert.match(first.output.reason, /Free lanes while a merge waits for the owner \(1\):\n- 1 of 3 lanes free \(2 in use\) while PR #60 waits only for the owner's merge card: start #9, the lowest queue number that can start \(a task that waits or is a controller chore is skipped\), in a free lane; the controller's to-do now, never a lane's: #3 returned gate to act on, #4 quiet gate to confirm, and 9 more\n/);
   assert.match(first.output.reason, /A lane is free while a merge waits for the owner: start the named task's gate this turn \(.*show --queue.*\)/);
   assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'the same lane and pick stop once');
   // A finished build's review takes a free lane before a new build, so two free lanes with one review due

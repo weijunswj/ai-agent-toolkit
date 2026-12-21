@@ -59,7 +59,8 @@ function fixture({ uatOwed = false, lanePrefix = null } = {}) {
   store.write('parent', 421, state.claimDocument(state.newParent({ repository: REPOSITORY, parentIssue: 421, outcomes: catalogue }), controller, {}), { sha: null, previous: null });
   for (const outcome of catalogue) {
     const doc = state.newChild({ repository: REPOSITORY, outcome });
-    if (outcome.issue === LANDED) Object.assign(doc, { lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 22 }, uat: uatOwed ? { state: 'PENDING', at_head: HEAD } : { state: 'NOT_REQUIRED', at_head: null } });
+    // Landed: every row done, so it waits for its sign-off and is no lane work ahead of the others in the queue.
+    if (outcome.issue === LANDED) Object.assign(doc, { lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 22 }, private: { ...doc.private, done_when: { ticked: 1, total: 1 } }, uat: uatOwed ? { state: 'PENDING', at_head: HEAD } : { state: 'NOT_REQUIRED', at_head: null } });
     store.write('child', outcome.issue, doc, { sha: null, previous: null });
   }
   const fx = { github, store, binding, output: '', attentionDir: tmp(), failOpenList: false };
@@ -196,7 +197,7 @@ test('the pull request and the build of a task another open task blocks hold no 
   fx.setGate(430, {}, { blockers: [] });
   fx.setGate(431, {}, { blockers: [] });
   assert.equal(fx.load().count, 10);
-  fx.refuses(fx.assign('G1', 'g1-b1', { issue: 432 }), 'OPEN_PR_CAP', 'ten of nine');
+  fx.refuses(fx.assign('G1', 'g1-b1', { issue: OTHER }), 'OPEN_PR_CAP', 'ten of nine');
   assert.equal(fx.child(431).gate.state, 'ACTIVE');
 });
 
@@ -340,11 +341,14 @@ test('M1 row 6 (1A): under the cap, a ready PR holds only its own task\'s new G1
   assert.doesNotMatch(run.error.message, /node repo\/scripts\//);
   assert.match(run.error.message, /Open task work is 1 of 9 \(PRs #300\)\./);
   assert.equal(snapshotOf(fx), before, 'nothing written');
+  // The task's records track its ready PR and the review that passed it: landing it is the controller's step, so the
+  // task is no plan or build ahead of #425 in the queue.
+  fx.setGate(TASK, { role: 'G2', state: 'RETIRED', assignment: { id: 'g2-task', role: 'G2' } }, { pr: { ...fx.child(TASK).pr, number: 300, state: 'OPEN', head: sha(300) }, review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: sha(300), verdict: 'PASSED' }] } });
   const other = fx.assign('G1', 'g1-b1', { issue: OTHER });
   assert.equal(other.error, null, `another task builds beside it: ${other.error?.message}`);
   // A ready PR the task tracks holds it too, with no reference line in its body.
   fx.ready(301, 'No reference line.');
-  fx.setGate(BUILDS[0], { role: 'G2', state: 'RETIRED', assignment: { id: 'g2-old', role: 'G2' } }, { pr: { ...fx.child(BUILDS[0]).pr, number: 301 } });
+  fx.setGate(BUILDS[0], { role: 'G2', state: 'RETIRED', assignment: { id: 'g2-old', role: 'G2' } }, { pr: { ...fx.child(BUILDS[0]).pr, number: 301, state: 'OPEN', head: sha(301) }, review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: sha(301), verdict: 'PASSED' }] } });
   fx.refuses(fx.assign('G1', 'g1-c1', { issue: BUILDS[0] }), 'LAND_FIRST', 'a tracked ready PR');
   assert.equal(fx.assign('G1', 'g1-d1', { issue: BUILDS[1] }).error, null, 'a third task builds beside both');
 });
@@ -574,11 +578,11 @@ test('M1 rows 18-20: reopening an accepted gate into a G1 build is held; with --
   const before = snapshotOf(fx);
   fx.refuses(fx.run(['reopen', '--issue', String(TASK), '--reason', 'next slice', '--assignment', 'g1-next', '--role', 'G1']), 'OPEN_PR_CAP', 'reopen into G1');
   assert.equal(snapshotOf(fx), before, 'nothing written');
+  const fix = fx.run(['reopen', '--issue', String(TASK), '--reason', 'fix round', '--assignment', 'g1-fix', '--role', 'G1', '--for-pr', '150']);
+  assert.equal(fix.error, null, fix.error?.message);
   // Reopening an accepted G1 keeps its role: still a new build.
   fx.setGate(OTHER, { role: 'G1', state: 'RETIRED', assignment: { id: 'g1-done', role: 'G1' } });
   fx.refuses(fx.run(['reopen', '--issue', String(OTHER), '--reason', 'correction', '--assignment', 'g1-again']), 'OPEN_PR_CAP', 'reopen an accepted G1');
-  const fix = fx.run(['reopen', '--issue', String(TASK), '--reason', 'fix round', '--assignment', 'g1-fix', '--role', 'G1', '--for-pr', '150']);
-  assert.equal(fix.error, null, fix.error?.message);
   // A submitted gate sent back reads nothing and continues.
   fx.setGate(OTHER, { role: 'G1', state: 'SUBMITTED', assignment: { id: 'g1-done', role: 'G1' } });
   fx.failOpenList = true;
@@ -641,19 +645,19 @@ test('a holder order carries for-pr: its fix round runs over the cap, and a new 
 test('lane cap, layer 1: past this computer\'s live lanes every role is refused; with 9 lanes every unblocked task gets a lane', () => {
   const fx = fixture();
   fx.lanes(2); // #423 landed with rows left, and nobody is on it: it takes no lane
-  for (const issue of [OTHER, BUILDS[0]]) assert.equal(fx.assign('G0', `g0-${issue}`, { issue }).error, null, `#${issue} takes a lane`);
-  const before = snapshotOf(fx);
+  for (const issue of [TASK, OTHER]) assert.equal(fx.assign('G0', `g0-${issue}`, { issue }).error, null, `#${issue} takes a lane`);
+  const before = JSON.stringify(fx.child(BUILDS[0]));
   for (const role of ['G0', 'G1', 'G2']) {
-    const run = fx.assign(role, `${role.toLowerCase()}-third`);
+    const run = fx.assign(role, `${role.toLowerCase()}-third`, { issue: BUILDS[0] });
     fx.refuses(run, 'LANE_CAP', `${role} on a third task with 2 lanes`);
-    assert.match(run.error.message, new RegExp(`^${role} not assigned: the lane cap comes first, and every lane is in use \\(2 of 2: #${Math.min(OTHER, BUILDS[0])} G0, #${Math.max(OTHER, BUILDS[0])} G0\\)\\. A lane is one working gate chat \\(G0, G1 or G2\\), whichever task it is on; parked chats, chats waiting for the owner and the controller take none\\.`));
-    assert.match(run.error.message, /Nothing running is stopped: wait for a gate to end, or the owner raises the cap \(toolkit governance, Live lanes\)\. Nothing was written\.$/);
+    assert.match(run.error.message, new RegExp(`^${role} not assigned: the lane cap comes first, and every lane is in use \\(2 of 2: #${TASK} G0, #${OTHER} G0\\)\\. A lane is one working gate chat \\(G0, G1 or G2\\), whichever task it is on; parked chats, chats waiting for the owner and the controller take none\\.`));
+    assert.match(run.error.message, /Nothing running is stopped: wait for a gate to end, or the owner raises the cap \(toolkit governance, Live lanes\)\. When a lane frees, it goes to another conflict-free slice of #424 beside its running one, if it has one \(queue 2\)\. Nothing was written\.$/);
   }
-  assert.equal(snapshotOf(fx), before, 'nothing written');
+  assert.equal(JSON.stringify(fx.child(BUILDS[0])), before, 'nothing written');
   // A repeated order adds no lane and is not refused.
   assert.equal(fx.assign('G0', `g0-${OTHER}`, { issue: OTHER }).error, null, 'a repeated order');
   fx.lanes(9);
-  for (const issue of [TASK, ...BUILDS.slice(1)]) assert.equal(fx.assign('G0', `g0-${issue}`, { issue }).error, null, `9 lanes: #${issue} gets a lane`);
+  for (const issue of BUILDS) assert.equal(fx.assign('G0', `g0-${issue}`, { issue }).error, null, `9 lanes: #${issue} gets a lane`);
   for (const issue of [OTHER, TASK, ...BUILDS]) assert.equal(fx.child(issue).gate.state, 'ASSIGNED', `#${issue}`);
 });
 
@@ -680,8 +684,8 @@ test('the lane cap is 9 until the owner sets a number; a settings file that cann
   }
   const own = fixture();
   own.lanes(1);
-  assert.equal(own.assign('G0', 'g0-first', { issue: OTHER }).error, null);
-  own.refuses(own.assign('G0', 'g0-second'), 'LANE_CAP', 'a 1 the owner said stays');
+  assert.equal(own.assign('G0', 'g0-first').error, null);
+  own.refuses(own.assign('G0', 'g0-second', { issue: OTHER }), 'LANE_CAP', 'a 1 the owner said stays');
   for (const [what, shape] of [
     ['a settings file that cannot be read', fx => fs.writeFileSync(file(fx), '{"schema": "toolkit.controller-settings.v1", "live_lanes": ')],
     ['a settings file naming another repository', fx => { fx.lanesHome = laneSettingsHome({ repository: 'acme/other', directory: tmp(), live: 9, repositoryId: 'build-cap-other' }); }],
@@ -706,16 +710,16 @@ test('a finished build\'s review takes the free lane before a new plan or build;
   fx.setGate(OTHER, { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-done', role: 'G1' } }, { pr: { ...fx.child(OTHER).pr, number: 140, state: 'OPEN', head: HEAD } });
   fx.store.mutate('child', OTHER, { writer: controller, parentDoc: fx.parent(), change: doc => state.recordReturn(doc, { returnId: 'g1-done-r1', assignment: 'g1-done', atHead: HEAD }) });
   fx.setGate(BUILDS[1], { role: 'G1', state: 'WAITING_OWNER', assignment: { id: 'g1-owner', role: 'G1' } });
-  assert.equal(fx.assign('G0', 'g0-a', { issue: BUILDS[0] }).error, null, 'one lane for a new plan, one left for the review');
-  const before = snapshotOf(fx);
+  assert.equal(fx.assign('G0', 'g0-a').error, null, 'one lane for a new plan, one left for the review');
+  const before = JSON.stringify(fx.child(BUILDS[0]));
   for (const role of ['G0', 'G1']) {
-    const run = fx.assign(role, `${role.toLowerCase()}-new`);
+    const run = fx.assign(role, `${role.toLowerCase()}-new`, { issue: BUILDS[0] });
     fx.refuses(run, 'LANE_CAP', role);
-    assert.match(run.error.message, new RegExp(`the one free lane is for finished builds that wait for their review \\(1 of 2: #${BUILDS[0]} G0\\)\\. The review of #${OTHER} goes before a new plan or build\\.`));
+    assert.match(run.error.message, new RegExp(`the one free lane is for finished builds that wait for their review \\(1 of 2: #${TASK} G0\\)\\. The review of #${OTHER} goes before a new plan or build\\.`));
   }
-  assert.equal(snapshotOf(fx), before, 'nothing written, and nothing running is stopped');
+  assert.equal(JSON.stringify(fx.child(BUILDS[0])), before, 'nothing written, and nothing running is stopped');
   assert.equal(fx.assign('G2', 'g2-review', { issue: OTHER, extra: ['--supersede', '--reason', 'the build returned'] }).error, null, 'the review itself starts');
-  fx.refuses(fx.assign('G0', 'g0-late'), 'LANE_CAP', 'both lanes in use');
+  fx.refuses(fx.assign('G0', 'g0-late', { issue: BUILDS[0] }), 'LANE_CAP', 'both lanes in use');
 });
 
 // A builder chat with no gate record (a second builder on one task, which assign cannot record) cannot be
@@ -730,8 +734,8 @@ test('a builder chat on this computer that no gate record names is said as not c
   chats.write(record('slice-chat-two', 'github.com/acme/app', 'toolkit/second-slice'));
   chats.write(record('other-repo-chat', 'github.com/acme/other', 'toolkit/elsewhere'));
   assert.equal(chats.list().length, 2, 'both records read');
-  assert.equal(fx.assign('G0', 'g0-other', { issue: OTHER }).error, null);
-  const run = fx.assign('G0', 'g0-next');
+  assert.equal(fx.assign('G0', 'g0-other').error, null);
+  const run = fx.assign('G0', 'g0-next', { issue: OTHER });
   fx.refuses(run, 'LANE_CAP', 'the cap');
   assert.match(run.error.message, /every lane is in use \(1 of 1: /, 'the count holds only recorded gates');
   assert.match(run.error.message, /Not counted, because no gate record names it: 1 builder chat on this computer \(toolkit\/second-slice\)\./);
@@ -743,10 +747,10 @@ test('a builder chat on this computer that no gate record names is said as not c
 test('the caps disagree: the lane cap always comes first, and the PR cap never gets around it', () => {
   const full = fixture();
   full.lanes(1);
-  assert.equal(full.assign('G0', 'g0-other', { issue: OTHER }).error, null);
-  full.refuses(full.assign('G1', 'g1-a1'), 'LANE_CAP', 'lane cap full, PR cap empty');
-  full.github.addPr(150, { head: sha(150), contexts: GREEN, branch: 'task/424', body: `Refs #${TASK}` });
-  full.refuses(full.assign('G1', 'g1-fix', { extra: ['--for-pr', '150'] }), 'LANE_CAP', 'a fix round still needs a lane');
+  assert.equal(full.assign('G0', 'g0-task').error, null);
+  full.refuses(full.assign('G1', 'g1-a1', { issue: OTHER }), 'LANE_CAP', 'lane cap full, PR cap empty');
+  full.github.addPr(150, { head: sha(150), contexts: GREEN, branch: 'task/425', body: `Refs #${OTHER}` });
+  full.refuses(full.assign('G1', 'g1-fix', { issue: OTHER, extra: ['--for-pr', '150'] }), 'LANE_CAP', 'a fix round still needs a lane');
   const pr = fixture();
   pr.lanes(5);
   pr.openPrs(OPEN_PR_CAP);
@@ -853,7 +857,7 @@ function followUpBuild(cls) {
   fx.store.mutate('parent', 421, { writer: controller, change: doc => ({ ...doc, outcomes: doc.outcomes.map(outcome => (outcome.issue === 430 ? { ...outcome, class: cls } : outcome)) }) });
   fx.setGate(430, {}, { lifecycle: 'DONE' });
   fx.openPrs(OPEN_PR_CAP - 2);
-  const follow = fx.assign('G1', 'g1-430-follow', { issue: 430 });
+  const follow = fx.assign('G1', 'g1-430-follow', { issue: 430, extra: ['--queue-skip', 'INT-TK421-9'] });
   assert.equal(follow.error, null, `${cls}: ${follow.error?.message}`);
   assert.equal(fx.child(430).lifecycle, 'ACTIVE');
   fx.openPrs(1, 200);
@@ -864,10 +868,10 @@ const taskDoneAgain = fx => fx.store.mutate('child', 430, { writer: controller, 
 for (const cls of ['COMMITTED', 'COMPLETED']) {
   test(`PR 1905 G2 L4: a running G1 on a task of class ${cls} counts toward the cap at assign`, () => {
     const fx = followUpBuild(cls);
-    fx.refuses(fx.assign('G1', 'g1-425', { issue: OTHER }), 'OPEN_PR_CAP', `${cls}: eight PRs and the #430 build`);
+    fx.refuses(fx.assign('G1', 'g1-424', { issue: TASK }), 'OPEN_PR_CAP', `${cls}: eight PRs and the #430 build`);
     // Once its task is DONE again, its left-over live gate counts as nothing: eight, so a build starts.
     taskDoneAgain(fx);
-    const run = fx.assign('G1', 'g1-425', { issue: OTHER });
+    const run = fx.assign('G1', 'g1-424', { issue: TASK });
     assert.equal(run.error, null, `${cls}: ${run.error?.message}`);
   });
 
@@ -914,4 +918,122 @@ test('PR 1933 G2 L6: ERROR governance gives the unknown load without the stale-r
   const load = JSON.parse(result.stdout);
   assert.equal(load.ok, false);
   assert.match(load.error, /^governance is ERROR here, so programme commands cannot run and the open-PR cap's load is unknown; assign refuses new builds: run .*status.* to see why \(such as an invalid merged binding, or one that asks for a newer Toolkit\), fix that, then retry$/);
+});
+
+// #1808 row 198 (owner, 21 Dec 2026, INT-TK1808-9, -10; plan g0-1808-lanes r2 slice A): lanes fill the lowest queue
+// number first, so a new plan or build that jumps a task able to start with nothing at work on it is refused
+// (QUEUE_ORDER), naming that task. The failure it prevents: on 21 Dec 2026 the controller started work out of queue
+// order by hand. Every case sets its lane cap with a number, never Toolkit's default. Red on main: assign started them.
+const queueOrder = () => { const fx = fixture(); fx.lanes(9); return fx; };
+test('red-first (row 198): a new G0 or G1 that jumps a task able to start is refused QUEUE_ORDER, naming it, and nothing is written', () => {
+  const fx = queueOrder();
+  const before = JSON.stringify(fx.child(BUILDS[1]));
+  for (const role of ['G1', 'G0']) {
+    const run = fx.assign(role, `${role.toLowerCase()}-jump`, { issue: BUILDS[1] });
+    fx.refuses(run, 'QUEUE_ORDER', role);
+    assert.match(run.error.message, new RegExp(`^${role} not assigned on #${BUILDS[1]} \\(queue 5\\): lanes fill the lowest queue number first, and #${TASK} \\(queue 2\\) comes before it and can start with nothing at work on it\\. Start #${TASK} instead; `));
+    assert.match(run.error.message, new RegExp(`run assign --issue ${BUILDS[1]} --role ${role} --assignment ${role.toLowerCase()}-jump --queue-skip <the owner's decision record ID, INT-\\.\\.\\.>\\. Nothing was written\\.$`));
+  }
+  // Reopening an accepted gate into a new build is a new start too.
+  fx.setGate(BUILDS[1], { role: 'G0', state: 'RETIRED', assignment: { id: 'g0-done', role: 'G0' } });
+  const reopened = JSON.stringify(fx.child(BUILDS[1]));
+  fx.refuses(fx.run(['reopen', '--issue', String(BUILDS[1]), '--reason', 'build it', '--assignment', 'g1-after', '--role', 'G1']), 'QUEUE_ORDER', 'reopen into G1');
+  assert.equal(JSON.stringify(fx.child(BUILDS[1])), reopened, 'nothing written');
+  assert.notEqual(before, reopened);
+  // The lowest task itself starts.
+  assert.equal(fx.assign('G1', 'g1-first').error, null);
+});
+
+test('row 198: a task ahead with live work never refuses: its next slice is the controller\'s judgement', () => {
+  const fx = queueOrder();
+  const first = fx.assign('G1', 'g1-first');
+  assert.equal(first.error, null, first.error?.message);
+  const run = fx.assign('G1', 'g1-other', { issue: OTHER });
+  assert.equal(run.error, null, run.error?.message);
+  assert.equal(fx.child(OTHER).gate.assignment.id, 'g1-other');
+  // The next one up still goes in order: #430 (queue 4) is ahead of #431.
+  fx.refuses(fx.assign('G1', 'g1-jump', { issue: BUILDS[1] }), 'QUEUE_ORDER', 'past #430');
+});
+
+test('row 198: --queue-skip with the owner\'s record ID passes and is kept in the gate log; any other text is refused before anything is read', () => {
+  const hostile = require('./support/hostile-inputs.cjs');
+  const fx = queueOrder();
+  const run = fx.assign('G1', 'g1-skip', { issue: BUILDS[1], extra: ['--queue-skip', 'INT-TEST-8'] });
+  assert.equal(run.error, null, run.error?.message);
+  const entry = fx.child(BUILDS[1]).private.gate_sessions.find(item => item.assignment === 'g1-skip');
+  assert.equal(entry.reason, 'started ahead of the queue: INT-TEST-8');
+  assert.deepEqual(state.validateChild(fx.child(BUILDS[1])), [], 'stored in a shape every reader takes');
+  // A record ID on a start that jumps nothing is no skip: the gate log never says it went ahead of the queue.
+  const inOrder = queueOrder();
+  assert.equal(inOrder.assign('G1', 'g1-first', { extra: ['--queue-skip', 'INT-TEST-8'] }).error, null);
+  assert.equal(inOrder.child(TASK).private.gate_sessions.find(item => item.assignment === 'g1-first').reason, undefined);
+  const calls = fx.github.calls.length;
+  for (const text of ['hello', 'INT-TEST', 'int-test-8', 'INT-TEST-0', 'INT-TEST-8 ', ' INT-TEST-8', 'INT-TEST-8;rm', 'INT--8', 'TEST-8']) {
+    fx.refuses(fx.assign('G1', 'g1-bad', { issue: BUILDS[2], extra: ['--queue-skip', text] }), 'USAGE', JSON.stringify(text));
+  }
+  assert.equal(fx.github.calls.length, calls, 'a bad record ID is refused before any read');
+  const accepts = text => { try { cli.parseArgs(['assign', '--issue', '432', '--role', 'G1', '--assignment', 'g1-x', '--queue-skip', text, '--session', 's', '--controller']); return true; } catch (error) { if (error.code !== 'USAGE') throw error; return false; } };
+  assert.equal(accepts('INT-TEST-8'), true);
+  hostile.expectDefaultDeny(assert, accepts, hostile.shapes);
+  for (const variant of hostile.variants('INT-TEST-8\n')) assert.equal(accepts(variant.text), false, variant.id);
+  fx.refuses(fx.run(['interrupt', '--issue', String(TASK), '--reason', 'x', '--queue-skip', 'INT-TEST-8']), 'USAGE', 'only assign and reopen take it');
+});
+
+test('row 198: a review, a fix round on the task\'s own PR, a successor and a repeated order never wait for the queue', () => {
+  const fx = queueOrder();
+  // A G2 on a later task.
+  fx.setGate(BUILDS[1], { role: 'G1', state: 'RETIRED', assignment: { id: 'g1-built', role: 'G1' } });
+  assert.equal(fx.assign('G2', 'g2-review', { issue: BUILDS[1] }).error, null, 'G2');
+  // A fix round on its own open PR.
+  fx.github.addPr(150, { head: sha(150), contexts: GREEN, branch: 'task/432', body: `Refs #${BUILDS[2]}` });
+  const fix = fx.assign('G1', 'g1-fix', { issue: BUILDS[2], extra: ['--for-pr', '150'] });
+  assert.equal(fix.error, null, fix.error?.message);
+  // A successor of its live G1, and the same order again.
+  fx.setGate(BUILDS[0], { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-lost', role: 'G1' } });
+  const successor = fx.assign('G1', 'g1-next', { issue: BUILDS[0], extra: ['--supersede', '--reason', 'session lost'] });
+  assert.equal(successor.error, null, successor.error?.message);
+  assert.equal(fx.assign('G1', 'g1-next', { issue: BUILDS[0] }).error, null, 'a repeated order');
+});
+
+// G2 round 1 M2: --supersede took any start over any live gate past the queue. Only a successor of a same-role gate still
+// at work (ASSIGNED or ACTIVE) takes that gate's place; a G1 after a returned plan, a live G0 or G2, or a returned build is a
+// new cycle and waits its turn. Red on d5fa39f: all five passed with --supersede.
+test('red-first (row 198): --supersede passes the queue only for a same-role successor of a gate still at work', () => {
+  for (const [label, gate] of [
+    ['a returned plan', { role: 'G0', state: 'SUBMITTED', assignment: { id: 'g0-plan', role: 'G0' } }],
+    ['a plan waiting on the owner', { role: 'G0', state: 'WAITING_OWNER', assignment: { id: 'g0-plan', role: 'G0' } }],
+    ['a plan still at work', { role: 'G0', state: 'ACTIVE', assignment: { id: 'g0-plan', role: 'G0' } }],
+    ['a review at work', { role: 'G2', state: 'ACTIVE', assignment: { id: 'g2-rev', role: 'G2' } }],
+    ['a returned build', { role: 'G1', state: 'SUBMITTED', assignment: { id: 'g1-done', role: 'G1' } }],
+  ]) {
+    const fx = queueOrder();
+    fx.setGate(BUILDS[1], gate);
+    const before = JSON.stringify(fx.child(BUILDS[1]));
+    fx.refuses(fx.assign('G1', 'g1-jump', { issue: BUILDS[1], extra: ['--supersede', '--reason', 'next step'] }), 'QUEUE_ORDER', label);
+    assert.equal(JSON.stringify(fx.child(BUILDS[1])), before, `nothing written over ${label}`);
+  }
+  const fx = queueOrder();
+  fx.setGate(BUILDS[1], { role: 'G0', state: 'ACTIVE', assignment: { id: 'g0-lost', role: 'G0' } });
+  const successor = fx.assign('G0', 'g0-next', { issue: BUILDS[1], extra: ['--supersede', '--reason', 'session lost'] });
+  assert.equal(successor.error, null, successor.error?.message);
+  assert.equal(fx.child(BUILDS[1]).gate.assignment.id, 'g0-next');
+});
+
+// G2 round 1 L1: a task with no queue number comes after every numbered one, so its refusal also names how to place it.
+test('row 198: QUEUE_ORDER on a task with no queue number names number --set', () => {
+  const fx = queueOrder();
+  fx.store.mutate('parent', 421, { writer: controller, change: doc => ({ ...doc, outcomes: doc.outcomes.map(outcome => (outcome.issue === BUILDS[2] ? { ...outcome, order: 0 } : outcome)) }) });
+  const run = fx.assign('G0', 'g0-new', { issue: BUILDS[2] });
+  fx.refuses(run, 'QUEUE_ORDER', 'no number');
+  assert.match(run.error.message, new RegExp(`^G0 not assigned on #${BUILDS[2]} \\(no queue number\\): .* Start #${TASK} instead, or give #${BUILDS[2]} its place in the queue first \\(number --set ${BUILDS[2]}=<number> --reason <why>\\); if it cannot start, `));
+});
+
+// Slice A change 5: the LANE_CAP refusal says where the next free lane goes, by queue number alone.
+test('row 198: LANE_CAP names where the next free lane goes', () => {
+  const fx = fixture();
+  fx.lanes(1);
+  assert.equal(fx.assign('G1', 'g1-first').error, null);
+  const run = fx.assign('G0', 'g0-other', { issue: OTHER });
+  fx.refuses(run, 'LANE_CAP', 'one lane, in use');
+  assert.match(run.error.message, new RegExp(`When a lane frees, it goes to another conflict-free slice of #${TASK} beside its running one, if it has one \\(queue 2\\)\\. Nothing was written\\.$`));
 });
