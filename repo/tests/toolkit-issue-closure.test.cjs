@@ -231,6 +231,12 @@ test('a refusal says where GitHub is not proved to read the closing word that wa
   assert.match(create(`${owed}\n\n${link}`), LINK);
   assert.match(create(`${owed}\n\nFixes GH-1`), /makes the line UAT: PASSED\.$/);
 });
+// Task 1030 row 133. Red before: GitHub closes issue 13 for `Fixes GH-0013`, and neither form with leading zeros was read.
+test('an issue number with leading zeros is read as the number it names', () => {
+  for (const target of ['GH-0013', 'gh-013', '#0013', `${repo}#0013`]) assert.deepEqual(closingReferences(`Fixes ${target}`, repo).map(ref => [ref.repository, ref.number]), [[repo, 13]], target);
+  for (const target of ['GH-0001', '#0001', 'GH-2, #0001']) assert.equal(setup().guard.checkTexts([`Fixes ${target}`]).status, 'refused', target);
+  for (const target of ['GH-00', '#00', '#0', 'GH-00a1', '#001a']) assert.deepEqual(closingReferences(`Fixes ${target}`, repo), [], target);
+});
 test('GH-<n> and /pull/<n> are read only as a whole number after a closing word', () => {
   for (const text of ['Refs GH-1', 'See GH-1', 'Closes GH-1a', 'Closes GH-1-2', 'Closes XGH-1', 'Closes GH-0', `Refs https://github.com/${repo}/pull/1`, `Closes https://github.com/${repo}/pull/1/files`, `Closes https://github.com/${repo}/pulls/1`]) assert.deepEqual(closingReferences(text, repo), [], text);
   assert.deepEqual(closingReferences('Closes GH-1, #2 and https://github.com/other.test/app/pull/3', repo).map(ref => [ref.repository, ref.number]), [[repo, 1], [repo, 2], ['other.test/app', 3]]);

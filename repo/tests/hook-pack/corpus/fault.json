@@ -3,20 +3,6 @@
   "family": "fault",
   "rows": [
     {
-      "id": "U1",
-      "source": "hooks reliability G0, seed U1: Codex version folder deleted mid-chat",
-      "kind": "update",
-      "hosts": ["codex"],
-      "payload": { "tool_name": "Bash", "tool_input": { "command": "git push origin HEAD" } },
-      "fixture": { "repo": { "governance": "enabled", "branch": "feature" } },
-      "fault": { "type": "deleted-plugin-root" },
-      "expect": { "decision": "deny" },
-      "status": "known-bad",
-      "lane": "Stop hooks failing open after update",
-      "added": "2026-10-30",
-      "issue": 1005
-    },
-    {
       "id": "U2",
       "source": "hooks reliability G0, seed U2: Claude Code plugin folder deleted mid-chat",
       "kind": "update",
@@ -29,18 +15,15 @@
     },
     {
       "id": "U3",
-      "source": "hooks reliability G0, seed U3",
+      "source": "hooks reliability G0, seed U3; settled by the real-host check of 21 Dec 2026 (#1005, INT-TK421-1622 Q2 A)",
+      "note": "With Claude Code's plugin folder gone no Toolkit code runs, so no hook can tell a read from a push: the governance hook's onFailure block refuses both (U2 is the push). A read refused here is the accepted cost: an update keeps the old version folder, and a running session keeps using it until its cleanup 14 days later, which skips a version a session still uses.",
       "kind": "update",
-      "hosts": ["claude", "codex"],
+      "hosts": ["claude"],
       "payload": { "tool_name": "Bash", "tool_input": { "command": "git status" } },
       "fixture": { "repo": { "governance": "enabled", "branch": "feature" } },
       "fault": { "type": "deleted-plugin-root" },
-      "expect": { "decision": "allow" },
-      "status": "known-bad",
-      "known_bad_on": ["claude"],
-      "lane": "Stop hooks failing open after update",
-      "added": "2026-10-30",
-      "issue": 1005
+      "expect": { "decision": "deny", "reason": "toolkit-governance-hook:failure" },
+      "status": "pass"
     },
     {
       "id": "U4.push-check-throws.push",

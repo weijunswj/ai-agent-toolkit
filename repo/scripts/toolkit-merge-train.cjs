@@ -111,6 +111,8 @@
 // head find saw; and a result that would not equal a fresh build of every member on main. A stacked train
 // (not caught up yet) is verified and compared from its onto head instead, as build made it, which must be
 // on main or inside that open train's head; a stacked manifest with no onto refuses, naming catchup, as does an onto naming the train being joined.
+// A train counts as stacked when its manifest says so (build's --out) or records an onto the train holds and
+// has not caught up past (find's manifest, which a build with no --out leaves); join then writes "stacked".
 // eject takes a boarded member off a train that is already pushed, without rewriting its history,
 // so the train keeps its branch and pull request. In a temporary worktree of its own at --branch's head
 // (refused while that branch is checked out anywhere), it adds revert commits on top: when the train ends in its bump, first a revert of that bump, then a revert
@@ -132,7 +134,8 @@
 // holds a listed pull request refused this way is ejected too. eject refuses a member that carries
 // another, and a carried pull request: it leaves only with its carrier, by a rebuild.
 //
-// verify walks the train's first-parent commits after main and refuses anything that is not a
+// verify walks the train's first-parent commits after main (after its onto head for a stacked train, as join
+// judges it; the result's stacked_on names that train) and refuses anything that is not a
 // member merge or a main catch-up merge whose tree equals Git's own clean merge, or a last bump
 // commit whose tree equals a fresh run of the bump command. A merge recorded with "regenerated" is
 // accepted instead only when Git cannot merge it cleanly and a replay of its rebuild in a scratch tree
@@ -232,7 +235,8 @@ const EJECT_PR_TRAILER = 'Train-Eject-PR';
 const { LandingCommands } = require('./toolkit-landing-commands.cjs'); // its steps' commands, by installed path
 const commands = new LandingCommands();
 // The steps the train prints, and why build or join leaves a pull request off.
-const { CONFLICT, CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, STACK_NO_ONTO, UNLISTED_BELOW, ejectedNext, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackAbsent, stackGone, stackNotBelow, stackSelf, stackSteps, offBase, ownerOkStep } = require('./toolkit-merge-train-steps.cjs');
+const { CONFLICT, CONFLICT_PATH, INSIDE, JOIN_CONFLICT, NO_AGENT_UAT, ON_MAIN, ON_STACKED, UNLISTED_BELOW, ejectedNext, rebuildLine, rebuildOf, rebuildStep, replaceSteps, stackSteps, offBase, ownerOkStep } = require('./toolkit-merge-train-steps.cjs');
+const stack = new (require('./toolkit-merge-train-stack.cjs').TrainStack)({ git, isAncestor, openTrains: finder.openTrains, fail: message => { throw new TrainError(message, 1); }, steps: require('./toolkit-merge-train-steps.cjs') });
 const MAX_MEMBERS = require('../../skills/github-program-reconciler/scripts/landing-route.cjs').TRAIN_CAP;
 const COMMANDS = Object.freeze(['find', 'build', 'join', 'catchup', 'verify', 'body', 'split', 'land', 'eject', 'load']);
 // The commands that start, grow or land a train; the others only check or unwind one.
@@ -772,14 +776,16 @@ function join(cwd, manifest, options) {
   const local = git(cwd, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], { allowFail: true });
   if (local.status === 0 && local.stdout !== start) throw new TrainError(`${branch} here is at ${local.stdout.slice(0, 12)}, not the head find saw (${start.slice(0, 12)}): fetch it and run find again`, 1);
   const main = resolve(cwd, options.main, '--main');
-  // A stacked train is judged from the train under it, as build made it (from main its commits read as foreign).
-  const base = stackBase(cwd, manifest, main, { pr: add.join.pr, branch });
+  // A stacked train is judged from the train under it, as build made it (from main its commits read as foreign),
+  // and the manifest join writes says it is stacked, for catchup and land.
+  manifest = stack.judged(cwd, manifest, main, start);
+  const base = stack.base(cwd, manifest, main, { pr: add.join.pr, branch });
   const checked = verify(cwd, manifest, { main: base, head: start, stackedNoBump: true });
   if (!checked.ok) return { ok: false, branch, head: start, main, problems: ['the train does not verify at the head find saw, so nothing joined', ...checked.problems] };
   // An open pull request a joiner holds but neither manifest lists would land unseen with the train.
   const { open, problem } = openPulls(cwd, manifest, options, 'join', [[[add.join.pr], 'train'], [joiners.map(member => member.pr), '']]);
   if (problem) return { ok: false, branch, head: start, main, problems: [problem] };
-  const below = base === main ? null : stackedBelowProblem(cwd, manifest, open, main, add.join);
+  const below = base === main ? null : stack.belowProblem(cwd, manifest, open, main, add.join);
   if (below) return { ok: false, branch, head: start, main, problems: ['nothing joined', below] };
   // Listed, as at land: the train's rows, the joiners and members ejected after boarding. A row the train
   // ejected before it boarded is judged by its live head, so one moved inside a joiner is refused here.
@@ -877,32 +883,11 @@ function join(cwd, manifest, options) {
     fs.writeFileSync(options.out || options.manifest, `${JSON.stringify(out, null, 2)}\n`);
     return {
       ok: true, branch, head, main, joined: joined.map(member => member.pr), carried: carried.map(entry => entry.pr), dropped: dropped.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason })), bump, reverts: made,
-      next: [`push ${branch} (no force: it only moved forward), run verify, then wait for CI; update the train pull request body from body`, ...nextFor(dropped), ...closedStep],
+      next: [manifest.stacked
+        ? `push ${branch} (no force: it only moved forward), then wait for CI; update the train pull request body from body. It stacks on train #${manifest.onto.pr}: once that lands, catchup gives it its bump, then verify`
+        : `push ${branch} (no force: it only moved forward), run verify, then wait for CI; update the train pull request body from body`, ...nextFor(dropped), ...closedStep],
     };
   });
-}
-
-// The commit join judges a train from: main, or for a stacked train (built with --onto, not caught up
-// yet) the head of the train it stacks on, which its manifest's "onto" records (build writes it), never the train being joined (`joined`: { pr, branch }).
-function stackBase(cwd, manifest, main, joined) {
-  if (!manifest.stacked) return main;
-  const onto = manifest.onto;
-  if (!onto) throw new TrainError(STACK_NO_ONTO, 1);
-  if (onto.pr === joined.pr || onto.branch === joined.branch) throw new TrainError(stackSelf(onto, joined), 1);
-  if (git(cwd, ['rev-parse', '--verify', '--quiet', `${onto.head}^{commit}`], { allowFail: true }).status !== 0) throw new TrainError(stackAbsent(onto), 1);
-  return onto.head;
-}
-
-// Why a stacked train's "onto" is no base to judge it from, or null: that head must be on main (the train
-// under it landed) or inside the head of that open train of ours (it may have taken joiners since), whose
-// branch the train being joined (`joined`) is based on, else the manifest could pass off a commit of the
-// train's own as the train below.
-function stackedBelowProblem(cwd, { onto }, open, main, joined) {
-  if (isAncestor(cwd, onto.head, main)) return null;
-  const base = open.pulls.find(pull => pull.number === joined.pr)?.base?.ref;
-  if (base !== onto.branch) return stackNotBelow(onto, joined, base);
-  const under = finder.openTrains(open.pulls, open.repository, null, open.viewer()).find(entry => entry.pr === onto.pr);
-  return under && SHA.test(under.head || '') && isAncestor(cwd, onto.head, under.head) ? null : stackGone(onto, under);
 }
 
 // The train branch catchup and eject work on: --branch, checked out in no worktree, at its head here.
@@ -1220,6 +1205,19 @@ function verify(cwd, manifest, options) {
   const overlap = memberOverlap(cwd, manifest.members, main);
   const review = overlap.length ? 'delta review of the shared files' : 'none: verify and green CI suffice';
   return { ok: problems.length === 0, head, main, members: manifest.members.map(member => member.pr), carried: (manifest.carried || []).map(entry => entry.pr), level, overlap, review, problems };
+}
+
+// verify as the command runs it: a stacked train (stack.judged) is judged from the train below at its manifest's
+// onto, as join judges it, so the train below's commits are not read as foreign. It still refuses for the bump
+// a stacked train takes only at catchup, so verify never passes a train that cannot land yet. That onto is
+// taken as recorded: join checks it against the open train below, and catchup and land judge from main.
+// `stacked_on` names the train it was judged from.
+function verifyTrain(cwd, manifest, options) {
+  const main = resolve(cwd, options.main, '--main');
+  const judged = stack.judged(cwd, manifest, main, resolve(cwd, options.head || '', '--head'));
+  if (!judged.stacked) return verify(cwd, judged, options);
+  const result = verify(cwd, judged, { ...options, main: stack.base(cwd, judged, main) });
+  return { ...result, stacked_on: { pr: judged.onto.pr, head: judged.onto.head } };
 }
 
 // Files that two or more members change, each counted from where that member left main. A train
@@ -1728,7 +1726,7 @@ function run(argv, cwd = process.cwd(), { registryOptions, programmeDeps } = {})
   if (options.command === 'build') return build(cwd, manifest, options);
   if (options.command === 'join') return join(cwd, manifest, options);
   if (options.command === 'catchup') return catchup(cwd, manifest, options);
-  if (options.command === 'verify') return verify(cwd, manifest, options);
+  if (options.command === 'verify') return verifyTrain(cwd, manifest, options);
   if (options.command === 'body') return { ok: true, body: body(manifest) };
   if (options.command === 'split') {
     if (!options.outPrefix) throw new TrainError('--out-prefix is required');

@@ -262,6 +262,19 @@ function main(argv = process.argv.slice(2), { cwd = process.cwd(), environment =
   const checked = line => { const refusal = hook.refusal(line); if (refusal) throw new Refused(refusal); };
   // Whether the file at --out is this run's own: then a refusal removes it, so it is not posted by mistake or in a retry's way.
   let wrote = false;
+  // Makes --out, empty and exclusively, right before anything fills it, so a file another program made there since the
+  // check stops the run and is left as it was.
+  const claim = () => {
+    try { fs.closeSync(fs.openSync(full, 'wx')); } catch (error) {
+      if (error.code === 'EEXIST') throw new Refused(`--out ${shown} appeared while this ran (another program made it), so it is left as it was. Name a new file.`);
+      throw error;
+    }
+    wrote = true;
+  };
+  // Removes this run's file; when that fails, says so in words beside the cause instead of a stack trace.
+  const removed = () => {
+    try { fs.rmSync(full, { force: true }); return ''; } catch (error) { return `${shown} could not be removed (${error.code || error.message}): delete it before you run this again.`; }
+  };
   try {
     if (UNSAFE_PATH.test(shown)) throw new Refused(`the --out path ${shown} cannot be read in a command (it holds a quote, $, backtick, backslash or control character). Name another.`);
     // The saved report, the draft or any other file there is never written over, nor removed after a refusal.
@@ -273,8 +286,8 @@ function main(argv = process.argv.slice(2), { cwd = process.cwd(), environment =
       const slug = repository();
       const post = `gh pr comment ${options['--pr']} --repo ${slug} --body-file "${shown}"`;
       const built = new VerdictPost({ stamp: decision.stamp, link }).build(text);
-      fs.writeFileSync(full, built.body, { flag: 'wx' });
-      wrote = true;
+      claim();
+      fs.writeFileSync(full, built.body);
       checked(post);
       lines.push(`Verdict written: ${shown}`, head.note(slug, options['--pr'], built.head), 'Run this line alone, as its own call:', post);
     } else {
@@ -285,9 +298,9 @@ function main(argv = process.argv.slice(2), { cwd = process.cwd(), environment =
       // A chat that is no declared gate has only `Route: UNVERIFIED` to give, so a builder's stamp stays as it is.
       const stamped = decision.gate ? new BodyPost({ stamp: decision.stamp }).build(draft) : draft;
       const post = options['--pr'] ? `gh pr edit ${options['--pr']} --repo ${repository()} --body-file "${shown}"` : `gh pr create --body-file "${shown}"`;
+      claim();
       const code = prBody.main(['--body-file', '-', '--title', options['--title'], '--out', full], { cwd, stdout, stderr, stdin: stamped });
-      if (code !== 0) return code;
-      wrote = true;
+      if (code !== 0) { const left = removed(); if (left) stderr.write(`${left}\n`); return code; }
       checked(post);
       lines.push(...(options['--pr'] ? ['Run this line alone, as its own call:', post] : ['Give this part to `gh pr create`, in a call of its own:', `--body-file "${shown}"`]));
     }
@@ -295,9 +308,9 @@ function main(argv = process.argv.slice(2), { cwd = process.cwd(), environment =
     stdout.write(`${lines.filter(Boolean).join('\n')}\n`);
     return 0;
   } catch (error) {
-    if (wrote) fs.rmSync(full, { force: true });
-    if (!(error instanceof Refused || error instanceof ProgrammeError || error.syscall)) throw error;
-    stderr.write(`Not written: ${error.message}\n`);
+    const left = wrote ? removed() : '';
+    if (!(error instanceof Refused || error instanceof ProgrammeError || error.syscall)) { if (left) stderr.write(`${left}\n`); throw error; }
+    stderr.write(`Not written: ${error.message}${left ? ` ${left}` : ''}\n`);
     return 1;
   }
 }
