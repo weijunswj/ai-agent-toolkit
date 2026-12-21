@@ -14,12 +14,6 @@ const test = require('node:test');
 const { spawn, spawnSync } = require('node:child_process');
 const { acquireLock, releaseLock } = require('../scripts/toolkit-update-lock.cjs');
 
-// TEMPORARY trace for a Linux CI hang: written straight into the job log, past the test runner's buffering.
-const TRACE = process.platform === 'linux' && process.env.GITHUB_ACTIONS ? `/proc/${process.ppid}/fd/1` : '';
-const trace = message => { if (TRACE) try { fs.appendFileSync(TRACE, `lock-held ${process.pid}: ${message}\n`); } catch { /* trace only */ } };
-test.beforeEach(t => trace(`start ${t.name}`));
-test.afterEach(t => trace(`end ${t.name}`));
-
 const BRIDGE = path.join(__dirname, '..', 'scripts', 'toolkit-local-bridge.cjs');
 const ONLY = { skip: process.platform === 'win32' ? false : 'only Windows keeps the name of a file being removed' };
 
@@ -251,16 +245,22 @@ test('a release Windows refuses for a moment is tried again, and one it keeps re
   assert.deepEqual(fs.readdirSync(hub), []);
 });
 
-// A session of its own: it may pose as Windows and refuse removals of names matching `always` for its whole life and
-// of names matching `once` the first time. It tries the lock again on a plain refusal, as the lock's callers do (up to
-// `tries` times), prints its take, holds what it took until its input ends, then releases.
+// A session of its own: it may refuse, as Windows does, removals of names matching `always` for its whole life and of
+// names matching `once` the first time. It tries the lock again on a plain refusal, as the lock's callers do (up to
+// `tries` times), prints its take, holds what it took until its input ends, then releases. It poses as Windows only
+// while it takes the lock, after Node has set up its input and output: Node's stream code reads the platform once,
+// when it loads, and a Linux session set up as Windows never printed its take.
 const LOCK = path.join(__dirname, '..', 'scripts', 'toolkit-update-lock.cjs');
 const SESSION = `
 const fs = require('node:fs');
 const path = require('node:path');
 const [lockModule, hub, always, once, tries] = process.argv.slice(1);
+const { acquireLock, releaseLock } = require(lockModule);
+const { stdin, stdout } = process;
+// A session never outlives a test that stopped waiting for it.
+setTimeout(() => process.exit(3), 60000).unref();
+const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
 if (always || once) {
-  Object.defineProperty(process, 'platform', { ...Object.getOwnPropertyDescriptor(process, 'platform'), value: 'win32' });
   const remove = fs.rmSync;
   const refusedOnce = new Set();
   fs.rmSync = (file, ...rest) => {
@@ -270,22 +270,20 @@ if (always || once) {
     return remove(file, ...rest);
   };
 }
-const { acquireLock, releaseLock } = require(lockModule);
-const trace = message => { if (process.env.LOCK_TRACE) try { fs.appendFileSync(process.env.LOCK_TRACE, 'lock-held session ' + process.pid + ': ' + message + '\\n'); } catch { /* trace only */ } };
-// A session never outlives a test that stopped waiting for it.
-setTimeout(() => { trace('gave up'); process.exit(3); }, 60000).unref();
-trace('taking');
-let lock = acquireLock(hub, { hook: true, syncSource: 'test' });
+const take = () => {
+  if (always || once) Object.defineProperty(process, 'platform', { ...realPlatform, value: 'win32' });
+  try { return acquireLock(hub, { hook: true, syncSource: 'test' }); } finally { Object.defineProperty(process, 'platform', realPlatform); }
+};
+let lock = take();
 for (let n = 1; lock.refused && n < Number(tries); n += 1) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-  lock = acquireLock(hub, { hook: true, syncSource: 'test' });
+  lock = take();
 }
-trace('took ' + JSON.stringify(lock));
-process.stdout.write(JSON.stringify(lock) + '\\n');
-process.stdin.on('end', () => { releaseLock(lock); trace('released'); }).resume();
+stdout.write(JSON.stringify(lock) + '\\n');
+stdin.on('end', () => releaseLock(lock)).resume();
 `;
 function session(t, hub, { always = '', once = '', tries = 1 } = {}) {
-  const child = spawn(process.execPath, ['-e', SESSION, LOCK, hub, always, once, String(tries)], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true, env: { ...process.env, LOCK_TRACE: TRACE } });
+  const child = spawn(process.execPath, ['-e', SESSION, LOCK, hub, always, once, String(tries)], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
   const ended = new Promise(resolve => child.on('exit', resolve));
   const took = new Promise((resolve, reject) => {
     let out = '';
