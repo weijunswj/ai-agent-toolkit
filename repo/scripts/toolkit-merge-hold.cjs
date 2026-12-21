@@ -1464,13 +1464,14 @@ function mergeWords(before, words) {
 }
 const mergeKey = ({ pr, named, sha, auto }) => JSON.stringify([pr, named, sha, auto]);
 
-// Every merge a shell command asks for: [{ repository, pr, sha, auto, explicit }], or a refusal.
+// Every merge a shell command asks for: [{ repository, pr, sha, auto, explicit, end }], or a refusal. `end` is the place
+// in the text where its merge word ends.
 function shellMerges(text, cwd, environment = {}) {
   const merges = [];
   const here = () => (typeof environment.GH_REPO === 'string' && environment.GH_REPO ? environment.GH_REPO : ambiguousTarget(cwd) ? null : repositoryOf(cwd));
   for (const match of text.matchAll(GH_PR_MERGE)) {
     const { pr, named, sha, auto, flags } = mergeWords(wordsOf(match[1]), wordsOf(match[2]));
-    merges.push({ repository: named || here(), pr, sha, auto, explicit: Boolean(named), kind: 'gh', flags });
+    merges.push({ repository: named || here(), pr, sha, auto, explicit: Boolean(named), kind: 'gh', flags, end: match.index + match[0].length - match[2].length });
   }
   // Searched across the whole command, so a quoted value with a newline, ; & or | before it does
   // not hide the path. With more than one, no sha= field is trusted.
@@ -1479,10 +1480,41 @@ function shellMerges(text, cwd, environment = {}) {
     const shas = [...text.matchAll(/(?:^|\s)(?:-f|-F|--field|--raw-field)(?:\s+|=)["']?sha=([0-9a-f]{7,40})\b/gi)].map(match => match[1]);
     for (const pull of pulls) {
       const placeholder = /^(?:\{owner\}|:owner)$/.test(pull[1]) || /^(?:\{repo\}|:repo)$/.test(pull[2]);
-      merges.push({ repository: placeholder ? here() : `${pull[1]}/${pull[2]}`, pr: Number(pull[3]), sha: pulls.length === 1 && shas.length === 1 ? shas[0] : null, auto: false, explicit: !placeholder, kind: 'api' });
+      merges.push({ repository: placeholder ? here() : `${pull[1]}/${pull[2]}`, pr: Number(pull[3]), sha: pulls.length === 1 && shas.length === 1 ? shas[0] : null, auto: false, explicit: !placeholder, kind: 'api', end: pull.index + pull[0].length });
     }
   }
   return merges;
+}
+
+// The commands the shared reader finds in a shell call when every one of `merges` (shellMerges of `text`, the call's
+// text with its continued lines joined) is among them, else null. Each is read under a mark of its own on its merge
+// word. Named failure: the reader finds a merge twice behind cmd, whose quoted words it reads two ways, so a count of
+// what it finds let a second merge run with its closing words unread.
+const MERGE_MARK = '\u0003';
+const MERGE_MARKS = /\u0003(\d+)\u0003/g;
+function commandsWithMerges(input, text, merges) {
+  const given = ShellCall.from(input).text;
+  const ends = new Map(merges.map((merge, index) => [merge.end, index]));
+  if (given.includes(MERGE_MARK) || ends.has(undefined)) return null;
+  // Joining lines adds and drops no merge word, so each stands at the same count in both texts.
+  const marks = [...text.matchAll(/merge/gi)].map(match => ends.get(match.index + match[0].length));
+  let at = 0;
+  const marked = given.replace(/merge/gi, word => {
+    const index = marks[at];
+    at += 1;
+    return index === undefined ? word : `${word}${MERGE_MARK}${index}${MERGE_MARK}`;
+  });
+  const found = new Set();
+  const commands = scriptCommands(marked, scriptContext(input)).map(command => {
+    const words = command.words.map(word => word.replace(MERGE_MARKS, ''));
+    const gh = command.hidden ? null : ghCommand(words);
+    const merge = gh?.noun === 'pr' && gh.verb === 'merge' ? gh.start - 1 : gh?.noun === 'api' ? words.findIndex(word => PULL_MERGE_PATH.test(word)) : -1;
+    // One command runs one merge, whatever else its words name.
+    const [mark] = merge < 0 ? [] : [...command.words[merge].matchAll(MERGE_MARKS)];
+    if (mark) found.add(Number(mark[1]));
+    return { ...command, words };
+  });
+  return found.size === merges.length ? commands : null;
 }
 
 // What a connector's merge tool call names, read from its arguments by field name, default deny:
@@ -1865,11 +1897,21 @@ function judge(merge, approvals, standing, evidence, others) {
 
 // How to see what a hook decides without feeding it: the repository's own tests and its hook pack.
 const HOOK_TESTS = 'To see what a hook decides, run its tests from the Toolkit repository instead: `node --test repo/tests/<the hook\'s test file>`, or its hook pack rows: `node repo/scripts/toolkit-hook-pack.cjs run --rows <row id>`.';
+// The launch reader's answers for one call, each text read once: an unknown shell is judged twice (shellReadings), and
+// whether a name is unset changes nothing here.
+function launchReads() {
+  const found = new Map();
+  return (text, shell) => {
+    const key = `${shell === 'posix' || shell === 'powershell' ? shell : ''} ${text}`;
+    if (!found.has(key)) { const read = launches.read(text, shell); let starts; found.set(key, { shared: read.shared, starts: () => (starts ??= launches.starts(text, shell, read)) }); }
+    return found.get(key);
+  };
+}
 const LAUNCH_REFUSAL = 'a session an agent starts must not approve a merge, so starting another coding-agent session with a command that holds the letters "merge" anywhere, branch upkeep such as git merge included, is refused. Put the prompt in a file and pass its path, start the session through the app, or ask the user.';
 
 // A refusal for a shell command that could make an approval without the user, or merges outside
 // what an approval can allow; '' when there is none.
-function shellRefusal(text, cwd, registryOptions, shell, destinations) {
+function shellRefusal(text, cwd, registryOptions, shell, destinations, launched) {
   if (stateWords(text) || stateWords(unescaped(text))) return refuse('Toolkit\'s user-state files (merge approvals, GitHub observations and pending proposals) and its session variable must be read and changed only by Toolkit itself. Never act as the user.');
   if (clearedHostEnvironment(text)) return refuse('starting another coding-agent session with an empty environment hides the running session, so this launch is refused.');
   // Search arguments and test files are not hook invocations. Read the common command wrappers
@@ -1880,10 +1922,10 @@ function shellRefusal(text, cwd, registryOptions, shell, destinations) {
   // Pushes are judged on two readings, and a refusal under either stands: the split reading
   // (segments) and the shared shell reader's (sharedCommands), which reads quotes and escapes as the
   // shell does (O\'Brien, "g"it, "HEAD:ma"in) and unwraps wrappers and nested scripts.
-  const read = launches.read(text, shell);
+  const read = launched(text, shell);
   const { shared } = read;
   if (shared === null && /\b(?:push|merge)\b/i.test(text)) return refuse('Toolkit\'s shell reader cannot read this command (shells nested too deeply), and it may push or merge, so it is refused. Split it into plain commands.');
-  if (mergeLetters(text) && launches.starts(text, shell, read)) return refuse(LAUNCH_REFUSAL);
+  if (mergeLetters(text) && read.starts()) return refuse(LAUNCH_REFUSAL);
   const sharedParts = (shared || []).filter(command => !command.unreadableGh).map(sharedSegment).filter(words => words.length > 0);
   if (GH_REPO_SYNC.test(text)) return refuse('`gh repo sync` writes to a default branch without a pull request, so it is refused. Ask the user to run it themselves.');
   const unjudged = unjudgedMerge(text, shell);
@@ -2182,8 +2224,8 @@ function encodedPowerShell(text, budget = { runners: MOST_RUNNERS, braces: brace
 function nestedRefusal(text) {
   if (plainGitLine(text)) return '';
   const message = 'this command could run a git push through another shell (bash, pwsh, cmd or eval), so Toolkit cannot read where it pushes and refused it. Run the push as its own plain git command.';
-  // cmd also spells its script's first word /cgit or /kgit, without a separating space.
-  const mentionsPush = /(?:\b|\/[ck])git\b/i.test(text) && /\bpush\b/i.test(text);
+  // cmd also spells its script's first word /cgit, /kgit or /rgit, without a separating space.
+  const mentionsPush = /(?:\b|\/[ckr])git\b/i.test(text) && /\bpush\b/i.test(text);
   const unread = encodedPowerShell(text);
   if (unread === 'runners' && !mentionsPush) return refuse(TOO_MANY_RUNNERS);
   if (unread) return refuse(message);
@@ -2537,6 +2579,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
   deadline ??= globalThis.performance.now() + (host ? HOOK_CALL_MS : deadlineMs);
   const tool = String(input && (input.tool_name || input.toolName) || '');
   let merges;
+  let shellText = '';
   let cwd = input && typeof input.cwd === 'string' ? input.cwd : null;
   if (CONNECTOR_MERGE.test(tool)) merges = [connectorMerge(tool, input)];
   else if (ShellCall.isShellTool(tool)) {
@@ -2563,13 +2606,15 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     // git is asked once and its time limit covers every reading.
     const destinations = () => scopeProofs.get(PushDestinations) || scopeProofs.set(PushDestinations, new PushDestinations(governance, registryOptions)).get(PushDestinations);
     // An unknown shell is judged under each reading (shellReadings); the first refusal stands.
-    const refusal = shellReadings(shellOf(input, host)).flatMap(shell => [...new Set(shell === 'powershell' ? [text] : [text, tight])].map(reading => shellRefusal(joined ? `${reading}\n${joined}` : reading, cwd, registryOptions, shell, destinations))).find(Boolean);
+    const launched = launchReads();
+    const refusal = shellReadings(shellOf(input, host)).flatMap(shell => [...new Set(shell === 'powershell' ? [text] : [text, tight])].map(reading => shellRefusal(joined ? `${reading}\n${joined}` : reading, cwd, registryOptions, shell, destinations, launched))).find(Boolean);
     if (refusal) return refusal;
     if (isCheckCommand(text, cwd)) return { deny: checkText(input, cwd, { environment, registryOptions, now, host, continuation, startedBySession }) };
     // The merges are read from every reading the refusal check reads: joined at a line continuation
     // too outside PowerShell (gh pr merge 5\<line end>6 runs gh pr merge 56), and from the joined argument list.
     // A merge more than one reading finds counts once.
     merges = shellMerges(text, cwd, environment || {});
+    shellText = text;
     const others = [shellReadings(shellOf(input, host)).some(shell => shell !== 'powershell') && tight !== text ? tight : '', joined].filter(Boolean);
     if (others.length) {
       const key = merge => JSON.stringify([merge.repository, merge.pr, merge.sha, merge.auto, merge.explicit, merge.flags]);
@@ -2580,7 +2625,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
         for (const merge of shellMerges(reading, cwd, environment || {})) {
           const count = left.get(key(merge)) || 0;
           if (count > 0) left.set(key(merge), count - 1);
-          else { merges.push(merge); counted.set(key(merge), (counted.get(key(merge)) || 0) + 1); }
+          else { merges.push({ ...merge, end: undefined }); counted.set(key(merge), (counted.get(key(merge)) || 0) + 1); }
         }
       }
     }
@@ -2632,13 +2677,9 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     let mergeTexts = [];
     try {
       if (call.isShell) {
-        const commands = scriptCommands(call.text, scriptContext(input));
         const unresolved = () => Object.assign(new Error('Generated merge text.'), { code: 'MERGE_TEXT_UNRESOLVED' });
-        const matched = commands.filter(command => {
-          const gh = ghCommand(command.words);
-          return gh && !command.hidden && (gh.noun === 'pr' && gh.verb === 'merge' || gh.noun === 'api' && command.words.some(word => PULL_MERGE_PATH.test(word)));
-        }).length;
-        if (matched < merges.length) throw Object.assign(unresolved(), { unmatched: true });
+        const commands = commandsWithMerges(input, shellText, merges);
+        if (!commands) throw Object.assign(unresolved(), { unmatched: true });
         for (const [commandIndex, command] of commands.entries()) {
           const gh = ghCommand(command.words);
           if (command.hidden || !gh || (merge.kind === 'api' ? gh.noun !== 'api' : gh.noun !== 'pr' || gh.verb !== 'merge')) continue;

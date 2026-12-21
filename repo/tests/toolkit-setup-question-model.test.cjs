@@ -1,6 +1,7 @@
 'use strict';
 
 const test = require('node:test');
+const hostile = require('./support/hostile-inputs.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -450,9 +451,7 @@ test('concise answers tolerate case, spacing, hyphens and look-alike reference l
   assert.equal(core.parseConciseQuestionBankAnswer('default\nenable\nD:\\work\\all-recommended', rows), null);
   assert.equal(core.parseConciseQuestionBankAnswer('default\nenable\nallrecommended', rows), null);
   const longRun = `${reference}: 1.2=B${' '.repeat(256 * 1024)}x`;
-  const started = process.hrtime.bigint();
-  assert.throws(() => core.parseConciseQuestionBankAnswer(longRun, rows), /malformed separators/);
-  assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 500, 'a long run of spaces is read in linear time');
+  hostile.quick(assert, text => assert.throws(() => core.parseConciseQuestionBankAnswer(text, rows), /malformed separators/), longRun, 500);
   const live = core.parseConciseQuestionBankAnswer('allrecommended', rows, { requireBankReference: false });
   assert.equal(live.mode, 'all-recommended');
   assert.equal(live.binding_mode, 'same-process');

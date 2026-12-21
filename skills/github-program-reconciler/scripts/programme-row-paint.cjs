@@ -132,12 +132,10 @@ class RowPainter {
     const outcome = (parentDoc.outcomes || []).find(entry => entry.issue === issue);
     if (!outcome || !child) return { task: { outcome: 'SKIPPED', detail: 'no catalogued task or document' }, parent: { outcome: 'SKIPPED', detail: 'no catalogued task or document' } };
     const parentNumber = parentDoc.parent_issue;
-    // The status rule reads the gate's newest checkpoint time while a gate is live (BoardFactsReader).
-    const journals = new Map();
-    if (state.journalNeeded(outcome, child)) {
-      const assignment = child.gate.assignment.id;
-      journals.set(issue, { assignment, at: this.store.journalTimes([{ issue, assignment }]).get(`${issue}:${assignment}`) ?? null });
-    }
+    // The status rule reads each live gate's newest checkpoint time (BoardFactsReader).
+    const wanted = state.journalsNeeded(outcome, child).map(assignment => ({ issue, assignment }));
+    const times = wanted.length ? this.store.journalTimes(wanted) : new Map();
+    const journals = new Map([[issue, new Map(wanted.map(({ assignment }) => [assignment, times.get(`${issue}:${assignment}`) ?? null]))]]);
     const pages = this.readPages([issue, parentNumber]);
     const taskPage = pages.get(issue) || null;
     const plans = [

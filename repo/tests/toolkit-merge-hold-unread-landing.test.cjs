@@ -16,6 +16,7 @@ const gate = require('../scripts/toolkit-governance-gate.cjs');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
 const claude = require('../scripts/toolkit-governance-hook.cjs');
 const codex = require('../scripts/toolkit-codex-helper-hook.cjs');
+const closure = require('../scripts/toolkit-issue-closure.cjs');
 const landing = require('../scripts/toolkit-landing-reader.cjs');
 const { HostLaunches } = require('../scripts/toolkit-host-launch.cjs');
 const { scriptCommands } = require('../scripts/toolkit-shell-call.cjs');
@@ -304,6 +305,22 @@ test('an API landing with its method in a variable is refused whenever the metho
   ]), []);
 });
 
+// #1807 row 86 (PR 2215 G2 L2). Red before: an option whose value stood beside the variable hid the path behind it.
+test('an API landing with its method in a variable is read past the options beside it', t => {
+  const ctx = context(t);
+  const readers = [BASH[0], BASH[2], POWERSHELL[0]];
+  const options = ['-H "Accept: x"', '--jq .x', '-q .x', '-t x', '--template "{{.x}} y"', '--cache 1h', '-p x -H "Accept: x"', '-f sha=x', '--input body.json', '--'];
+  const landings = [['PUT', '$P/5/merge'], ['PUT', '${P}5/merge'], ['PATCH', '$P/heads/main'], ['POST', '$P/merges'], ['PUT', 'repos/o/a/pulls/5/merge']];
+  assert.deepEqual(passing(ctx, readers, landings.flatMap(([method, path]) => options.flatMap(option => [
+    `O="-X ${method}"; gh api $O ${option} "${path}"`, ...(option === '--' ? [] : [`O="-X ${method}"; gh api ${option} $O "${path}"`, `O="-X ${method}"; gh api ${option} "${path}" $O`, `O="-X ${method}"; gh api "${path}" $O ${option}`]),
+  ]))), []);
+  // Reads, and writes that land nothing, beside the same options.
+  assert.deepEqual(refused(ctx, readers, [
+    'gh api $O -H "Accept: x" "${P}5/files"; git merge main', 'gh api -H "Accept: application/vnd.github+json" "$URL"; git merge main', 'gh api -H "Accept: $A" "$P/5/merge"', 'gh api "$P/5/merge" -H "Accept: $A"', 'gh api "$URL" --jq .merged -H "A: b/c"',
+    'gh api "$URL" -X PATCH -f body="$B"; git merge main', "gh api --paginate \"$URL\" --jq '.[] | .merge_commit_sha'", 'gh api repos/o/a/issues/5/comments -f body="$B" $OPTS; git merge main',
+  ]), []);
+});
+
 // #1807 row 82 (PR 2209's re-review): gh fills in the name of the folder's own branch, which may be the default one. Red
 // before: each of the first list passed.
 test('a write to the branch gh itself fills in waits like one to a branch that may be main', t => {
@@ -323,10 +340,7 @@ test('a write to the branch gh itself fills in waits like one to a branch that m
 // long, so a string of 30 that never closes held the check far past its own time.
 test('a printed string of many variables that never closes is read at once', t => {
   const ctx = context(t);
-  const started = performance.now();
-  assert.match(decide(ctx, BASH[0], `log() { echo "${'$a0'.repeat(30)}; }; log pr merge 5`), /may merge a pull request/);
-  const took = Math.round(performance.now() - started);
-  assert.ok(took < 10000, `took ${took} ms`);
+  hostile.quick(assert, command => assert.match(decide(ctx, BASH[0], command), /may merge a pull request/), `log() { echo "${'$a0'.repeat(30)}; }; log pr merge 5`, 10000);
 });
 
 // Codex's quick screen decides which calls are refused when a check stalls, and mayMerge which are when
@@ -487,49 +501,8 @@ test('an ordinary command that only mentions merging passes', t => {
   ]), []);
 });
 
-// How a read's work grows with the text, as the processor time this process spent on it, so a read that waits for
-// its turn on a busy computer costs no more (#1807 row 74: timed by the clock, a linear read showed 13 times the
-// time for four times the text beside a run of the hook pack). Four reads of a text are set against one of a text
-// four times as long, turn about: a linear read spends the same on both, one that reads the text again for each of
-// its words four times as much on the longer. Processor time comes in ticks of up to 16 ms, so the rounds are added
-// up until the ticks no longer decide. A longer text read in under MIN_WORK_MS is fast enough whatever the growth.
-// The shorter text is never under LEAST_SIZE, however slow the computer: the work of a read that goes back over its text
-// stays hidden under the rest of the read in a short one (#1807 row 76, PR 2206 G2 L3: a slowed reader took 4 times as
-// long for 4,096 characters as for 1,024, and 15 times as long for four times the text from there on).
-const LEAST_SIZE = 8192;
-const MIN_WORK_MS = 20;
-const MOST_GROWTH = 10;
-const TICK_MS = 16;
-const worked = () => { const { user, system } = (process.threadCpuUsage || process.cpuUsage).call(process); return (user + system) / 1000; };
-function growth(read, build, { startSize = LEAST_SIZE, maxSize, clock = worked } = {}) {
-  const cost = (text, calls) => { const started = clock(); for (let call = 0; call < calls; call += 1) read(text); return clock() - started; };
-  let size = startSize;
-  read(build(size));
-  while (size * 16 <= maxSize && cost(build(size), 1) < MIN_WORK_MS) size *= 4;
-  const short = build(size); const long = build(size * 4);
-  let four = 0; let one = 0; let rounds = 0;
-  // Enough once the growth is within the limit with a tick against it, so only a read near or past it takes more.
-  const settled = () => 4 * (one + TICK_MS) <= MOST_GROWTH * (four - TICK_MS);
-  do { four += cost(short, 4); one += cost(long, 1); rounds += 1; } while (!settled() && (rounds < 3 || (rounds < 40 && one < 200 && one >= rounds * MIN_WORK_MS / 2)));
-  const grew = 4 * one / Math.max(four, 1);
-  return { ok: one / rounds < MIN_WORK_MS || grew <= MOST_GROWTH, message: `${size * 4} characters took ${(one / rounds).toFixed(1)} ms of work, ${grew.toFixed(1)} times that of ${size} (limit ${MOST_GROWTH}, ${rounds} rounds)` };
-}
-
-// Red with hostile.timing, which reads the clock: the first read failed.
-test('the growth check counts work: waiting is none, and a read that goes back over its text still fails', () => {
-  const pause = new Int32Array(new SharedArrayBuffer(4));
-  const text = size => 'a'.repeat(size);
-  const waits = growth(given => Atomics.wait(pause, 0, 0, (given.length / 64) ** 2 / 64), text, { startSize: 1024, maxSize: 1 << 12 });
-  assert.ok(waits.ok, waits.message);
-  // The work a read does, counted by a clock of its own: each read of the text once, and once for each word of it.
-  const counted = steps => { let ms = 0; return growth(given => { ms += steps(given.length); }, text, { maxSize: 1 << 17, clock: () => ms }); };
-  assert.ok(counted(length => length / 1000).ok);
-  assert.ok(counted(length => 30 + length / 1000).ok);
-  assert.match(counted(length => (length / 5000) ** 2).message, /16\.0 times/);
-  assert.equal(counted(length => (length / 5000) ** 2).ok, false);
-  // Red before (#1807 row 76): at 1,024 and 4,096 characters the plain part of the read is most of it.
-  assert.equal(counted(length => length / 22 + (length / 300) ** 2).ok, false);
-});
+// Every read below starts at a text long enough for a read that goes back over its text to show (#1807 row 76).
+const growth = (read, build, options) => hostile.timing(read, build, { startSize: 8192, ...options });
 
 // Invisible, look-alike and broken-line shapes put inside a merge whose gh is a variable never make it
 // pass: the shape may stop it being a merge at all, but the plain form around it is refused as ever.
@@ -543,7 +516,7 @@ test('hostile shapes beside an unread landing never let it through, and the read
     // long for twice the text.
     '1', '-R gh ', '-R $a ', '> gh ', '< gh ', '--repo gh ', '> ', '>"', '<(', 'alias a=gh ', 'f() gh f ', 'alias.a=gh a ', 'xargs -I% ', 'gh api repos/$a/$b ', 'gh pr -x ',
     // What the later rules look for: a function's body, a renamed gh, a git alias and a fed name with {} in it.
-    'f() { echo ', 'f() { echo "', 'f() { echo "$a0', 'f() { echo a; ', 'x api -X PUT ', 'x repo sync ', 'api ', 'Alias.m= git m ', 'xargs -I {}x ', 'x api -X PUT $U;', 'x gh;', 'x api -X PUT $U /a/repos/b;', '{branch}', 'gh api $O $O ', 'gh api $O a/b ', '-X ', 'echo a | bash -o ', 'echo a | tee >(bash) | ', 'cmd //c "a b" c; ', 'cmd //c cmd /c "a b" ']) {
+    'f() { echo ', 'f() { echo "', 'f() { echo "$a0', 'f() { echo a; ', 'x api -X PUT ', 'x repo sync ', 'api ', 'Alias.m= git m ', 'xargs -I {}x ', 'x api -X PUT $U;', 'x gh;', 'x api -X PUT $U /a/repos/b;', '{branch}', 'gh api $O $O ', 'gh api $O a/b ', 'gh api $O -H a ', 'cmd /q/c ', '-X ', 'echo a | bash -o ', 'echo a | tee >(bash) | ', 'cmd //c "a b" c; ', 'cmd //c cmd /c "a b" ']) {
     const result = growth(text => decide(ctx, BASH[0], text), size => piece.repeat(Math.floor(size / piece.length)), { maxSize: 1 << 17 });
     assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
   }
@@ -562,6 +535,17 @@ test('hostile shapes beside an unread landing never let it through, and the read
     const result = growth(text => decide(ctx, BASH[0], text), build, { maxSize: 1 << 17 });
     assert.ok(result.ok, `${lead}with a new method each time: ${result.message}`);
   }
+  // Shells inside one another, each with a quoted word and a later /c, ask for the same text again and again. Red before:
+  // it was read each time, so four of them took about 15 times as long as one, and 128 KB took 10 to 20 seconds.
+  const nested = (levels, size) => `${'cmd //c "a b" /c '.repeat(levels)}${'"a b" /c c '.repeat(Math.floor(size / 11))}`;
+  const closes = text => closure.issueClosureDecision({ cwd: ctx.repo, tool_name: 'Bash', tool_input: { command: text } }, { host: 'codex', guard: { assertClosable: () => ({ status: 'allowed' }), checkEdit: () => ({ status: 'allowed' }), checkTexts: () => ({ status: 'allowed' }) } });
+  for (const [name, read] of [['Claude', text => decide(ctx, BASH[0], text)], ['Codex', text => decide(ctx, BASH[2], text)], ['the closing check', closes]]) {
+    const longer = growth(read, size => nested(4, size), { maxSize: 1 << 17 });
+    assert.ok(longer.ok, `${name}, four shells inside one another: ${longer.message}`);
+    if (read === closes) continue; // One shell alone is next to no work there, so four against it say little.
+    const deeper = growth(read, levels => nested(levels, 1 << 16), { startSize: 1, maxSize: 4 });
+    assert.ok(deeper.ok, `${name}, four shells inside one another against one: ${deeper.message}`);
+  }
   // The screens read it too. Red before: a run of redirections after pr took twice as long for each one more.
   for (const screen of [landing.landingWords, command => codex.flagged({ tool_name: 'Bash', tool_input: { command } })]) for (const piece of ['<&>', '>|', 'pr ', 'pr >&1 ', '1']) {
     const result = growth(screen, size => `merge pr ${piece.repeat(Math.floor(size / piece.length))}`, { maxSize: 1 << 17 });
@@ -578,7 +562,7 @@ test('the launch reader and the short check for a hold that cannot load read lon
   const broken = { decide() { throw new Error('boom'); }, mayMerge() { throw new Error('boom'); } };
   const short = command => claude.respond('PreToolUse', { cwd: os.tmpdir(), tool_name: 'Bash', tool_input: { command } }, { environment: {}, ...ctx.options, mergeHold: broken });
   const cases = [
-    ...['coproc ', 'start ', 'start "a b" ', 'start /b ', 'start "', 'start /d ', 'start "" /node ', "start '' ", 'cmd //c "', 'watch -n ', 'find -exec ', "find -exec watch 'a b' ", 'setsid ', '/d "a b" ', '/d "'].map(piece => [text => launches.starts(text, 'posix'), '', piece]),
+    ...['coproc ', 'start ', 'start "a b" ', 'start /b ', 'start "', 'start /d ', 'start "" /node ', "start '' ", 'cmd //c "', 'watch -n ', 'find -exec ', "find -exec watch 'a b' ", 'setsid ', '/d "a b" ', '/d "', 'setsid sudo ', 'timeout 5 ', 'yarn --cwd x ', 'start "" /d"a b" ', 'cmd /q/c "', '/q'].map(piece => [text => launches.starts(text, 'posix'), '', piece]),
     ...['=', '-R =', '-R gh ', '-a ', ' ', 'gh alias ', 'gh pr m', 'gh api -X PUT ', 'gh api repos/o/a/pulls/', 'xargs x\ngh api -X PUT a ', 'xargs x\ngh api -X PUT a={} ', 'xargs gh ', '-I X ', 'a-', '$@', '$(', '$(a)', 'gh api -X PUT $(cat w)?x=1 '].map(piece => [short, 'ls | xargs -n1 ls\ngh -R ', piece]),
   ];
   for (const [read, lead, piece] of cases) {

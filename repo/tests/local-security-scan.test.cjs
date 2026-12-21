@@ -628,33 +628,23 @@ test('SP-11: DEL, C1, line separators and bidi controls in a name are printed es
   assert.ok(scanner.markdown({ ...report, findings: [{ ...report.findings[0], file: 'plain.pem' }] }).includes(' in plain.pem:1'), 'a plain name is printed as it is');
 });
 
-test('LS-21: the history line splitter grows linearly with a very long line', async () => {
-  // The stream handler alone is timed, through a fake git log, so git's fixed cost cannot hide the growth.
-  const time = async (megabytes) => {
-    let best = Infinity;
-    for (let run = 0; run < 3; run += 1) {
-      const fakeSpawn = () => {
-        const { EventEmitter } = require('node:events');
-        const child = new EventEmitter();
-        child.stdout = new EventEmitter();
-        setImmediate(() => {
-          child.stdout.emit('data', Buffer.from(`commit ${'0'.repeat(40)}\ndiff --git a/x b/x\n+++ b/x\n@@ -0,0 +1 @@\n+`));
-          const chunk = Buffer.alloc(64 * 1024, 'a');
-          for (let sent = 0; sent < megabytes * 1024 * 1024; sent += chunk.length) child.stdout.emit('data', chunk);
-          child.stdout.emit('data', Buffer.from('\n'));
-          child.emit('close', 0);
-        });
-        return child;
-      };
-      const started = process.hrtime.bigint();
-      await scanner.scanHistory('git', os.tmpdir(), { spawn: fakeSpawn });
-      best = Math.min(best, Number(process.hrtime.bigint() - started) / 1e6);
-    }
-    return best;
+test('LS-21: the history line splitter grows linearly with a very long line', () => {
+  // The stream handler alone is measured, through a fake git log, so git's fixed cost cannot hide the growth.
+  const { EventEmitter } = require('node:events');
+  const chunk = Buffer.alloc(64 * 1024, 'a');
+  const read = (characters) => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    scanner.scanHistory('git', os.tmpdir(), { spawn: () => child });
+    child.stdout.emit('data', Buffer.from(`commit ${'0'.repeat(40)}\ndiff --git a/x b/x\n+++ b/x\n@@ -0,0 +1 @@\n+`));
+    for (let sent = 0; sent < characters; sent += chunk.length) child.stdout.emit('data', chunk);
+    child.stdout.emit('data', Buffer.from('\n'));
+    child.emit('close', 0);
   };
-  const small = await time(2);
-  const large = await time(32);
-  assert.ok(large / Math.max(small, 1) < 48, `16x the data took ${(large / Math.max(small, 1)).toFixed(1)}x the time`);
+  // A splitter that joins each chunk to the line so far takes 6 times the work for 8 MB as for 2 MB, and shows itself only
+  // by 32 MB (about 60 times, for 16 times the data).
+  const grew = require('./support/hostile-inputs.cjs').timing(read, size => size, { startSize: 2 << 20, maxSize: 32 << 20, factor: 16, maxRatio: 48 });
+  assert.ok(grew.ok, grew.message);
 });
 
 test('LS-22: a history file is sized before its full read, so git is never stopped mid-read', async () => {
