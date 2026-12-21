@@ -117,7 +117,7 @@ const laneHome = require('./programme-lane-home.cjs');
 const gateStart = require('./programme-gate-start.cjs');
 const { MAIN, withHeads } = require('./programme-jobs.cjs');
 const { GateChatClose } = require('./gate-chat-close.cjs');
-const { RowPainter } = require('./programme-row-paint.cjs');
+const { ContentWrites, RowPainter } = require('./programme-row-paint.cjs');
 const { formatAttention, formatBodyDiagnostics } = require('./programme-attention-text.cjs');
 const checkpoint = require('./programme-checkpoint.cjs');
 const attentionCache = require('./programme-attention-cache.cjs');
@@ -479,11 +479,15 @@ function openContext(args, deps = {}) {
   }
   // A pass that holds the lock checks it still does, and renews it, before every GitHub request.
   const privateRepo = `repos/${binding.store.repository.toLowerCase()}`;
-  const transport = deps.heartbeat ? Object.assign(Object.create(base), { request: (method, endpoint, body, options) => {
+  const beating = deps.heartbeat ? Object.assign(Object.create(base), { request: (method, endpoint, body, options) => {
     deps.heartbeat();
     const send = requestOptions => base.request(method, endpoint, body, requestOptions);
     return deps.sweepNotes ? deps.sweepNotes.request(method, endpoint, privateRepo, options, send) : send(options);
   } }) : base;
+  // Every content write a command sends from this computer is counted, so the painter holds its pages before
+  // GitHub's hourly content limit (programme-row-paint.cjs ContentWrites).
+  const contentWrites = contentWritesOf(cloud, deps);
+  const transport = contentWrites ? contentWrites.counting(beating) : beating;
   const repository = state.bindRepository({ transport, originUrl, binding });
   const version = deps.toolkitVersion === undefined ? toolkitVersion() : deps.toolkitVersion;
   const store = state.openStore({ transport, binding, now: deps.now, toolkitVersion: version, localCheckpoint: localCheckpoint(binding.repository, deps), installationWrite: cloud, cloudSession: environment.CLAUDE_CODE_REMOTE === 'true' });
@@ -495,7 +499,7 @@ function openContext(args, deps = {}) {
   // GitHub says that owner is a user account; elsewhere the signed-in user. The reader reads either when it
   // needs it.
   const cloudOwner = cloud ? String(environment.GITHUB_REPOSITORY_OWNER || '') : null;
-  return { binding, transport, repository, store, writer, version, repoRoot, now: deps.now, cloud, login: cloud ? environment.SWEEP_LOGIN : null, cloudOwner, settingsHome: settingsHomeOf(repoRoot, cloud, deps) };
+  return { binding, transport, repository, store, writer, version, repoRoot, now: deps.now, cloud, contentWrites, login: cloud ? environment.SWEEP_LOGIN : null, cloudOwner, settingsHome: settingsHomeOf(repoRoot, cloud, deps) };
 }
 
 // Where this computer keeps the controller settings for the repository (toolkit-controller-settings.cjs
@@ -546,6 +550,15 @@ function setupParent(doc, context, deps) {
     const result = context.store.write('parent', number, doc, { sha: null, previous: null });
     return writeResult('parent', number, result, { prefix: context.binding.writer_prefix, session: state.SETUP_HOLDER });
   } finally { lock.release(); }
+}
+
+// This computer's count of content writes to GitHub (programme-row-paint.cjs ContentWrites), one for every
+// repository, since GitHub's limit is the signed-in account's. None in the cloud sweep, which writes with the
+// governance App's tokens under their own limit, nor in a test that supplies the origin and no count file.
+function contentWritesOf(cloud, deps = {}) {
+  if (cloud || (deps.originUrl && !deps.contentWritesFile)) return null;
+  const file = deps.contentWritesFile || path.join(deps.home || os.homedir(), '.ai-agent-toolkit', 'user-state', 'programme-content-writes.log');
+  return new ContentWrites({ file, now: () => (deps.now ? Date.parse(deps.now()) : Date.now()) });
 }
 
 // This computer's copy of the public state branch's checkpoint. Tests that bring their own GitHub (an
@@ -1035,7 +1048,8 @@ function answer(args, context, deps, answerState) {
 function paint(context, deps, run) {
   if (deps.rehearsal || context.lease) return null;
   try {
-    return run(new RowPainter({ transport: context.transport, repository: context.repository, store: context.store, writer: context.writer, version: context.version, now: () => nowText(deps) }));
+    return run(new RowPainter({ transport: context.transport, repository: context.repository, store: context.store, writer: context.writer, version: context.version, now: () => nowText(deps),
+      pause: deps.pause, contentWrites: context.contentWrites }));
   } catch (error) {
     (deps.stderr || process.stderr).write(`Pages not drawn: ${error.code || 'error'}; the next pass draws them.\n`);
     return { outcome: 'FAILED', detail: error.code || 'error' };
