@@ -84,13 +84,13 @@ test('one held past the waits is refused in plain words: a hook run skips, a man
 // Each stand-in restores the real ones, so a test that sets several leaves none behind.
 const REAL_PLATFORM = Object.getOwnPropertyDescriptor(process, 'platform');
 const remove = fs.rmSync;
-function refusingRemoval(t, pattern, times = 1) {
+function refusingRemoval(t, pattern, times = 1, { platform = 'win32', code = 'EPERM' } = {}) {
   let left = times, refused = 0;
-  Object.defineProperty(process, 'platform', { ...REAL_PLATFORM, value: 'win32' });
+  Object.defineProperty(process, 'platform', { ...REAL_PLATFORM, value: platform });
   fs.rmSync = (file, ...rest) => {
     if (left > 0 && pattern.test(path.basename(String(file)))) {
       left -= 1; refused += 1;
-      throw Object.assign(new Error('EPERM: operation not permitted, unlink'), { code: 'EPERM' });
+      throw Object.assign(new Error(`${code}: operation not permitted, unlink`), { code });
     }
     return remove(file, ...rest);
   };
@@ -143,4 +143,215 @@ test('a reclaim Windows refuses is a plain refusal that leaves no reclaim record
     releaseLock(next);
     assert.deepEqual(fs.readdirSync(hub).filter(entry => !/\.(claim|retired)-[0-9a-f]{16}$/.test(entry)), [], `${name}: only spent records are left`);
   }
+});
+
+// #1983 PR 2230 G2 round 2. L5: four branches had no test that failed without them. L4: the lock's own release threw
+// a bare EPERM, so a bridge run failed after its work was done. L3: a session Windows refused both the marker removal
+// and its reclaim record's removal for its whole life left that record, so later sessions were refused for a day.
+const markerFrom = (hub, pid = endedPid()) => {
+  const marker = path.join(hub, 'update.lock.recovery');
+  fs.writeFileSync(marker, JSON.stringify({ created_at: new Date().toISOString(), pid, token: 'ended' }));
+  return marker;
+};
+const busy = () => Object.assign(new Error('EBUSY: resource busy or locked, open'), { code: 'EBUSY' });
+
+test('a reclaim that cannot re-read the marker leaves no reclaim record, and the next take reclaims', t => {
+  const hub = emptyHub(t);
+  const marker = markerFrom(hub);
+  const read = fs.readFileSync;
+  let reads = 0;
+  // The first read is the inspection; the second is the re-read under the record.
+  fs.readFileSync = (file, ...rest) => { if (String(file) === marker && ++reads === 2) throw busy(); return read(file, ...rest); };
+  t.after(() => { fs.readFileSync = read; });
+  const first = take(hub);
+  fs.readFileSync = read;
+  assert.equal(reads, 2);
+  assert.equal(first.acquired, false, JSON.stringify(first));
+  assert.match(first.skipReason, /could not be read while being reclaimed \(EBUSY\)/);
+  assert.deepEqual(claims(hub), [], 'no reclaim record is left');
+  const next = take(hub);
+  assert.equal(next.acquired, true, JSON.stringify(next));
+  releaseLock(next);
+});
+
+test('a retirement that cannot re-read the displaced lock leaves no record, and the next take retires it', t => {
+  const hub = emptyHub(t);
+  const displaced = path.join(hub, `update.lock.displaced.${crypto.randomUUID()}`);
+  fs.writeFileSync(displaced, JSON.stringify({ created_at: new Date().toISOString(), pid: endedPid(), token: 'ended' }));
+  const first = acquireLock(hub, { hook: true, syncSource: 'test' }, {
+    readDisplacedEvidence: (file, phase) => { if (phase === 'retirement-verification') throw busy(); return fs.readFileSync(file, 'utf8'); }
+  });
+  assert.equal(first.acquired, false, JSON.stringify(first));
+  assert.match(first.skipReason, /became unreadable during retirement verification \(EBUSY\)/);
+  assert.deepEqual(claims(hub), [], 'no retirement record is left');
+  assert.equal(fs.existsSync(displaced), true, 'the displaced lock is kept while it cannot be read');
+  const next = take(hub);
+  assert.equal(next.acquired, true, JSON.stringify(next));
+  assert.equal(fs.existsSync(displaced), false, 'the next take retired it');
+  releaseLock(next);
+});
+
+test('a reclaim record Windows would not let go of is removed at the next lock call, not left beside a new one', t => {
+  const hub = emptyHub(t);
+  markerFrom(hub);
+  // The marker's removal is refused, then the removal of the record it was reclaimed under.
+  const refused = refusingRemoval(t, /^update\.lock\.recovery(\.claim-[0-9a-f]{16})?$/, 2);
+  const first = take(hub);
+  assert.equal(refused(), 2);
+  assert.deepEqual([first.acquired, first.refused], [false, true], JSON.stringify(first));
+  assert.equal(claims(hub).length, 1, 'the record is kept for now');
+  const next = take(hub);
+  assert.equal(next.acquired, true, JSON.stringify(next));
+  assert.equal(claims(hub).length, 1, 'the kept record went first, so the reclaim made the only one there');
+  releaseLock(next);
+});
+
+test('a removal refused on another system, or for a reason that does not pass, is thrown as it is', t => {
+  for (const [platform, code] of [['linux', 'EPERM'], ['darwin', 'EACCES'], ['win32', 'EIO']]) {
+    const hub = emptyHub(t);
+    markerFrom(hub);
+    const refused = refusingRemoval(t, /^update\.lock\.recovery$/, 1, { platform, code });
+    assert.throws(() => take(hub), error => error.code === code && !error.refused, `${platform} ${code}`);
+    assert.equal(refused(), 1, `${platform} ${code}`);
+  }
+});
+
+test('a release Windows refuses for a moment is tried again, and one it keeps refusing is reported in plain words and taken over later', t => {
+  const hub = emptyHub(t);
+  const lock = take(hub);
+  const refused = refusingRemoval(t, /^update\.lock$/, 2);
+  releaseLock(lock);
+  assert.equal(refused(), 2);
+  assert.equal(fs.existsSync(lock.lockPath), false, 'the third try removed it');
+
+  // A run that tries once more after each of two short waits, then reports and leaves the lock with its own id.
+  const kept = acquireLock(hub, { hook: true, syncSource: 'test', createWaits: [1, 1] });
+  const keeps = refusingRemoval(t, /^update\.lock$/, 3);
+  const written = [];
+  const write = process.stderr.write;
+  process.stderr.write = chunk => { written.push(String(chunk)); return true; };
+  try {
+    assert.doesNotThrow(() => releaseLock(kept));
+  } finally {
+    process.stderr.write = write;
+  }
+  assert.equal(keeps(), 3);
+  assert.equal(written.length, 1, written.join(''));
+  assert.match(written[0], /^Toolkit bridge lock file .*update\.lock could not be removed \(EPERM\): Windows refuses it while another program has it open\. It keeps this run's id, so the next run takes it over once this one has ended\.\n$/);
+  assert.equal(JSON.parse(fs.readFileSync(kept.lockPath, 'utf8')).token, kept.token, 'the lock is left with this run\'s id');
+  const next = take(hub);
+  assert.equal(next.acquired, true, JSON.stringify(next));
+  releaseLock(next);
+  assert.deepEqual(fs.readdirSync(hub), []);
+});
+
+// A session of its own: it may pose as Windows and refuse removals of names matching `always` for its whole life and
+// of names matching `once` the first time. It tries the lock again on a plain refusal, as the lock's callers do (up to
+// `tries` times), prints its take, holds what it took until its input ends, then releases.
+const LOCK = path.join(__dirname, '..', 'scripts', 'toolkit-update-lock.cjs');
+const SESSION = `
+const fs = require('node:fs');
+const path = require('node:path');
+const [lockModule, hub, always, once, tries] = process.argv.slice(1);
+if (always || once) {
+  Object.defineProperty(process, 'platform', { ...Object.getOwnPropertyDescriptor(process, 'platform'), value: 'win32' });
+  const remove = fs.rmSync;
+  const refusedOnce = new Set();
+  fs.rmSync = (file, ...rest) => {
+    const name = path.basename(String(file));
+    const refuse = (always && new RegExp(always).test(name)) || (once && new RegExp(once).test(name) && !refusedOnce.has(name));
+    if (refuse) { refusedOnce.add(name); throw Object.assign(new Error('EPERM: operation not permitted, unlink'), { code: 'EPERM' }); }
+    return remove(file, ...rest);
+  };
+}
+const { acquireLock, releaseLock } = require(lockModule);
+let lock = acquireLock(hub, { hook: true, syncSource: 'test' });
+for (let n = 1; lock.refused && n < Number(tries); n += 1) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  lock = acquireLock(hub, { hook: true, syncSource: 'test' });
+}
+process.stdout.write(JSON.stringify(lock) + '\\n');
+process.stdin.on('end', () => releaseLock(lock)).resume();
+`;
+function session(t, hub, { always = '', once = '', tries = 1 } = {}) {
+  const child = spawn(process.execPath, ['-e', SESSION, LOCK, hub, always, once, String(tries)], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+  const ended = new Promise(resolve => child.on('exit', resolve));
+  const took = new Promise((resolve, reject) => {
+    let out = '';
+    child.stdout.on('data', chunk => { out += chunk; if (out.includes('\n')) resolve(JSON.parse(out)); });
+    child.once('exit', code => reject(new Error(`the session ended before it printed its take: ${code}`)));
+  });
+  const end = () => { child.stdin.end(); return ended; };
+  t.after(end);
+  return { took, end };
+}
+
+test('a reclaim record Windows would not let go of is removed when its session ends', async t => {
+  const hub = emptyHub(t);
+  markerFrom(hub);
+  const refused = session(t, hub, { always: '^update\\.lock\\.recovery$', once: '\\.claim-[0-9a-f]{16}$' });
+  const first = await refused.took;
+  assert.deepEqual([first.acquired, first.refused], [false, true], JSON.stringify(first));
+  assert.equal(claims(hub).length, 1, 'the record is kept while the session runs');
+  await refused.end();
+  assert.deepEqual(claims(hub), [], 'its exit removed it');
+});
+
+test('a session Windows refuses every removal for its whole life leaves no wedge: of two later sessions one takes the lock, and the other yields while it holds it', async t => {
+  const hub = emptyHub(t);
+  markerFrom(hub);
+  const refused = session(t, hub, { always: '^update\\.lock\\.recovery(\\.claim-[0-9a-f]{16})?$' });
+  const first = await refused.took;
+  assert.deepEqual([first.acquired, first.refused], [false, true], JSON.stringify(first));
+  await refused.end();
+  assert.equal(claims(hub).length, 1, 'the ended session left its reclaim record, and the marker it was for');
+  assert.equal(fs.existsSync(path.join(hub, 'update.lock.recovery')), true);
+
+  const later = [session(t, hub, { tries: 50 }), session(t, hub, { tries: 50 })];
+  const takes = await Promise.all(later.map(one => one.took));
+  assert.equal(takes.filter(one => one.acquired).length, 1, JSON.stringify(takes));
+  assert.match(takes.find(one => !one.acquired).skipReason, /already reclaimed by another process|in progress by live process|held by live process|re-created by another process/);
+  await Promise.all(later.map(one => one.end()));
+  const next = take(hub);
+  assert.equal(next.acquired, true, JSON.stringify(next));
+  releaseLock(next);
+});
+
+test('of two takes that find a reclaim record its maker left, only the first to claim it goes ahead', t => {
+  const hub = emptyHub(t);
+  const marker = markerFrom(hub, 999999);
+  const identity = raw => crypto.createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 16);
+  fs.writeFileSync(`${marker}.claim-${identity(fs.readFileSync(marker, 'utf8'))}`, JSON.stringify({ created_at: new Date().toISOString(), pid: 999999, token: 'ended' }));
+  // Another take runs whole between this one reading the ended record and claiming it.
+  const liveness = pid => (Number(pid) === process.pid ? 'alive' : 'dead');
+  let inner = null;
+  const outer = acquireLock(hub, { hook: true, syncSource: 'test' }, {
+    liveness,
+    afterRecordInspect: () => { if (!inner) inner = acquireLock(hub, { hook: true, syncSource: 'test' }, { liveness }); }
+  });
+  assert.equal(inner?.acquired, true, JSON.stringify(inner));
+  assert.equal(outer.acquired, false, JSON.stringify(outer));
+  assert.match(outer.skipReason, /already reclaimed by another process/);
+  assert.equal(JSON.parse(fs.readFileSync(inner.lockPath, 'utf8')).token, inner.token, 'the lock is the first take\'s');
+  assert.equal(claims(hub).length, 2, 'the ended record and the one claim of it');
+  releaseLock(inner);
+});
+
+test('a take that claims an ended record which has meanwhile been replaced yields, and leaves the marker alone', t => {
+  const hub = emptyHub(t);
+  const marker = markerFrom(hub, 999999);
+  const identity = raw => crypto.createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 16);
+  const record = `${marker}.claim-${identity(fs.readFileSync(marker, 'utf8'))}`;
+  fs.writeFileSync(record, JSON.stringify({ created_at: new Date().toISOString(), pid: 999999, token: 'ended' }));
+  const before = fs.readFileSync(marker, 'utf8');
+  // After this take reads the ended record, it is aged out and a live run makes it again for the same marker.
+  const liveness = pid => (Number(pid) === process.pid ? 'alive' : 'dead');
+  const taken = acquireLock(hub, { hook: true, syncSource: 'test' }, {
+    liveness,
+    afterRecordInspect: () => fs.writeFileSync(record, JSON.stringify({ created_at: new Date().toISOString(), pid: process.pid, token: 'live' }))
+  });
+  assert.equal(taken.acquired, false, JSON.stringify(taken));
+  assert.match(taken.skipReason, /already reclaimed by another process/);
+  assert.equal(fs.readFileSync(marker, 'utf8'), before, 'the marker the live run reclaims is not touched');
+  assert.deepEqual(claims(hub), [path.basename(record)], 'this take dropped its own claim');
 });
