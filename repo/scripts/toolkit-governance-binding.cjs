@@ -489,7 +489,8 @@ function refreshLockFolder(stateDirectory, repositoryId) {
   return path.join(cacheDirFor(stateDirectory), REFRESH_LOCKS_DIR, cacheNameFor(repositoryId));
 }
 
-// The lock for one folder: { acquired, refused, release }. Throws when the folder cannot be written; `refused`
+// The lock for one folder: { acquired, refused, release }. Throws when the folder cannot be written, and on
+// Windows also while another program has one of its files open (WINDOWS_SHARING_REFUSALS); `refused`
 // is Windows not letting the lock file be made, which it answers alike while another session removes the last one
 // (that passes, so takeRefreshLock tries again) and where this account may not write there (that does not).
 function defaultRefreshLock(folder) {
@@ -502,6 +503,11 @@ function sleepMs(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+// The errors Windows gives for a file another program has open or is removing. A lock try can throw one
+// while another session takes or releases the lock in the same folder (or a scanner reads its files), so on
+// Windows it is a refusal that passes, tried again like a refused create; elsewhere they mean what they say.
+const WINDOWS_SHARING_REFUSALS = Object.freeze(['EPERM', 'EBUSY', 'EACCES']);
+
 // { acquired: true, waited, release } or { acquired: false, error }: 'refresh-busy' when another
 // session held the lock and `waitUntil` came, 'cache-unwritable' when the lock folder cannot be written, which is
 // also the cause when Windows refused the lock file on every try. A wait that met another holder stays busy
@@ -510,7 +516,10 @@ function takeRefreshLock(folder, { lock, waitUntil, sleep, clock }) {
   let waited = false, met = false;
   for (;;) {
     let held;
-    try { held = lock(folder); } catch { return { acquired: false, error: met ? 'refresh-busy' : 'cache-unwritable' }; }
+    try { held = lock(folder); } catch (error) {
+      if (process.platform !== 'win32' || !WINDOWS_SHARING_REFUSALS.includes(error?.code)) return { acquired: false, error: met ? 'refresh-busy' : 'cache-unwritable' };
+      held = { acquired: false, refused: true };
+    }
     if (held && held.acquired) return { acquired: true, waited, release: held.release };
     met ||= !held?.refused;
     const left = waitUntil - clock();
