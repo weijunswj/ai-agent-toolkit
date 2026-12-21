@@ -82,8 +82,10 @@ function reviewCapItems(landing) {
 // `builds`, programme-state.cjs buildTasks), less the work of a task another open task blocks (its `blocked`,
 // INT-TK421-1759; a cache without it leaves none out); G0 and fix rounds on an open PR take no slot. Each free slot
 // gets one pick: the lowest queue numbers that can start, as the cache holds them (leaving out a task the sweep
-// names to start stacked or whose own pull request waits for the owner's merge card). Where a lane cap is set, each
-// start needs a free lane, and a lent one goes back to its own task (programme-queue-numbers.cjs startPicks). A ready pull request holds only its own task's next build
+// names to start stacked or whose own pull request waits for the owner's merge card), filled in that order with no
+// lane going back to a home (INT-TK1808-9, -10). A task with a chat at work (the cache's `working`) stays in its
+// place, named for another conflict-free slice beside its running one, as many as it has. Where a lane cap is set,
+// each start needs a free lane (programme-queue-numbers.cjs startPicks). A ready pull request holds only its own task's next build
 // (INT-TK1467-1, landing-route.cjs loadReport `held`), so a task it holds is left out of the picks and the rest
 // are named beside it. With no free slot nothing is listed. The failure it prevents: on 11 Dec 2026 the check
 // named one task while 3 of the then 8 slots sat free, the free count shown only in the landing finder's load
@@ -120,7 +122,8 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover, g
   const lanesFree = Number.isInteger(live) ? Math.max(0, live - cache.lanes.in_use - reviews.length) : Infinity;
   const startable = cache.lanes.picks.filter(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr) && !held.has(entry.issue) && !governed.includes(entry.issue));
   const ahead = governed.filter(issue => !held.has(issue)).slice(0, Math.min(free, lanesFree));
-  const chosen = [...ahead, ...startPicks(startable, { returning: cache.lanes.returning || [], lanesFree: lanesFree - ahead.length, limit: free - ahead.length }).map(entry => entry.issue)];
+  const chosen = [...ahead, ...startPicks(startable, { lanesFree: lanesFree - ahead.length, limit: free - ahead.length }).map(entry => entry.issue)];
+  const running = new Set((cache.lanes.working || []).map(entry => entry.issue));
   const waiting = chosen.filter(issue => cover?.build(issue));
   const picks = chosen.filter(issue => !waiting.includes(issue));
   if (!picks.length) return out;
@@ -131,9 +134,10 @@ function freeSlots({ repository, cache, landing, loadReport, liveLanes, cover, g
   const first = picks.filter(issue => ahead.includes(issue));
   const queued = picks.filter(issue => !ahead.includes(issue));
   const governs = first.length ? `${first.map(issue => `#${issue}`).join(', ')} first, as governance waits on ${first.length === 1 ? 'it' : 'them'} (it goes before any queue pick)${queued.length ? ', then ' : ''}` : '';
-  const lowest = queued.length ? `the lowest queue ${queued.length === 1 ? 'number that can start is' : 'numbers that can start are'} ${queued.map(issue => `#${issue}`).join(', ')}` : '';
+  const fill = queued.map(issue => `#${issue}${running.has(issue) ? ' (another conflict-free slice beside its running one, as many as it has)' : ''}`).join(', then ');
+  const lowest = queued.length ? `fill from the lowest queue number that can start: ${fill}` : '';
   out.items.push({ key: `slots:${picks.join(',')}:${report.count}`, section: 'slots', daily: true, live: true, name: `the next gate of ${picks.map(issue => `#${issue}`).join(', ')}`,
-    text: `${report.line}. ${plural(free, 'build slot')} free, one start each: ${governs}${lowest} (a task that waits, is at work or is a controller chore is skipped${held.size ? `, and so is one whose own ready PR waits to land` : ''})${already}${short}` });
+    text: `${report.line}. ${plural(free, 'build slot')} free: ${governs}${lowest} (a task that waits or is a controller chore is skipped${held.size ? `, and so is one whose own ready PR waits to land` : ''})${already}${short}` });
   out.picked = true;
   return out;
 }

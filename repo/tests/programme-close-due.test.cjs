@@ -387,9 +387,9 @@ test('red-first (#1467 R2): assign and reopen keep the assignment here with no h
   assert.deepEqual(owed(31), ['unlaunched:31:d2']);
   // Stopped before its launch: an interrupt, or a successor assigned over it, closes it here; the live one stays.
   assert.equal(fx.run(['interrupt', '--issue', '31', '--reason', 'not needed']).error, null);
-  assert.equal(fx.run(['assign', '--issue', '32', '--role', 'G0', '--assignment', 'p1']).error, null);
-  assert.equal(fx.run(['assign', '--issue', '32', '--role', 'G0', '--assignment', 'p2', '--supersede', '--reason', 'replanned']).error, null);
-  assert.deepEqual(owed(120), ['unlaunched:32:p2']);
+  assert.equal(fx.run(['assign', '--issue', '31', '--role', 'G0', '--assignment', 'p1']).error, null);
+  assert.equal(fx.run(['assign', '--issue', '31', '--role', 'G0', '--assignment', 'p2', '--supersede', '--reason', 'replanned']).error, null);
+  assert.deepEqual(owed(120), ['unlaunched:31:p2']);
   assert.deepEqual(kept().filter(entry => entry.closed).map(entry => entry.assignment), ['d2', 'p1']);
   assert.equal(kept().find(entry => entry.assignment === 'g1').host, 'claude-code', 'a launched record is never closed by an end it did not record');
 });
