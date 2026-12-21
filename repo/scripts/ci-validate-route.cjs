@@ -11,8 +11,6 @@
 //   node repo/scripts/ci-validate-route.cjs legs validate|tests    the gate or tests-gate job: the test job
 //                                                   results and the run whose summaries to read
 //
-// The tests-result job, which waits for the Toolkit Tests run, has a script of its own (ci-tests-result.cjs).
-//
 // A pull request title or body edit changes no code, so when an earlier run of the same workflow
 // already tested exactly the same code, the edit run reuses that run's results of the workflow's
 // reusable jobs (ci-test-shards.cjs WORKFLOWS) instead of running them again. "Exactly the same code"
@@ -41,7 +39,25 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const shards = require('./ci-test-shards.cjs');
-const { RUN_ID, RouteError, SHA, SLUG, apiClient } = require('./ci-tests-result.cjs');
+
+const SHA = /^[0-9a-f]{40}$/;
+const SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const RUN_ID = /^[1-9][0-9]{0,19}$/;
+
+class RouteError extends Error {}
+
+function apiClient(env, fetchImpl) {
+  const repository = env.GITHUB_REPOSITORY || '';
+  if (!SLUG.test(repository) || !env.GH_TOKEN) throw new RouteError('GITHUB_REPOSITORY and GH_TOKEN are needed to read earlier runs.');
+  const base = (env.GITHUB_API_URL || 'https://api.github.com').replace(/\/$/, '');
+  return async (route) => {
+    const response = await fetchImpl(`${base}/repos/${repository}/${route}`, {
+      headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${env.GH_TOKEN}`, 'x-github-api-version': '2022-11-28' },
+    });
+    if (!response.ok) throw new RouteError(`GitHub answered ${response.status} for ${route.split('?')[0]}.`);
+    return response.json();
+  };
+}
 
 // How many earlier runs at the same head the route job looks at, newest first.
 const MAX_CANDIDATES = 5;

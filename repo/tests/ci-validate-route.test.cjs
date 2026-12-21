@@ -2,8 +2,7 @@
 
 // The route of Toolkit's two CI workflows: a pull request title or body edit reuses an earlier run's
 // results (Toolkit Tests: its legs; Validate: its clock-ahead and hook-pack jobs) only when that run
-// tested exactly the same code, and every doubt runs in full. The validate job reads the Toolkit
-// Tests result on the same commit until the tests job is a required check of its own.
+// tested exactly the same code, and every doubt runs in full.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -11,7 +10,6 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const route = require('../scripts/ci-validate-route.cjs');
-const waiting = require('../scripts/ci-tests-result.cjs');
 const shards = require('../scripts/ci-test-shards.cjs');
 const { writeTestConfig } = require('./support/test-config-fixture.cjs');
 
@@ -59,10 +57,9 @@ function fullRun(id, { createdAt = '2026-11-13T10:00:00Z', tested = TESTED, prof
   };
 }
 
-// A fake GitHub answering for the given runs; `calls` records every route asked. `testRuns` answers
-// the validate job's listing of Toolkit Tests runs (no status filter). This run's own commit is the head
-// merged into BASE unless `commits` says otherwise.
-function github(runs, { fail = null, commits = {}, compares = {}, testRuns = [] } = {}) {
+// A fake GitHub answering for the given runs; `calls` records every route asked. This run's own commit
+// is the head merged into BASE unless `commits` says otherwise.
+function github(runs, { fail = null, commits = {}, compares = {} } = {}) {
   const calls = [];
   const known = { [TESTED]: { sha: TESTED, parents: [{ sha: BASE }, { sha: HEAD }] }, ...commits };
   const byId = new Map(runs.map((entry) => [String(entry.run.id), entry]));
@@ -76,14 +73,12 @@ function github(runs, { fail = null, commits = {}, compares = {}, testRuns = [] 
     // workflow file reaches the reuse check, which must refuse it.
     let match = route.match(/^actions\/workflows\/(?:validate|toolkit-tests)\.yml\/runs\?event=pull_request&status=completed&head_sha=([0-9a-f]{40})&per_page=20$/);
     if (match) return answer({ workflow_runs: runs.map((entry) => entry.run).filter((run) => run.head_sha === match[1]) });
-    match = route.match(/^actions\/workflows\/toolkit-tests\.yml\/runs\?event=([a-z_]+)&head_sha=([0-9a-f]{40})&per_page=20$/);
-    if (match) return answer({ workflow_runs: testRuns.map((entry) => entry.run).filter((run) => run.head_sha === match[2] && run.event === match[1]) });
     match = route.match(/^commits\/([0-9a-f]{40})$/);
     if (match && known[match[1]]) return answer(known[match[1]]);
     match = route.match(/^compare\/([0-9a-f]{40}\.\.\.[0-9a-f]{40})$/);
     if (match && compares[match[1]]) return answer(compares[match[1]]);
     match = route.match(/^actions\/runs\/(\d+)(\/jobs\?filter=latest&per_page=100|\/artifacts\?per_page=100)?$/);
-    const entry = match && (byId.get(match[1]) || testRuns.find((item) => String(item.run.id) === match[1]));
+    const entry = match && byId.get(match[1]);
     if (entry) {
       if (!match[2]) return answer(entry.run);
       return answer(match[2].startsWith('/jobs') ? { jobs: entry.jobs } : { artifacts: entry.artifacts });
@@ -153,9 +148,9 @@ test('every way an earlier run differs from this code runs in full', async () =>
     ['another head commit', (r) => { r.run.head_sha = OTHER; }, /another head commit/],
   ];
   const validateCases = [
-    ['a cancelled Windows pack group', (r) => { r.jobs.find((job) => job.name === 'hook-pack-windows (fault-stall)').conclusion = 'cancelled'; }, /hook-pack-windows \(fault-stall\) finished as cancelled/],
+    ['a cancelled Windows pack group', (r) => { r.jobs.find((job) => job.name === 'hook-pack-windows (fault-stall and 1 more)').conclusion = 'cancelled'; }, /hook-pack-windows \(fault-stall and 1 more\) finished as cancelled/],
     ['a skipped clock-ahead run (an earlier light run)', (r) => { r.jobs.find((job) => job.name === 'tests-clock-ahead').conclusion = 'skipped'; }, /tests-clock-ahead finished as skipped/],
-    ['a job still running', (r) => { Object.assign(r.jobs.find((job) => job.name === 'hook-pack (closure-matrix and 6 more)'), { status: 'in_progress', conclusion: null }); }, /hook-pack \(closure-matrix and 6 more\) finished as in_progress/],
+    ['a job still running', (r) => { Object.assign(r.jobs.find((job) => job.name === 'hook-pack (closure-matrix and 4 more)'), { status: 'in_progress', conclusion: null }); }, /hook-pack \(closure-matrix and 4 more\) finished as in_progress/],
     ['no clock-ahead summary', (r) => { r.artifacts = []; }, /kept no clock-ahead-summary artifact/],
     ['a Toolkit Tests run in place of a Validate run', (r) => { r.run.path = TESTS.path; }, /ran \.github\/workflows\/toolkit-tests\.yml, not \.github\/workflows\/validate\.yml/],
   ];
@@ -424,52 +419,6 @@ test('the job that checks takes its own results on a full run and checks the cho
   });
 });
 
-// A Toolkit Tests run of `event` at HEAD whose tests job finished as `conclusion`.
-function testsRun(id, { event = 'pull_request', status = 'completed', conclusion = 'success', createdAt = '2026-11-13T10:00:00Z', jobs } = {}) {
-  return {
-    run: { id, event, status, head_sha: HEAD, created_at: createdAt, path: TESTS.path },
-    jobs: jobs || [{ name: 'route', conclusion: 'success' }, { name: 'tests-linux (linux-1)', conclusion: 'success' }, { name: 'tests', status: 'completed', conclusion }],
-    artifacts: [],
-  };
-}
-
-test('the validate job passes only when the newest Toolkit Tests run on the same commit passed its tests job', async () => {
-  const clock = () => {
-    let time = 0;
-    return { now: () => time, sleep: async (ms) => { time += ms; } };
-  };
-  const result = (testRuns, extra = {}, timing = clock()) => waiting.testsResult({ workflow: path.posix.basename(TESTS.path), env: env({ HEAD_SHA: HEAD, ...extra }), fetchImpl: github([], { testRuns }).fetchImpl, ...timing });
-  assert.deepEqual(await result([testsRun(10)]), { ok: true, line: `Toolkit Tests run 10 passed its tests job on ${HEAD.slice(0, 12)}.` });
-  // The newest run decides, never an older pass; the run must be of this event.
-  const older = testsRun(11, { createdAt: '2026-11-13T09:00:00Z' });
-  const newer = testsRun(12, { conclusion: 'failure' });
-  assert.match((await result([older, newer])).line, /run 12 finished its tests job as failure/);
-  assert.equal((await result([older, newer])).ok, false);
-  assert.match((await result([testsRun(13, { event: 'push' })])).line, /No Toolkit Tests run started/, 'a push run never answers a pull request');
-  // No tests job, or two, is a failure; so is a skipped or cancelled one.
-  assert.match((await result([testsRun(14, { jobs: [{ name: 'route', conclusion: 'success' }] })])).line, /has 0 tests jobs, not one/);
-  assert.match((await result([testsRun(15, { jobs: [{ name: 'tests', conclusion: 'success' }, { name: 'tests', conclusion: 'success' }] })])).line, /has 2 tests jobs, not one/);
-  assert.match((await result([testsRun(16, { conclusion: 'cancelled' })])).line, /finished its tests job as cancelled/);
-  // It waits for a run still going and for a run not yet started, then reads the result.
-  const going = testsRun(17, { status: 'in_progress', conclusion: null });
-  let polls = 0;
-  const finishing = { now: () => polls * 1000, sleep: async () => { polls += 1; if (polls === 3) Object.assign(going.run, { status: 'completed' }); going.jobs[2].conclusion = 'success'; } };
-  assert.equal((await result([going], {}, finishing)).ok, true);
-  assert.equal(polls, 3);
-  // No run within the start wait, or a run still going past the whole wait, fails with the reason.
-  assert.match((await result([])).line, /No Toolkit Tests run started for 111111111111 \(pull_request\) within 5 minutes/);
-  assert.match((await result([testsRun(18, { status: 'queued', conclusion: null })])).line, /run 18 was still queued after 40 minutes/);
-  // Missing inputs and unreadable answers fail; main prints the line and exits 1.
-  await assert.rejects(result([testsRun(10)], { HEAD_SHA: 'main' }), /HEAD_SHA and GITHUB_EVENT_NAME are needed/);
-  const err = sink();
-  assert.equal(await waiting.main(['toolkit-tests.yml'], { env: env({ HEAD_SHA: HEAD }), fetchImpl: github([], { fail: /runs/ }).fetchImpl, out: sink(), err, ...clock() }), 1);
-  assert.match(err.text(), /The Toolkit Tests result could not be read: GitHub answered 502/);
-  const out = sink();
-  assert.equal(await waiting.main(['toolkit-tests.yml'], { env: env({ HEAD_SHA: HEAD }), fetchImpl: github([], { testRuns: [testsRun(10)] }).fetchImpl, out, err: sink(), ...clock() }), 0);
-  assert.match(out.text(), /run 10 passed its tests job/);
-  for (const argv of [[], ['toolkit-tests.yml', 'x'], ['../x.yml'], ['tests']]) assert.equal(await waiting.main(argv, { env: env({ HEAD_SHA: HEAD }), out: sink(), err: sink() }), 2, JSON.stringify(argv));
-});
-
 test('the check run and artifact names the route expects are the ones the two workflows produce', () => {
   const tests = fs.readFileSync(path.join(shards.ROOT, ...TESTS.path.split('/')), 'utf8');
   const validate = fs.readFileSync(path.join(shards.ROOT, ...VALIDATE.path.split('/')), 'utf8');
@@ -496,5 +445,4 @@ test('the check run and artifact names the route expects are the ones the two wo
   }
   assert.ok(validate.includes('name: clock-ahead-summary-attempt-${{ github.run_attempt }}-${{ github.sha }}'));
   assert.ok(validate.includes('node repo/scripts/ci-validate-route.cjs route validate') && validate.includes('node repo/scripts/ci-validate-route.cjs legs validate'));
-  assert.ok(validate.includes(`node repo/scripts/ci-tests-result.cjs ${path.posix.basename(TESTS.path)}`));
 });

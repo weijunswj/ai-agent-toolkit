@@ -17,7 +17,6 @@ const testsWorkflow = require('../scripts/toolkit-tests-workflow.cjs');
 const ROOT = path.resolve(__dirname, '..', '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8').replace(/\r\n/g, '\n');
 const VALIDATE = read('.github/workflows/validate.yml');
-const WAIT_LINE = /^ {4}if: \$\{\{ !cancelled\(\) && needs\.gate\.result == 'success' && needs\.issue-closure\.result == 'success' \}\}\n/m;
 
 function jobsOf(text) {
   return new Map([...shards.workflowJobs(text)].map(([id, body]) => [id, {
@@ -85,20 +84,3 @@ for (const { name, text, required, testJobs } of CASES) {
     }
   });
 }
-
-test('validate.yml: the wait for Toolkit Tests stops on a cancel and never starts after a failed job it needs', () => {
-  assert.equal(walk(VALIDATE, { cancelledAfter: ['route', ...shards.TEST_JOBS, 'issue-closure', 'gate'] })['tests-result'], 'cancelled');
-  for (const mode of ['full', 'light']) for (const id of ['gate', 'issue-closure']) {
-    assert.equal(walk(VALIDATE, { mode, failed: [id] })['tests-result'], 'skipped', `${id} failed on a ${mode} run`);
-  }
-});
-
-// What GitHub did on two body edits while the waiting job had no condition: the gate and issue-closure
-// jobs passed, tests-result was skipped and validate failed.
-test('the walk gives what GitHub gave on a light run when the waiting job had no condition of its own', () => {
-  const unconditioned = VALIDATE.replace(WAIT_LINE, '');
-  assert.notEqual(unconditioned, VALIDATE, 'the condition is there to take out');
-  const { gate, validate, 'issue-closure': closure, 'tests-result': waiting } = walk(unconditioned, { mode: 'light' });
-  assert.deepEqual({ gate, closure, waiting, validate }, { gate: 'success', closure: 'success', waiting: 'skipped', validate: 'failure' });
-  assert.equal(walk(unconditioned).validate, 'success', 'a full run hid it');
-});

@@ -805,7 +805,7 @@ test('each required check runs once per head: on pull requests and on pushes to 
   const binding = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, '.github', 'toolkit-programme.json'), 'utf8'));
   const dir = path.join(REPO_ROOT, '.github', 'workflows');
   const workflows = fs.readdirSync(dir).filter(file => /\.ya?ml$/.test(file)).map(file => ({ file, text: fs.readFileSync(path.join(dir, file), 'utf8') }));
-  assert.deepEqual([...binding.required_checks].sort(), ['personal-data', 'plain-text', 'validate']);
+  assert.deepEqual([...binding.required_checks].sort(), ['personal-data', 'plain-text', 'tests', 'validate']);
   for (const name of binding.required_checks) {
     const owners = workflows.filter(entry => jobNames(entry.text).includes(name));
     assert.equal(owners.length, 1, `${name} is a job in one workflow`);

@@ -40,10 +40,10 @@ const LEG_JOBS = Object.freeze(SYSTEMS.map((system) => `tests-${system}`));
 // same commit (repo/scripts/ci-validate-route.cjs); every other event runs them.
 const TEST_JOBS = Object.freeze(['tests-clock-ahead', 'hook-pack', 'hook-pack-windows']);
 // The jobs the required validate check needs: the gate (every repository check, and the test jobs
-// above, run here or reused), the issue-closure job, which reads the pull request text on every
-// event, and the tests-result job, which waits for the Toolkit Tests run on this commit. Personal data is the copied guard's own required check (personal-data), as in every governed
-// repository, and the test legs are the Toolkit Tests workflow's (its tests job).
-const REQUIRED_JOBS = Object.freeze(['gate', 'issue-closure', 'tests-result']);
+// above, run here or reused) and the issue-closure job, which reads the pull request text on every
+// event. Personal data is the copied guard's own required check (personal-data), as in every governed
+// repository, and the test legs are the Toolkit Tests workflow's own required check (its tests job).
+const REQUIRED_JOBS = Object.freeze(['gate', 'issue-closure']);
 // The Toolkit Tests job the required tests check needs: the tests-gate job, which checks the legs (run
 // here or reused) from their summaries. On a light run the legs are skipped, so the tests job needs only
 // the tests-gate job, as validate.yml's validate job needs its gate.
@@ -54,10 +54,10 @@ const TESTS_REQUIRED_JOBS = Object.freeze(['tests-gate']);
 const LEG_SETS = Object.freeze({ legs: LEG_JOBS, gate: TEST_JOBS, validate: REQUIRED_JOBS, tests: TESTS_REQUIRED_JOBS });
 // The job sets `--verify-jobs` takes.
 const VERIFY_JOB_SETS = Object.freeze(['gate', 'validate', 'tests']);
-const JOB_ORDER = Object.freeze(['route', ...TEST_JOBS, 'issue-closure', 'gate', 'tests-result', 'validate']);
+const JOB_ORDER = Object.freeze(['route', ...TEST_JOBS, 'issue-closure', 'gate', 'validate']);
 // The hook-pack groups: each matrix member runs the families joined by +.
-const HOOK_PACK_LINUX_GROUPS = Object.freeze(['attribution+env-edit+fault-stall', 'closure-matrix+closure-powershell+closure-shell+fault+governance+governance-session+owner-replies', 'fault-stall-screen', 'gate-chat+issue-closure+merge+merge-auto+merge-launch+merge-sequence+push']);
-const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+env-edit+issue-closure', 'closure-matrix', 'closure-powershell+governance-session', 'closure-shell+owner-replies', 'fault+gate-chat+merge-auto+merge-launch', 'fault-stall', 'fault-stall-screen', 'governance', 'merge', 'merge-sequence', 'push']);
+const HOOK_PACK_LINUX_GROUPS = Object.freeze(['attribution+closure-powershell+gate-chat+governance+governance-session+merge+merge-folder+merge-launch+owner-replies+push', 'closure-matrix+closure-shell+env-edit+fault+fault-stall-screen', 'fault-stall+merge-sequence+merge-train', 'fault-stall-closure+issue-closure+merge-auto']);
+const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+issue-closure', 'closure-matrix', 'closure-powershell+merge-auto', 'closure-shell+fault', 'env-edit+governance+owner-replies', 'fault-stall+governance-session', 'fault-stall-closure+gate-chat+merge-folder', 'fault-stall-screen+merge-launch', 'merge+merge-train', 'merge-sequence', 'push']);
 // GitHub cuts a check name after this many characters (97 and "..."), and a cut name is no longer the
 // job's, so every job a light run reuses has a name that stays whole (checkNameErrors).
 const MAX_CHECK_NAME = 100;
@@ -115,7 +115,6 @@ function verifyCiSummaries(options) {
 const TESTS_VERIFY_COMMAND = 'node repo/scripts/run-tests.cjs --verify-ci "$RUNNER_TEMP/test-summaries"';
 const GATE_VERIFY_COMMAND = 'node repo/scripts/run-tests.cjs --verify-jobs gate';
 const VERIFY_COMMAND = 'node repo/scripts/run-tests.cjs --verify-jobs validate';
-const TESTS_RESULT_COMMAND = 'node repo/scripts/ci-tests-result.cjs toolkit-tests.yml';
 const GATE_STEP = 'Run validation';
 const TESTS_STEP = 'Check the test legs';
 const ROUTE_COMMAND = 'node repo/scripts/ci-validate-route.cjs route validate';
@@ -319,35 +318,12 @@ function gateJobText(commands) {
   ].join('\n');
 }
 
-// The exact text of the job that waits for the Toolkit Tests run on this commit. Until the owner adds
-// `tests` to the required checks, this cross-workflow read keeps a failed test failing the required
-// validate check too. It can wait for 40 minutes, so it is a job of its own that a cancelled run stops
-// at once, where GitHub would leave a running always() job to finish and hold the next run of the pull
-// request behind it. It needs a condition of its own: GitHub passes a skip down the whole needs chain,
-// so without one the test jobs a light run skips would skip this job too and fail validate.
-const TESTS_RESULT_JOB = [
-  '  tests-result:',
-  '    needs: [gate, issue-closure]',
-  "    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.issue-closure.result == 'success' }}",
-  '    runs-on: ubuntu-latest',
-  '    timeout-minutes: 45',
-  '    permissions:',
-  '      actions: read',
-  '      contents: read',
-  '    steps:',
-  ...CHECKOUT_STEP,
-  '',
-  '      - name: Check the Toolkit Tests result',
-  '        env:',
-  '          GH_TOKEN: ${{ github.token }}',
-  '          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}',
-  `        run: ${TESTS_RESULT_COMMAND}`,
-].join('\n');
-
 // The required check runs always(), so it reports a failure when a job it needs failed, was skipped or
 // was cancelled, and when the whole run was cancelled. GitHub counts a skipped required check as
-// passed, and its documentation promises a run only under always(). It must stay short (see
-// TESTS_RESULT_JOB), so it only checks the results of the jobs it needs.
+// passed, and its documentation promises a run only under always(). GitHub lets a running always() job
+// finish after a cancel and holds the next run of the pull request behind it, so it only checks the
+// results of the jobs it needs and never waits for another workflow: the test legs are Toolkit Tests'
+// own required check (tests).
 const AGGREGATE_HEADER = [
   '  validate:',
   `    needs: [${REQUIRED_JOBS.join(', ')}]`,
@@ -431,13 +407,11 @@ const WORKFLOW_HEADER = [
   '# commits against native descendant state, and that each known-bad hook-pack row names an open issue',
   '# (toolkit-hook-pack.cjs check-issues). It runs on every event, light runs included, so a fixed body',
   '# clears it without a new commit. Personal data and plain text are checked by the copied personal',
-  '# data guard and plain-text workflows, each its own required check. The tests-result job waits for',
-  '# the Toolkit Tests run on this commit and fails unless its tests job passed, so a failed test fails',
-  '# the required check too until the tests check is required on its own. Its condition names the jobs it',
-  '# needs, so the test jobs a light run skips do not skip it as well. The required validate job needs',
-  '# the gate, issue-closure and tests-result jobs and fails unless all three passed. It runs always(),',
-  '# so a cancelled run fails it: GitHub counts a skipped required check as passed. It only checks those',
-  '# results, because GitHub lets a running always() job finish after a cancel and the next run waits.',
+  '# data guard and plain-text workflows, and the test files by the Toolkit Tests workflow\'s tests job,',
+  '# each its own required check. The required validate job needs the gate and issue-closure jobs and',
+  '# fails unless both passed. It runs always(), so a cancelled run fails it: GitHub counts a skipped',
+  '# required check as passed. It only checks those results, because GitHub lets a running always() job',
+  '# finish after a cancel and the next run waits.',
   'jobs:',
 ].join('\n');
 
@@ -458,8 +432,6 @@ function workflowText(commands) {
     ISSUE_CLOSURE_JOB,
     '',
     gateJobText(commands),
-    '',
-    TESTS_RESULT_JOB,
     '',
     VALIDATE_JOB,
     '',
@@ -502,7 +474,7 @@ function workflowErrors(source) {
   const text = commands ? withPinUpdatesAccepted(raw, workflowText(commands)) : raw;
   const jobs = workflowJobs(text);
   if ([...jobs.keys()].join(',') !== JOB_ORDER.join(',')) errors.push(`validate.yml jobs must be exactly ${JOB_ORDER.join(', ')} in that order (found ${[...jobs.keys()].join(', ') || 'none'}); the test legs run in ${testsWorkflow.WORKFLOW_REL}`);
-  const pinned = [['route', ROUTE_JOB], ['tests-clock-ahead', CLOCK_AHEAD_JOB], ['hook-pack', HOOK_PACK_JOB], ['hook-pack-windows', HOOK_PACK_WINDOWS_JOB], ['issue-closure', ISSUE_CLOSURE_JOB], ['tests-result', TESTS_RESULT_JOB]];
+  const pinned = [['route', ROUTE_JOB], ['tests-clock-ahead', CLOCK_AHEAD_JOB], ['hook-pack', HOOK_PACK_JOB], ['hook-pack-windows', HOOK_PACK_WINDOWS_JOB], ['issue-closure', ISSUE_CLOSURE_JOB]];
   for (const [id, want] of pinned) {
     const job = jobs.get(id);
     if (job !== undefined && job !== want) errors.push(`the ${id} job differs from its pinned text`);
@@ -567,7 +539,6 @@ module.exports = Object.freeze({
   SKIPS_REL: engine.SKIPS_REL,
   SKIPS_SCHEMA: engine.SKIPS_SCHEMA,
   SYSTEMS,
-  TESTS_RESULT_COMMAND,
   TESTS_STEP,
   TESTS_VERIFY_COMMAND,
   TEST_JOBS,
