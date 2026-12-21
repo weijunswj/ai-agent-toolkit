@@ -245,7 +245,8 @@ test('the done line names each gate and the free build slots with the tasks to s
   assert.equal(done.error, null, done.error?.message);
   const line = done.result.done_line;
   assert.ok(line.includes('; open gate chats: #501 g1-501 (never started), #502 g1-502 (message it), #503 g2-503 (not reachable here), #511 g1-511 (never started); '), line);
-  assert.ok(line.includes('; build slots: 4 of 9 in use, 5 free: start #512, #513, #514, #515, #516 now; '), line);
+  // The four tasks at work keep their places first, lowest queue number first, for another conflict-free slice (#1808 row 181).
+  assert.ok(line.includes('; build slots: 4 of 9 in use, 5 free: start #501, #502, #503, #511 (each at work: another conflict-free slice beside its running one, as many as it has), then #512 now; '), line);
   assert.doesNotMatch(line, /desk-two|bbbbbbbbbbbb|local_/);
   const first = done.result.owed.find(entry => entry.startsWith('#501 G1 g1-501: ASSIGNED, assigned, never started: start it now with this same assignment, then run `node "'));
   assert.ok(first, done.result.owed.join('\n'));
@@ -256,7 +257,7 @@ test('the done line names each gate and the free build slots with the tasks to s
   const answered = fx.run([...printed(known)[0], '--json'], { ...placed, toolkitVersion: readers.GATE_COMPUTER_READERS_SINCE });
   assert.equal(answered.error, null, answered.error?.message);
   assert.ok(done.result.owed.includes('#510: its PR #900 is open: land it or give it its next gate before a new build.'), 'a PR that claims its task counts before any pass records it');
-  assert.ok(done.result.owed.at(-1).startsWith('Start #512, #513, #514, #515, #516 now: 5 build slots free'));
+  assert.ok(done.result.owed.at(-1).startsWith('Start #501, #502, #503, #511 (each at work: another conflict-free slice beside its running one, as many as it has), then #512 now: 5 build slots free'), done.result.owed.at(-1));
 });
 
 test('a numeric lane setting limits the starts, a full cap names none, and a ready pull request is landed, not rebuilt', () => {

@@ -81,11 +81,16 @@ function fixture({ live = 3, tier = 'RISKY', files = ['skills/example/scripts/a.
   fx.detail = (report, issue) => report.findings.find(row => row.code === 'MERGE_WAIT_IDLE' && row.issue === issue)?.detail;
   // What the turn-end check reads from the attention cache: the lanes in use, and the next task a free
   // lane takes, leaving out the task whose own PR waits (#6) and the tasks the sweep names to start stacked.
+  // `next` is the pick itself: a task at work keeps its place first, for another conflict-free slice beside its
+  // running one (#1808 row 181); `fresh` is the next task with nothing at work.
   fx.lanes = () => {
     const parent = fx.parent();
     const docs = new Map(parent.outcomes.map(outcome => [outcome.issue, store.read('child', outcome.issue).doc]));
     const board = new state.BoardFactsReader({ store, now: iso(START) }).facts(parent, docs);
-    return { inUse: state.lanesInUse(parent, docs, board), next: state.freeLanePick(parent, docs, board, { skip: new Set([6, ...fx.open('MERGE_WAIT_IDLE')]) }) };
+    const skip = new Set([6, ...fx.open('MERGE_WAIT_IDLE')]);
+    const pick = state.lanePickRow(parent, docs, board, { skip });
+    for (let row = pick; row?.more; row = state.lanePickRow(parent, docs, board, { skip })) skip.add(row.outcome.issue);
+    return { inUse: state.lanesInUse(parent, docs, board), next: pick?.outcome.issue ?? null, fresh: state.freeLanePick(parent, docs, board, { skip }) };
   };
   // The controller's chores the cache holds beside the lanes (laneChores).
   fx.chores = () => {
@@ -102,7 +107,7 @@ test('S2b.1 a RISKY ready PR waits for the owner with 3 gates at work: the sweep
   const fx = fixture();
   fx.pass();
   assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [10], 'the sweep counts no lanes');
-  assert.deepEqual(fx.lanes(), { inUse: 3, next: 9 });
+  assert.deepEqual(fx.lanes(), { inUse: 3, next: 1, fresh: 9 });
   assert.ok(state.netCallout(fx.parent().attention, START).entries.some(row => row.code === 'MERGE_WAIT_IDLE'), 'called out at once');
   assert.equal(state.FINDING_CODES.MERGE_WAIT_IDLE.ack_max_hours, 24, 'a deliberate pause may be acknowledged');
 });
@@ -172,7 +177,7 @@ test('S2b.7 a ready NORMAL PR the controller merges itself (task auto-merge on, 
 test('row 12 a parked reviewer takes no lane beside its builder: 4 builders at work, 4 lanes', () => {
   const fx = fixture({ reviewed: true });
   fx.pass();
-  assert.deepEqual(fx.lanes(), { inUse: 4, next: 9 });
+  assert.deepEqual(fx.lanes(), { inUse: 4, next: 1, fresh: 9 });
 });
 
 // G2 round 1 L8: a PR's tier is the higher of its verdict's and its files' (the repository's risk-tier
@@ -234,28 +239,33 @@ test('a finished task\'s leftover gate takes no lane, so a free lane is named; a
   assert.equal(full.lanes().inUse, 5, 'control: five gates at work');
   const finished = fixture({ live: 5, finished: [5] });
   finished.pass();
-  assert.deepEqual(finished.lanes(), { inUse: 4, next: 9 });
+  assert.deepEqual(finished.lanes(), { inUse: 4, next: 1, fresh: 9 });
   const quiet = fixture({ live: 5, quiet: [4, 5] });
   quiet.pass();
-  assert.deepEqual(quiet.lanes(), { inUse: 5, next: 9 }, 'the quiet gates still count');
+  assert.deepEqual(quiet.lanes(), { inUse: 5, next: 1, fresh: 9 }, 'the quiet gates still count');
   assert.deepEqual(quiet.chores(), { items: [{ issue: 4, kind: 'quiet' }, { issue: 5, kind: 'quiet' }], count: 2 }, 'confirming them is the controller\'s to-do');
 });
 
 // INT-TK421-1529: the pick takes tasks only, never a controller chore, and skips a task that is blocked,
-// waits, is finished or already has a live gate.
-test('the free-lane pick skips blocked, finished and live tasks and the tasks named elsewhere', () => {
+// waits or is finished. A task with a live gate keeps its place first, for another conflict-free slice beside its
+// running one (#1808 row 181, INT-TK1808-9).
+test('the free-lane pick takes a task at work first for another slice, and skips blocked, finished and waiting tasks and the tasks named elsewhere', () => {
   const fx = fixture();
   fx.pass();
   const parent = fx.parent();
   const docs = new Map(parent.outcomes.map(outcome => [outcome.issue, fx.store.read('child', outcome.issue).doc]));
   const board = new state.BoardFactsReader({ store: fx.store, now: iso(START) }).facts(parent, docs);
+  // #1 to #3 have live gates: each keeps its place, the lowest first, for another conflict-free slice.
+  assert.equal(state.freeLanePick(parent, docs, board), 1);
+  assert.equal(state.lanePickRow(parent, docs, board).more, true);
+  const atWork = [1, 2, 3];
   // #6 has no live gate (its PR waits) and the lowest queue number of those that can start; the turn-end check
   // leaves it out by its PR number.
-  assert.equal(state.freeLanePick(parent, docs, board), 6);
-  const skip = new Set([6]);
+  assert.equal(state.freeLanePick(parent, docs, board, { skip: new Set(atWork) }), 6);
+  const skip = new Set([...atWork, 6]);
   assert.equal(state.freeLanePick(parent, docs, board, { skip }), 9);
-  // #10 waits on #6 (after), so it is the stacked finding's, never the free lane's; #1 to #3 have live gates.
-  assert.equal(state.freeLanePick(parent, docs, board, { skip: new Set([6, 9]) }), null, 'a waiting task or one with a live gate is never picked');
+  // #10 waits on #6 (after), so it is the stacked finding's, never the free lane's.
+  assert.equal(state.freeLanePick(parent, docs, board, { skip: new Set([...atWork, 6, 9]) }), null, 'a waiting task is never picked');
   assert.equal(state.freeLanePick(parent, docs, board, { skip, blockedBy: issue => (issue === 9 ? [77] : []) }), null, 'a native blocked-by, when read, holds the task');
   docs.set(9, { ...docs.get(9), blockers: [{ kind: 'owner', text: 'waits for the owner' }] });
   assert.equal(state.freeLanePick(parent, docs, board, { skip }), null, 'a page blocker holds the task');
@@ -274,7 +284,7 @@ test('red-first: a returned gate\'s task takes no lane and a merge due is never 
   fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: 'Change.\n\nRefs #9', files: ['src/b.js'], createdAt: iso(START - 3600000) });
   fx.pass();
   assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [10], 'the sweep names only the stacked task');
-  assert.deepEqual(fx.lanes(), { inUse: 4, next: null }, 'the returned gate\'s task, #6 and the merge due #9 take none, and #9 is never the pick');
+  assert.deepEqual(fx.lanes(), { inUse: 4, next: 1, fresh: null }, 'the returned gate\'s task, #6 and the merge due #9 take none, and #9 is never the pick');
   assert.deepEqual(fx.chores(), { items: [{ issue: 3, kind: 'returned' }, { issue: 9, kind: 'merge' }], count: 2 });
 });
 

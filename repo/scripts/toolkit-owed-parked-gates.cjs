@@ -239,7 +239,10 @@ class ParkedGates {
         else if (outcome === null && started.length === 1 && this.#side.has(review.session)) add(key, `the recheck of ${named(numbers)}`, this.#freeId(base(numbers)), 'its first review is at work and nobody is parked in case it fails');
       }
     }
-    const pick = picks ? startPicks(lanes?.picks || [], { returning: lanes?.returning || [], lanesFree: Infinity, limit: 1 })[0]?.issue : null;
+    // The queue number alone orders the picks (INT-TK1808-10). A task with a chat at work keeps its place in them for
+    // another slice, which the controller judges at hand-out, so the first task with none at work is the one parked.
+    const running = new Set((lanes?.working || []).map(entry => entry.issue));
+    const pick = picks ? startPicks((lanes?.picks || []).filter(entry => !running.has(entry.issue)), { lanesFree: Infinity, limit: 1 })[0]?.issue : null;
     if (pick && !cover?.build(pick) && !this.#launches.some(item => (item.gate === 'G0' || item.gate === 'G1') && taskOf(item.assignment) === pick && !this.#gone(item))) {
       add(`next:${pick}`, `the next gate by queue number, #${pick}`, this.#freeId(`g1-${pick}`), 'nobody is parked for it (a G0 takes a g0 id)');
     }

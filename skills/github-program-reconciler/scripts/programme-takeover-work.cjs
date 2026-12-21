@@ -20,7 +20,6 @@ const attentionCache = require('./programme-attention-cache.cjs');
 const { GATE_COMPUTER_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
 const { QueueNumberReader } = require('./programme-number.cjs');
 const { dueText, problemText, startPicks } = require('./programme-queue-numbers.cjs');
-const { returning } = require('./programme-lane-home.cjs');
 
 const HOSTS = Object.freeze(JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', '..', 'repo', 'contracts', 'controller-kernel', 'gate-hosts.json'), 'utf8')).hosts);
 const hostOf = host => (host && Object.hasOwn(HOSTS, host) ? HOSTS[host] : null);
@@ -47,24 +46,21 @@ function launchComputer(context, host, deps = {}) {
   return { id, ...(name ? { name } : {}) };
 }
 
-// The next tasks to start, lowest queue number first: [{ issue, pr }], pr the task's own open pull request or null.
-// One per build slot (landing-route.cjs OPEN_PR_CAP) of every task, and as many of the tasks a lent lane goes back to
-// (programme-lane-home.cjs returning), which come first when lanes are short: at most twice the cap, the size the
-// turn-end check's cache keeps (programme-attention-cache.cjs LANE_PICKS; programme.cjs laneFacts). `unreadable`
-// tasks are never picked: nothing says whether one is at work.
+// Where the free lanes go, lowest queue number first (state.freeLanePick, INT-TK1808-9, -10): [{ issue, pr, more }], pr
+// the task's own open pull request or null, `more` true for a task with live work, whose lane is for another
+// conflict-free slice beside its running one. The queue number alone orders them: no lane goes back to a home. One
+// per build slot (landing-route.cjs OPEN_PR_CAP), within the size the turn-end check's cache keeps
+// (programme-attention-cache.cjs LANE_PICKS; programme.cjs laneFacts). `unreadable` tasks are never picked: nothing
+// says whether one is at work.
 function lanePicks(parent, docs, board, unreadable = []) {
   const { OPEN_PR_CAP: slots } = require('./landing-route.cjs');
   const picks = [];
-  const back = new Set(returning(board.lanes));
   const skip = new Set(unreadable);
-  const left = { any: slots, back: slots };
-  for (let next = state.freeLanePick(parent, docs, board, { skip }); next !== null && (left.any > 0 || left.back > 0); next = state.freeLanePick(parent, docs, board, { skip })) {
+  for (let row = state.lanePickRow(parent, docs, board, { skip }); row && picks.length < slots; row = state.lanePickRow(parent, docs, board, { skip })) {
+    const next = row.outcome.issue;
     skip.add(next);
-    if (left.any <= 0 && !back.has(next)) continue;
-    left.any -= 1;
-    if (back.has(next)) left.back -= 1;
     const pr = docs.get(next)?.pr;
-    picks.push({ issue: next, pr: pr?.state === 'OPEN' && Number.isSafeInteger(pr.number) ? pr.number : null });
+    picks.push({ issue: next, pr: pr?.state === 'OPEN' && Number.isSafeInteger(pr.number) ? pr.number : null, more: row.more });
   }
   return picks;
 }
@@ -222,9 +218,11 @@ class TakeoverWork {
     // recorded yet. Another account's pull request claims none (own-account.cjs).
     const ready = new Set(open.filter(pr => !pr.draft).map(pr => pr.number));
     const claims = state.referencedIssues(open, { repository: this.repository, account, recorded: recordedOn(issue => docs.get(issue)) });
-    const picks = lanePicks(parent, docs, board, unreadable).map(({ issue, pr }) => ({ issue, pr: [pr, ...(claims.get(issue) || [])].find(number => ready.has(number)) || null }));
-    const start = startPicks(picks.filter(pick => !pick.pr), { returning: returning(board.lanes), lanesFree: lanesFree ?? Infinity, limit: free }).map(pick => pick.issue);
-    return { cap, in_use: inUse, waits: load.waits, unreadable, account_unread: !account.known, free, lanes_free: lanesFree, start, land: picks.filter(pick => pick.pr).slice(0, cap) };
+    // A task with live work keeps its place for another conflict-free slice; its own pull request is its running cycle, never one to land first.
+    const picks = lanePicks(parent, docs, board, unreadable).map(({ issue, pr, more }) => ({ issue, more, pr: more ? null : [pr, ...(claims.get(issue) || [])].find(number => ready.has(number)) || null }));
+    const chosen = startPicks(picks.filter(pick => !pick.pr), { lanesFree: lanesFree ?? Infinity, limit: free });
+    return { cap, in_use: inUse, waits: load.waits, unreadable, account_unread: !account.known, free, lanes_free: lanesFree, start: chosen.map(pick => pick.issue), more: chosen.filter(pick => pick.more).map(pick => pick.issue),
+      land: picks.filter(pick => pick.pr).slice(0, cap).map(({ issue, pr }) => ({ issue, pr })) };
   }
 }
 
@@ -235,7 +233,20 @@ function slotsLine({ slots, unread }) {
   const used = `build slots: ${slots.in_use} of ${slots.cap} in use${notes.length ? ` (${notes.join('; ')})` : ''}${require('./landing-route.cjs').waitsNote(slots)}`;
   if (!slots.free) return used;
   const short = slots.lanes_free !== null && slots.lanes_free < slots.free ? ` (${plural(slots.lanes_free, 'live lane')} free)` : '';
-  return `${used}, ${slots.free} free${short}: ${slots.start.length ? `start ${refs(slots.start)} now` : 'no task with a queue number can start'}`;
+  return `${used}, ${slots.free} free${short}: ${slots.start.length ? `start ${fillText(slots)} now` : 'no task with a queue number can start'}`;
+}
+
+// The starts in queue order, each run of tasks with live work marked once as lanes for another conflict-free slice
+// beside their running ones (INT-TK1808-9): "#a, #b (each at work: another conflict-free slice beside its running one,
+// as many as it has), then #c, #d". With no task at work it is the plain list "#c, #d".
+function fillText({ start, more = [] }) {
+  const runs = [];
+  for (const issue of start) {
+    const atWork = more.includes(issue);
+    if (runs.at(-1)?.atWork === atWork) runs.at(-1).issues.push(issue);
+    else runs.push({ atWork, issues: [issue] });
+  }
+  return runs.map(({ atWork, issues }) => `${refs(issues)}${atWork ? ` (${issues.length === 1 ? 'at work' : 'each at work'}: another conflict-free slice beside its running one, as many as it has)` : ''}`).join(', then ');
 }
 
 // The open gate chats in one line for the done line: "none" only when every document was read.
@@ -263,7 +274,7 @@ function owedLines(work, { controller, commands, seen }) {
     ...work.gates.map(gate => `${gate.line()}: ${gate.step(controller, commands, seen)}`),
     ...(work.unread.slots ? [`The free build slots were not read (${work.unread.slots}): take the next tasks from ${commands.read('show --parent --queue')} (assign refuses a build past the cap)`] : []),
     ...(work.slots ? work.slots.land.map(pick => `#${pick.issue}: its PR #${pick.pr} is open: land it or give it its next gate before a new build.`) : []),
-    ...(work.slots?.start.length ? [`Start ${refs(work.slots.start)} now: ${plural(work.slots.free, 'build slot')} free, and a free slot never waits for an owner message.`] : [])];
+    ...(work.slots?.start.length ? [`Start ${fillText(work.slots)} now: ${plural(work.slots.free, 'build slot')} free, and a free slot never waits for an owner message.`] : [])];
 }
 
 // The builder chats at work on this computer that no gate record names (toolkit-gate-chats.cjs unrecorded),
