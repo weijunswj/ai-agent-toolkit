@@ -486,7 +486,7 @@ function openContext(args, deps = {}) {
   } }) : base;
   // Every content write a command sends from this computer is counted, so the painter holds its pages before
   // GitHub's hourly content limit (programme-row-paint.cjs ContentWrites).
-  const contentWrites = contentWritesOf(cloud, deps);
+  const contentWrites = ContentWrites.onThisComputer(cloud, deps);
   const transport = contentWrites ? contentWrites.counting(beating) : beating;
   const repository = state.bindRepository({ transport, originUrl, binding });
   const version = deps.toolkitVersion === undefined ? toolkitVersion() : deps.toolkitVersion;
@@ -550,15 +550,6 @@ function setupParent(doc, context, deps) {
     const result = context.store.write('parent', number, doc, { sha: null, previous: null });
     return writeResult('parent', number, result, { prefix: context.binding.writer_prefix, session: state.SETUP_HOLDER });
   } finally { lock.release(); }
-}
-
-// This computer's count of content writes to GitHub (programme-row-paint.cjs ContentWrites), one for every
-// repository, since GitHub's limit is the signed-in account's. None in the cloud sweep, which writes with the
-// governance App's tokens under their own limit, nor in a test that supplies the origin and no count file.
-function contentWritesOf(cloud, deps = {}) {
-  if (cloud || (deps.originUrl && !deps.contentWritesFile)) return null;
-  const file = deps.contentWritesFile || path.join(deps.home || os.homedir(), '.ai-agent-toolkit', 'user-state', 'programme-content-writes.log');
-  return new ContentWrites({ file, now: () => (deps.now ? Date.parse(deps.now()) : Date.now()) });
 }
 
 // This computer's copy of the public state branch's checkpoint. Tests that bring their own GitHub (an

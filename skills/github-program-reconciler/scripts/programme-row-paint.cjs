@@ -36,6 +36,7 @@
 // stops its own command with GitHub's answer, so nothing is lost, and the same command run again later goes through.
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const state = require('./programme-state.cjs');
 const { byNumber } = require('./programme-queue-numbers.cjs');
@@ -151,6 +152,15 @@ class ContentWrites {
   constructor({ file, now = () => Date.now() }) {
     this.file = file;
     this.now = now;
+  }
+
+  // This computer's count for a programme command, one for every repository, since GitHub's limit is the signed-in
+  // account's. None in the cloud sweep (`cloud`), which writes with the governance App's tokens under their own
+  // limit, nor in a test that supplies the origin and no count file (`deps.contentWritesFile`).
+  static onThisComputer(cloud, deps = {}) {
+    if (cloud || (deps.originUrl && !deps.contentWritesFile)) return null;
+    const file = deps.contentWritesFile || path.join(deps.home || os.homedir(), '.ai-agent-toolkit', 'user-state', 'programme-content-writes.log');
+    return new ContentWrites({ file, now: () => (deps.now ? Date.parse(deps.now()) : Date.now()) });
   }
 
   // Whether a request is a content write: any request but a read, a GraphQL query being a read and a mutation not.
