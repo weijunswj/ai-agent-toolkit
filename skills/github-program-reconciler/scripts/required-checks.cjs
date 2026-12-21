@@ -83,15 +83,30 @@ const RUNS_REFUSED_CODE = 'CHECKS_NEED_ACTIONS_READ';
 const RUNS_REFUSED = `GitHub refused the workflow runs at the head, or gave none beside its GitHub Actions check runs; they say which workflow made each check run, and the token needs the ${RUNS_PERMISSION} permission. No check reads as passed or done without them.`;
 const RATE_LIMIT = /rate limit/i;
 
-// How a failed REST read of the workflow runs reads, from the answer GitHub gave ({ status, message,
-// headers }; `gh` gives the status and message on stderr, without headers): 'rate-limited' for a 429, or
-// a 403 whose message names a rate limit (primary or secondary) or whose headers show the limit spent
-// (x-ratelimit-remaining 0) or ask to retry later (retry-after); 'refused' for any other 403 or 404 (the
-// token may not read the runs); else 'failed'.
-function runsReadFailure(answer) {
+// Whether GitHub refused a request under a rate limit, primary or secondary, from the answer it gave
+// ({ status, message, headers, errors }; `gh` gives the status and message on stderr, without headers).
+// GitHub's REST and GraphQL rate-limit docs: a primary limit answers 403 or 429 with x-ratelimit-remaining
+// 0 (GraphQL: 200 with an error and x-ratelimit-remaining 0); a secondary limit answers 403 or 429 (GraphQL:
+// 200 or 403) with a message that names it, sometimes with retry-after. So: a 429; a 403 whose message
+// names a rate limit or whose headers show the limit spent or ask to retry later; or a GraphQL 200 whose
+// errors name one (type RATE_LIMITED, or the message) or come with the limit spent. Any other 403 is a
+// permission refusal.
+function rateLimited(answer) {
   const status = Number(answer?.status);
   const headers = answer?.headers || {};
-  if (status === 429 || (status === 403 && (RATE_LIMIT.test(String(answer?.message || '')) || String(headers['x-ratelimit-remaining'] ?? '') === '0' || headers['retry-after'] !== undefined))) return 'rate-limited';
+  const spent = String(headers['x-ratelimit-remaining'] ?? '') === '0';
+  if (status === 429) return true;
+  if (status === 403) return RATE_LIMIT.test(String(answer?.message || '')) || spent || headers['retry-after'] !== undefined;
+  const errors = Array.isArray(answer?.errors) ? answer.errors : [];
+  return status === 200 && errors.length > 0 && (spent || errors.some(error => error?.type === 'RATE_LIMITED' || RATE_LIMIT.test(String(error?.message || ''))));
+}
+
+// How a failed REST read of the workflow runs reads, from the answer GitHub gave: 'rate-limited' when
+// GitHub refused it under a rate limit (rateLimited); 'refused' for any other 403 or 404 (the token may
+// not read the runs); else 'failed'.
+function runsReadFailure(answer) {
+  if (rateLimited(answer)) return 'rate-limited';
+  const status = Number(answer?.status);
   return status === 403 || status === 404 ? 'refused' : 'failed';
 }
 
@@ -290,5 +305,5 @@ function evaluate({ head, rollupOid, contexts = [], complete = true, required = 
   return { state, required_total: names.length, required_passed: named('passed').length, at_head: head, missing, failing, pending, unknown, reason: null };
 }
 
-module.exports = Object.freeze({ ACTIONS_APP, ROLLUP_CHECK_RUN, RUNS_PERMISSION, RUNS_REFUSED, RUNS_REFUSED_CODE, checkResult, checkResults, contextName, evaluate, fromRest, fromRollup, readRest, REQUIRED_WORKFLOW,
+module.exports = Object.freeze({ ACTIONS_APP, ROLLUP_CHECK_RUN, RUNS_PERMISSION, RUNS_REFUSED, RUNS_REFUSED_CODE, checkResult, checkResults, contextName, evaluate, fromRest, fromRollup, rateLimited, readRest, REQUIRED_WORKFLOW,
   runsHidden, runsReadError, runsReadFailure, runsRefused, stopIfRunsHidden });

@@ -741,6 +741,11 @@ const END_RESERVE_MS = 60 * 1000;
 // already in flight; checks cannot cancel such a request.
 const QUEUE_RESERVE_MS = 2 * END_RESERVE_MS;
 const AGAIN_RESERVE_MS = 6 * 60 * 1000;
+// The programme page's drawings in one pass: the first, and one more each time a controller write lands
+// in the short window between its write intent and its edit (the pass catches up on the newer stored
+// documents). With two, writes in both windows of a pass kept the page skipped until a quiet pass; past
+// this many the page is skipped (never drawn over) and the next pass draws it.
+const PAGE_DRAWINGS = 3;
 // Task pages re-laid (hand-written text moved, with a saved copy each) in one pass.
 const MAX_RELAYS_PER_PASS = 10;
 // A started task (shown NOW) with no moving PR, no live gate session and no holder counts as idle once its
@@ -11726,9 +11731,9 @@ class Reconciler {
       if (stored.parent && stored.parent.revision > parentDoc.revision) guard();
       return true;
     };
-    // The programme page's one more drawing, set when it moved under the write (parentPage).
+    // The programme page's next drawing, set when it moved under the write (parentPage).
     let parentAgain = null;
-    const parentPage = (effect, body, version, currentBody, redraw, again = false) => {
+    const parentPage = (effect, body, version, currentBody, redraw, drawing = 1) => {
       let login = null;
       // Whether this run leaves the bot's archive alone (archiveReadOnly), settled on the first read of
       // the page so a part detached during this pass does not change it. Such a run posts and edits no
@@ -11971,8 +11976,9 @@ class Reconciler {
         }
         const latest = this.reader.issue(parentNumber);
         const ahead = latest && aheadOf(parentNumber, latest.body);
-        // A controller write that landed while the intent was recorded: drawn once more from it.
-        if (ahead && !again && catchUp(latest.body)) { parentAgain = () => drawParent(effect, redraw(), version, redraw, true); return { outcome: 'AGAIN' }; }
+        // A controller write that landed while the intent was recorded: drawn once more from it, up to
+        // PAGE_DRAWINGS drawings in all, so writes in more than one drawing's window still reach the page.
+        if (ahead && drawing < PAGE_DRAWINGS && catchUp(latest.body)) { parentAgain = () => drawParent(effect, redraw(), version, redraw, drawing + 1); return { outcome: 'AGAIN' }; }
         if (ahead) return { outcome: 'SKIPPED', detail: ahead };
         if (pageMoved(parentNumber, latest, before)) return { outcome: 'NOT_DONE', code: 'BODY_MOVED', detail: 'The issue changed immediately before the write.' };
         guard();
@@ -11981,8 +11987,8 @@ class Reconciler {
         return drawn;
       });
     };
-    const drawParent = (effect, { body, currentBody }, version, redraw, again = false) => {
-      try { parentPage(effect, body, version, currentBody, redraw, again); }
+    const drawParent = (effect, { body, currentBody }, version, redraw, drawing = 1) => {
+      try { parentPage(effect, body, version, currentBody, redraw, drawing); }
       catch (error) {
         if (!error.code || STOPS_PASS.has(error.code)) throw error;
         if (error.code === 'PAGE_AHEAD') { record(effect, 'SKIPPED', error.message); return; }
@@ -12179,7 +12185,7 @@ class Reconciler {
       }
 
       flush();
-      if (parentAgain) { const again = parentAgain; parentAgain = null; again(); flush(); }
+      while (parentAgain) { const again = parentAgain; parentAgain = null; again(); flush(); }
     };
     recordStopped();
     if (!this.pass.stopped) this.pass.phaseAt('page', 1);
