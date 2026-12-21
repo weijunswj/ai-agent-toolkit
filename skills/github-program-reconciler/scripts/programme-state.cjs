@@ -5140,6 +5140,20 @@ function ghFailure(response, what) {
   return new ProgrammeError('GH_FAILED', `${what} failed (${response.status}): ${response.json?.message || 'no message'}`, { status: response.status });
 }
 
+// A write the store refuses for good, which no retry clears, by GitHub's status and words: an archived store
+// (403), a store or branch that is gone or hidden from this account (404), a branch rule that takes changes
+// only through pull requests (409 or 422), or another refusal of this account (403 that is not GitHub's rate
+// limit, which passes by itself). Null for any other answer, a write that lost a race (409) included.
+function storeRefusal(response, docPath) {
+  const text = String(response.json?.message || '');
+  const refused = (code, why) => new ProgrammeError(code, `Writing ${docPath} was refused (${response.status}): ${why}.`, { status: response.status });
+  if (response.status === 403 && /archived/i.test(text)) return refused('STORE_ARCHIVED', 'the store is archived, so it is read-only');
+  if (response.status === 403 && !/rate limit/i.test(text)) return refused('STORE_WRITE_REFUSED', 'GitHub refused this account\'s write');
+  if (response.status === 404) return refused('STORE_MISSING', 'the store or its branch was not found');
+  if ([409, 422].includes(response.status) && /rule violation|protected branch|through a pull request/i.test(text)) return refused('STORE_BRANCH_RULE', 'a branch rule refuses direct writes');
+  return null;
+}
+
 // Reads and compare-and-swap writes of state documents in a private GitHub repository (store kind
 // `github`), through the Contents API.
 const PAGE_COPY_SCHEMA = 'toolkit.programme-page-copy.v1';
@@ -5545,7 +5559,7 @@ class StateStore {
     const response = this.transport.request('PUT', this.encodedContents(docPath), {
       message: `programme page copy: issue-${issue} ${digest.slice(0, 12)}`, content: Buffer.from(text, 'utf8').toString('base64'), branch: this.store.branch,
     });
-    if (!okStatus(response.status)) throw ghFailure(response, `Writing ${docPath}`);
+    if (!okStatus(response.status)) throw storeRefusal(response, docPath) || ghFailure(response, `Writing ${docPath}`);
     this.writes += 1;
     const commit = response.json?.commit?.sha;
     if (!commit || this.readCopyText(docPath, commit) !== text) throw new ProgrammeError('STATE_READBACK_MISMATCH', `${docPath} did not read back as written.`);
@@ -5587,6 +5601,8 @@ class StateStore {
     // A request that timed out on GitHub's side (408) is no answer about the write.
     if (response.status >= 400 && response.status < 500 && response.status !== 408) put.refused = true;
     if (okStatus(response.status)) put.commit = response.json?.commit?.sha || null;
+    const refused = storeRefusal(response, docPath);
+    if (refused) throw refused;
     if (response.status === 409 || (response.status === 422 && !sha)) {
       this.ownWrites.delete(docPath);
       throw new ProgrammeError('STATE_CONFLICT', `${docPath} moved since it was read.`, { status: response.status });
