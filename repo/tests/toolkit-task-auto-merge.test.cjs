@@ -749,6 +749,31 @@ test('hold: with yes, a programme file pull request that only raises min_toolkit
   }
 });
 
+// Row 101 of #1807: PR 2226 (acorn 8.19.0 to 8.19.2, opened by Dependabot) merged on a plain
+// `gh pr merge` with no merge card, though the binding holds acorn (`dependency_updates.hold`).
+test(`${HOST}: hold: with yes, a Dependabot update of a held package waits for the merge card; another package lands`, t => {
+  const ctx = context(t, HOST);
+  const FILE = '.github/toolkit-programme.json';
+  const current = binding({ task_prs: { auto_merge: 'after-gates' }, dependency_updates: { auto_merge: 'patch-minor', github_actions: 'owner', hold: ['acorn'] } });
+  const pkg = (acorn, pico) => `${JSON.stringify({ name: 'a', version: '1.0.0', devDependencies: { acorn, picomatch: pico } }, null, 2)}\n`;
+  git(ctx.repo, ['checkout', '-q', '-b', 'held', ctx.main]);
+  commit(ctx.repo, FILE, `${JSON.stringify(current, null, 2)}\n`);
+  ctx.main = commit(ctx.repo, 'package.json', pkg('8.19.0', '4.0.2'));
+  git(ctx.repo, ['update-ref', 'refs/remotes/origin/main', ctx.main]);
+  merged(ctx, current);
+  const acorn = commit(ctx.repo, 'package.json', pkg('8.19.2', '4.0.2'));
+  git(ctx.repo, ['checkout', '-q', '-b', 'other', ctx.main]);
+  const other = commit(ctx.repo, 'package.json', pkg('8.19.0', '4.0.3'));
+  const session = userSession(ctx);
+  Object.assign(ctx, { opener: 'dependabot[bot]', openerType: 'Bot' });
+  ctx.prHead = acorn;
+  const refused = decide(ctx, bash(ctx, `gh pr merge 7 --merge --match-head-commit ${acorn}`, session))?.deny || '';
+  assert.match(refused, /owner\/a#7 updates a package the programme binding holds for the user's merge \(package\.json: an update of acorn, a package the programme binding holds for the owner's merge \(dependency_updates\.hold\)\)/);
+  assert.match(refused, /type, as plain text/, 'the refusal asks the owner, as for a merge-rules change');
+  ctx.prHead = other;
+  assert.equal(decide(ctx, bash(ctx, `gh pr merge 7 --merge --match-head-commit ${other}`, session)), null, 'an update of a package that is not held lands on the standing answer');
+});
+
 test(`${HOST}: governance reports the repository switch, and the upgrade line when it is not set`, t => {
   const conformance = require('../scripts/toolkit-governance-conformance.cjs');
   const ctx = context(t, HOST);
