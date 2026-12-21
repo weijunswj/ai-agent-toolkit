@@ -58,11 +58,20 @@ const JOB_ORDER = Object.freeze(['route', ...TEST_JOBS, 'issue-closure', 'gate',
 // The hook-pack groups: each matrix member runs the families joined by +.
 const HOOK_PACK_LINUX_GROUPS = Object.freeze(['attribution+env-edit+fault-stall', 'closure-matrix+closure-powershell+closure-shell+fault+governance+governance-session+owner-replies', 'fault-stall-screen', 'gate-chat+issue-closure+merge+merge-auto+merge-launch+merge-sequence+push']);
 const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+env-edit+issue-closure', 'closure-matrix', 'closure-powershell+governance-session', 'closure-shell+owner-replies', 'fault+gate-chat+merge-auto+merge-launch', 'fault-stall', 'fault-stall-screen', 'governance', 'merge', 'merge-sequence', 'push']);
+// GitHub cuts a check name after this many characters (97 and "..."), and a cut name is no longer the
+// job's, so every job a light run reuses has a name that stays whole (checkNameErrors).
+const MAX_CHECK_NAME = 100;
+// A hook-pack group's name in its check: its first family and how many more it runs. A family is in one
+// group per system, so each member of a job has a name of its own.
+function hookPackGroupName(group) {
+  const [first, ...more] = group.split('+');
+  return more.length ? `${first} and ${more.length} more` : first;
+}
 // The prefix of the clock-ahead job's summary artifact, which names the commit a validate run tested.
 const CLOCK_AHEAD_SUMMARY = 'clock-ahead-summary';
 
 // The two workflows the light route serves (ci-validate-route.cjs): the file, the check runs each of
-// its reusable jobs reports in a run that ran it (a matrix job adds its value in brackets), and the
+// its reusable jobs reports in a run that ran it (a matrix job adds its member in brackets), and the
 // artifact prefixes whose `<prefix>-attempt-<n>-<commit>` names say which commit that run tested.
 const WORKFLOWS = Object.freeze({
   validate: Object.freeze({
@@ -70,8 +79,8 @@ const WORKFLOWS = Object.freeze({
     name: 'Validate',
     checkNames: () => ({
       'tests-clock-ahead': ['tests-clock-ahead'],
-      'hook-pack': HOOK_PACK_LINUX_GROUPS.map((group) => `hook-pack (${group})`),
-      'hook-pack-windows': HOOK_PACK_WINDOWS_GROUPS.map((group) => `hook-pack-windows (${group})`),
+      'hook-pack': HOOK_PACK_LINUX_GROUPS.map((group) => `hook-pack (${hookPackGroupName(group)})`),
+      'hook-pack-windows': HOOK_PACK_WINDOWS_GROUPS.map((group) => `hook-pack-windows (${hookPackGroupName(group)})`),
     }),
     artifactPrefixes: () => [CLOCK_AHEAD_SUMMARY],
   }),
@@ -106,7 +115,7 @@ function verifyCiSummaries(options) {
 const TESTS_VERIFY_COMMAND = 'node repo/scripts/run-tests.cjs --verify-ci "$RUNNER_TEMP/test-summaries"';
 const GATE_VERIFY_COMMAND = 'node repo/scripts/run-tests.cjs --verify-jobs gate';
 const VERIFY_COMMAND = 'node repo/scripts/run-tests.cjs --verify-jobs validate';
-const TESTS_RESULT_COMMAND = 'node repo/scripts/ci-validate-route.cjs tests-result';
+const TESTS_RESULT_COMMAND = 'node repo/scripts/ci-tests-result.cjs toolkit-tests.yml';
 const GATE_STEP = 'Run validation';
 const TESTS_STEP = 'Check the test legs';
 const ROUTE_COMMAND = 'node repo/scripts/ci-validate-route.cjs route validate';
@@ -195,19 +204,22 @@ const CLOCK_AHEAD_JOB = [
 // every job waits for one of the account's 20 concurrent runner slots. Windows starts its hooks far
 // more slowly, so it has more groups. A slow runner takes up to 1.4 times the usual time, so a
 // group's usual time stays well under its budget: 360 seconds on Linux, 420 on Windows. A group
-// joins its families with + (a comma would split the YAML flow list, and PowerShell would split an
+// joins its families with + (PowerShell would split an
 // unquoted comma list into an array); the value is quoted so the shell passes one word.
-// Both jobs are required, and fail-fast stays off for every group.
+// Both jobs are required, and fail-fast stays off for every group. The job's name holds the group's short
+// name, since a name with every family in it is cut (MAX_CHECK_NAME).
 function hookPackJob(name, runsOn, groups, budgetSeconds) {
   return [
     `  ${name}:`,
+    `    name: ${name} (\${{ matrix.pack.name }})`,
     ...SKIPPED_ON_LIGHT,
     `    runs-on: ${runsOn}`,
     '    timeout-minutes: 15',
     '    strategy:',
     '      fail-fast: false',
     '      matrix:',
-    `        families: [${groups.join(', ')}]`,
+    '        pack:',
+    ...groups.flatMap((group) => [`          - name: ${hookPackGroupName(group)}`, `            families: ${group}`]),
     '    steps:',
     ...CHECKOUT_STEP,
     '',
@@ -215,7 +227,7 @@ function hookPackJob(name, runsOn, groups, budgetSeconds) {
     '        run: npm ci --ignore-scripts',
     '',
     '      - name: Run the hook pack',
-    `        run: node repo/scripts/toolkit-hook-pack.cjs run --family "\${{ matrix.families }}" --budget-seconds ${budgetSeconds}`,
+    `        run: node repo/scripts/toolkit-hook-pack.cjs run --family "\${{ matrix.pack.families }}" --budget-seconds ${budgetSeconds}`,
   ].join('\n');
 }
 
@@ -225,6 +237,14 @@ const HOOK_PACK_WINDOWS_JOB = hookPackJob('hook-pack-windows', 'windows-latest',
 // The check run names each reusable job of a workflow reports in a run that ran it, by job.
 function testJobCheckNames(manifest, workflow = 'validate') {
   return WORKFLOWS[workflow].checkNames(manifest);
+}
+
+// The reusable jobs' check names GitHub would cut: the route would never find such a job in an earlier run,
+// so every title or body edit would run all of the workflow's jobs again.
+function checkNameErrors(manifest, workflows = Object.values(WORKFLOWS)) {
+  return workflows.flatMap((workflow) => Object.values(workflow.checkNames(manifest)).flat()
+    .filter((name) => name.length > MAX_CHECK_NAME)
+    .map((name) => `the ${workflow.name} job name "${name}" has ${name.length} characters; GitHub cuts a name after ${MAX_CHECK_NAME}, so no title or body edit could reuse a run: shorten it`));
 }
 
 const ISSUE_CLOSURE_JOB = [
@@ -522,6 +542,8 @@ function ciWorkflowErrors(root = ROOT) {
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   const errors = text === undefined ? [`${WORKFLOWS.validate.path} is missing`] : workflowErrors(text);
   errors.push(...testsWorkflow.checkoutErrors(root));
+  try { errors.push(...checkNameErrors(engine.loadManifest(root))); }
+  catch (error) { errors.push(`the job names could not be checked: ${error.message}`); }
   return errors;
 }
 
@@ -529,6 +551,7 @@ module.exports = Object.freeze({
   CLOCK_AHEAD_SUMMARY,
   ENGINE_COMMAND,
   MANIFEST_REL: engine.MANIFEST_REL,
+  MAX_CHECK_NAME,
   UNCLAIMED_IGNORES_REL,
   MANIFEST_SCHEMA: engine.MANIFEST_SCHEMA,
   ROOT,
@@ -555,6 +578,7 @@ module.exports = Object.freeze({
   affectedTestFiles: engine.affectedTestFiles,
   touchedTestFiles: engine.touchedTestFiles,
   assertManifest: engine.assertManifest,
+  checkNameErrors,
   ciWorkflowErrors,
   discoverTestFiles,
   estimateShardSeconds: engine.estimateShardSeconds,

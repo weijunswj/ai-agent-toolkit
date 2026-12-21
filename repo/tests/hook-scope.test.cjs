@@ -9,6 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
+const hostile = require('./support/hostile-inputs.cjs');
 const { SCOPE, check, inventory, ownerGraph, readScope } = require('../scripts/check-hook-scope.cjs');
 const { TreeReader, dataPathsOf, edgesOf } = require('../scripts/toolkit-hook-graph.cjs');
 
@@ -621,26 +622,16 @@ test('the scripts a declared launch spec names are in its loads', t => {
 });
 
 // The walk over the real hooks runs on every standing merge and in every hook pack merge row, so it
-// stays near the time of a plain scan of the same files (it was about 6 scans before the second
-// hook-graph review's forms, then about 12). Each walk runs between two scans and is measured against
-// their mean, and the test takes the median of those ratios, so load from other processes slows both
-// sides of a ratio alike and a burst lands in one ratio, not in the result.
+// stays near the cost of a plain scan of the same files (it was about 6 scans before the second
+// hook-graph review's forms, then about 12), measured as work against those scans, so load changes nothing.
 test('the hook graph walk over the real hooks stays within a few plain scans of the same files', () => {
   const { ownerReach } = require('../scripts/toolkit-hook-graph.cjs');
   const texts = [...ownerReach(new TreeReader(ROOT)).nodes.keys()].map(rel => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8'));
-  const timed = run => { const start = performance.now(); run(); return performance.now() - start; };
-  const scan = () => texts.reduce((count, text) => count + text.match(/[\w$]+|\S/g).length, 0);
-  const ratios = [];
-  for (let round = 0; round < WALK_PAIRS; round += 1) {
-    const before = timed(scan);
-    const walk = timed(() => ownerReach(new TreeReader(ROOT)));
-    ratios.push(walk / ((before + timed(scan)) / 2));
-  }
-  const median = [...ratios].sort((a, b) => a - b)[Math.floor(WALK_PAIRS / 2)];
-  assert.ok(median <= WALK_SCANS, `the walk took a median of ${median.toFixed(1)} scans over ${WALK_PAIRS} paired rounds (${ratios.map(ratio => ratio.toFixed(1)).join(', ')}; budget ${WALK_SCANS})`);
+  const scan = text => text.match(/[\w$]+|\S/g).length;
+  const walk = hostile.pace(() => ownerReach(new TreeReader(ROOT)), texts.join('\n'), { maxPasses: WALK_SCANS, pass: scan });
+  assert.ok(walk.ok, walk.message);
 });
 const WALK_SCANS = 7;
-const WALK_PAIRS = 7;
 
 test('a boundary is not walked, and a tracked hooks.json no harness lists fails', t => {
   const files = { 'repo/scripts/c.cjs': ENTRY('./updater.cjs'), 'repo/scripts/x.cjs': ENTRY('./updater.cjs'), 'repo/scripts/updater.cjs': ENTRY('./inner.cjs'), 'repo/scripts/inner.cjs': "'use strict';\nconst SHELLS = ['Bash'];\n" };

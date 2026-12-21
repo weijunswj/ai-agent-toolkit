@@ -104,7 +104,7 @@ test('the controller\'s turn end reads the result while it lasts, shown before o
   const before = pc.record.current(fx.repo);
   assert.equal(slowCi.gainText(before), 'acme/app\'s CI would gain from shards: CI / Validate app took up to 48 min with no sharding; about 5 shards would bring it near 10 min (142 tracked test files); CI / Tests (1) took 15 min and CI / Tests (2) 5 min, so its shards are lopsided');
   assert.ok(pc.record.note(fx.repo), 'reading it there does not use the session start\'s line up');
-  assert.equal(pc.record.current(fx.repo).result, before.result, 'and a session start does not hide it');
+  assert.deepEqual(pc.record.current(fx.repo), before, 'and a session start does not hide it');
   pc.record.record(fx.repo, report());
   assert.equal(pc.record.current(fx.repo), null, 'gone once CI is fixed');
 });
@@ -124,6 +124,26 @@ test('quiet until the result changes: new times or shard counts say nothing, a n
   assert.equal(pc.record.note(fx.repo), null, 'a result with no finding gives no line');
   pc.record.record(fx.repo, report({ ...SHARDS, facts: { ...SHARDS.facts, job: 'CI / Integration' } }));
   assert.ok(pc.record.note(fx.repo), 'the finding coming back after it cleared is new again');
+});
+
+// Red before: the slowest leg's name was part of the result, so the same split was a new result whenever another leg was slower.
+test('lopsided shards are one finding whichever leg is slowest, on each system', (t) => {
+  const fx = checkout(t);
+  const pc = computer(fx);
+  const split = (slow, fast, slowSeconds = 900) => ({ ...LOPSIDED, facts: { slow, slow_seconds: slowSeconds, fast, fast_seconds: 300 } });
+  const keys = () => slowCi.turnEndEntries(pc.record.current(fx.repo)).map(entry => entry.key);
+  pc.record.record(fx.repo, report(split('CI / Tests (1)', 'CI / Tests (2)')));
+  const first = keys();
+  assert.equal(first.length, 1);
+  assert.ok(pc.record.note(fx.repo));
+  pc.record.record(fx.repo, report(split('CI / Tests (3)', 'CI / Tests (1)', 1200)));
+  assert.equal(pc.record.note(fx.repo), null, 'the same result to a session start');
+  assert.deepEqual(keys(), first, 'and the same entry at a turn end');
+  // Two systems of one matrix are two splits, and another job is another finding.
+  pc.record.record(fx.repo, report(split('CI / Tests (linux, 1)', 'CI / Tests (linux, 2)'), split('CI / Tests (windows, 2)', 'CI / Tests (windows, 1)'), split('CI / Other (1)', 'CI / Other (2)'), SHARDS));
+  assert.equal(new Set([...keys(), ...first]).size, 5);
+  assert.ok(pc.record.note(fx.repo));
+  assert.match(slowCi.turnEndEntries(pc.record.current(fx.repo))[0].text, /^acme\/app's CI would gain from shards: CI \/ Tests \(linux, 1\) took 15 min and CI \/ Tests \(linux, 2\) 5 min, so its shards are lopsided$/);
 });
 
 test('a workflow whose runs could not be listed keeps its earlier finding, so a partial read says nothing new', (t) => {

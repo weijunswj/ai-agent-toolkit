@@ -5,6 +5,7 @@
 // pack (LOOKUP.merge-approval-while-lookup-hangs).
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const hostile = require('./support/hostile-inputs.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -100,9 +101,8 @@ test('the person\'s own words are searched, without what the app added, quotes o
   assert.equal(ownWords('is `a > b` right?\n```\nnever closed'), 'is `a > b` right?');
   assert.equal(ownWords('<scheduled-task name="x">do it</scheduled-task>'), '');
   // Unclosed openings by the thousand: read once, not once for each (41 seconds before, milliseconds now).
-  const started = performance.now();
-  for (const piece of ['<a-b ', '<a-b>', '<!-- ', '```\n', '<system-reminder>']) ownWords(piece.repeat(60000));
-  assert.ok(performance.now() - started < 5000, 'a long message of unclosed tags is read in time');
+  const long = ['<a-b ', '<a-b>', '<!-- ', '```\n', '<system-reminder>'].map(piece => piece.repeat(60000));
+  hostile.quick(assert, () => long.forEach(text => ownWords(text)), long.join(''), 5000);
 });
 
 test('with no copy yet the message goes on, and the copy is made once in the background', async t => {

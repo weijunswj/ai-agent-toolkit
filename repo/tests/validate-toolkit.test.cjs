@@ -418,7 +418,7 @@ function jobCheckoutErrors(source, jobName) {
     step.source.includes('node skills/secure-ci-cd/scripts/personal-data-guard.cjs ci') ||
     step.source.includes('node repo/scripts/toolkit-hook-pack.cjs run') ||
     step.source.includes('node repo/scripts/toolkit-issue-closure.cjs') ||
-    step.source.includes('node repo/scripts/ci-validate-route.cjs')
+    step.source.includes('node repo/scripts/ci-validate-route.cjs') || step.source.includes('node repo/scripts/ci-tests-result.cjs')
   ));
   if (validationIndex === -1) errors.push('existing validation floor is missing');
   else if (parsed.steps.indexOf(checkout) >= validationIndex) errors.push('checkout must precede the existing validation floor');
@@ -706,7 +706,7 @@ test('automatic validation keeps the canonical full gate across Validate and Too
   assert.match(validate, /node repo\/scripts\/audit-published-surfaces\.cjs --check/);
   assert.match(validate, /node repo\/scripts\/validate-toolkit\.cjs/);
   assert.match(validate, /node repo\/scripts\/run-tests\.cjs --verify-jobs validate$/m);
-  assert.match(validate, /node repo\/scripts\/ci-validate-route\.cjs tests-result$/m);
+  assert.match(validate, /node repo\/scripts\/ci-tests-result\.cjs toolkit-tests\.yml$/m);
   assert.doesNotMatch(validate, /run-tests\.cjs --shard |run-tests\.cjs --verify-ci /, 'validate runs no test leg and no leg check');
   for (const text of [tests, readText('repo/contracts/ci/toolkit-tests.yml')]) {
     assert.match(text, /^on:\n  pull_request:\n/m);

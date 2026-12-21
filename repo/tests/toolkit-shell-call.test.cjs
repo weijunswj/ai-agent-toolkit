@@ -160,10 +160,10 @@ test('git and gh words are read as the shell runs them: escapes, continuations, 
   assert.deepEqual(words('{git,push} x', { cmd: true }), [['{git,push}', 'x']]);
   // A word that would expand without end keeps its first words, quickly; one whose words are all
   // empty cannot be read within the brace budget, so its reading is refused (PR 1967 G2 M3).
-  const started = Date.now();
-  assert.ok(words(`${'{a,b}'.repeat(40)} x`)[0].length <= 65);
-  assert.throws(() => words(`${'{,}'.repeat(40)} x`), { code: 'SHELL_BRACE_LIMIT' });
-  assert.ok(Date.now() - started < 1000);
+  hostile.quick(assert, () => {
+    assert.ok(words(`${'{a,b}'.repeat(40)} x`)[0].length <= 65);
+    assert.throws(() => words(`${'{,}'.repeat(40)} x`), { code: 'SHELL_BRACE_LIMIT' });
+  }, `${'{a,b}'.repeat(40)} x${'{,}'.repeat(40)} x`, 1000);
   for (const word of ["$\\x67it", "$\\147it", "$\\U00000067it", '/usr/bin/gi\\t', 'g\\it', 'C:\\tools\\git.exe']) assert.equal(closureReader.runsProgram(word, 'git'), true, word);
   for (const word of ['g\\h', '$gh', "$\\x67h", '/usr/bin/g\\h']) assert.equal(closureReader.runsProgram(word, 'gh'), true, word);
   for (const word of ['digit', 'gitk', '$\\U99999999', 'legit']) assert.equal(closureReader.runsProgram(word, 'git'), false, word);
@@ -193,12 +193,12 @@ test('an unclosed brace with many commas is read in linear time (PR 1967 G2 M1)'
   // comment held a push past the Codex hook's timeout and Codex ran it.
   const tail = ` # {${','.repeat(200000)}`;
   const word = `{${','.repeat(200000)}`;
-  const started = Date.now();
-  closureReader.spellingReadings(`git push origin main${tail}`);
-  closureReader.shellCommands(`git push origin main ${word}`);
-  closureReader.scriptCommands(`${word} x`, {});
-  ShellCall.from({ tool_name: 'Bash', tool_input: { command: { a: `git push origin main${tail}` } } }).refusal();
-  assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+  hostile.quick(assert, () => {
+    closureReader.spellingReadings(`git push origin main${tail}`);
+    closureReader.shellCommands(`git push origin main ${word}`);
+    closureReader.scriptCommands(`${word} x`, {});
+    ShellCall.from({ tool_name: 'Bash', tool_input: { command: { a: `git push origin main${tail}` } } }).refusal();
+  }, tail.repeat(4), 3000);
 });
 
 test('many short braced words share one brace budget, and spending it refuses the command (PR 1967 G2 M3)', () => {
@@ -208,9 +208,7 @@ test('many short braced words share one brace budget, and spending it refuses th
   const text = `git push origin main${` ${'{,}'.repeat(13)}`.repeat(26000)}`;
   assert.ok(text.length < 1024 * 1024);
   for (const read of [() => closureReader.shellCommands(text), () => closureReader.scriptCommands(text, {})]) {
-    const started = Date.now();
-    assert.throws(read, { code: 'SHELL_BRACE_LIMIT', message: /brace expansions/ });
-    assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+    hostile.quick(assert, () => assert.throws(read, { code: 'SHELL_BRACE_LIMIT', message: /brace expansions/ }), text, 3000);
   }
   // A command with ordinary brace words is read in full, the budget shared by them all.
   const ordinary = `mkdir -p ${Array.from({ length: 200 }, (_, at) => `d${at}/{a,b,c}/{x,y}`).join(' ')} && git pu{sh,} origin feature`;
@@ -226,9 +224,7 @@ test('nested scripts share their command\'s one brace budget (PR 1967 G2d L5)', 
   const groups = '{,}'.repeat(12);
   for (const text of [Array(10000).fill(`bash -c 'true ${groups}'`).join('; '), Array(10000).fill(`echo $(true ${groups})`).join('; '), Array(10000).fill(`echo \`true ${groups}\``).join('; ')]) {
     assert.ok(text.length < 1024 * 1024);
-    const started = Date.now();
-    assert.throws(() => closureReader.scriptCommands(text, {}), { code: 'SHELL_BRACE_LIMIT' }, text.slice(0, 20));
-    assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+    hostile.quick(assert, () => assert.throws(() => closureReader.scriptCommands(text, {}), { code: 'SHELL_BRACE_LIMIT' }, text.slice(0, 20)), text, 3000);
   }
   // Ordinary brace words in many nested scripts are still read in full.
   const ordinary = `${Array.from({ length: 200 }, (_, at) => `bash -c 'mkdir -p d${at}/{a,b}'`).join('; ')}; bash -c 'git pu{sh,} origin feature'`;
@@ -296,7 +292,7 @@ test('AT12: shipped matchers cover nested shell calls but not the outer code cel
 // the reader's input bound (SCAN_BOUND). scanInput never builds past the size it is asked for, so no
 // timed input crosses the bound; the bound refusal itself is proven by its own test below.
 const SCAN_BOUND = 1024 * 1024;
-const SCAN_TIMING = Object.freeze({ startSize: 16384, maxSize: SCAN_BOUND, minMs: 15, runs: 5 });
+const SCAN_TIMING = Object.freeze({ startSize: 16384, maxSize: SCAN_BOUND, minMs: 15 });
 // Repeats unit (then closer, as a pair) as many whole times as fit in size with tail, never more.
 const scanInput = (size, unit, tail = '', closer = '') => {
   const count = Math.floor((size - tail.length) / (unit.length + closer.length));
@@ -837,11 +833,8 @@ test('779 recheck: repeated and nested -c placements stay inside one budget', ()
   const flat = (calls, reps, len) => `${close} ; ` + Array.from({ length: calls }, () => `sh -c '${'$1 '.repeat(reps)}' x ${'a'.repeat(len)}`).join(' ; ');
   for (const [name, command] of [['nested', nested(7, 100, 200, 3000)], ['flat', flat(100, 200, 4500)], ['spaced flat', flat(120, 200, 4500).replace(/\$1 /g, '$1  ')]]) {
     for (const reading of ['CXB', 'CB']) {
-      const started = process.hrtime.bigint();
-      const got = matrixDecide(reading, command);
-      const ms = Number(process.hrtime.bigint() - started) / 1e6;
-      assert.equal(got, 'judged', `${name} on ${reading}`);
-      assert.ok(ms < 5000, `${name} on ${reading} took ${Math.round(ms)} ms`);
+      const read = hostile.paceWithin(text => assert.equal(matrixDecide(reading, text), 'judged', `${name} on ${reading}`), command, 5000);
+      assert.ok(read.ok, `${name} on ${reading}: ${read.message}`);
     }
   }
   // A placement past the budget that may make gh is refused, not skipped.
@@ -862,17 +855,12 @@ test('779 round 4: every placement is charged the script and words it reads', ()
     ['escaped $@ and many words', `${close} ; sh -c '\\$@ ${tail} ${'a '.repeat(40000)}`],
   ]) {
     for (const reading of ['CXB', 'CB']) {
-      const started = process.hrtime.bigint();
-      const got = matrixDecide(reading, command);
-      const ms = Number(process.hrtime.bigint() - started) / 1e6;
-      assert.equal(got, 'refuse', `${name} on ${reading}`);
-      assert.ok(ms < 5000, `${name} on ${reading} took ${Math.round(ms)} ms`);
+      const read = hostile.paceWithin(text => assert.equal(matrixDecide(reading, text), 'refuse', `${name} on ${reading}`), command, 5000);
+      assert.ok(read.ok, `${name} on ${reading}: ${read.message}`);
     }
   }
   // Empty slots with no gh in reach are still read as plain commands, quickly.
-  const started = process.hrtime.bigint();
-  assert.equal(matrixDecide('CB', `sh -c '${'$9'.repeat(30720)}echo $1' x hello`), 'allow');
-  assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 5000);
+  hostile.quick(assert, command => assert.equal(matrixDecide('CB', command), 'allow'), `sh -c '${'$9'.repeat(30720)}echo $1' x hello`, 5000);
 });
 
 // Every Claude Code tool whose input carries a command line, from the host's own tool list (the

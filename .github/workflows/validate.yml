@@ -112,6 +112,7 @@ jobs:
           retention-days: 7
 
   hook-pack:
+    name: hook-pack (${{ matrix.pack.name }})
     needs: [route]
     if: ${{ !cancelled() && needs.route.outputs.mode != 'light' }}
     runs-on: ubuntu-latest
@@ -119,7 +120,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        families: [attribution+env-edit+fault-stall, closure-matrix+closure-powershell+closure-shell+fault+governance+governance-session+owner-replies, fault-stall-screen, gate-chat+issue-closure+merge+merge-auto+merge-launch+merge-sequence+push]
+        pack:
+          - name: attribution and 2 more
+            families: attribution+env-edit+fault-stall
+          - name: closure-matrix and 6 more
+            families: closure-matrix+closure-powershell+closure-shell+fault+governance+governance-session+owner-replies
+          - name: fault-stall-screen
+            families: fault-stall-screen
+          - name: gate-chat and 6 more
+            families: gate-chat+issue-closure+merge+merge-auto+merge-launch+merge-sequence+push
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -136,9 +145,10 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: Run the hook pack
-        run: node repo/scripts/toolkit-hook-pack.cjs run --family "${{ matrix.families }}" --budget-seconds 360
+        run: node repo/scripts/toolkit-hook-pack.cjs run --family "${{ matrix.pack.families }}" --budget-seconds 360
 
   hook-pack-windows:
+    name: hook-pack-windows (${{ matrix.pack.name }})
     needs: [route]
     if: ${{ !cancelled() && needs.route.outputs.mode != 'light' }}
     runs-on: windows-latest
@@ -146,7 +156,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        families: [attribution+env-edit+issue-closure, closure-matrix, closure-powershell+governance-session, closure-shell+owner-replies, fault+gate-chat+merge-auto+merge-launch, fault-stall, fault-stall-screen, governance, merge, merge-sequence, push]
+        pack:
+          - name: attribution and 2 more
+            families: attribution+env-edit+issue-closure
+          - name: closure-matrix
+            families: closure-matrix
+          - name: closure-powershell and 1 more
+            families: closure-powershell+governance-session
+          - name: closure-shell and 1 more
+            families: closure-shell+owner-replies
+          - name: fault and 3 more
+            families: fault+gate-chat+merge-auto+merge-launch
+          - name: fault-stall
+            families: fault-stall
+          - name: fault-stall-screen
+            families: fault-stall-screen
+          - name: governance
+            families: governance
+          - name: merge
+            families: merge
+          - name: merge-sequence
+            families: merge-sequence
+          - name: push
+            families: push
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -163,7 +195,7 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: Run the hook pack
-        run: node repo/scripts/toolkit-hook-pack.cjs run --family "${{ matrix.families }}" --budget-seconds 420
+        run: node repo/scripts/toolkit-hook-pack.cjs run --family "${{ matrix.pack.families }}" --budget-seconds 420
 
   issue-closure:
     runs-on: ubuntu-latest
@@ -278,7 +310,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: node repo/scripts/ci-validate-route.cjs tests-result
+        run: node repo/scripts/ci-tests-result.cjs toolkit-tests.yml
 
   validate:
     needs: [gate, issue-closure, tests-result]

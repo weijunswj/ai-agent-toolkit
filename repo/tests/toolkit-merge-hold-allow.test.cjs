@@ -165,12 +165,15 @@ test('with GitHub slow, calls that are not merges read nothing and answer at onc
   assert.equal(hook.eventDeadlineMs('PreToolUse'), hook.PRE_TOOL_DEADLINE_MS);
   assert.ok(hook.PRE_TOOL_DEADLINE_MS >= 60000, 'room for a train with several closing issues at 1 s per read');
   for (const event of ['UserPromptSubmit', 'PostToolUse', 'SessionStart', 'Stop']) assert.equal(hook.eventDeadlineMs(event), hook.OTHER_EVENT_DEADLINE_MS);
-  const started = globalThis.performance.now();
-  for (const command of ['git status', 'gh pr view 5 --json title', 'node repo/scripts/run-tests.cjs --changed', 'gh pr merge --help']) {
-    ctx.hook(ctx.call(command), { closureGuard: undefined, transport });
-  }
-  assert.deepEqual(reads, []);
-  assert.ok(globalThis.performance.now() - started < 5000, `${Math.round(globalThis.performance.now() - started)} ms`);
+  // Waits are counted, not timed: a busy computer makes none, and a hook that waits for anything makes one.
+  const wait = Atomics.wait; let waits = 0;
+  Atomics.wait = (...args) => { waits += 1; return wait(...args); };
+  try {
+    for (const command of ['git status', 'gh pr view 5 --json title', 'node repo/scripts/run-tests.cjs --changed', 'gh pr merge --help']) {
+      ctx.hook(ctx.call(command), { closureGuard: undefined, transport });
+    }
+  } finally { Atomics.wait = wait; }
+  assert.deepEqual([reads, waits], [[], 0]);
   // The merge itself spends reads on the same slow transport: where the default branch is, then its pull request in
   // the closing check's one call, read on its own when GitHub refuses that (as this transport does).
   ctx.hook(ctx.call(exact(5, ctx.head)), { closureGuard: undefined, transport });
@@ -206,11 +209,11 @@ test('a command whose brace expansions spend the reader budget is refused where 
   const ctx = setup();
   const decide = command => hold.decide(ctx.call(command), { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed });
   const pad = ` ${'{,}'.repeat(13)}`.repeat(10000);
-  const started = Date.now();
-  for (const command of [`git push origin main${pad}`, `git pu{s,}h origin main${pad}`, `gh pr merge 5${pad}`]) assert.match(decide(command)?.deny || '', /brace expansions/, command.slice(0, 30));
-  assert.equal(decide(`echo hello${pad}`), null, 'braces with no merge or push');
-  assert.match(ctx.hook(ctx.call(`git push origin main${pad}`)).deny || '', /brace expansions/);
-  assert.ok(Date.now() - started < 10000, `took ${Date.now() - started} ms`);
+  hostile.quick(assert, () => {
+    for (const command of [`git push origin main${pad}`, `git pu{s,}h origin main${pad}`, `gh pr merge 5${pad}`]) assert.match(decide(command)?.deny || '', /brace expansions/, command.slice(0, 30));
+    assert.equal(decide(`echo hello${pad}`), null, 'braces with no merge or push');
+    assert.match(ctx.hook(ctx.call(`git push origin main${pad}`)).deny || '', /brace expansions/);
+  }, pad.repeat(5), 10000);
 });
 
 // PR 1967 G2d L5: the spelled-merge check reads each segment the split way finds (which ignores
@@ -220,7 +223,5 @@ test('a command whose brace expansions spend the reader budget is refused where 
 test('the spelled-merge segment reads share the command\'s one brace budget', () => {
   const ctx = setup();
   const command = `echo '${`; merge ${'{,}'.repeat(12)}`.repeat(10000)}'`;
-  const started = Date.now();
-  assert.match(hold.decide(ctx.call(command), { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed })?.deny || '', /brace expansions/);
-  assert.ok(Date.now() - started < 10000, `took ${Date.now() - started} ms`);
+  hostile.quick(assert, () => assert.match(hold.decide(ctx.call(command), { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed })?.deny || '', /brace expansions/), command, 10000);
 });

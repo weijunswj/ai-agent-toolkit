@@ -341,7 +341,7 @@ const PACK_SYSTEMS = Object.freeze({ linux: 'Linux', windows: 'Windows' });
 function packGroups(workflow, system) {
   const [name, next] = PACK_JOBS[system];
   const job = workflow.split(`\n  ${name}:\n`)[1].split(`\n  ${next}:\n`)[0];
-  return /families: \[([^\]]+)\]/.exec(job)[1].split(', ').map(group => /^([a-z+-]+)$/.exec(group)[1]);
+  return [...job.matchAll(/^ {10}- name: [a-z0-9 -]+\r?\n {12}families: ([a-z+-]+)\r?$/gm)].map(([, group]) => group);
 }
 
 // The hook-pack README holds the one full list of each system's groups; every text about the jobs
@@ -402,6 +402,30 @@ test('the hook pack groups of each system cover every corpus host case exactly o
     const selected = groups.flatMap(group => pack.selectRows(corpus.rows, pack.parseArgs(['run', '--family', group])));
     assert.deepEqual(cases(selected), cases(corpus.rows), `${system}: same row and host pairs, with no duplicates or omissions`);
   }
+});
+
+// Red before: GitHub cuts a check name after 100 characters, and a hook-pack job's name held all the families of its
+// group, so the route never found it in an earlier run (Validate run 50595040730, 20 December 2026).
+test('no job a light run reuses has a name GitHub cuts, and the CI check names one that has', () => {
+  const manifest = shards.loadManifest();
+  assert.equal(shards.MAX_CHECK_NAME, 100);
+  for (const profile of Object.values(shards.WORKFLOWS)) {
+    for (const name of Object.values(profile.checkNames(manifest)).flat()) assert.ok(name.length <= 100, `${name.length}: ${name}`);
+  }
+  assert.deepEqual(shards.checkNameErrors(manifest), []);
+  const named = (...names) => shards.checkNameErrors(manifest, [{ name: 'Validate', checkNames: () => ({ 'hook-pack': names }) }]);
+  assert.deepEqual(named('a'.repeat(100)), [], 'GitHub keeps a name of 100 characters whole');
+  const long = `hook-pack (${shards.HOOK_PACK_LINUX_GROUPS[1]})`;
+  assert.deepEqual(named('route', long), [`the Validate job name "${long}" has ${long.length} characters; GitHub cuts a name after 100, so no title or body edit could reuse a run: shorten it`]);
+  // The gate's own check of the checkout reads the legs' names from its test config: a shard id that long fails it.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'check-names-'));
+  try {
+    const config = clone(TEST_CONFIG);
+    config.systems.linux.shards[0].id = `linux-${'1'.repeat(90)}`;
+    fs.cpSync(path.join(ROOT, '.github'), path.join(root, '.github'), { recursive: true });
+    fs.writeFileSync(path.join(root, ...shards.MANIFEST_REL.split('/')), JSON.stringify(config));
+    assert.match(shards.ciWorkflowErrors(root).join('\n'), /the Toolkit Tests job name "tests-linux \(linux-1{90}\)" has 110 characters/);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('the hook pack group check names a missing, doubled or unknown family and a text that disagrees, on each system', () => {
@@ -574,7 +598,7 @@ function assertValidateGuard(WORKFLOW) {
     ['the Toolkit Tests result job removed', WORKFLOW.replace(/\n  tests-result:\n[\s\S]*?(?=\n  validate:\n)/, '')],
     ['the gate condition removed (a failed pack would skip it)', WORKFLOW.replace(`${gateNeeds}\n    if: \${{ !cancelled() }}\n`, `${gateNeeds}\n`)],
     ['the test jobs run only on a light run', WORKFLOW.split(heavyIf).join(heavyIf.replace("!= 'light'", "== 'light'"))],
-    ['one test job skipped on light runs no longer', WORKFLOW.replace(`  hook-pack-windows:\n    needs: [route]\n${heavyIf}`, '  hook-pack-windows:\n')],
+    ['one test job skipped on light runs no longer', WORKFLOW.replace(`hook-pack-windows (\${{ matrix.pack.name }})\n    needs: [route]\n${heavyIf}`, 'hook-pack-windows (${{ matrix.pack.name }})\n')],
     ['a failed route job skipping the test jobs', WORKFLOW.split(heavyIf).join("    if: ${{ needs.route.outputs.mode != 'light' }}\n")],
     ['the route job removed', WORKFLOW.replace(/\n  route:\n[\s\S]*?(?=\n  tests-clock-ahead:\n)/, '')],
     ['the route job given write access', WORKFLOW.replace('      actions: read\n', '      actions: write\n')],
@@ -607,13 +631,15 @@ function assertValidateGuard(WORKFLOW) {
     ['the hook pack job removed', WORKFLOW.replace(/\n  hook-pack:\n[\s\S]*?(?=\n  hook-pack-windows:\n)/, '')],
     ['the hook pack dropped on Windows', WORKFLOW.replace('    runs-on: windows-latest\n    timeout-minutes: 15', '    runs-on: ubuntu-latest\n    timeout-minutes: 15')],
     ['the Windows pack job removed', WORKFLOW.replace(/\n  hook-pack-windows:\n[\s\S]*?(?=\n  issue-closure:\n)/, '')],
-    ['the closure matrix family dropped', WORKFLOW.replace(' closure-matrix,', '')],
-    ['a Windows family dropped', WORKFLOW.replace(' fault+gate-chat+merge-auto+merge-launch,', ' gate-chat+merge-auto+merge-launch,')],
-    ['a Windows family duplicated', WORKFLOW.replace(', merge-sequence, push]', ', merge-sequence, push+merge]')],
-    ['a Windows group dropped', WORKFLOW.replace(', merge-sequence, push]', ', merge-sequence]')],
-    ['the Windows group left unquoted for PowerShell', WORKFLOW.replace('--family "${{ matrix.families }}" --budget-seconds 420', '--family ${{ matrix.families }} --budget-seconds 420')],
-    ['the Windows pack budget raised', WORKFLOW.replace(' --family "${{ matrix.families }}" --budget-seconds 420', ' --family "${{ matrix.families }}" --budget-seconds 480')],
-    ['a Linux group dropped', WORKFLOW.replace('[attribution+env-edit+fault-stall, closure-matrix+', '[closure-matrix+')],
+    ['the closure matrix family dropped', WORKFLOW.replace('families: closure-matrix+closure-powershell', 'families: closure-powershell')],
+    ['a Windows family dropped', WORKFLOW.replace('families: fault+gate-chat+merge-auto+merge-launch\n', 'families: gate-chat+merge-auto+merge-launch\n')],
+    ['a Windows family duplicated', WORKFLOW.replace('families: push\n', 'families: push+merge\n')],
+    ['a Windows group dropped', WORKFLOW.replace('          - name: push\n            families: push\n', '')],
+    ['the Windows group left unquoted for PowerShell', WORKFLOW.replace('--family "${{ matrix.pack.families }}" --budget-seconds 420', '--family ${{ matrix.pack.families }} --budget-seconds 420')],
+    ['the Windows pack budget raised', WORKFLOW.replace(' --family "${{ matrix.pack.families }}" --budget-seconds 420', ' --family "${{ matrix.pack.families }}" --budget-seconds 480')],
+    ['a Linux group dropped', WORKFLOW.replace('          - name: attribution and 2 more\n            families: attribution+env-edit+fault-stall\n', '')],
+    ['a hook-pack job named by all its families, which GitHub cuts', WORKFLOW.replace('    name: hook-pack (${{ matrix.pack.name }})\n', '    name: hook-pack (${{ matrix.pack.families }})\n')],
+    ['a hook-pack job with no name of its own', WORKFLOW.replace('    name: hook-pack (${{ matrix.pack.name }})\n', '')],
     ['the Linux pack budget raised', WORKFLOW.replace(' --budget-seconds 360', ' --budget-seconds 480')],
     ['the Windows pack made optional', WORKFLOW.replace('  hook-pack-windows:\n', '  hook-pack-windows:\n    continue-on-error: true\n')],
     ['the gate not waiting for Windows families', WORKFLOW.replace(gateNeeds, 'needs: [route, tests-clock-ahead, hook-pack]')],

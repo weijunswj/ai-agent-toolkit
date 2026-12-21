@@ -322,15 +322,18 @@ function endpointAt(rest, at = 0) {
 // What gh itself fills in with the name of the branch the folder is on, which may be the default one: {branch}, its
 // brace gone where it ends a word (bareWord), or the older :branch.
 const GH_BRANCH = /\{branch(?:\}|$)|:branch\b/g;
-// Where the first word stands after the hole at `at` that is a path written out in part (`$O "${P}5/merge"`), past
-// options and other holes, or -1. One with no slash (`$O "${P}merge"`) is a path only where it ends as a landing does.
-function pathAfter(rest, at, heads) {
-  let next = at;
-  while (next >= 0 && isHole(rest[next])) next = endpointAt(rest, next + 1);
-  if (next < 0 || rest[next].includes('/')) return next;
-  const word = rest[next].replace(/[?#].*$/, '').replace(GH_BRANCH, HOLE);
-  const end = word.slice(Math.max(0, word.lastIndexOf(HOLE)));
-  return ['merge', 'merges', 'merge-upstream', ...heads().map(head => head.split('/').pop())].some(one => fits(end, one, 400) === 1) ? next : -1;
+// The words after the hole at `at` that may be the path, written out in part (`$O "${P}5/merge"`), past options and other
+// holes: the first one, or each from an option on whose value may be several words (`$O -H "Accept: x" "${P}5/merge"`).
+// One with no slash (`$O "${P}merge"`) is a path only where it ends as a landing does.
+function pathsAfter(rest, at, heads) {
+  let next = at; let from = at;
+  while (next >= 0 && isHole(rest[next])) { from = next + 1; next = endpointAt(rest, from); }
+  return (next < 0 ? rest.slice(from) : [rest[next]]).filter(one => {
+    if (one.startsWith('-') || one.includes('/')) return !one.startsWith('-');
+    const word = one.replace(/[?#].*$/, '').replace(GH_BRANCH, HOLE);
+    const end = word.slice(Math.max(0, word.lastIndexOf(HOLE)));
+    return ['merge', 'merges', 'merge-upstream', ...heads().map(head => head.split('/').pop())].some(name => fits(end, name, 400) === 1);
+  });
 }
 
 // An API path as GitHub reads it, as parts: no query, host or doubled slash, and percent escapes decoded. A host with
@@ -533,18 +536,18 @@ class Reading {
     if (renamed && methods.some(method => !READS.includes(method)) && this.namesApi(given)) return true;
     // Whether a path hidden to its last part may be GitHub's.
     const hidden = !renamed || renamed();
-    return methods.some(method => this.writeLands(rest, method, hidden));
+    return methods.some(method => this.writeLands(rest, method, hidden, named.length > 0));
   }
 
-  writeLands(rest, stated, hidden) {
+  writeLands(rest, stated, hidden, named) {
     let method = stated;
     // A path right after api, or after options whose value is one word, is the path; after any other
     // option a value's words may stand before it.
     let at = endpointAt(rest);
     // A hole before the path, or after it as a word of its own, may be the options that make this a write.
     if (at >= 0 && isHole(rest[at]) && /^\/?(?:repos|repositories|\u0001)\//.test(rest[at + 1] || '')) { at += 1; method = '?'; }
-    else if (at >= 0 && isHole(rest[at]) && this.wordLands(rest[pathAfter(rest, at, this.heads)], '?', hidden)) return true;
-    else if (method === 'GET' && at >= 0 && rest.some((word, index) => index > at && isHole(word) && !rest[index - 1].startsWith('-')) && this.mentionsWrite()) method = '?';
+    else if (at >= 0 && isHole(rest[at]) && pathsAfter(rest, at, this.heads).some(word => this.wordLands(word, '?', hidden))) return true;
+    else if ((method === 'GET' || !named) && rest.some((word, index) => index > at && isHole(word) && !rest[index - 1]?.startsWith('-')) && this.mentionsWrite()) method = '?';
     if (READS.includes(method)) return false;
     return (at < 0 ? rest : rest.slice(at, at + 1)).some(word => this.wordLands(word, method, hidden));
   }
@@ -553,7 +556,7 @@ class Reading {
   mentionsWrite() { return this.mentions('PUT', 'POST', 'PATCH') || this.once(this, 'written method', () => /-(?:i{0,4}X|-method)[\s=]{0,4}(?:[Pp][Uu][Tt]|[Pp][Oo][Ss][Tt]|[Pp][Aa][Tt][Cc][Hh])(?![\w-])/.test(this.text)); }
 
   wordLands(word, method, hidden) {
-    return word !== undefined && !word.startsWith('-') && !word.replace(/[?#].*$/, '').includes('=')
+    return !word.startsWith('-') && !word.replace(/[?#].*$/, '').includes('=')
       && ((hidden && method === 'PUT' && isHole(word.replace(/^https?:\/\//i, ''))) || pathMayLand(word, method, (...words) => hidden && this.mentions(...words), this.heads, hidden));
   }
 }

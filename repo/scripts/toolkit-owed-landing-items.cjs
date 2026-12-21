@@ -20,8 +20,9 @@ function assignmentPrs(assignment) {
 // moved past its last passing review, needing a delta review (`landing.moved`), while no review of that head
 // is assigned or running. A review counts when it started after that PASS was written: a G2 this chat
 // launched whose brief names the pull request (launchPrs; held ones too, archived ones not), or an open G2
-// assignment recorded on this computer (an id starting g2) whose id names pr<N> or whose task is the one the
-// attention cache's builders give for it, or a G2 start for it that waits for the owner's next message (`cover`,
+// assignment recorded on this computer (an id starting g2) whose id names pr<N>, or names no pull request and
+// whose task is the one the attention cache's builders give for it (one naming another pull request is that one's,
+// such as a train review beside the task's own), or a G2 start for it that waits for the owner's next message (`cover`,
 // toolkit-claude-waiting-launches.cjs coverOf, #2069 S2). `covered` holds the `<pr>:<head>` pairs a ready line
 // already names, so one pull request is never named twice. A head whose check got no answer (`unread`, why) is
 // not known to need one: `unfinished` names it with the two commits to compare by hand, and it is never in `items`.
@@ -34,7 +35,8 @@ function movedHeads({ repository, landing, transcript, recorded, cache, covered,
     const after = at => !Number.isFinite(since) || at > since;
     const task = (cache?.builders || []).find(builder => builder.pr === entry.number)?.issue ?? null;
     const launched = transcript.launches.some(launch => launch.gate === 'G2' && launch.prs.includes(entry.number) && !transcript.archived.includes(launch.session) && after(launch.at));
-    const assigned = (recorded || []).some(record => !record.closed && /^g2/i.test(record.assignment) && (assignmentPrs(record.assignment).includes(entry.number) || (task !== null && record.issue === task)) && after(Date.parse(record.at)));
+    const forThis = ({ assignment, issue }) => { const named = assignmentPrs(assignment); return named.length ? named.includes(entry.number) : task !== null && issue === task; };
+    const assigned = (recorded || []).some(record => !record.closed && /^g2/i.test(record.assignment) && forThis(record) && after(Date.parse(record.at)));
     if (launched || assigned || cover?.review(entry.number, since)) continue;
     if (entry.unread) { unread.push(entry); continue; }
     const why = entry.carried === false ? 'more than a clean main merge or a version-only bump' : 'the commits since could not be read in full';
