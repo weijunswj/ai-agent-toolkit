@@ -1,0 +1,4 @@
+### Fixed
+
+- **A Toolkit refresh you merge yourself gets its landing notice and closing story:** when a pull request that refreshes a repository's Toolkit copies or its programme file was merged by hand, nobody was left to post either, and a programme file update was never even named as missing. The next programme refresh now posts both in one comment, once, whoever merged it, and a story already there stands. A repository's first programme refresh covers the ones merged in the week before it. If the comment could not be posted on two refreshes in a row, the controller is asked for it.
+- **The task Toolkit files for a CI weakness has every part a task page needs:** it now has PROBLEM, FIX and IF WE SKIP parts, so it no longer raises a `PAGE_SHAPE` finding the moment it is filed. A workflow or job name can no longer open a hidden comment in that page.

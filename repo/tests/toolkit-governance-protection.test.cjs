@@ -1078,12 +1078,12 @@ test('P-23: P7 allows only pull request, default-branch push and merge queue tri
   const weakness = require(path.join(scripts, 'toolkit-governance-weakness.cjs'));
   const task = weakness.taskFor(migration.workflowFindings(pushAll).find(item => item.kind === 'second-run'));
   assert.match(task.title, /^CI: Required check "validate" can run twice on the same commit \(\.github\/workflows\/ci\.yml\)$/);
-  assert.match(task.body, /\*\*The fix:\*\* .*refresh governance/);
+  assert.match(task.body, /### FIX\n\n.*refresh governance/);
   // PR 1855 G2 L3: the task names the both-events case and says to keep one of the two events.
   const bothEvents = check(repo(t, { 'ci.yml': withOn('on: [pull_request, pull_request_target]\n') }), github({ checks: [] }));
   const bothTask = weakness.taskFor(migration.workflowFindings(bothEvents).find(item => item.kind === 'second-run'));
-  assert.match(bothTask.body, /\*\*Why it matters:\*\* .*both `pull_request` and `pull_request_target`/);
-  assert.match(bothTask.body, /\*\*The fix:\*\* .*keep `pull_request` or `pull_request_target`, not both/);
+  assert.match(bothTask.body, /### IF WE SKIP\n\n.*both `pull_request` and `pull_request_target`/);
+  assert.match(bothTask.body, /### FIX\n\n.*keep `pull_request` or `pull_request_target`, not both/);
   // PR 1822 G2 round 2 S1: an older plain-text workflow edited by hand (a tag pin) keeps the push to
   // every branch, and the refresh leaves it as it is; P7 names it.
   const olderEdited = ['name: Plain text', 'on:', '  pull_request:', '  push:', "    branches: ['**']", 'permissions:', '  contents: read', 'jobs:', '  plain-text:', '    runs-on: ubuntu-latest', '    steps:', '      - uses: actions/checkout@v4', '      - run: node .github/scripts/plain-text-check.cjs', ''].join('\n');
