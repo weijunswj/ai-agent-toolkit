@@ -52,7 +52,7 @@ const HOOK_LIGHT_VALIDATION_TIMEOUT_MS = 30000;
 const INSTALL_CHECK_TIMEOUT_MS = 60000;
 const DELEGATED_SYNC_TIMEOUT_MS = 120000;
 const FETCH_TIMEOUT_MS = 120000;
-const CODEX_SETUP_HELPER_TIMEOUT_MS = 180000;
+const PLUGIN_SETUP_HELPER_TIMEOUT_MS = 180000;
 const NATIVE_PLUGIN_CACHE_REPORT_ERROR_LIMIT = 5;
 const GIT_CREDENTIAL_HELPERS = ['manager', 'manager-core'];
 // Per host, the instruction files whose Toolkit markers make a repository Toolkit-managed. Toolkit
@@ -2625,11 +2625,11 @@ function refreshCodexNativePluginCacheFromRepo({ args, state, repoPath, validate
     resolvedRepoPath
   ], {
     cwd: resolvedRepoPath,
-    timeout: CODEX_SETUP_HELPER_TIMEOUT_MS
+    timeout: PLUGIN_SETUP_HELPER_TIMEOUT_MS
   });
   // Stopped at its limit, as on a busy computer: the copy is still stale, so the next start runs the helper again.
   if (result.outOfTime) {
-    return { ...before, status: 'refresh-out-of-time', errors: [`Codex plugin setup helper ran out of time after ${CODEX_SETUP_HELPER_TIMEOUT_MS / 1000} seconds (ETIMEDOUT)`] };
+    return { ...before, status: 'refresh-out-of-time', errors: [`The plugin setup helper ran out of time after ${PLUGIN_SETUP_HELPER_TIMEOUT_MS / 1000} seconds (ETIMEDOUT)`] };
   }
   if (!result.ok) {
     return {

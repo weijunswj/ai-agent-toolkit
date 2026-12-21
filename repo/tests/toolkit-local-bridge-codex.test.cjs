@@ -196,7 +196,7 @@ test('a Codex setup helper that runs out of time is told as out of time, and the
   const report = readLatestReport(hub);
   assert.match(report.text, /^What to do: Nothing now\. Toolkit tries again at the next start\.$/m);
   assert.match(report.text, /Codex native plugin cache: `refresh-out-of-time`/);
-  assert.match(report.text, /Codex plugin setup helper ran out of time after 180 seconds \(ETIMEDOUT\)/);
+  assert.match(report.text, /The plugin setup helper ran out of time after 180 seconds \(ETIMEDOUT\)/);
   assert.doesNotMatch(report.text, /run `setup toolkit`|paste this line/);
 
   const retry = start();

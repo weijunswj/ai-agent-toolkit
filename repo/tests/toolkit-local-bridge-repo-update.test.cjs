@@ -92,8 +92,10 @@ for (const mode of ['after-fetch', 'after-ancestry', 'credential-fallback', 'fet
 
 // PR 2216 G2 L3 (#1005): a git step that only ran out of time was told as that step's failure: a slow fetch said to
 // check the internet connection, the others that the folder was not set up or the update could not be applied, and
-// each opened a window at once. Each step here really runs and is stopped by a limit of a few milliseconds. Red
-// before: each was recorded as that step's failure, or as an unknown error.
+// each opened a window at once. At each step a real process that outlasts the step's limit stands in for git and is
+// stopped at that limit (git itself can finish inside a limit of a few milliseconds on a fast computer, so it would
+// not prove a step out of time). Red before: each was recorded as that step's failure, or as an unknown error.
+const OUTLASTS_ITS_LIMIT = ['-e', 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000)'];
 test('repo update: each git step that runs out of time stops the update as out of time', () => {
   const fixture = fetchFixture({ foreignRef: false });
   try {
@@ -102,7 +104,7 @@ test('repo update: each git step that runs out of time stops the update as out o
       const [word, flag] = step.split(' ');
       const invoke = (program, args, options) => {
         const late = /^git(?:\.exe)?$/i.test(path.basename(program)) && args.includes(word) && (!flag || args.includes(flag));
-        return spawnSync(program, args, late ? { ...options, timeout: 1 } : options);
+        return late ? spawnSync(process.execPath, OUTLASTS_ITS_LIMIT, { ...options, timeout: 300 }) : spawnSync(program, args, options);
       };
       const bridge = loadWithCommands('toolkit-local-bridge.cjs', ['validateAndUpdateRepo'], invoke, fixture.root);
       let stopped = null;
