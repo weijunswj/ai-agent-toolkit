@@ -1,5 +1,0 @@
-### Fixed
-
-- **The board painter waits for GitHub's edit list:** GitHub can show a page edit before its edit list does. The painter's read-back now reads the list again a few times, 1.5 seconds apart, so it still sees when its edit dropped another writer's change. A page whose list never shows the edit is marked for the next pass, never reported drawn.
-- **The board painter stops before GitHub's hourly content limit:** programme commands on a computer now count each content write they send in the last hour. From 400 (GitHub allows 500) the painter sends no page edit and marks its pages for the next pass, so the store writes every command must make still go through. The cloud sweep keeps no such count: it writes with the governance App's tokens.
-- **The painter's rate-limit checks have tests:** a test now fails if the painter reads pages back after GitHub refused an edit, or if a GraphQL answer naming the rate limit only in its error message, or only through a spent-limit header, stops being read as a rate limit.
