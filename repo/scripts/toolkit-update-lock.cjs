@@ -338,28 +338,28 @@ function lockGenerationIdentity(rawBytes) {
 // without removing the generation (Windows refused both that removal and the record's own, for that run's whole
 // life) is taken over, never removed: the taker exclusively makes the next record, `<base>-<hash of the ended
 // record's exact bytes>`, so of two takers that read the same ended record exactly one wins, and the other finds the
-// winner's record held by a live run. The winner goes ahead only while the ended record is still those bytes. A taken
-// over record that is in turn left by an ended run is taken over the same way. A walk that comes back to a record it
-// has read (one whose bytes name itself) yields, so it always ends.
+// winner's record held by a live run. A taken over record that is in turn left by an ended run is taken over the same
+// way. The winner goes ahead only while every ended record it walked is still the bytes it read: any of them can reach
+// the cleanup age during the walk, and a live run can then make it again and go ahead under it. A walk that comes back
+// to a record it has read (one whose bytes name itself) yields, so it always ends.
 function holdRecord(base, identity, body, { create, liveness, overdue, testHooks }) {
   let recordPath = `${base}-${identity}`;
-  let ended = null;
-  const read = new Set();
+  const walked = [];
+  const unchanged = ({ path: walkedPath, raw }) => {
+    try { return fs.readFileSync(walkedPath, 'utf8') === raw; } catch { return false; /* gone: not the record this run read */ }
+  };
   for (;;) {
+    const ended = walked.at(-1);
     if (create(recordPath, ended ? { ...body, took_over: path.basename(ended.path) } : body)) {
-      if (!ended) return recordPath;
-      let now = null;
-      try { now = fs.readFileSync(ended.path, 'utf8'); } catch { /* gone: not the record this run read */ }
-      if (now === ended.raw) return recordPath;
+      if (walked.every(unchanged)) return recordPath;
       dropOwnRecord(recordPath);
       return null;
     }
-    if (read.has(recordPath)) return null;
-    read.add(recordPath);
+    if (walked.some(one => one.path === recordPath)) return null;
     const left = inspectOwnedFile(recordPath, liveness, overdue);
     if (!left.present || left.active) return null;
     if (testHooks.afterRecordInspect) testHooks.afterRecordInspect();
-    ended = { path: recordPath, raw: left.raw };
+    walked.push({ path: recordPath, raw: left.raw });
     recordPath = `${base}-${lockGenerationIdentity(left.raw)}`;
   }
 }
