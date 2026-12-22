@@ -2021,17 +2021,17 @@ function openPrHeads(doc) {
     .sort((a, b) => a[0] - b[0] || String(a[1]).localeCompare(String(b[1])));
 }
 
-// The facts that are real work on a task (INT-TK421-1507): its lifecycle, gate (role, state,
-// assignment, returns), PRs (number, state, head), every head the passes noted on the task's open PRs
-// (private.pr_heads: a push to any open task PR, stacked ones included, is work), review verdicts, UAT
-// and the agent's UAT result, blockers, release and ticked rows. Bookkeeping (journals seen, private
-// stamps, pending effects, attention, the Toolkit version stamp) is left out.
+// The facts that are real work on a task (INT-TK421-1507, narrowed by INT-TK1467-5): its gate (role,
+// state, assignment, returns), PRs (number, state, head), every head the passes noted on the task's open
+// PRs (private.pr_heads: a push to any open task PR, stacked ones included, is work), review verdicts, UAT
+// and the agent's UAT result. The controller's records (lifecycle, blockers, release, ticked rows, next
+// actions) and bookkeeping (journals seen, private stamps, pending effects, attention, the Toolkit version
+// stamp) are left out.
 function workDigest(doc) {
   const agent = doc.private?.agent_uat;
   const gateOf = (gate = {}) => ({ role: gate.role ?? null, state: gate.state ?? null, assignment: gate.assignment?.id ?? null, returns: (gate.returns || []).map(entry => [entry.return_id ?? null, entry.consumed ?? null, entry.verdict ?? null]) });
   const named = jobsOf(doc).views().filter(({ name }) => name !== MAIN);
   return JSON.stringify(canonical({
-    lifecycle: doc.lifecycle ?? null,
     gate: gateOf(doc.gate || {}),
     ...(named.length ? { jobs: named.map(({ name, doc: view }) => [name, gateOf(view.gate), view.review.verdicts]) } : {}),
     prs: [doc.pr, ...(doc.prs || [])].filter(isObject).map(pr => [pr.number ?? null, pr.state ?? null, pr.head ?? null]),
@@ -2039,9 +2039,6 @@ function workDigest(doc) {
     review: doc.review?.verdicts || [],
     uat: doc.uat || null,
     agent: isObject(agent) ? [agent.state ?? null, agent.at_head ?? null] : null,
-    blockers: doc.blockers || [],
-    release: doc.release ?? null,
-    ticked: doc.private?.done_when?.ticked ?? null,
   }));
 }
 
@@ -3100,22 +3097,16 @@ function completedAt(child, issue) {
   return child?.completed_at || issue?.closed_at || null;
 }
 
-// Comments Toolkit itself writes on a page (closing stories, repair notices, archives, indexes,
-// managed blocks and intent comments): they are no work on the task.
-const TOOLKIT_COMMENT = /<!-- (?:toolkit-closing|toolkit-parent-repair|programme-page-archive|programme-note-begin|decision-trace-index|decision-trace-directory|decision-index|AI-AGENT-TOOLKIT:)|programme-trace intent=/;
-
-// When a row last changed, as a time in milliseconds, or null: a finished row's completion; a started
-// row's last real work (private.worked_at, else its last write until its first real work) or newest
-// comment a person who can write here wrote (owner, member or collaborator, the rule records use: an
-// outside account's comment on a public task never moves it; bot accounts and Toolkit's own comments
-// left out); a queued row none.
-function lastUpdatedAt(outcome, child, issue, comments) {
-  const writer = new Set(require('./decision-history.cjs').writerComments(comments));
-  const human = comment => writer.has(comment) && !TOOLKIT_COMMENT.test(String(comment.body || '')) && !require('./decision-trace-audit.cjs').isBot(comment);
-  const times = isFinished(outcome, child) ? [completedAt(child, issue)]
-    : graphClass(outcome, child) === 'NOW' ? [child?.private?.worked_at || child?.volatile?.written_at, ...comments.filter(human).map(comment => comment.created_at)] : [];
-  const newest = Math.max(...times.filter(Boolean).map(value => Date.parse(value)).filter(Number.isFinite));
-  return Number.isFinite(newest) ? newest : null;
+// When the task was last worked on (Last Updated), as a time in milliseconds, or null: a finished row's completion;
+// a started row's last real work (private.worked_at, else its last write until its first real work); a
+// queued row none. Read from the task's document alone, so the full pass and the row painter draw the same
+// time. No comment moves it (INT-TK1467-5): agents post records with the owner's account, so a comment
+// says nothing about work on the task.
+function lastUpdatedAt(outcome, child, issue) {
+  const at = isFinished(outcome, child) ? completedAt(child, issue)
+    : graphClass(outcome, child) === 'NOW' ? child?.private?.worked_at || child?.volatile?.written_at : null;
+  const ms = Date.parse(at || '');
+  return Number.isFinite(ms) ? ms : null;
 }
 
 // A time in milliseconds as the graph shows it: `YYYY-MM-DD HH:MM` in Singapore time.
@@ -4251,15 +4242,15 @@ function queueCell(outcome, finished) {
 // `issues` maps an issue number to what GitHub shows for it (title, close time). The Waiting on
 // cell starts with the task's DONE WHEN progress when its page has DONE WHEN rows.
 // `facts` are the board facts of this read (boardFacts).
-function renderParentBlockBody(parent, children, issues, comments, facts) {
-  const updated = outcome => lastUpdatedAt(outcome, children.get(outcome.issue), issues.get(outcome.issue), comments.get(outcome.issue) || []);
+function renderParentBlockBody(parent, children, issues, facts) {
+  const updated = outcome => lastUpdatedAt(outcome, children.get(outcome.issue), issues.get(outcome.issue));
   const rows = graphOrder(parent, children, issues)
     .map(outcome => graphRow(outcome, children.get(outcome.issue), issues.get(outcome.issue), facts, updated(outcome)).text);
   return [
     revisionLine(parent, children),
     '# PROGRAMME GRAPH',
     '',
-    `State revision ${parent.revision}. Order: every open task by Queue #, lowest first, whatever its status, then the latest ${GRAPH_COMPLETED_SHOWN} COMPLETED (most recent last). Queue # is each open task's own number: it keeps it until it closes, only the controller gives or changes one, and a free slot takes the lowest number that can start (a task that cannot is skipped and keeps its number; \`-\` is a task not placed yet, or finished). PRs, review and UAT are on each task page.`,
+    `State revision ${parent.revision}. Order: every open task by Queue #, lowest first, whatever its status, then the latest ${GRAPH_COMPLETED_SHOWN} COMPLETED (most recent last). Queue # is each open task's own number: it keeps it until it closes, only the controller gives or changes one, and a free slot takes the lowest number that can start (a task that cannot is skipped and keeps its number; \`-\` is a task not placed yet, or finished). Last Updated is when the task was last worked on: a gate started, returned or was reviewed, a pull request opened, got a push, merged or closed, or a UAT result came in. Comments, records, row ticks, blockers, releases and next actions never move it. A finished task shows when it finished. PRs, review and UAT are on each task page.`,
     '',
     ...GRAPH_HEADER,
     ...rows,
@@ -8650,7 +8641,7 @@ class Reconciler {
       cache.counts.rows = listedRows;
       if (sweep) Object.assign(cache.counts, sweep.counts);
     }
-    // Even an issue-scoped pass renders the whole parent, including every NOW task's comment time.
+    // Even an issue-scoped pass reads every NOW task's comments: whether a blocking task is still (stillness) reads them.
     for (const outcome of parent.outcomes) {
       if (!comments.has(outcome.issue) && graphClass(outcome, children.get(outcome.issue)?.doc) === 'NOW') comments.set(outcome.issue, this.reader.comments(outcome.issue));
     }
@@ -9262,7 +9253,7 @@ class Reconciler {
 
   // Work queue: WAIT_AGED (INT-TK421-1507), a task nobody is at work on (shown NEXT UP, AWAITING
   // SIGN-OFF, ON HOLD, or WORKING · IN PROGRESS on its open pull request alone) that has
-  // not changed (Last Updated) for WAIT_AGED_HOURS, naming what it waits on, or one shown WORKING · IN PROGRESS
+  // had no work (Last Updated) for WAIT_AGED_HOURS, naming what it waits on, or one shown WORKING · IN PROGRESS
   // for a quiet gate (quietGate), counted from its last checkpoint; each further day of the same wait is a
   // new finding (its kind is the whole days waited), so it can never sit unseen, whatever was done with the
   // finding before. It skips a task only while a lane holds it, or while a wait finding (TASK_IDLE,
@@ -9285,10 +9276,10 @@ class Reconciler {
       // A session holding the task's document (its fence holder) is working it; an open wait finding already
       // says why it waits. A task with nobody on it still ages, NEXT UP, ON HOLD or IN PROGRESS on its open PR alone.
       if (doc.fence?.holder_prefix || waitOpen(outcome.issue)) continue;
-      const latest = quiet ? quiet.since : lastUpdatedAt(outcome, doc, observed.issues.get(outcome.issue), observed.comments.get(outcome.issue) || []);
+      const latest = quiet ? quiet.since : lastUpdatedAt(outcome, doc, observed.issues.get(outcome.issue));
       if (latest === null || facts.now - latest < WAIT_AGED_HOURS * HOUR_MS) continue;
       const days = Math.floor((facts.now - latest) / (24 * HOUR_MS));
-      const what = quiet ? 'no checkpoint from its gate' : 'nothing on it changed';
+      const what = quiet ? 'no checkpoint from its gate' : 'no work on it';
       findings.push({ code: 'WAIT_AGED', issue: outcome.issue, kind: `${days}d`, detail: `shown ${status} (${cutText(reason, 160)}), with ${what} since ${new Date(latest).toISOString().slice(0, 16)}Z (${days} day${days === 1 ? '' : 's'})` });
     }
   }
@@ -10318,9 +10309,9 @@ class Reconciler {
   // `titles` maps a PR number to the title this pass read; a PR it did not read keeps the title its
   // task page already shows, so a pass that reads no titles changes no page. A task with rows set also
   // gets its ROWS block, kept in `this.rowsBlocks` with the digest of the list it replaces.
-  renderAll(parent, children, issues, comments, titles, facts) {
+  renderAll(parent, children, issues, titles, facts) {
     const outcomes = new Map(parent.outcomes.map(outcome => [outcome.issue, outcome]));
-    const blocks = new Map([[parent.parent_issue, renderParentBlockBody(parent, children, issues, comments, facts)]]);
+    const blocks = new Map([[parent.parent_issue, renderParentBlockBody(parent, children, issues, facts)]]);
     this.rowsBlocks = new Map();
     for (const child of children.values()) {
       const shown = new Map([...pageTitles(issues?.get(child.issue)?.body), ...titles]);
@@ -10646,7 +10637,7 @@ class Reconciler {
 
   diffBlocks(parent, children, observed, only, effects, findings, holds, targetsOverride = null, resolutions = []) {
     const board = this.boardFactsFor(parent, children, observed);
-    const blocks = this.renderAll(parent, children, observed.issues, observed.comments, this.passTitles(observed), board);
+    const blocks = this.renderAll(parent, children, observed.issues, this.passTitles(observed), board);
     const version = this.toolkitVersion || '0.0.0';
     const requested = targetsOverride || (only ? [only, parent.parent_issue] : this.scope ? [...blocks.keys()].filter(number => number === parent.parent_issue || this.scope.has(number)) : [...blocks.keys()]);
     const targets = [...requested.filter(number => number !== parent.parent_issue), ...requested.filter(number => number === parent.parent_issue)];
@@ -12058,7 +12049,7 @@ class Reconciler {
         if (!docs) docs = new Map(plan.parent.outcomes.map(outcome => [outcome.issue, this.store.read('child', outcome.issue).doc]).filter(([, doc]) => doc));
         const comments = new Map(plan.observed.comments);
         const board = this.boardFactsFor(parentDoc, docs, plan.observed);
-        const blocks = this.renderAll(parentDoc, docs, plan.observed.issues, comments, this.passTitles(plan.observed), board);
+        const blocks = this.renderAll(parentDoc, docs, plan.observed.issues, this.passTitles(plan.observed), board);
         const version = this.toolkitVersion;
         // The final parent check follows actual child writes, even when planning found no body change.
         const ordered = parentOnly ? [blockEffects.find(effect => effect.target.issue === parentNumber) || null] : blockEffects.filter(effect => effect.target.issue !== parentNumber);
@@ -12066,7 +12057,7 @@ class Reconciler {
           if (!planned && !writtenChildren.size && !this.pass.stopped && !finalRedraw) continue;
           if (parentOnly ? this.pass.left() < END_RESERVE_MS : this.pass.stop()) break;
           const number = planned?.target.issue ?? parentNumber;
-          const body = number === parentNumber ? renderParentBlockBody(parentDoc, docs, plan.observed.issues, comments, board) : blocks.get(number);
+          const body = number === parentNumber ? renderParentBlockBody(parentDoc, docs, plan.observed.issues, board) : blocks.get(number);
           const candidate = planned || { kind: 'replace_block', target: { issue: number }, state: true };
           let effect = { ...candidate, target: { ...candidate.target, digest: blockDigest(body) } };
           if (!effect.text) effect.text = describeEffect(effect);
@@ -12085,7 +12076,7 @@ class Reconciler {
             // The page drawn again from newer stored documents (catchUp), with their board facts.
             const redraw = () => {
               const facts = this.boardFactsFor(parentDoc, docs, plan.observed);
-              const next = renderParentBlockBody(parentDoc, docs, plan.observed.issues, comments, facts);
+              const next = renderParentBlockBody(parentDoc, docs, plan.observed.issues, facts);
               effect.target = { ...effect.target, digest: blockDigest(next) };
               return { body: next, currentBody: drawCurrent(facts) };
             };
@@ -12753,7 +12744,7 @@ module.exports = Object.freeze({
   SETUP_HOLDER, isSetupSession, newParent, newOutcome, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, assignedJob, reopenGate, reopenedJob, interruptGate,
   quietGate,
   recordReturn, consumeReturn, readyTasks, blockedTask, blockedTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, noteOpenRows, refuseNewLegacy, legacyMigrationPatch, pickOrder, liveCycles, cycleText, lanesInUse, freeLanePick, lanePickRow, queueAhead, heldTasks, laneHeld, rowVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_SIGN_OFF, NOW_ON_HOLD, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalsNeeded, jobsOf, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
-  graphRow, queueCell, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
+  graphRow, queueCell, shownRevisions, pageAhead, pageWriteDecision, PAGE_WRITERS, frozenTask, CURRENT_BLOCK_NAME, completedAt, lastUpdatedAt, sgtMinute, newestBlockVersion, versionNewer, normalizeBlockBody,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
   RELEASE_UPDATES, runReleaseUpdates, SECRET_SHAPES, screenSecrets, keyNames, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, settleQueueFinding, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ownerNext, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, cacheNet, findingText, attentionDigest, bodySizeDiagnostics,
