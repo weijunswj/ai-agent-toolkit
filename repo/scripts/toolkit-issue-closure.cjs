@@ -142,8 +142,10 @@ function flagValues(words, kind, expanding = []) {
       expanding = [...expanding.slice(0, i + 1), expands, ...expanding.slice(i + 1)];
     }
     if (flags.has(spec.key) && !REPEAT.has(spec.key)) throw new Error(`Repeated ${spec.key} option is ambiguous.`);
-    if (REPEAT.has(spec.key)) flags.set(spec.key, [...(flags.get(spec.key) || []), value]); else flags.set(spec.key, value);
-    if (REPEAT.has(spec.key)) expansions.set(spec.key, [...(expansions.get(spec.key) || []), expands]); else expansions.set(spec.key, expands);
+    // Repeated options add to one list in place: copying it for each one made a long run of them slow to read.
+    if (!REPEAT.has(spec.key)) { flags.set(spec.key, value); expansions.set(spec.key, expands); continue; }
+    if (!flags.has(spec.key)) { flags.set(spec.key, []); expansions.set(spec.key, []); }
+    flags.get(spec.key).push(value); expansions.get(spec.key).push(expands);
   }
   if (flags.has('body') && flags.has('body-file')) throw new Error('Conflicting body sources.');
   return { flags, positional, expansions };
