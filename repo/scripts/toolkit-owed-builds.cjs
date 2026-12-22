@@ -9,7 +9,7 @@
 //
 // It reads only the briefs, pull requests and chats it is given. Where they do not say which build, it says so.
 
-const { NEXT_GATE, assignmentId, statedPrs, taskOf } = require('./toolkit-owed-ready-line.cjs');
+const { NEXT_GATE, assignmentId, messagePrs, statedPrs, taskOf } = require('./toolkit-owed-ready-line.cjs');
 
 // The gate whose work each gate takes on.
 const BEFORE = Object.freeze(Object.fromEntries(Object.entries(NEXT_GATE).map(([gate, { next }]) => [next, gate])));
@@ -92,4 +92,11 @@ class BuildLinks {
   }
 }
 
-module.exports = Object.freeze({ BuildLinks, workNamed });
+// What the go-ahead `message` adds to a parked `launch` whose brief states no pull request: the one it gives counts as
+// stated, over one the brief only links.
+function givenWork(launch, message) {
+  const prs = launch.work.prs.length ? [] : messagePrs(message, launch.gate);
+  return prs.length ? { prs, work: { ...launch.work, prs } } : {};
+}
+
+module.exports = Object.freeze({ BuildLinks, givenWork, workNamed });

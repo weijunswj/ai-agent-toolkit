@@ -92,8 +92,16 @@ class ParkedGates {
     this.#links = new BuildLinks({ launches: this.#launches, prsOf: launch => this.#pullRequests(launch), goesOn: launch => this.#goesOn(launch), gone: launch => this.#gone(launch) });
   }
 
-  // Takes in the pull requests `numbers` a live read found merged or closed.
-  learn(numbers) { for (const number of numbers) this.#over.add(number); }
+  // Takes in the pull requests `numbers` a live read found merged or closed. A ready line of `items` then names only the
+  // ones still open, and is dropped when none is (#1808 row 248).
+  learn(numbers, items = []) {
+    for (const number of numbers) this.#over.add(number);
+    for (const item of items.filter(entry => entry.prs?.some(number => numbers.includes(number)))) {
+      const still = item.prs.filter(number => !numbers.includes(number));
+      if (still.length) Object.assign(item, item.tell(still));
+      else items.splice(items.indexOf(item), 1);
+    }
+  }
 
   #gone(launch) { return this.#archived.has(launch.session); }
   #shown(launch) { return this.#side.get(launch.session)?.prs || []; }
@@ -229,8 +237,9 @@ class ParkedGates {
   // The gates to start parked: the next gate of every builder and planner at work, the next round of a review at
   // its first round or failed at any, and the builds and plans of `picks` (the tasks that can start, lowest queue number
   // first, nextBuilds), each with nobody parked or waiting to start for it and no start the owner said No to
-  // (`cover.refused`). `landing` is the live read of the open pull requests and `liveLanes` this computer's lane cap.
-  items({ cover, lanes, landing, picks = [], liveLanes = null }) {
+  // (`cover.refused`). `landing` is the live read of the open pull requests and `liveLanes()` this computer's lane cap,
+  // which throws where the setting cannot be read.
+  items({ cover, lanes, landing, picks = [], liveLanes }) {
     const out = [];
     const add = (key, name, id, why) => out.push({ key: `park:${key}`, section: 'park', daily: true, name, id, text: `${name} (assignment id ${id}): ${why}` });
     for (const launch of this.#launches) {
@@ -279,7 +288,9 @@ class ParkedGates {
     const building = item => (item.gate === 'G0' || item.gate === 'G1') && !this.#gone(item) && !this.#landed(item) && this.#side.has(item.session);
     const spent = new Set(this.unused({ lanes }).map(entry => entry.session));
     const ready = this.#launches.filter(item => item.held && building(item) && !spent.has(item.session)).length + (cover?.builds ?? 0) + out.filter(item => item.key.startsWith('park:build:')).length;
-    const room = Math.max(0, (Number.isInteger(liveLanes) ? liveLanes : 1) - ready);
+    let cap;
+    try { cap = liveLanes(); } catch { cap = null; }
+    const room = Math.max(0, (Number.isInteger(cap) ? cap : 1) - ready);
     for (const { issue } of picks.filter(entry => !cover?.build(entry.issue)).slice(0, room)) {
       const chats = this.#launches.filter(item => building(item) && taskOf(item.assignment) === issue).length;
       const beside = chats > 0 || (lanes?.working || []).some(entry => entry.issue === issue);
@@ -301,11 +312,11 @@ class ParkedGates {
   }
 
   #parked() { return this.#launches.filter(item => item.held && this.#side.has(item.session) && !this.#gone(item)); }
-  // The pull requests of the builds and reviews here that the app shows open: a caller asks GitHub about the ones its
-  // list of open pull requests does not hold.
-  shownOpen() { return [...new Set([...this.#side.values()].flatMap(entry => entry.archived ? [] : entry.prs.filter(pr => pr.repo === this.#own && !this.#closed(pr)).map(pr => pr.number)))]; }
-  // The tasks of the parked chats that `lanes` shows no open work of, for a caller to ask GitHub whether they closed.
-  parkedTasks(lanes) { return [...new Set(this.#parked().map(item => taskOf(item.assignment)).filter(task => task !== null && !ParkedGates.#atWork(lanes, task)))]; }
+  // What a caller asks GitHub about by number, as { tasks, prs }: the parked chats' tasks with no open work in `lanes`, and
+  // the pull requests the app shows open that GitHub's open list (`open`, null when not read) does not hold, which may lag.
+  doubted(lanes, open) { return { tasks: this.#parkedTasks(lanes), prs: open ? this.#shownOpen().filter(number => !open.has(number)) : [] }; }
+  #shownOpen() { return [...new Set([...this.#side.values()].flatMap(entry => entry.archived ? [] : entry.prs.filter(pr => pr.repo === this.#own && !this.#closed(pr)).map(pr => pr.number)))]; }
+  #parkedTasks(lanes) { return [...new Set(this.#parked().map(item => taskOf(item.assignment)).filter(task => task !== null && !ParkedGates.#atWork(lanes, task)))]; }
   static #atWork(lanes, task) { return ['picks', 'working', 'builds', 'blocked'].some(part => (lanes?.[part] || []).some(entry => entry.issue === task)) || (lanes?.held || []).includes(task); }
 
   // The parked gates whose own work is over, as finished side sessions to archive: { session, title, why }. Only its own
@@ -333,4 +344,14 @@ class ParkedGates {
   }
 }
 
-module.exports = Object.freeze({ GO_AHEAD, PARK, ParkedGates, UNUSED_MS });
+// The finished side sessions `entries` ({ session, title, prs, why? }) as items to archive. One whose archive call was
+// refused twice (`refused`: the call and its one retry) is the owner's to archive now, listed once.
+function archiveItems(entries, refused) {
+  return entries.map(({ session, title, prs, why }) => {
+    const text = `${title || '(no title)'}: session_id ${session}`;
+    if ((refused?.get(session) || 0) >= 2) return { key: `refused:${session}`, section: 'refused', daily: false, text };
+    return { key: `side:${session}`, section: 'side', daily: true, text: `${text}${why ? `, ${why}` : prs.length ? `, PR ${prs.map(n => `#${n}`).join(', ')} merged or closed` : ''}` };
+  });
+}
+
+module.exports = Object.freeze({ GO_AHEAD, PARK, ParkedGates, UNUSED_MS, archiveItems });

@@ -180,9 +180,9 @@ const CACHE_OLD_MS = 3 * 60 * 60 * 1000;
 const { freeSlots, movedHeads, nextBuilds, oneLine, reviewCapItems } = require('./toolkit-owed-landing-items.cjs');
 const waitingLaunches = () => require('./toolkit-claude-waiting-launches.cjs');
 const { LiveGate, closedRead, landingRead, parentRecheck, unblockRead, unblockedStep } = require('./toolkit-owed-live-reads.cjs');
-const { workNamed } = require('./toolkit-owed-builds.cjs');
-const { NEXT_GATE, assignmentId, firstClosing, launchPrs, messagePrs, readyLine, reports, taskOf } = require('./toolkit-owed-ready-line.cjs');
-const { GO_AHEAD, PARK, ParkedGates } = require('./toolkit-owed-parked-gates.cjs');
+const { givenWork, workNamed } = require('./toolkit-owed-builds.cjs');
+const { NEXT_GATE, assignmentId, firstClosing, launchPrs, readyLine, reports, taskOf } = require('./toolkit-owed-ready-line.cjs');
+const { GO_AHEAD, PARK, ParkedGates, archiveItems } = require('./toolkit-owed-parked-gates.cjs');
 const { ChatMemory, RESTATED, TurnEnd, hashOf, refOf, waitable } = require('./toolkit-owed-turn-end.cjs');
 const { UnreadReads, heldWhy, unsavedWhy } = require('./toolkit-owed-unread.cjs');
 const { WorkingChats } = require('./toolkit-owed-working-chats.cjs');
@@ -387,11 +387,7 @@ function scanTranscript(file, sessionId, nowMs = Date.now(), { windowBytes = TRA
       const target = messageTarget(name, input);
       if (target) out.messages.push({ target, at: call.at });
       // The first message after the launch is the go-ahead, and the day to record in starts there.
-      for (const launch of out.launches) if (launch.held && target && launch.names.includes(target)) {
-        // The pull request it gives counts as stated, over one the brief only links.
-        const given = launch.work.prs.length ? [] : messagePrs(input.message, launch.gate);
-        Object.assign(launch, { held: false, age, goAheadAt: call.at, ...(given.length ? { prs: given, work: { ...launch.work, prs: given } } : {}) });
-      }
+      for (const launch of out.launches) if (launch.held && target && launch.names.includes(target)) Object.assign(launch, { held: false, age, goAheadAt: call.at, ...givenWork(launch, input.message) });
     } else if (/(?:^|__)archive_session$/.test(name)) {
       if (age <= ARCHIVE_WINDOW_MS && CLAUDE_SESSION.test(String(input.session_id))) out.archived.push(input.session_id);
     } else if (/^(?:Bash|PowerShell)$/.test(name) && typeof input.command === 'string' && runsAsController(name, input.command)) {
@@ -927,12 +923,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   let archived = new Set();
   let movedOn = new Set();
   const side = self ? finishedSideSessions(self, env, deps) : null;
-  const toArchive = entries => entries.filter(entry => !working.has(cacheModule.gateSessionHash(entry.session))).map(entry => {
-    // Refused twice: the call and its one retry. It is the owner's to archive now, listed once.
-    if ((transcript?.refused?.get(entry.session) || 0) >= 2) return { key: `refused:${entry.session}`, section: 'refused', daily: false, text: `${entry.title || '(no title)'}: session_id ${entry.session}` };
-    return { key: `side:${entry.session}`, section: 'side', daily: true,
-      text: `${entry.title || '(no title)'}: session_id ${entry.session}${entry.why ? `, ${entry.why}` : entry.prs.length ? `, PR ${entry.prs.map(n => `#${n}`).join(', ')} merged or closed` : ''}` };
-  });
+  const toArchive = entries => archiveItems(entries.filter(entry => !working.has(cacheModule.gateSessionHash(entry.session))), transcript?.refused);
   // The gate sessions recorded on this computer: read before the waiting starts, which a session recorded for
   // the same assignment clears (#2069), and for the gate records owed below.
   const recorded = transcript ? cacheModule.readGateSessions(repository, deps) : [];
@@ -1006,11 +997,8 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const lanesLive = () => (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))();
   const paused = controller ? require('./toolkit-governance-parts.cjs').pausedOf(deps.home ? { userHome: deps.home, testOnly: true } : {}, repository) : [];
   const waitsOn = controller ? governanceOwed.governanceTasks(repository, deps) : [];
-  // The pull requests the app shows open and GitHub's open list does not hold, and the parked chats' tasks with no open
-  // work in the cache: asked for by number, since the list alone may lag.
   const openNow = landing.read ? new Set(landing.open.map(pr => pr.number)) : null;
-  const parked = { tasks: results ? results.gates.parkedTasks(cache?.lanes) : [], prs: results && openNow ? results.gates.shownOpen().filter(number => !openNow.has(number)) : [] };
-  const closedTasks = closedRead({ root, env, deps, gate, issues: waitsOn, parked,
+  const closedTasks = closedRead({ root, env, deps, gate, issues: waitsOn, parked: results?.gates.doubted(cache?.lanes, openNow),
     starts: waitingLaunches().workOf(waitingRead.entries), over: waitingLaunches().workOf(waitingRead.all.entries.filter(entry => waitingRead.ended.includes(entry.id))) });
   if (closedTasks.failed) unread.live(closedTasks.failed.what, closedTasks.failed);
   // A start whose work is over waits for nothing and covers nothing (#1808 row 232), until that work opens again (row 247).
@@ -1018,13 +1006,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   cover = waitingLaunches().coverOf(waitingRead.entries, waitingRead.denied);
   items.push(...waitingRead.items);
   if (results) {
-    results.gates.learn(closedTasks.done.prs);
-    // A ready line names only the pull requests still open (#1808 row 248).
-    for (const item of items.filter(entry => entry.prs?.some(number => closedTasks.done.prs.includes(number)))) {
-      const still = item.prs.filter(number => !closedTasks.done.prs.includes(number));
-      if (still.length) Object.assign(item, item.tell(still));
-      else items.splice(items.indexOf(item), 1);
-    }
+    results.gates.learn(closedTasks.done.prs, items);
     items.push(...toArchive(results.gates.unused({ lanes: cache?.lanes, closed: closedTasks.done.tasks, open: openNow })));
   }
   const openTasks = waitsOn.filter(issue => !closedTasks.closed.includes(issue));
@@ -1044,12 +1026,8 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     unread.addAll(fixes.notes);
   }
   // The gates to start early, parked; the next queue picks only when no section above already starts them.
-  if (results) {
-    let live = null;
-    try { live = lanesLive(); } catch { live = null; }
-    const picks = items.some(item => ['slots', 'freelane', 'govpause'].includes(item.section)) ? [] : nextBuilds({ cache, landing, held: slots.held });
-    items.push(...results.gates.raises({ landing }), ...results.gates.items({ cover, landing, lanes: cache?.lanes, picks, liveLanes: live }));
-  }
+  const picks = items.some(item => ['slots', 'freelane', 'govpause'].includes(item.section)) ? [] : nextBuilds({ cache, landing, held: slots.held });
+  if (results) items.push(...results.gates.raises({ landing }), ...results.gates.items({ cover, landing, lanes: cache?.lanes, picks, liveLanes: lanesLive }));
   // A moved head with no review running (#1808, INT-TK421-1703), after the ready lines it defers to.
   if (controller && landing.moved?.length) {
     const covered = new Set(items.flatMap(item => item.covers || []));
