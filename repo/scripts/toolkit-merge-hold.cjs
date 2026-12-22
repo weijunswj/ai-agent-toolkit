@@ -2630,7 +2630,9 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
         }
       }
     }
-    if (merges.some(merge => !merge.explicit) && MOVES_TARGET.test(joined ? `${text}\n${joined}` : text)) {
+    // A wrapper option that moves the folder (`sudo -D x`, `env --chdir x`) moves it as a cd first does: the shared reader marks it.
+    const movedByWrapper = () => shellReadings(shellOf(input, host)).some(shell => { try { return (sharedCommands(text, shell) || []).some(command => command.movesTarget); } catch { return true; } });
+    if (merges.some(merge => !merge.explicit) && (MOVES_TARGET.test(joined ? `${text}\n${joined}` : text) || movedByWrapper())) {
       return deny('this merge command changes folder or GH_REPO first, so Toolkit cannot tell which repository it merges in and it is refused. Name the repository with --repo owner/name or a pull request URL.');
     }
   } else if (PROMPT_TOOLS.has(tool)) return plantedApproval(input);

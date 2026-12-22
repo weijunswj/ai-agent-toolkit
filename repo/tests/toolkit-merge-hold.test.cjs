@@ -1647,6 +1647,18 @@ test('a push to the default branch is refused; other branches and evidence store
   assert.match(decide(ctx, bash(ctx.root, `Push-Location ${ctx.repo}; gh pr merge 618 --merge --match-head-commit ${SHA}`))?.deny || '', /changes folder or GH_REPO first/);
 });
 
+// PR 2273 G2 M2. Red before: once the reader read sudo's long options, `sudo --chdir` and `--chroot` let a merge through, and
+// `env -C`, `sudo -D` and `sudo -R` always had. Each moves the folder gh reads its repository from, as a cd first does.
+test('a merge behind a wrapper option that moves the folder is refused like one after cd, and other wrapper options pass', (t) => {
+  const ctx = context(t);
+  typed(ctx, 'merge 618');
+  const merge = `gh pr merge 618 --merge --match-head-commit ${SHA}`;
+  const moved = ['sudo --chdir ../x', 'sudo --chdir=../x', 'sudo --chroot /x', 'sudo -D ../x', 'sudo -R /x', 'sudo -u me -D ../x', 'sudo -uD ../x', 'env -C ../x', 'env --chdir ../x', 'env --chdir=../x', 'env -iC ../x', 'nohup sudo -D ../x', 'timeout 5 env -C ../x'];
+  assert.deepEqual(moved.filter(wrapper => !/changes folder or GH_REPO first/.test(decide(ctx, bash(ctx.repo, `${wrapper} ${merge}`))?.deny || '')), []);
+  // Options that only set a value run the same merge in the same folder (each with its own approval, which a merge uses up).
+  assert.deepEqual(['sudo --user me', 'timeout --signal KILL 5', 'nice --adjustment 5', 'time --output f', 'env -u X'].filter(wrapper => { typed(ctx, 'merge 618'); return decide(ctx, bash(ctx.repo, `${wrapper} ${merge}`))?.deny; }), []);
+});
+
 test('shell argument lists allow plain feature pushes but refuse a shell nested in the script', (t) => {
   const ctx = context(t);
   const feature = repository(ctx.root, 'feature', { branch: 'work' });

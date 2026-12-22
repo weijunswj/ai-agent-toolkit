@@ -171,17 +171,21 @@ function readingsOf(text) {
   return [...readings];
 }
 
-// The text with each separator inside a closed pair of quotes made a blank: to the program it is text, never the end of
-// its command (#1807 row 93). A backslash in double quotes keeps the next character in them; a quote that never closes
-// blanks nothing. One pass, so it costs the text's length.
+// The text with each separator the shell keeps inside a word made a blank: to the program it is text, never the end of
+// its command (#1807 row 93). Quotes are paired as bash pairs them: a backslash outside quotes, in double quotes and in
+// $'...' keeps the next character (a quote or a separator) in the word, and single quotes take no escape. A quote that
+// never closes blanks nothing. One pass, so it costs the text's length.
+const KEPT_SEPARATOR = /[;|&\r\n()]/;
 function quotedSeparatorsBlanked(text) {
   let out = ''; let from = 0; let open = null;
   for (let at = 0; at < text.length; at += 1) {
     const char = text[at];
     if (!open) {
-      if (char === '"' || char === "'") { out += text.slice(from, at); from = at; open = char; }
-    } else if (open === '"' && char === '\\') at += 1;
-    else if (char === open) { out += text.slice(from, at + 1).replace(/[;|&\r\n()]/g, ' '); from = at + 1; open = null; }
+      if (char === '\\' && KEPT_SEPARATOR.test(text[at + 1] || '')) { out += `${text.slice(from, at + 1)} `; from = at + 2; at += 1; }
+      else if (char === '\\') at += 1;
+      else if (char === '"' || char === "'") { out += text.slice(from, at); from = at; open = char === "'" && text[at - 1] === '$' && text[at - 2] !== '\\' ? '$' : char; }
+    } else if (char === '\\' && open !== "'") at += 1;
+    else if (char === (open === '$' ? "'" : open)) { out += text.slice(from, at + 1).replace(new RegExp(KEPT_SEPARATOR.source, 'g'), ' '); from = at + 1; open = null; }
   }
   return out + text.slice(from);
 }

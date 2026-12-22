@@ -870,7 +870,9 @@ function unwrap(command) {
         if (word(0) === '--') { drop(1); break; }
         const split = name === 'env' && /^(?:-[iv0]*S|--split-string(?==|$))=?(.*)$/s.exec(word(0));
         if (split) { script = split[1] || word(1); scriptExpanding = Boolean(command.expanding[at + (split[1] ? 0 : 1)]); drop(split[1] ? 1 : 2); break; }
-        if (name === 'env' && /^(?:-C|--chdir)(?:=|$)/.test(word(0))) movesTarget = true;
+        // The options that move the folder the program runs in, alone, glued or clustered (`env -iC x`, `sudo -uD x`).
+        if (name === 'env' && /^(?:-[A-Za-z]*C|--chdir(?:=|$))/.test(word(0))) movesTarget = true;
+        if (name === 'sudo' && /^(?:-[A-Za-z]*[DR]|--ch(?:dir|root)(?:=|$))/.test(word(0))) movesTarget = true;
         if (!word(0).startsWith('-')) break;
         const flag = word(0); drop(1);
         if (WRAPPERS[name].includes(flag)) drop(1);

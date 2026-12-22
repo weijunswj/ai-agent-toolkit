@@ -326,7 +326,9 @@ test('an API landing with its method in a variable is read past the options besi
 test('an API landing in a variable is refused whatever a quoted option value beside it holds', t => {
   const ctx = context(t);
   const readers = [BASH[0], BASH[2], POWERSHELL[0]];
-  const values = [`--jq '.[] | .x'`, '--jq ".x; .y"', `-q '.a | .b; .c'`, `-H 'a | b'`, `--template '{{.x}} | ; y'`, `-f 'a=b | c'`, `-f "a=b; c"`, `--jq='.[] | .x'`, `-q'.a|.b'`];
+  const values = [`--jq '.[] | .x'`, '--jq ".x; .y"', `-q '.a | .b; .c'`, `-H 'a | b'`, `--template '{{.x}} | ; y'`, `-f 'a=b | c'`, `-f "a=b; c"`, `--jq='.[] | .x'`, `-q'.a|.b'`,
+    // PR 2273 G2 M1: a backslash outside quotes and inside $'...' keeps the next character, a quote or a separator, in the word.
+    String.raw`--jq '.a'\''x | .b'`, String.raw`--jq '.a'\''; .b'`, String.raw`--jq $'.a\' | .b'`, String.raw`--jq .a\|.b`, String.raw`--jq .a\;.b`, String.raw`--jq ".a\" | .b"`, String.raw`-H a\'b' | 'c`];
   const landings = [['PUT', '"$P/5/merge"'], ['PUT', '"${P}5/merge"'], ['PATCH', '"$P/heads/main"'], ['POST', '"$P/merges"'], ['PUT', '$P/5/merge']];
   assert.deepEqual(passing(ctx, readers, landings.flatMap(([method, path]) => values.flatMap(value => [
     `gh api -X ${method} ${value} ${path}`, `gh api ${value} -X ${method} ${path}`, `gh api -X ${method} ${path} ${value}`, `O="-X ${method}"; gh api $O ${value} ${path}`,
@@ -334,6 +336,7 @@ test('an API landing in a variable is refused whatever a quoted option value bes
   // Reads beside the same values still pass.
   assert.deepEqual(refused(ctx, readers, [
     `gh api --jq '.[] | .x' "$P/5/comments"`, `gh api --jq '.[] | .x; .y' "$P/5"`, `gh api -H 'a | b' "$URL" --jq '.x | .y'`, `gh api --template '{{.x}} | ; y' "$P/5/files"`, `gh api --paginate "$URL" -q '.[] | .sha'`,
+    String.raw`gh api --jq '.a'\''x | .b' "$P/5/comments"`, String.raw`gh api --jq .a\|.b "$P/5"`, String.raw`gh api --jq $'.a\' | .b' "$URL"`,
   ]), []);
 });
 
