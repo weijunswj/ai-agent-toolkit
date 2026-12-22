@@ -553,6 +553,8 @@ test('red-first (#1808 row 130, PR 2172 G2 L6): a listed question asked again in
 const HELD = 'held';
 const TO_Q1 = 'Q1';
 const KEPT = 'kept';
+// Told, in whatever words name it.
+const ASKED = 'asked';
 const NEEDS = '**Needs you:**\n1. ';
 const PHRASES = Object.freeze([
   // The question mark before, among, after and below the choices.
@@ -627,16 +629,39 @@ const PHRASES = Object.freeze([
   ['a recap, then a pick mark (row 234)', 'You picked A. Near last time; this time A. Near (my pick) or B. Far.', 'You picked', HELD],
   ['a recap, then "Reply A" (row 234)', 'You picked A. Near before. Reply A to keep A. Near, reply B for B. Far.', 'You picked', HELD],
   ['a recap, then choices on the list (row 234)', `${NEEDS}**Region:** you chose A. Near for staging; for prod, A. Near or B. Far.`, 'Region: you chose', HELD],
+  ...[
+    ['a dash', 'You picked the old store - now the port: A. 8080 (my pick), B. 9090.'],
+    ['a colon', 'You picked the old store: now the port is A. 8080 (my pick), B. 9090.'],
+    ['a colon, then "Reply A"', 'You picked the old store: reply A for port 8080, reply B for 9090.'],
+    ['"so"', 'You picked the old store so for the port reply A for 8080, reply B for 9090.'],
+    ['"but"', 'You picked the old store but now the port: A. 8080 (my pick), B. 9090.'],
+    ['"and"', 'You picked the old store and the port is open: A. 8080 (my pick), B. 9090.'],
+    ['"and", then "Reply A"', 'You picked the old store and for the port reply A for 8080, reply B for 9090.'],
+    ['a line with no full stop, then "Reply A"', 'You picked the old store\nReply A to keep 8080, reply B to take 9090.'],
+    ['a line with no full stop, then a pick mark', 'You picked the old store\nNow the port: A. 8080 (my pick), B. 9090.'],
+  ].map(([why, reply]) => [`a recap, then an ask after ${why} (row 234)`, reply, ASKED, HELD]),
+  ['a recap with a colon after its verb', 'You picked: A. Near, not B. Far.', null, TO_Q1],
+  ['a recap with "and not"', 'You picked A. Near and not B. Far.', null, TO_Q1],
+  // Where it is unsure whether the words ask, the letter is held.
+  ['on the list: choose between', `${NEEDS}**Port:** choose between A. 8080 and B. 9090.`, null, HELD],
+  ['on the list: letters after the choices', `${NEEDS}**Port:** keep 8080 (A), take 9090 (B).`, null, HELD],
+  ['on the list: "or" far from B', `${NEEDS}**Port:** either stay with A. the old one, or we switch over to B. a new one.`, null, HELD],
+  ['a bold question, numbered facts, then choices', '**Which port do we use?**\n\n1. 8080 is free.\n2. 9090 is free too.\n\nPort A: 8080, or port B: 9090.', null, HELD],
+  ['a bold question, a heading, then choices in two lines', '**Which port do we use?**\n\n### Ports\n\nPort A: 8080 is free.\n\nPort B: 9090 is free.', null, HELD],
+  // A line that says a kept question again in plain words asks nothing new; any other line below one does.
+  ['the listed one, then an ELI5 line', `${STORE}\n\n**ELI5:** do we keep the old box (A) or buy a new box (B)?`, null, TO_Q1],
+  ['the listed one, then another question', `${STORE}\n\nWhich port, A. 8080 or B. 9090?`, 'Which port,', HELD],
+  ['an ELI5 line on its own', '**ELI5:** do we keep the old box (A) or buy a new box (B)?', ASKED, HELD],
   ['a recap and a pick in one clause', 'You picked A. Near before but now choose A. Near (my pick), B. Far.', 'You picked', HELD],
   // A letter that names a thing is no choice.
-  ['steps: a tab (row 233)', `${NEEDS}**Test:** open tab A. Then open tab B.`, null, TO_Q1],
-  ['steps: a column (row 233)', `${NEEDS}**Test:** copy column A. Paste it into column B.`, null, TO_Q1],
-  ['steps: "A)" (row 233)', `${NEEDS}**Test:** run step A) then step B) in the app.`, null, TO_Q1],
-  ['steps: two things', `${NEEDS}**Test:** click button A. Wait for the list. Open menu B. Check it.`, null, TO_Q1],
-  ['steps: a row of them', `${NEEDS}**Test:** run steps A), B) and C) in the app.`, null, TO_Q1],
-  ['steps: letters in brackets', `${NEEDS}**Test:** open panel (A) on the left and panel (B) on the right.`, null, TO_Q1],
+  ['steps: a tab (row 233)', `${NEEDS}**Test:** open tab A. Then open tab B.`, null, HELD],
+  ['steps: a column (row 233)', `${NEEDS}**Test:** copy column A. Paste it into column B.`, null, HELD],
+  ['steps: "A)" (row 233)', `${NEEDS}**Test:** run step A) then step B) in the app.`, null, HELD],
+  ['steps: two things', `${NEEDS}**Test:** click button A. Wait for the list. Open menu B. Check it.`, null, HELD],
+  ['steps: a row of them', `${NEEDS}**Test:** run steps A), B) and C) in the app.`, null, HELD],
+  ['steps: letters in brackets', `${NEEDS}**Test:** open panel (A) on the left and panel (B) on the right.`, null, HELD],
   ['steps: a question that asks for no letter', `${NEEDS}**Test:** open tab A. Then open tab B. Does it load?`, null, HELD],
-  ['steps: or', `${NEEDS}**Test:** open tab A. Then press Yes or No in tab B. Check it.`, null, TO_Q1],
+  ['steps: or', `${NEEDS}**Test:** open tab A. Then press Yes or No in tab B. Check it.`, null, HELD],
   ['steps: "tap A, then tap B"', `${NEEDS}**Test:** tap A, then tap B.`, null, TO_Q1],
   ['steps: checks', `${NEEDS}**Test:** run check A, then check B, then report back.`, null, TO_Q1],
   ['steps: sections', `${NEEDS}**Test:** open the page at Section A: the top, then Section B: the bottom.`, null, TO_Q1],
@@ -676,7 +701,7 @@ test('red-first (#1808 rows 233, 234, 235 and 240; row 219 guarded): one reading
     const reason = fx.end(reply).output?.reason || '';
     if (told === null || told === KEPT) assert.doesNotMatch(reason, /was not kept/);
     else {
-      assert.ok(reason.includes(`your question "${told}" was not kept`), reason.slice(0, 400) || 'nothing was told');
+      assert.ok(reason.includes(told === ASKED ? '" was not kept' : `your question "${told}" was not kept`), reason.slice(0, 400) || 'nothing was told');
       assert.equal(reason.split('was not kept').length, 2, 'told once');
       assert.match(reason, /numbered, fully bold.* question add --text/);
     }
@@ -716,6 +741,22 @@ test('red-first (#1808 row 220): a listed question shown under its own label wit
     assert.doesNotMatch(fx.prompt('thanks'), /other choices/, `${why}: told once`);
     fx.end('.');
     assert.match(fx.prompt(`Q1 ${letter}`), CHANGED, `${why}: a later letter`);
+  }
+  // One word put in another's place is another choice, however long the rest is.
+  for (const [was, now] of [
+    ['Start the second lane after the merge', 'Stop the second lane after the merge'],
+    ['Turn the check on for every repository', 'Turn the check off for every repository'],
+    ['Delete the branch after the merge', 'Delete the branch before the merge'],
+    ['Keep the old store for now', 'Drop the old store for now'],
+    ['Start the second lane once the merge is done and all of the checks on main are green', 'Stop the second lane once the merge is done and all of the checks on main are green'],
+    ['Move staging before production', 'Move production before staging'],
+  ]) {
+    const fx = controller(t);
+    fx.end(ask('What next?', [was, 'Leave it as it is']));
+    assert.equal(fx.end(ask('What next?', [now, 'Leave it as it is']).replace('Question:', 'Question Q1:')).output?.decision, undefined, `${now}: no stop`);
+    const said = fx.prompt('Q1 A');
+    assert.match(said, /was last shown with other choices .* Apply A to neither/, now);
+    assert.doesNotMatch(said, /record the answer/, now);
   }
   // The owner's next message says it whatever it is, also turns later, and showing the kept choices again settles it.
   const fx = controller(t);
