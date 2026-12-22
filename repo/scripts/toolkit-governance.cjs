@@ -34,7 +34,7 @@ const summary = require('./toolkit-governance-summary.cjs');
 const takeoverCheck = require('./toolkit-governance-takeover.cjs');
 const { AnswerCheck, SAID_OFF, noLine, placed, unsureLine } = require('./toolkit-governance-later-words.cjs');
 const { CHOSEN_PART, ChatReplies, MERGED_SETTINGS, REFERENCE_PREFIX, answered, changedLead, heldLines, notTold, saidIn } = require('./toolkit-governance-replies.cjs');
-const { WAITS, StandingYes, settled } = require('./toolkit-governance-standing.cjs');
+const { StandingYes, settled } = require('./toolkit-governance-standing.cjs');
 const cleanupRoute = require('./toolkit-governance-cleanup.cjs');
 const { mergedUpdate, ProgrammeUpdateWriter, UPDATE_LANDS, RAISE_LANDS, RAISE_LANDS_OWNER } = require('./toolkit-governance-update.cjs');
 const { LiveLanes, MAX_LANES } = require('./toolkit-governance-lanes.cjs');
@@ -266,7 +266,7 @@ class ToolkitGovernanceCli {
         const code = wait ? await this.#waitForStep() : await this.#bank(json, answers, ticket);
         // Every output that follows an answer ends with the one Agents line: after the answer that
         // prepared the setup pull request, the steps that carry the setup through.
-        if (this.#answered || this.#heldEnd || this.#later.asking) this.#stdout.write(`\n${this.#heldEnd === 'kept' ? governanceBank.agentsHeld() : this.#later.asking ? governanceBank.agentsStill() : this.#turnOnNumber ? governanceBank.agentsAfterTurnOn(this.#turnOnNumber) : this.#turnOffNumber ? governanceBank.agentsAfterTurnOff(this.#turnOffNumber) : this.#mergeNumber ? governanceBank.agentsMerge(this.#mergeNumber, governanceBank.MERGE_TICKET.answer) : governanceBank.agentsAfterAnswer()}\n`);
+        if (this.#answered || this.#heldEnd || this.#later.asking) this.#stdout.write(`\n${['kept', 'asks'].includes(this.#heldEnd) ? governanceBank.agentsHeld(this.#heldEnd === 'asks') : this.#later.asking ? governanceBank.agentsStill() : this.#turnOnNumber ? governanceBank.agentsAfterTurnOn(this.#turnOnNumber) : this.#turnOffNumber ? governanceBank.agentsAfterTurnOff(this.#turnOffNumber) : this.#mergeNumber ? governanceBank.agentsMerge(this.#mergeNumber, governanceBank.MERGE_TICKET.answer) : governanceBank.agentsAfterAnswer()}\n`);
         return code;
       }
       return await this.#decide(command, json);
@@ -648,7 +648,7 @@ class ToolkitGovernanceCli {
         ({ view, found, reference, referenceOf, parts, specs } = this.#readView(state));
       }
       if (json) { this.#print(true, { state: state.state, bank_reference: reference, questions: specs }, []); return BANK_SHOWN; }
-      if (view.waits) this.#print(false, {}, [WAITS, '']);
+      if (view.waits) this.#print(false, {}, [view.waits, '']);
       if (view.kind === 'line') { this.#print(false, {}, [...view.lines, '', view.agents || BANK_UNREAD_AGENTS]); return view.code; }
       if (view.kind !== 'journey-run') return this.#askOwner(view, state, reference, parts, found);
       // Setup's last step ends with the summary, whose questions are asked as at any other showing.
@@ -684,17 +684,18 @@ class ToolkitGovernanceCli {
   // Keeps the owner's answer because a read it needs (`what`) did not finish: not used, not refused, and open
   // for a new answer to what was shown.
   #hold(entry, answer, what) {
-    if (this.#replies.keep(entry, answer)) return this.#stillHeld(entry, what, false);
+    if (this.#replies.keep(entry, answer)) return this.#stillHeld({ ...entry, answer }, what, false);
     this.#print(false, {}, [`A read of ${what} ran out of time on this computer or failed, and Toolkit could not keep the answer (its user-state folder could not be written), so it was not used and nothing was written. Type toolkit governance again in a moment.`]);
     return 1;
   }
 
   // Says the kept answer still waits; setup --wait then reads again by itself (#waitForStep).
   #stillHeld(entry, what, again = true) {
-    this.#heldEnd = 'kept';
+    const asks = this.#later.asksFirst(entry);
+    this.#heldEnd = asks ? 'asks' : 'kept';
     this.#replies.reopen(entry);
-    this.#running = { step: 0, head: heldLines(what, true)[0], late: `a read still did not finish on this computer after ${journey.SWEEP_WAIT_MINUTES} minutes`, fix: 'say toolkit governance in a while: your answer is still kept and is used then if nothing has changed' };
-    this.#print(false, {}, heldLines(what, again));
+    this.#running = { step: 0, head: heldLines(what, { again: true })[0], late: `a read still did not finish on this computer after ${journey.SWEEP_WAIT_MINUTES} minutes`, fix: `say toolkit governance in a while: your answer is still kept${asks ? ', and Toolkit asks you then whether it still goes ahead' : ' and is used then if nothing has changed'}` };
+    this.#print(false, {}, heldLines(what, { again, asks }));
     return BANK_SHOWN;
   }
 
@@ -903,8 +904,7 @@ class ToolkitGovernanceCli {
   #summaryView({ state, merged, read, copies, facts, finished = false, asked: plain = null }) {
     // An owner's yes stands for the same offer until it is done or changes (#1546 row 162: SQAG's owner was
     // asked the same fix again after saying yes): it is not asked again but done under that yes (#bank).
-    const before = facts;
-    const agreed = plain ? { facts, kinds: plain, waits: false } : settled(this.#yes(state), facts, { root: state.root, copies });
+    const before = facts, agreed = plain ? { facts, kinds: plain, waits: null } : settled(this.#yes(state), facts, { root: state.root, copies });
     ({ facts } = agreed);
     const { kinds } = agreed;
     // What to do now under those yeses, in #bank.
@@ -1467,7 +1467,7 @@ class ToolkitGovernanceCli {
   // The Toolkit pull request an answer after setup prepared or named, for its Agents line: its merge
   // card follows in the same chat (main).
   #mergeNumber = null;
-  // 'kept': this run kept the owner's answer for a later read; 'used': it used one kept before (main's Agents line).
+  // 'kept': this run kept the owner's answer for a later read ('asks': and asks about it then); 'used': it used one kept before (main's Agents line).
   #heldEnd = null;
   #offPublished = null;
   // The scratch folder outside the checkout a turn-on renders its missing CI files into, for its
