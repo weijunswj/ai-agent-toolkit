@@ -765,7 +765,8 @@ test('red-first (#1808 row 184): queue 0 is never written before min_toolkit rea
   for (const set of ['3=0', '2=5,3=0']) {
     const { error } = f.command(['number', '--set', set, '--reason', 'urgent']);
     assert.equal(error?.code, 'READERS_NOT_READY', set);
-    assert.match(error.message, new RegExp(`min_toolkit must be ${readers.QUEUE_ZERO_READERS_SINCE.replace(/\./g, '\\.')} or later \\(now ${VERSION.replace(/\./g, '\\.')}\\)[^]*No queue number was changed\\. Controller: raise min_toolkit to that release first`));
+    for (const words of [`min_toolkit must be ${readers.QUEUE_ZERO_READERS_SINCE} or later (now ${VERSION})`, 'No queue number was changed. Controller: raise min_toolkit to that release first'])
+      assert.ok(error.message.includes(words), `${set}: ${error.message}`);
   }
   assert.equal(f.parent().revision, before.revision, 'nothing was written');
   assert.ok(f.parent().outcomes.every(outcome => !Object.hasOwn(outcome, 'urgent')));
