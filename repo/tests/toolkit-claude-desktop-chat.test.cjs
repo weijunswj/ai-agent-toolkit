@@ -20,7 +20,8 @@ const [P, S1, S, A, B, C] = ['a', 'b', 'c', 'd', 'e', 'f'].map(id);
 const edge = (parent, child) => ({ parent, child, at: '2026-12-04T00:52:17.000Z' });
 const record = (fields = {}) => ({ sessionId: CHAT, cliSessionId: S, priorCliSessionIds: [P], rewindEdges: [edge(P, S)], isArchived: false, ...fields });
 
-function world(t) {
+// The home folder is the fixture's own too, so no real app folder is read on any platform.
+function world(t, { platform } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-claude-desktop-chat-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const folder = (account = 'claude_fixture') => {
@@ -29,7 +30,8 @@ function world(t) {
     return dir;
   };
   return {
-    deps: { localAppData: root },
+    root,
+    deps: { localAppData: root, home: path.join(root, 'home'), ...(platform ? { platform } : {}) },
     write(content, { chat = CHAT, account } = {}) {
       fs.writeFileSync(path.join(folder(account), `${chat}.json`), typeof content === 'string' ? content : JSON.stringify(content));
     },
@@ -159,6 +161,64 @@ test('session files lists only the app\'s local_ files under claude_ accounts', 
   fs.mkdirSync(path.join(w.deps.localAppData, 'Claude-Data', 'other_account', 'claude-code-sessions', 'a', 'b'), { recursive: true });
   fs.writeFileSync(path.join(w.deps.localAppData, 'Claude-Data', 'other_account', 'claude-code-sessions', 'a', 'b', `${CHAT}.json`), '{}');
   assert.deepEqual(desktop.sessionFiles({}, w.deps).map(file => path.basename(file)).sort(), [`${CHAT}.json`, `${OTHER_CHAT}.json`]);
+});
+
+// #1807 row 40: the app keeps its data in Electron's appData folder under "Claude" (or "Claude-3p" in
+// its third-party mode), and on Windows it moves it into %LOCALAPPDATA%\Claude-Data\claude_<family>.
+// A record in the platform's own folder is read there; another platform's folder is not.
+test('the chat record is found in the app\'s own data folder on each platform', t => {
+  const support = home => path.join(home, 'Library', 'Application Support');
+  // [name, platform, environment, data folder (from the fixture root and home)]
+  const rows = [
+    ['macOS', 'darwin', {}, (root, home) => path.join(support(home), 'Claude')],
+    ['macOS, third-party mode', 'darwin', {}, (root, home) => path.join(support(home), 'Claude-3p')],
+    ['Linux', 'linux', {}, (root, home) => path.join(home, '.config', 'Claude')],
+    ['Linux, third-party mode', 'linux', {}, (root, home) => path.join(home, '.config', 'Claude-3p')],
+    ['Linux with XDG_CONFIG_HOME', 'linux', { XDG_CONFIG_HOME: 'xdg' }, root => path.join(root, 'xdg', 'Claude')],
+    ['Linux with a relative XDG_CONFIG_HOME, which XDG ignores', 'linux', { XDG_CONFIG_HOME: null }, (root, home) => path.join(home, '.config', 'Claude')],
+    ['Windows, data not moved', 'win32', { APPDATA: 'roaming' }, root => path.join(root, 'roaming', 'Claude')],
+    ['Windows, data not moved, no APPDATA', 'win32', {}, (root, home) => path.join(home, 'AppData', 'Roaming', 'Claude')],
+    ['Windows, third-party mode', 'win32', {}, root => path.join(root, 'Claude-3p')],
+    ['Windows, data moved', 'win32', {}, root => path.join(root, 'Claude-Data', 'claude_fixture')],
+  ];
+  // A folder given as null is the relative one, "xdg".
+  const rooted = (root, environment) => Object.fromEntries(Object.entries(environment).map(([key, value]) => [key, value === null ? 'xdg' : path.join(root, value)]));
+  for (const [name, platform, environment, data] of rows) {
+    const w = world(t, { platform });
+    const env = { ...ENV, ...rooted(w.root, environment) };
+    const sessions = path.join(data(w.root, w.deps.home), 'claude-code-sessions', 'acct', 'org');
+    fs.mkdirSync(sessions, { recursive: true });
+    fs.writeFileSync(path.join(sessions, `${CHAT}.json`), JSON.stringify(record({ spawnedFrom: { sessionId: OTHER_CHAT } })));
+    assert.deepEqual(desktop.sessionFiles(env, w.deps), [path.join(sessions, `${CHAT}.json`)], `${name}: the session files`);
+    assert.deepEqual(desktop.rewindAncestors(S, env, w.deps), { ancestors: [P] }, `${name}: the Rewind proof`);
+    assert.equal(desktop.movedChat(env, w.deps), true, `${name}: the moved chat`);
+    assert.equal(desktop.startedBySession(env, w.deps), 'spawned', `${name}: who started the chat`);
+    // Another platform's folder is not this one's: the record is not found there.
+    const other = platform === 'darwin' ? 'linux' : 'darwin';
+    if (!(platform === 'win32' && name === 'Windows, data moved')) {
+      const elsewhere = { ...w.deps, platform: other };
+      assert.deepEqual(desktop.sessionFiles(env, elsewhere), [], `${name}: not read on ${other}`);
+      assert.equal(desktop.startedBySession(env, elsewhere), 'unreadable', `${name}: no record on ${other}`);
+    }
+  }
+  // With no home given, the home is the environment's own (HOME, or USERPROFILE on Windows), not this
+  // process's.
+  for (const [platform, variable, data] of [['darwin', 'HOME', home => path.join(support(home), 'Claude')], ['win32', 'USERPROFILE', home => path.join(home, 'AppData', 'Roaming', 'Claude')]]) {
+    const w = world(t);
+    const home = path.join(w.root, 'env-home');
+    const sessions = path.join(data(home), 'claude-code-sessions', 'acct', 'org');
+    fs.mkdirSync(sessions, { recursive: true });
+    fs.writeFileSync(path.join(sessions, `${CHAT}.json`), JSON.stringify(record()));
+    assert.deepEqual(desktop.rewindAncestors(S, { ...ENV, [variable]: home }, { localAppData: w.root, platform }), { ancestors: [P] }, `${platform}: the home ${variable} names`);
+  }
+  // The chat's record in the moved folder and in the app's default one is two records: refused.
+  const w = world(t, { platform: 'win32' });
+  w.write(record());
+  const left = path.join(w.deps.home, 'AppData', 'Roaming', 'Claude', 'claude-code-sessions', 'acct', 'org');
+  fs.mkdirSync(left, { recursive: true });
+  fs.writeFileSync(path.join(left, `${CHAT}.json`), JSON.stringify(record()));
+  assert.deepEqual(desktop.rewindAncestors(S, ENV, w.deps), { refused: 'continuation-record-unreadable' }, 'two records in two data folders');
+  assert.equal(desktop.startedBySession(ENV, w.deps), 'unreadable', 'two records in two data folders');
 });
 
 // Every shared hostile shape, put into each field the proof reads, proves nothing.
