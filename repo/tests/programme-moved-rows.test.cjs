@@ -462,3 +462,16 @@ test('#1467 row 180: a comment of moved rows is a quotation, never a record of t
   assert.deepEqual(entries.map(entry => [entry.tag, entry.record]), [[null, null]]);
   assert.ok(fake.commentsOf(30)[0].body.includes('Rows #30: 8'));
 });
+
+// PR 2211 G2 L8 (#1808 row 154): on a page with no row numbers yet, a whole-task blocker naming a row with no bold label
+// was refused as `row  of #12 is settled already`, though the row is open. It says the row has no number yet.
+test('#1808 row 154: a whole-task blocker naming an open row with no number and no label says the row has no number yet', () => {
+  const plain = '## DONE WHEN\n\n- [ ] The audit rows land.\n- [ ] **Docs:** the docs land.\n- [x] The old fix.\n';
+  const fx = programme({ 12: plain, 13: plain });
+  const block = blocker => { const file = path.join(tmp(), 'patch.json'); fs.writeFileSync(file, JSON.stringify({ blockers: [blocker] })); return fx.command(['update', '--issue', '13', '--patch', file]); };
+  const refused = (blocker, why) => assert.throws(() => block(blocker), error => error.code === 'PATCH_REFUSED' && why.test(error.message) && !/row {2}of|settled already/.test(error.message), blocker);
+  refused('task #12: row 1 lands first', /its words name a row of it that has no number yet, so no blocker can name it: the next row-write on its page gives one/);
+  // The labelled row is named by its label, and that form is offered; a ticked row with no label has no number either.
+  refused('task #12: row 2 lands first', /Write `task #12 row Docs: \.\.\.`/);
+  refused('task #12: row 3 lands first', /a row of it that has no number yet/);
+});
