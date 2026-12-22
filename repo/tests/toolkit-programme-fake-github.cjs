@@ -508,7 +508,8 @@ class FakeGitHub {
     const folder = /\bdefaultWorkflows:/.test(body.query) ? { defaultWorkflows: this.defaultWorkflows ?? null } : {};
     // The REST fallback asks for the folder alone (ProgrammeGraphReader defaultWorkflows).
     if (folder.defaultWorkflows !== undefined && !/pullRequest/.test(body.query)) return ok(200, { data: { repository: folder } });
-    // The turn-end reads of prerequisites and of the tasks governance waits on: each issue's state and each pull request's merged flag, null when
+    // The turn-end reads of prerequisites, of the tasks governance waits on and of the work waiting starts are for: each
+    // issue's state and each pull request's merged and closed flags (GitHub calls a merged one closed too), null when
     // there is no such issue or pull request.
     if (/prerequisiteStates|governedTaskStates/.test(body.query)) {
       if (this.prerequisitesRefused) return ok(502, { message: 'Bad gateway' });
@@ -519,7 +520,7 @@ class FakeGitHub {
       }
       for (const [, alias, number] of body.query.matchAll(/(p\d+): pullRequest\(number:(\d+)\)/g)) {
         const pr = this.prs.get(Number(number));
-        repository[alias] = pr ? { merged: Boolean(pr.merged) } : null;
+        repository[alias] = pr ? { merged: Boolean(pr.merged), closed: Boolean(pr.merged) || pr.state === 'CLOSED' } : null;
       }
       return ok(200, { data: { repository } });
     }

@@ -278,6 +278,96 @@ test('#2069 S2 G0 4: a task whose prerequisites cleared is not named while its s
   assert.match(freed(fx => refuse(fx, 'Side job', ['Gate: none', 'Assignment: none'], 2)), /- #12: #30 closed/, 'a waiting start that names no task');
 });
 
+// #1808 row 232: on 22 Dec 2026, right after PR 2268 landed, the turn end asked for starts denied a day before for a
+// merged pull request and a closed task. Red on defe178.
+const DENIED = 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [...]';
+// An owner's turn that ended with a start denied two hours before still waiting.
+const waitsFor = (t, title, lines, then = () => {}) => {
+  const fx = opens(fixture(t).controller(), { owner: true, hoursAgo: 3 });
+  fx.call({ name: 'mcp__ccd_session__start_session', hoursAgo: 2, error: true, result: DENIED, input: { initiation: 'user_asked', title, prompt: [...lines, 'Do it.'].join('\n') } });
+  then(fx.github);
+  return opens(fx, { owner: true, hoursAgo: 0.5 }).shell('git status', { hoursAgo: 0.4 }).writeTranscript().desktop().net([]);
+};
+const REVIEW = ['Gate: G2', ROUTE.replace('host-verified', 'owner-claude REVIEWER')];
+const MISSED = 'Owner turn ended without the waiting session starts';
+
+test('red-first (#1808 row 232): a waiting start ends once its task is closed or its pull request is merged or closed, for every later reader', t => {
+  const waiting = require('../scripts/toolkit-claude-waiting-launches.cjs');
+  const build = ['Gate: G1', BUILDER, 'Assignment: g1-2127-next'];
+  const recheck = [...REVIEW, 'Assignment: g2-2068-pr2226-1'];
+  const open = (github, number) => github.addPr(number, { head: HEAD, contexts: GREEN_RUN, createdAt: iso(NOW - HOUR) });
+  for (const [why, title, lines, then] of [
+    ['a closed task', 'G1 #2127 rows 16-17 (parked)', build, github => github.addIssue(2127, { state: 'closed' })],
+    ['a merged pull request', 'G2 recheck #2068 PR 2226 (parked)', recheck, github => { github.addIssue(2068); github.addPr(2226, { head: HEAD, state: 'MERGED', merged: true }); }],
+    ['a closed pull request', 'G2 recheck #2068 PR 2226 (parked)', recheck, github => { github.addIssue(2068); github.addPr(2226, { head: HEAD, state: 'CLOSED' }); }],
+    ['a pull request named in plain text', 'G2 recheck', [...REVIEW, 'Assignment: g2-2068-x (issue #2068, PR 2226)'], github => { github.addIssue(2068); github.addPr(2226, { head: HEAD, state: 'MERGED', merged: true }); }],
+  ]) {
+    const fx = waitsFor(t, title, lines, then);
+    assert.equal(fx.run().outcome, 'NOTHING_OWED', why);
+    // The pass after a stop, a turn end whose live read fails, the owner's next message and the list keep to it.
+    fx.github.prerequisitesRefused = true;
+    assert.equal(fx.run().outcome, 'NOTHING_OWED', `${why}: no second live read`);
+    assert.equal(fx.run({ stop_hook_active: true }).output, null, `${why}: after a stop`);
+    const given = { environment: { CLAUDE_CONFIG_DIR: fx.dir, CLAUDE_CODE_SESSION_ID: SESSION }, nowMs: NOW, home: fx.home, localAppData: fx.deps.localAppData };
+    assert.equal(waiting.promptContext({ cwd: fx.work, session_id: SESSION, prompt_id: 'p1', prompt: 'thanks', transcript_path: fx.transcript }, { ...given, governanceState: fx.deps.governanceState }), '', why);
+    let out = '';
+    waiting.main(['list'], { ...given, cwd: fx.work, stdout: { write: text => { out += text; } } });
+    assert.equal(out, 'No waiting launches.\n', why);
+  }
+  // What still needs its start is asked for as before: open work, a build whose id names the merged pull request it
+  // follows, and an agent UAT, which runs after both.
+  for (const [why, title, lines, then] of [
+    ['an open task', 'G1 #2127', build, github => github.addIssue(2127)],
+    ['an open pull request', 'G2 PR 2226', recheck, github => { github.addIssue(2068); open(github, 2226); }],
+    ['work GitHub does not know', 'G2 PR 2226', recheck, () => {}],
+    ['a build after a merged pull request', 'G1 lows of PR 2226', ['Gate: G1', BUILDER, 'Assignment: g1-2068-pr2226-lows'], github => { github.addIssue(2068); github.addPr(2226, { head: HEAD, state: 'MERGED', merged: true }); }],
+    ['an agent UAT', 'Agent UAT #34', [`Agent UAT: #34 at ${HEAD}`, 'Assignment: uat-34'], github => github.addIssue(34, { state: 'closed' })],
+  ]) {
+    const section = sectionOf(waitsFor(t, title, lines, then).run(), MISSED);
+    assert.ok(section.includes(`- "${title}", denied by the app's safety check at `), `${why}: ${section}`);
+  }
+});
+
+// PR 2292 G2 M1: builds A and B of one task were refused in one turn, only B was tried again and refused again, and once B
+// started no reader named A. Red on da6a928.
+test('red-first (PR 2292 G2 M1): a start refused beside another is named by every reader once the other one starts', t => {
+  const waiting = require('../scripts/toolkit-claude-waiting-launches.cjs');
+  const fx = fixture(t).controller();
+  const B = { title: 'G1 #7 B', prompt: `Gate: G1\n${BUILDER}\nAssignment: g1-7-b\nDo it.` };
+  const start = (input, hoursAgo, result) => fx.call({ name: 'mcp__ccd_session__start_session', hoursAgo, error: Boolean(result), result: result || 'Started session "G1 #7 B" (session_id: local_00000000-0000-4000-9000-000000000071, name: g1-7-b). It runs on its own.', input: { initiation: 'user_asked', ...input } });
+  opens(fx, { owner: true, hoursAgo: 4 });
+  start({ title: 'G1 #7 A', prompt: `Gate: G1\n${BUILDER}\nAssignment: g1-7-a\nDo it.` }, 3.9, DENIED);
+  start(B, 3.8, DENIED);
+  opens(fx, { owner: true, hoursAgo: 3 });
+  start(B, 2.9, DENIED);
+  opens(fx, { owner: true, hoursAgo: 0.5 });
+  start(B, 0.4);
+  fx.writeTranscript().desktop().net([]);
+  fx.github.addIssue(7);
+  const section = sectionOf(fx.run(), MISSED);
+  assert.ok(section.includes('- "G1 #7 A", denied by the app\'s safety check at '), section);
+  assert.ok(!section.includes('G1 #7 B'), section);
+  const given = { environment: { CLAUDE_CONFIG_DIR: fx.dir, CLAUDE_CODE_SESSION_ID: SESSION }, nowMs: NOW, home: fx.home, localAppData: fx.deps.localAppData };
+  let out = '';
+  waiting.main(['list'], { ...given, cwd: fx.work, stdout: { write: text => { out += text; } } });
+  assert.match(out, /- G1 #7 A \(denied/, 'list');
+  assert.doesNotMatch(out, /- G1 #7 B /, 'list');
+  // The owner's next message, on time and with no room for the full read.
+  fx.rows.push({ type: 'assistant', sessionId: SESSION, timestamp: iso(NOW - 0.3 * HOUR), message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }] } });
+  fx.writeTranscript();
+  for (const room of [true, false]) {
+    const context = waiting.promptContext({ cwd: fx.work, session_id: SESSION, prompt_id: 'p1', prompt: 'thanks', transcript_path: fx.transcript }, { ...given, governanceState: fx.deps.governanceState, room });
+    assert.match(context, /Start it first, before any other tool call, each with its same title and brief: G1 #7 A\./, `room ${room}`);
+  }
+});
+
+test('red-first (#1808 row 232): a start whose work could not be read keeps waiting, and the turn end says so', t => {
+  const fx = waitsFor(t, 'G1 #2127', ['Gate: G1', BUILDER, 'Assignment: g1-2127-next'], github => { github.addIssue(2127, { state: 'closed' }); github.prerequisitesRefused = true; });
+  const result = fx.run();
+  assert.match(sectionOf(result, MISSED), /- "G1 #2127", denied by/);
+  assert.match(result.output.reason, /Not checked live: whether the work the waiting session starts are for is still open \(GitHub answered HTTP 502\)/);
+});
+
 // PR 2106 G2 M1: 193 of 473 waiting refusals on the owner's computer since 1 Dec 2026 carried a note after the
 // assignment id ("g1-6-s1 (issue #6, round 2)"); the gate-session record holds the id alone.
 test('PR 2106 G2 M1: a gate session recorded for the id clears a refusal whose Assignment line carries a note', t => {

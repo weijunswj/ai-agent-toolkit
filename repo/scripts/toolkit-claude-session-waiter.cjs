@@ -76,7 +76,7 @@ class StartedSessions {
     if (side.note) throw new Error(side.note);
     const launches = require('./toolkit-claude-waiting-launches.cjs');
     const recorded = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs').readGateSessions(repository, this.#deps);
-    const { entries: waiting, denied } = launches.turnEnd({ transcript, side, recorded, nowMs });
+    const { entries: waiting, denied } = launches.turnEnd({ transcript, side, recorded, nowMs, ended: launches.endedOf(memory) });
     const cover = launches.coverOf(waiting, denied);
     const turn = new TurnEnd({ memory, nowMs, transcript });
     const { items, working } = hook.resultsOwed({ repository, transcript, side, nowMs, self: this.#self, cover, recorded, waiting: [...waiting, ...denied], checkDue: session => turn.checkDue(session) });
