@@ -34,8 +34,9 @@ function commandStartsNode(words) {
   return false;
 }
 
-// Whether a shell command line starts node in any of its commands (`node t.cjs`, `cd x && node t.cjs`,
-// `/usr/bin/node t.cjs`, `env node t.cjs`), also inside a quoted part a shell runs (`sh -c "node t"`).
+// Whether node is the program of any command of a shell command line, directly or after a runner word
+// listed above (`node t.cjs`, `cd x && node t.cjs`, `/usr/bin/node t.cjs`, `env node t.cjs`), also inside
+// a quoted part a shell runs (`sh -c "node t"`). A runner not listed (`cross-env`) is not read.
 // A lone program word (`node`, a path to node) is a program, not a command line.
 function startsNode(line, depth = 0) {
   if (typeof line !== 'string' || !/node/i.test(line)) return false;
@@ -234,13 +235,15 @@ function clausesOf(tokens) {
   return clauses;
 }
 
-// The names the file binds to child_process or worker_threads, each with its module ({ name,
-// direct }), in one pass: a require's or an awaited dynamic import's value (`direct` when read no
-// further), and an ESM default or namespace import, such as `import cp from`, `import cp, { x } from`,
-// `import * as cp from`, `import d, * as cp from`, `import { default as cp } from`.
+// The names the file binds to child_process or worker_threads, each with every module it is bound to
+// anywhere in the file ([{ name, direct }]: one name can be bound in two functions), in one pass: a
+// require's or an awaited dynamic import's value (`direct` when read no further), and an ESM default
+// or namespace import, such as `import cp from`, `import cp, { x } from`, `import * as cp from`,
+// `import d, * as cp from`, `import { default as cp } from`. `pairs` gives the file's bracket pairs,
+// asked for only when an import names more than one binding.
 function moduleNamesOf(tokens, pairs, esm) {
   const names = new Map();
-  const add = (name, spec, direct) => { if (/child_process|worker_threads/.test(spec)) names.set(name, { name: spec, direct }); };
+  const add = (name, spec, direct) => { if (/child_process|worker_threads/.test(spec)) (names.get(name) ?? names.set(name, []).get(name)).push({ name: spec, direct }); };
   for (let k = 1; k + 2 < tokens.length; k += 1) {
     const token = tokens[k];
     if (token.type !== 'ident') continue;
@@ -262,7 +265,7 @@ function moduleNamesOf(tokens, pairs, esm) {
 function importedFrom(tokens, at, pairs) {
   while (tokens[at] && tokens[at].value === ',') {
     at += 1;
-    if (tokens[at]?.value === '{') at = (pairs.get(at) ?? tokens.length) + 1;
+    if (tokens[at]?.value === '{') at = (pairs().get(at) ?? tokens.length) + 1;
     else if (tokens[at]?.value === '*' && tokens[at + 1]?.value === 'as') at += 3;
     else return null;
   }

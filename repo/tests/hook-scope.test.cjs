@@ -547,6 +547,11 @@ test('launch and load forms beyond the plain ones are followed or flagged, never
     ['NODE_OPTIONS the check cannot evaluate', `cp.spawnSync(process.execPath, [${T}], { env: { NODE_OPTIONS: opts } });`, { spawned: [TS], flagged: [/^NODE_OPTIONS set to \(opts\) preloads what the check cannot follow$/] }],
     ["process.env.NODE_OPTIONS = '--import=./a.cjs'", "process.env.NODE_OPTIONS = '--import=./a.cjs';", { flagged: [/^NODE_OPTIONS\('\.\/a\.cjs'\) is relative to the working folder$/] }],
     ["env['NODE_OPTIONS'] += a value the check cannot evaluate", "env['NODE_OPTIONS'] += extra;", { flagged: [/^NODE_OPTIONS set to \(extra;\) preloads/] }],
+    // node on Windows reads NODE_OPTIONS in any letter case, and a literal computed key sets it too
+    ["node_options: '--require \"<a's full path>\"'", `cp.spawnSync(process.execPath, [${T}], { env: { node_options: ${JSON.stringify(`--require "${NODE_A}"`)} } });`, { spawned: [AS, TS] }],
+    ["Node_Options: '-r ./a.cjs'", `cp.spawnSync(process.execPath, [${T}], { env: { Node_Options: '-r ./a.cjs' } });`, { spawned: [TS], flagged: [/^NODE_OPTIONS\('\.\/a\.cjs'\) is relative to the working folder$/] }],
+    ["['NODE_OPTIONS']: a value the check cannot evaluate", `cp.spawnSync(process.execPath, [${T}], { env: { ...process.env, ['NODE_OPTIONS']: opts } });`, { spawned: [TS], flagged: [/^NODE_OPTIONS set to \(opts\) preloads what the check cannot follow$/] }],
+    ["process.env.node_options = '--import=./a.cjs'", "process.env.node_options = '--import=./a.cjs';", { flagged: [/^NODE_OPTIONS\('\.\/a\.cjs'\) is relative to the working folder$/] }],
     // a shell command line that starts node after its first word
     ["'cd x && node t.cjs'", "cp.execSync('cd x && node t.cjs');", { flagged: [/^execSync\('cd x && node t\.cjs.*shell command line/] }],
     ["'env node t.cjs'", "cp.execSync('env node t.cjs');", { flagged: [/^execSync\('env node t\.cjs.*shell command line/] }],
@@ -568,6 +573,12 @@ test('launch and load forms beyond the plain ones are followed or flagged, never
     ['module.exports = cp.fork', 'module.exports = cp.fork;', { flagged: [/^fork used as a value \(cp\.fork;\)/] }],
     ["import { 'fork' as start }", `import { 'fork' as start } from 'node:child_process';\nstart(${T});`, { esm: true, spawned: [TS] }],
     ["import { default as cpm }, then cpm['fork'](t)", `import { default as cpm } from 'node:child_process';\ncpm['fork'](${T});`, { esm: true, flagged: [/^fork used as a value \(cpm\['fork'\]/] }],
+    // a name bound to child_process in one function and to worker_threads in another keeps every binding
+    ['fork by a literal key, the same name later bound to worker_threads', `function a() { const m = require('node:child_process'); m['fork'](${T}); }\nfunction b() { const m = require('node:worker_threads'); m.isMainThread; }`, { flagged: [/^fork used as a value \(m\['fork'\]/] }],
+    ['fork held as a value, the same name later bound to worker_threads', "function a() { const m = require('node:child_process'); run(m.fork); }\nfunction b() { const m = require('node:worker_threads'); m.isMainThread; }", { flagged: [/^fork used as a value \(m\.fork\)/] }],
+    ['Worker by a literal key, the same name later bound to child_process', `function a() { const m = require('node:worker_threads'); new m['Worker'](${T}); }\nfunction b() { const m = require('node:child_process'); m.execFileSync; }`, { flagged: [/^Worker used as a value \(m\['Worker'\]/] }],
+    ['an ESM namespace import used by a literal key, the same name later bound to worker_threads', `import * as cpn from 'node:child_process';\ncpn['fork'](${T});\nfunction b() { const cpn = require('node:worker_threads'); return cpn.isMainThread; }`, { esm: true, flagged: [/^fork used as a value \(cpn\['fork'\]/] }],
+    ['child_process handed on, the same name later bound to one of its functions', "function a() { const m = require('node:child_process'); module.exports = m; }\nfunction b() { const m = require('node:child_process').spawn; return 1; }", { flagged: [/^child_process handed on \(\.exports=m;\)/] }],
     // export * of a local look-alike module is loaded, not flagged
     ["export * from './child_process-helpers.mjs'", "export * from './child_process-helpers.mjs';", { esm: true, loads: ['repo/scripts/child_process-helpers.mjs'] }],
   ];
@@ -629,6 +640,7 @@ test('launch and load forms beyond the plain ones are followed or flagged, never
     "const forkOptions = { execArgv: [...process.execArgv, '--no-warnings'], env: { NODE_OPTIONS: process.env.NODE_OPTIONS } };",
     'const { NODE_OPTIONS } = process.env;\nconst inherited = process.env.NODE_OPTIONS;\nconst flags = process.execArgv;',
     "const quietEnv = { NODE_OPTIONS: '', other: { NODE_OPTIONS: undefined } };",
+    "const passed = { node_options: process.env.node_options, ['NODE_OPTIONS']: process.env.NODE_OPTIONS };\nconst keys = { [NODE_OPTIONS]: 1 };",
     'const repoFacts = { fork: false, archived: false };',
     'const { execFile } = cp;',
     "cp.execSync('git log --grep node');\ncp.execSync('echo node');\ncp.execSync('npm test');",
@@ -638,15 +650,17 @@ test('launch and load forms beyond the plain ones are followed or flagged, never
 
 // A long export clause or object literal of fork names is read in one pass: an earlier walker read the
 // whole run of names again for each fork in it, so 4,000 names took 10 s and 8,000 ran out of memory,
-// and the hook failed with no word that it ran out of time.
-test('a long export clause or object literal of fork names is read in linear time', t => {
+// and the hook failed with no word that it ran out of time. A long const command line passed to many
+// calls is read once: an earlier walker read it again for each call (380 KB took 45 s).
+test('a long export clause, object literal or const command line is read in linear time', t => {
   const root = tempRoot(t, 'clauses');
   write(root, 'repo/scripts/u.cjs', "'use strict';\n");
   const reader = new TreeReader(root);
   const names = (size, name) => Array.from({ length: Math.ceil(size / (name(0).length + 2)) }, (_, n) => name(n)).join(', ');
   const exportClause = size => `import { fork } from 'node:child_process';\nexport { ${names(size, n => `fork as r${n}`)} };\n`;
   const objectLiteral = size => `const { fork } = require('node:child_process');\nmodule.exports = { ${names(size, () => 'fork')} };\n`;
-  for (const [label, build] of [['an export clause', exportClause], ['an object literal', objectLiteral]]) {
+  const constLine = size => `const cp = require('node:child_process');\nconst line = 'echo ${'x '.repeat(Math.ceil(size / 4))}; node t.cjs';\n${'cp.execSync(line);\n'.repeat(Math.ceil(size / 40))}`;
+  for (const [label, build] of [['an export clause', exportClause], ['an object literal', objectLiteral], ['a const command line passed to many calls', constLine]]) {
     const read = hostile.timing(source => edgesOf(reader, 'repo/scripts/u.cjs', source), build);
     assert.ok(read.ok, `${label}: ${read.message}`);
   }
