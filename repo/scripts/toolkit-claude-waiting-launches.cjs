@@ -36,7 +36,10 @@
 // list` prints this chat's waiting launches with their briefs, so a context compaction loses none. The owed
 // check also asks for no start a waiting launch already covers (coverOf, #2069 S2). A later start clears a
 // refusal of the same title or the same assignment id (the first word of the Assignment line; `none` is no id),
-// as does a gate session recorded on this computer for that id after the refusal (#2069). Accepted gaps: a start
+// as does a gate session recorded on this computer for that id after the refusal (#2069), and a later assignment of
+// its task and gate that started (supersedes). One whose work is over ends at the next turn end that reads GitHub
+// (workOf), and the chat's memory keeps it ended for every reader (`ended`, #1808 row 232: the turn end asked again
+// for starts of a merged pull request and a closed task). Accepted gaps: a start
 // with no assignment that went through outside this chat and its desktop session list stays listed for up to a
 // day; a new app wording is an unknown error (one note) until its opening is added here; a transcript with no turn numbers or
 // turn origins (an older Claude Code) shows no owner turns, so no fallback, no prompt context and no
@@ -60,7 +63,7 @@ const HELD = new Set(['declined']);
 
 // What to do about a start that is held: one home for the turn end, the waiter and the refusal itself.
 const HELD_STEPS = Object.freeze({
-  declined: 'Start it only once the owner says yes, and never ask again: name in your closing message, once and in one plain line, the work that waits on their No. If it is no longer needed, say so on its task.',
+  declined: require('./toolkit-owner-format.cjs').HELD_START,
 });
 
 const route = () => require('./toolkit-gate-route.cjs');
@@ -149,7 +152,7 @@ const toldAs = entry => `${nameOf(entry)}${!entry.title && entry.proposal ? ` (p
 // same title, the same proposal, or the same assignment id when its brief names one, whatever note follows it
 // (assignmentId; #2069: a fix round restarts
 // under a new title, "X at sha2" after "X at sha1", and the refusal must not wait on), as does one of the same gate,
-// task and pull request (sameGate). A later try the app answers
+// task and pull request, or a later assignment of its gate and task (supersedes). A later try the app answers
 // with "Proposal <id> is no longer pending" clears that proposal's refusal too: the owner started it from its card
 // (PR 2139 G2 L5), or it was withdrawn.
 // `startedTitles` ({ title, at }) are the sessions the desktop app shows started from this chat (titles only);
@@ -176,9 +179,11 @@ function waitingLaunches({ calls = [], results = new Map(), errors = new Set(), 
       // A real start clears any earlier refusal of the same title, proposal or assignment.
       if (!/session_id: local_/.test(textOf(results.get(call.id)))) continue;
       const made = startOf(call);
+      // The turn it was first held up in: its own, or that of the refusal it tries again.
+      const since = Math.min(made.turn, ...[...byTitle].filter(([key, entry]) => matches(key, entry, own, made)).map(([, entry]) => entry.turn));
       drop(byTitle, own, made);
-      // So does a start of the same gate for the same task and pull request, under any title or id (#1808 row 214).
-      for (const [key, entry] of byTitle) if (sameGate(entry, made) === 'same') byTitle.delete(key);
+      // So does a start of the same gate for the same task, under any title or id (#1808 rows 214 and 232).
+      for (const [key, entry] of byTitle) if (supersedes(made, entry, since)) byTitle.delete(key);
       drop(denied, own, made);
       for (const [key, entry] of denied) {
         const match = sameGate(entry, made);
@@ -248,6 +253,15 @@ function sameGate(entry, made) {
   return mine.some(number => theirs.includes(number)) ? 'same' : null;
 }
 
+// Whether the real start `made` ends the waiting `entry`: one of the same gate, task and pull request, or a later
+// assignment of its gate and task. Later is by turns (`since`: the turn `made` was first tried in), so of two refused, or
+// tried, beside each other in one turn the first to start never ends the other; without turn numbers nothing is later.
+// An entry that names its pull request is left to that pull request, since a task may have several at review.
+function supersedes(made, entry, since) {
+  const match = sameGate(entry, made);
+  return match === 'same' || (match === 'maybe' && entry.turn < since && !require('./toolkit-owed-ready-line.cjs').launchPrs(entry.brief).length);
+}
+
 // Only a turn the owner's own message opens tries again a start of this kind: a side-session event never does
 // (INT-TK1808-19), nor does it over Remote Control, where the app refuses starts there.
 const ownerTurnOnly = entry => entry.kind === 'desktop' || entry.kind === 'denied';
@@ -263,16 +277,34 @@ const refusedHow = entry => (entry.kind === 'desktop' ? 'refused over Remote Con
 // (or a side-session event the app allows starts in, for a start refused for its turn: `go`) that ends with one
 // still waiting from before it is owed (`waitmiss`): it stops that turn once, for the next owner turn, never to
 // retry in this one (a start after a stop may be refused because of the stop, RK1; a start denied again in that
-// turn waits for the next one).
-function turnEnd({ transcript, side, recorded, nowMs }) {
-  if (!transcript) return { entries: [], denied: [], items: [], notes: [] };
+// turn waits for the next one). `ended` are the starts an earlier turn end found over (workOf), less those past their day.
+function turnEnd({ transcript, side, recorded, nowMs, ended = [] }) {
+  if (!transcript) return { entries: [], denied: [], items: [], notes: [], ended: [] };
   const startedTitles = side && !side.note ? side.started.map(entry => ({ title: entry.title, at: entry.at })) : [];
   const found = waitingLaunches({ ...transcript.starts, startedTitles, bound: boundOf(recorded), nowMs });
   const current = (transcript.turns || []).at(-1);
   const items = !current?.starts ? [] : found.entries.filter(entry => entry.turn < transcript.turns.length && (current.owner || !ownerTurnOnly(entry))).map(entry => ({ key: `waitmiss:${current.at}:${entry.id}`, section: 'waitmiss', daily: false,
     text: `${entry.title ? `"${entry.title}"` : toldAs(entry)}, ${refusedHow(entry)} at ${minute(entry.at)}${entry.gate ? ` (${entry.gate}${entry.assignment ? `, assignment ${entry.assignment}` : ''})` : ''}` }));
   const notes = found.unknown ? [{ kind: 'starts', text: `${found.unknown} session start${found.unknown === 1 ? '' : 's'} in this chat failed with an error this check does not know, so ${found.unknown === 1 ? 'it is' : 'they are'} not listed as waiting for the owner` }] : [];
-  return { entries: found.entries, denied: found.denied, items, notes };
+  return without({ entries: found.entries, denied: found.denied, items, notes, ended: [] }, ended);
+}
+
+// A turn end's read less the starts `ids` names, whose work is over; `ended` holds them.
+function without(read, ids) {
+  const over = read.entries.map(entry => entry.id).filter(id => ids.includes(id));
+  return { ...read, entries: read.entries.filter(entry => !over.includes(entry.id)), items: read.items.filter(item => !over.some(id => item.key.endsWith(`:${id}`))), ended: [...read.ended, ...over] };
+}
+
+// What each waiting start is for, for the turn end's live read (toolkit-owed-live-reads.cjs closedRead): { id, task,
+// prs }, its task and, for a review, the pull requests its Assignment line names. One its brief only links decides
+// nothing, nor does one in a build's id, which may be the merged one it follows; an agent UAT runs after its task's
+// merge and close, so neither ends it.
+function workOf(entries) {
+  const { plainPrs, taskOf } = require('./toolkit-owed-ready-line.cjs');
+  const { assignmentPrs } = require('./toolkit-owed-landing-items.cjs');
+  const prsOf = line => { const own = assignmentPrs(assignmentId(line)); return own.length ? own : plainPrs(line); };
+  return entries.filter(entry => !entry.agentUat).map(entry => ({ id: entry.id, task: taskOf(entry.assignment), prs: entry.gate === 'G2' ? prsOf(entry.assignment) : [] }))
+    .filter(work => work.task !== null || work.prs.length);
 }
 
 // When a held start was last tried.
@@ -446,8 +478,9 @@ function read(environment, { nowMs = Date.now(), localAppData, home, cwd = proce
   // Only the session files written since the oldest refusal can clear one.
   const startedTitles = startedFromHere(environment, Math.min(...[...first, ...denied].map(entry => entry.at)), { localAppData });
   const open = waitingLaunches({ ...given, startedTitles, bound: boundAssignments(cwd, { home }) });
-  // `denied`: those of the last day.
-  return { entries: open.entries, denied: open.denied.filter(entry => nowMs - lastTry(entry) <= WINDOW_MS), note: null, controller, starts, assigned };
+  // `ended`: those a turn end found over. `denied`: those of the last day.
+  const ended = endedOf(memoryOf(sessionId, home));
+  return { entries: open.entries.filter(entry => !ended.includes(entry.id)), denied: open.denied.filter(entry => nowMs - lastTry(entry) <= WINDOW_MS), note: null, controller, starts, assigned };
 }
 
 // How much of the end of the transcript is read to tell a turn under way (turnUnderWay).
@@ -555,6 +588,8 @@ function overtaken(rows, mark) {
   return false;
 }
 const memoryOf = (sessionId, home) => require('./toolkit-owed-check-hook.cjs').chatMemory(sessionId, { home }).read();
+// The waiting starts a turn end found over, by call id, as that memory holds them.
+const endedOf = memory => (Array.isArray(memory?.ended) ? memory.ended : []);
 // The gates the last turn end named and nobody started (the owed check's `memory`, `starts`: { name, id }), less those
 // a start here named since.
 function untriedStarts(memory, { assigned, denied } = {}) {
@@ -612,7 +647,7 @@ function promptContext(input, { environment = process.env, nowMs = Date.now(), l
     if (!room) {
       const memory = by === 'event' ? null : memoryOf(sessionId, home);
       if (!memory || overtaken(own, memory.mark)) return '';
-      return answer(Array.isArray(memory.refused) ? memory.refused : [], untriedStarts(memory));
+      return answer((Array.isArray(memory.refused) ? memory.refused : []).filter(entry => nowMs - entry.at <= WINDOW_MS), untriedStarts(memory));
     }
     if (gateChat(file)) return '';
     const { entries, denied, note, controller, starts, assigned } = read(environment, { nowMs, localAppData, home, cwd: input.cwd, file, sessionId });
@@ -635,6 +670,6 @@ function main(argv = process.argv.slice(2), { environment = process.env, stdout 
   return 0;
 }
 
-module.exports = Object.freeze({ HELD_STEPS, WINDOW_MS, boundOf, coverOf, governed, line, listCommand, main, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, sideEventOpening, startedFromHere, turnEnd, turnRefused, turnUnderWay, waitingLaunches });
+module.exports = Object.freeze({ HELD_STEPS, WINDOW_MS, boundOf, coverOf, endedOf, governed, line, listCommand, main, ownerOpening, promptContext, promptOpening, read, refusalContext, refusalKind, sideEventOpening, startedFromHere, turnEnd, turnRefused, turnUnderWay, waitingLaunches, without, workOf });
 
 if (require.main === module) process.exitCode = main();

@@ -2672,6 +2672,90 @@
         ]
       },
       "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-waiting-start-newer-build",
+      "source": "#1808 row 232: on 22 Dec 2026 the turn end asked again for starts denied a day before, for tasks whose newer builders were already at work under other titles and assignment ids",
+      "hosts": ["claude"],
+      "event": "Stop",
+      "payload": {"stop_hook_active": false},
+      "kind": "state",
+      "fixture": {
+        "repo": {"governance": "enabled", "name": "owed"},
+        "attention_net": [],
+        "transcript": [
+          {"type": "assistant", "timestamp": "{minutes_ago:90}", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_owed_1", "name": "Bash", "input": {"command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"}}]}},
+          {"type": "user", "timestamp": "{minutes_ago:80}", "sessionId": "hook-pack", "turnPosition": {"promptIndex": 1, "turnIndex": 1}, "origin": {"kind": "human"}, "turnOrigin": "human", "message": {"role": "user", "content": "K"}},
+          {"type": "assistant", "timestamp": "{minutes_ago:79}", "sessionId": "hook-pack", "message": {"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "toolu_start_1", "name": "mcp__ccd_session__start_session", "input": {"initiation": "user_asked", "title": "G1 #7 next build (parked)", "prompt": "Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-7-1\nBuild it."}}]}},
+          {"type": "user", "timestamp": "{minutes_ago:79}", "sessionId": "hook-pack", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_start_1", "content": [{"type": "text", "text": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: the start was not asked for."}], "is_error": true}]}},
+          {"type": "assistant", "timestamp": "{minutes_ago:78}", "sessionId": "hook-pack", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Done."}]}},
+          {"type": "user", "timestamp": "{minutes_ago:20}", "sessionId": "hook-pack", "turnPosition": {"promptIndex": 2, "turnIndex": 2}, "origin": {"kind": "human"}, "turnOrigin": "human", "message": {"role": "user", "content": "K"}},
+          {"type": "assistant", "timestamp": "{minutes_ago:19}", "sessionId": "hook-pack", "message": {"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "toolu_start_2", "name": "mcp__ccd_session__start_session", "input": {"initiation": "user_asked", "title": "G1 #7: merge hold, row 101 (parked)", "prompt": "Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-7-2\nBuild it."}}]}},
+          {"type": "user", "timestamp": "{minutes_ago:19}", "sessionId": "hook-pack", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_start_2", "content": [{"type": "text", "text": "Started session \"G1 #7: merge hold, row 101 (parked)\" (session_id: local_00000000-0000-4000-9000-000000000071, name: g1-7). It runs on its own."}]}]}},
+          {"type": "assistant", "timestamp": "{minutes_ago:18}", "sessionId": "hook-pack", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Done."}]}}
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": ["Gate launches with no gate-session record"],
+        "context_excludes": ["Owner turn ended without the waiting session starts", "Session starts waiting for the owner's next message", "Starts on your next message"]
+      },
+      "note": "A later build of the same task started, so the denied one waits for nothing: the turn end asks only for the new launch's gate-session record.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-waiting-start-closed-task",
+      "source": "#1808 row 232: on 22 Dec 2026 the turn end asked again for a start denied a day before, for a task that had since closed",
+      "hosts": ["claude"],
+      "event": "Stop",
+      "payload": {"stop_hook_active": false},
+      "kind": "state",
+      "fixture": {
+        "repo": {"governance": "enabled", "name": "owed"},
+        "attention_net": [],
+        "waits": [{"issue": 12, "on": [{"kind": "task", "number": 9, "cleared": true}, {"kind": "task", "number": 8, "cleared": false}]}],
+        "lanes": {"in_use": 1, "picks": [], "builds": []},
+        "transcript": [
+          {"type": "assistant", "timestamp": "{minutes_ago:90}", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_owed_1", "name": "Bash", "input": {"command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"}}]}},
+          {"type": "user", "timestamp": "{minutes_ago:80}", "sessionId": "hook-pack", "turnPosition": {"promptIndex": 1, "turnIndex": 1}, "origin": {"kind": "human"}, "turnOrigin": "human", "message": {"role": "user", "content": "K"}},
+          {"type": "assistant", "timestamp": "{minutes_ago:79}", "sessionId": "hook-pack", "message": {"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "toolu_start_1", "name": "mcp__ccd_session__start_session", "input": {"initiation": "user_asked", "title": "G1 #9 rows 16-17 (parked)", "prompt": "Gate: G1\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: g1-9-next\nBuild it."}}]}},
+          {"type": "user", "timestamp": "{minutes_ago:79}", "sessionId": "hook-pack", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_start_1", "content": [{"type": "text", "text": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: the start was not asked for."}], "is_error": true}]}},
+          {"type": "assistant", "timestamp": "{minutes_ago:78}", "sessionId": "hook-pack", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Done."}]}},
+          {"type": "user", "timestamp": "{minutes_ago:20}", "sessionId": "hook-pack", "turnPosition": {"promptIndex": 2, "turnIndex": 2}, "origin": {"kind": "human"}, "turnOrigin": "human", "message": {"role": "user", "content": "K"}},
+          {"type": "assistant", "timestamp": "{minutes_ago:18}", "sessionId": "hook-pack", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Done."}]}}
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_excludes": ["Owner turn ended without the waiting session starts", "Starts on your next message"]
+      },
+      "note": "The live read finds task 9 closed, so its denied start waits for nothing and nobody is asked for it.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-needs-you-owner-no-ask-stops",
+      "source": "#1808 row 223 (PR 2268 G2 M3): a Needs-you item that said the owner had said no to a start passed as the owner's own step, so the controller could ask for that start again",
+      "hosts": ["claude"],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false,
+        "last_assistant_message": "**Needs you:**\n\n1. **PR 5 review start:** you said no to this start on Monday. Reply \"go\" to start the review now."
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {"governance": "enabled", "name": "owed"},
+        "attention_net": [],
+        "transcript": [
+          {"type": "assistant", "timestamp": "{now}", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_owed_1", "name": "Bash", "input": {"command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"}}]}}
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": ["your last reply asks the owner to say \"start\" or \"go\" for a gate", "A start the owner said No to is held. Start it only once the owner says yes, and never ask again"]
+      },
+      "status": "pass"
     }
   ]
 }
