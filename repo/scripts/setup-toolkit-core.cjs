@@ -163,7 +163,6 @@ function parseArgs(argv = process.argv.slice(2)) {
     updateReports: true,
     updateReportRetentionDays: DEFAULT_UPDATE_REPORT_RETENTION_DAYS,
     updateReportRetentionDaysExplicit: false,
-    updateReportOpen: false,
     codexDocLimit: true,
     codexDocLimitMode: '',
     codexPluginAutoRefresh: true,
@@ -233,22 +232,11 @@ function parseArgs(argv = process.argv.slice(2)) {
     else if (arg === '--refresh') args.refresh = true;
     else if (arg === INSTALL_FLAG) args.installGitBash = true;
     else if (arg === '--show-settings') args.showSettings = true;
-    else if (arg === '--codex-helper-capacity') {
-      const choice = next().toLowerCase();
-      // Legacy Skip answers write nothing, exactly like Keep current.
-      const normalized = { 'ram-safe': 'one-helper', advanced: 'custom', skip: 'keep' }[choice] || choice;
-      if (!['keep', 'one-helper', 'root-only', 'custom', 'migrate', 'remove'].includes(normalized)) throw new Error(`Unsupported --codex-helper-capacity choice: ${choice}`);
-      args.setupChoices.codexHelperCapacity = normalized;
-    } else if (arg === '--codex-delegation-control') {
-      const legacyChoice = String(argv[++index] || '').toLowerCase();
-      const choice = { limit: 'one-helper', keep: 'keep', skip: 'keep' }[legacyChoice];
-      if (!choice) throw new Error(`Unsupported --codex-delegation-control choice: ${legacyChoice}`);
+    else if (arg === '--codex-helper-capacity' || arg.startsWith('--codex-helper-capacity=')) {
+      const choice = (arg === '--codex-helper-capacity' ? next() : arg.slice('--codex-helper-capacity='.length)).toLowerCase();
+      const choices = ['keep', 'one-helper', 'root-only', 'custom', 'remove'];
+      if (!choices.includes(choice)) throw new Error(`Unsupported --codex-helper-capacity choice: ${choice}. Use one of: ${choices.join(', ')}.`);
       args.setupChoices.codexHelperCapacity = choice;
-    } else if (arg.startsWith('--codex-helper-capacity=')) {
-      const choice = arg.slice('--codex-helper-capacity='.length).toLowerCase();
-      const normalized = { 'ram-safe': 'one-helper', advanced: 'custom', skip: 'keep' }[choice] || choice;
-      if (!['keep', 'one-helper', 'root-only', 'custom', 'migrate', 'remove'].includes(normalized)) throw new Error(`Unsupported --codex-helper-capacity choice: ${choice}`);
-      args.setupChoices.codexHelperCapacity = normalized;
     } else if (arg === '--codex-helper-count') {
       args.codexHelperCount = parseNonNegativeInteger(next(), arg);
       args.setupChoices.codexHelperCapacity = 'custom';
@@ -288,11 +276,6 @@ function parseArgs(argv = process.argv.slice(2)) {
       args.updateReportRetentionDays = DEFAULT_UPDATE_REPORT_RETENTION_DAYS;
       args.setupChoices.updateReportRetention = 'default';
     } else if (arg === '--keep-update-report-retention-days') args.setupChoices.updateReportRetention = 'keep';
-    else if (arg === '--enable-update-report-open') {
-      args.updateReportOpen = false;
-    } else if (arg === '--skip-update-report-open' || arg === '--disable-update-report-open') {
-      args.updateReportOpen = false;
-    } else if (arg === '--keep-update-report-open') args.updateReportOpen = false;
     else if (arg === '--enable-codex-plugin-auto-refresh') {
       args.codexPluginAutoRefresh = true;
       args.setupChoices.codexPluginAutoRefresh = 'enable';
@@ -333,7 +316,7 @@ function parseArgs(argv = process.argv.slice(2)) {
       if (!['copy', 'remove', 'keep'].includes(choice)) throw new Error(`Unsupported --antigravity-skills choice: ${choice}`);
       args.setupChoices.antigravitySkills = choice;
     } else if (arg === '--help' || arg === '-h') args.help = true;
-    else throw new Error(`Unknown argument: ${arg}`);
+    else throw new Error(`Unknown argument: ${arg}. Run setup with --help for the options to use instead.`);
   }
 
   for (const spec of CLAUDE_SETTINGS) {
@@ -418,7 +401,7 @@ function setupPlan(options = {}) {
   const retentionDays = options.updateReportRetentionDays || DEFAULT_UPDATE_REPORT_RETENTION_DAYS;
   const choices = options.setupChoices || emptySetupChoices();
   // The setup rows this app's run showed are recorded as seen, so a later release's new row is counted for it.
-  const reportArgs = ['--disable-update-report-open', '--setup-rows-seen', host];
+  const reportArgs = ['--setup-rows-seen', host];
   if (choices.updateReports === 'enable') reportArgs.push('--enable-update-reports');
   else if (choices.updateReports === 'disable') reportArgs.push('--disable-update-reports');
   if (choices.codexDocLimit === 'enable') reportArgs.push('--enable-codex-doc-limit');
@@ -545,7 +528,7 @@ function setupPlan(options = {}) {
         title: host === 'codex'
           ? 'Apply the selected Codex helper-agent capacity as the final fallible setup operation'
           : 'Apply the selected Claude-only topology and admission profile as the final fallible setup operation',
-        commands: host === 'codex' && ['migrate', 'one-helper', 'root-only', 'custom', 'remove'].includes(choices.codexHelperCapacity)
+        commands: host === 'codex' && ['one-helper', 'root-only', 'custom', 'remove'].includes(choices.codexHelperCapacity)
           ? [`manage only the Toolkit-owned ${runtimeLabel(options.codexRuntime || RUNTIMES.UNKNOWN)} helper-capacity block in ${delegation.codexConfigPath()}`]
           : (host === 'claude-code' ? [
               ...(choices.claudeTopology !== 'keep' ? ['write only the Claude Code profile under ~/.ai-agent-toolkit/agent-control/profiles/claude-code.json'] : []),
@@ -608,10 +591,8 @@ function printHelp() {
     '                               the last bank answered on this computer; any new or different question shows the bank',
     '  --install-git-bash          install Git for Windows, which brings Bash, when Bash is missing; only on the owner\'s yes',
     '  --show-settings             show the settings bank even when nothing needs your approval, to change a setting',
-    '  --codex-helper-capacity one-helper|root-only|keep|custom',
-    '                               Codex only; choose one helper, no helpers, keep current, or a custom count',
-    '  --codex-delegation-control limit',
-    '                               backward-compatible alias for --codex-helper-capacity one-helper; no other legacy alias writes config',
+    '  --codex-helper-capacity one-helper|root-only|keep|custom|remove',
+    '                               Codex only; choose one helper, no helpers, keep current, a custom count, or remove Toolkit\'s own setting',
     '  --codex-helper-count <count>',
     '                               number of helpers, not total agents; the main agent counts as one additional V2 session thread',
     '  --approve-high-helper-capacity',
@@ -627,9 +608,6 @@ function printHelp() {
     '  --disable-codex-doc-limit   leave Codex project_doc_max_bytes alone; put back a value Toolkit raised',
     '  --keep-codex-doc-limit      preserve the Codex instruction limit choice',
     '  --antigravity-global-rules   also install the Toolkit global rules in ~/.gemini/GEMINI.md',
-    '  --enable-update-report-open compatibility alias for failure-only opening; successful reports remain closed',
-    '  --skip-update-report-open   retain failure-only opening; successful reports remain closed',
-    '  --keep-update-report-open   compatibility alias; legacy success-report auto-open is not preserved',
     '  --update-report-retention-days <days>',
     '                               custom positive integer retention days',
     '  --default-update-report-retention-days',
@@ -1279,13 +1257,6 @@ function collectCurrentState(args) {
   const delegationState = args.host === 'codex'
     ? codexDelegationFromConfig(runtime.runtime)
     : { status: 'unsupported', detail: 'No enforceable host topology profile is available; portable root-first launch gates still apply', client_scope: 'not applicable' };
-  const delegationMigrationPreview = args.host === 'codex' && delegationState.status === 'migration-required'
-    ? delegation.previewCodexDelegation(delegationState.config_path, {
-        runtime: runtime.runtime,
-        helperCount: delegationState.helper_count,
-        setupScriptPath: path.resolve(__dirname, 'setup-toolkit.cjs'),
-      })
-    : null;
   const agentProfile = args.host === 'claude-code' ? agentControl.readProfile('claude-code') : agentControl.readProfile('codex');
   const managed = inspectManagedCheckout(args, audit);
   return {
@@ -1293,7 +1264,6 @@ function collectCurrentState(args) {
     runtime,
     managed,
     delegation: delegationState,
-    delegationMigrationPreview,
     agentProfile,
     ...(args.host === 'claude-code' ? { claudeSubagentDepth: new ClaudeSubagentDepthSetting().inspect(), claudeSettings: new ClaudeUserSettings().inspect() } : {}),
     antigravity: { ...antigravityState(args), ...(args.host === 'claude-code' ? { ownerOff: new SetupOwnerOffRecord().has('antigravity-skills') } : {}) },
@@ -1982,10 +1952,6 @@ function setupQuestionSpecs(args, current) {
 
   if (args.host === 'codex') {
     const v1 = current.runtime?.runtime === RUNTIMES.V1;
-    // Toolkit's V1 block on a Codex that now runs V2 needs migrating; the plan reads only the block,
-    // so migration is offered and checked with Codex after the answers.
-    const migrateAfterCheck = current.runtime?.from_config === true && current.delegation?.ownership === 'toolkit-managed-v1';
-    if (args.setupChoices.codexHelperCapacity === 'migrate' && current.delegation?.status !== 'migration-required' && !migrateAfterCheck) throw new Error('Selected helper setting remains unapplied. No exact Toolkit-managed legacy setting is available to migrate; choose an ordinary helper setting or keep.');
     if (v1 && (args.setupChoices.codexHelperCapacity === 'root-only' || (args.setupChoices.codexHelperCapacity === 'custom' && args.codexHelperCount !== null && args.codexHelperCount < 1))) throw new Error('Codex cannot limit helpers to zero; choose one helper or a custom number of at least 1. Setup wrote nothing.');
     specs.push(resolvedQuestion({
       id: 'codex-helper-capacity', key: 'codexHelperCapacity', section: 'Computer performance',
@@ -1998,14 +1964,12 @@ function setupQuestionSpecs(args, current) {
           : 'Explicitly opt out of helpers.')] : []),
         wizardChoice('custom', 'Choose a number', v1 ? 'Choose a whole helper count of at least 1; more than one needs RAM-risk approval.' : 'Choose a non-negative helper count; more than one needs RAM-risk approval.'),
         wizardChoice('keep', 'Keep current', `Preserve this effective behavior: ${current.delegation?.detail || 'Helper capacity has not been verified.'}`),
-        ...(current.delegation?.status === 'migration-required' ? [wizardChoice('migrate', 'Migrate legacy setting', 'Preview and approve migration of the exact Toolkit legacy block.')] : []),
-        ...(migrateAfterCheck ? [wizardChoice('migrate', 'Migrate legacy setting', 'If Codex now runs the V2 (multi_agent_v2) helper feature, checked with Codex after you answer, preview and approve moving the V1 Toolkit block to it; otherwise setup stops before writing.')] : []),
         ...(String(current.delegation?.ownership || '').startsWith('toolkit-') ? [wizardChoice('remove', 'Remove Toolkit setting', 'Remove only the owned block after approval.')] : []),
       ],
       // One helper is already configured for the known runtime, so setup would leave config.toml as
       // it is either way. With the runtime unknown, the same file can still need a change.
       currentChoice: current.runtime?.runtime !== RUNTIMES.UNKNOWN && current.delegation?.status === 'configured' && current.delegation?.helper_count === 1 ? 'one-helper' : '',
-      recommendation: { value: recommendedChoice('codexHelperCapacity', current, args), outcome: recommendedChoice('codexHelperCapacity', current, args) === 'one-helper' ? 'Allow one helper.' : 'Keep the current configuration.', reason: recommendedChoice('codexHelperCapacity', current, args) === 'one-helper' ? 'G0 and G1 leads need helpers for independent work.' : 'This state needs an explicit compatibility or repair choice before helper settings can change.' },
+      recommendation: { value: recommendedChoice('codexHelperCapacity', current, args), outcome: recommendedChoice('codexHelperCapacity', current, args) === 'one-helper' ? 'Allow one helper.' : 'Keep the current configuration.', reason: recommendedChoice('codexHelperCapacity', current, args) === 'one-helper' ? 'G0 and G1 leads need helpers for independent work.' : 'This state needs an explicit helper or repair choice before helper settings can change.' },
       selected: args.setupChoices.codexHelperCapacity,
       current: current.delegation?.detail || 'Helper capacity has not been verified.',
       currentShort: shortCodexHelpers(current.delegation),
@@ -2565,8 +2529,6 @@ async function readNonInteractiveStdin() {
 function resolveDisplayedChoiceAnswer(spec, answer) {
   const normalized = String(answer || '').trim();
   if (!normalized) return spec.recommended;
-  // Preserve old typed Skip answers after removing the duplicate helper choice.
-  if (spec.key === 'codexHelperCapacity' && normalized.toLowerCase() === 'skip') return 'keep';
   const presented = choiceByPresentationReference(spec, normalized);
   if (presented) return presented.value;
   const canonical = spec.choices.find((choice) => choice.value.toLowerCase() === normalized.toLowerCase());
@@ -3276,8 +3238,6 @@ function applySetupChoices(args, current) {
   else args.codexDocLimit = choices.codexDocLimit === 'enable';
   args.codexDocLimitMode = choices.codexDocLimit === 'disable' ? 'restore' : args.codexDocLimit ? 'raise' : 'report';
 
-  args.updateReportOpen = false;
-
   if (choices.updateReportRetention === 'keep') args.updateReportRetentionDays = currentReportRetentionDays(current);
   else if (choices.updateReportRetention === 'default') args.updateReportRetentionDays = DEFAULT_UPDATE_REPORT_RETENTION_DAYS;
 
@@ -3664,7 +3624,7 @@ function writeBridgePreferences(args) {
   );
 
   // The setup rows this app's run showed are recorded as seen, so a later release's new row is counted for it.
-  const reportArgs = ['--disable-update-report-open', '--setup-rows-seen', host];
+  const reportArgs = ['--setup-rows-seen', host];
   if (choices.updateReports === 'enable') reportArgs.push('--enable-update-reports');
   else if (choices.updateReports === 'disable') reportArgs.push('--disable-update-reports');
   if (choices.codexDocLimit === 'enable') reportArgs.push('--enable-codex-doc-limit');
@@ -3748,7 +3708,6 @@ function yesNo(value) {
 }
 
 function delegationOutcomeSummary(args, result) {
-  if (result.migrated_legacy_block === true) return 'migrated';
   if (args.setupChoices?.codexHelperCapacity === 'keep' || result.status === 'kept') return 'kept';
   if (result.status === 'configured' && result.changed === false) return 'already configured';
   if (result.status === 'configured') return 'configured';
@@ -3876,7 +3835,6 @@ function printFinalSummary({ args, current, managed, localClone, nativeCache, de
   console.log(`Helper-capacity outcome this run: ${delegationOutcomeSummary(args, delegation)}`);
   console.log(`Configuration changed this run: ${yesNo(delegation.changed === true)}`);
   if (delegation.load_check) console.log(delegation.load_check.detail);
-  console.log(`Old Toolkit helper block migrated: ${yesNo(delegation.migrated_legacy_block === true)}`);
   console.log(`Malformed historical Toolkit marker material repaired: ${yesNo(delegation.repaired_malformed_toolkit_material === true)}`);
   console.log(`Official V2 boolean enablement migrated to configured table: ${yesNo(delegation.migrated_v2_boolean_enablement === true)}`);
   console.log('Codex config path: <Codex user configuration>');

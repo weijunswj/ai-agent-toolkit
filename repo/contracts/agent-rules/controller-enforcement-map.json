@@ -185,10 +185,10 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "An authorised in-gate refresh reads changed sources",
-      "rule_sha": "ac78b077075b",
+      "rule_sha": "510f9bab5729",
       "instruction_only": {
         "basis": "judgement",
-        "why": "The refresh notice and the choice not to restart happen inside the session; nothing outside it can check them."
+        "why": "The choice to continue without a restart happens inside the session; nothing outside it can check it."
       }
     },
     {
