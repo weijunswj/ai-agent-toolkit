@@ -86,23 +86,26 @@ function bindingV2(binding) {
 // the checkout the bank rendered the missing plain-text check and Dependabot settings into, else from
 // the checkout, which already has it) and the cloud workflows. Instruction files, product files and
 // backups never join it. A link or folder in a cloud workflow's place is never read: the plan already
-// leaves that workflow out and names it, so it does not stop the turn-on.
+// leaves that workflow out and names it, so it does not stop the turn-on. The plain-text baseline is
+// the one at the path its settings name.
 function adoptionFiles(cwd, text, cloud = { files: {} }, rendered = null) {
-  const names = [...PLAIN_TEXT_FILES, '.github/plain-text-baseline.json', ...cloudFiles(), ...securityFiles()];
   const files = { [cache.BINDING_PATH]: text };
-  for (const name of names) {
+  const add = name => {
     const base = rendered && fs.existsSync(path.join(rendered, name)) ? rendered : cwd;
     const file = path.join(base, name);
-    if (!fs.existsSync(file)) continue;
+    if (!fs.existsSync(file)) return;
     let current = base;
     const linked = name.split('/').some(part => { current = path.join(current, part); return fs.lstatSync(current).isSymbolicLink(); });
     const stat = fs.lstatSync(file);
     if (linked || !stat.isFile() || stat.size > LIMIT) {
-      if (cloudFiles().includes(name)) continue;
+      if (cloudFiles().includes(name)) return;
       fail('PROPOSAL_ADOPTION_INCOMPLETE', { unusable: name });
     }
     files[name] = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
-  }
+  };
+  for (const name of PLAIN_TEXT_FILES) add(name);
+  const baseline = ownerFiles().plainTextBaseline(files[PLAIN_TEXT_FILES[0]]);
+  for (const name of [baseline, ...cloudFiles(), ...securityFiles()]) add(name);
   const all = { ...files, ...cloud.files };
   const missing = missingFiles(all);
   if (missing.length) fail('PROPOSAL_ADOPTION_INCOMPLETE', { missing });

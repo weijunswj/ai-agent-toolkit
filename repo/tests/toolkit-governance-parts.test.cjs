@@ -199,14 +199,14 @@ test('P-13 the governance summary shows the live lanes from this computer\'s set
     return out;
   };
   // None here yet: 9, Toolkit's default, and the summary writes nothing.
-  assert.match(await run(), /^\| 1\.7 \| Live lanes \| Max gate chats working at once \(open PRs are capped at 9\) \| ON - 9 \|/m);
+  assert.match(await run(), /^\| 1\.7 \| Live lanes \| Max pull request cycles running at once \(open PRs are capped at 9\) \| ON - 9 \|/m);
   const file = settings.localFile(state.repository_id, registryOptions);
   assert.equal(fs.existsSync(file), false, 'the summary only reads');
   const made = settings.localSettings({ repositoryId: state.repository_id, repository: state.repository, registryOptions });
   assert.equal(made.made, 'default');
   const quiet = { write: () => true };
   assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', '3', '--owner-said', 'three lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
-  assert.match(await run(), /^\| 1\.7 \| Live lanes \| Max gate chats working at once \(open PRs are capped at 9\) \| ON - 3 \|/m);
+  assert.match(await run(), /^\| 1\.7 \| Live lanes \| Max pull request cycles running at once \(open PRs are capped at 9\) \| ON - 3 \|/m);
   // A damaged file is never read past: not read, never the default.
   fs.writeFileSync(file, '{ damaged');
   assert.match(await run(), /^\| 1\.7 \| Live lanes \| [^|]+ \| NOT READ - [^|]+ \| A\. CHECK AGAIN \| - \|$/m);

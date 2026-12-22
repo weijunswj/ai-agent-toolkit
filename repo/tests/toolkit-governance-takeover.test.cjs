@@ -140,7 +140,7 @@ test('red-first: a takeover in a new chat says a table the owner already saw unc
 const NO = Object.freeze({ rule: 'L1', state: 'DISABLED', repository: SLUG });
 const FILE_OFF = Object.freeze({ rule: 'M2', state: 'DISABLED', repository: SLUG });
 const active = files => () => ({ ok: true, actions: true, workflows: files.map(file => ({ path: file, state: 'active' })) });
-const QUIET_GITHUB = Object.freeze({ fileState: () => 'off', rulesets: { list: () => ({ ok: true, rulesets: [{ id: 3, name: 'the owner\'s own' }] }) }, workflowReader: active(['.github/workflows/ci.yml']), textReader: () => ({ ok: false }) });
+const QUIET_GITHUB = Object.freeze({ fileState: () => 'off', rulesets: { list: () => ({ ok: true, dependabotRules: [], rulesets: [{ id: 3, name: 'the owner\'s own' }] }) }, workflowReader: active(['.github/workflows/ci.yml']), textReader: () => ({ ok: false }) });
 const off = (state, found = {}) => offCheck(state, { ...QUIET_GITHUB, ...found });
 const SWEEP = FILES.programmeSweep;
 const GUARD = FILES.personalDataGuard;
@@ -165,8 +165,8 @@ test('off, but something of it is still on: each is named in the one question, a
     ['this clone says no, the merged file says on', NO, { fileState: () => 'on' }, /its default branch says on/],
     ['the programme sweep still runs', FILE_OFF, { workflowReader: active([SWEEP]) }, /GitHub still runs the programme sweep cloud workflow\./],
     ['a Toolkit guard still runs', FILE_OFF, { workflowReader: active([GUARD]), textReader: () => ({ ok: true, text: GUARD_TEXT }) }, /GitHub still runs the personal data guard guard|GitHub still runs the personal data guard/],
-    ['a Toolkit ruleset is left', NO, { rulesets: { list: () => ({ ok: true, rulesets: [{ id: 1, name: rulesets[1] }] }) } }, new RegExp(`still holds the "${rulesets[1]}" ruleset\\.`)],
-    ['the programme state is still locked for the sweep', FILE_OFF, { rulesets: { list: () => ({ ok: true, rulesets: [{ id: 1, name: rulesets[2] }] }) } }, new RegExp(`"${rulesets[2]}"`)],
+    ['a Toolkit ruleset is left', NO, { rulesets: { list: () => ({ ok: true, dependabotRules: [], rulesets: [{ id: 1, name: rulesets[1] }] }) } }, new RegExp(`still holds the "${rulesets[1]}" ruleset\\.`)],
+    ['the programme state is still locked for the sweep', FILE_OFF, { rulesets: { list: () => ({ ok: true, dependabotRules: [], rulesets: [{ id: 1, name: rulesets[2] }] }) } }, new RegExp(`"${rulesets[2]}"`)],
     ['two at once, beside one part not read', NO, { fileState: () => 'on', workflowReader: () => ({ ok: false, reason: 'gh-unavailable' }) }, /Not read just now: its workflows\./],
   ]) {
     const said = off(state, { ...found });

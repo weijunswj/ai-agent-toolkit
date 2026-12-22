@@ -3,12 +3,12 @@
 // What refuses a gate's start, each refusal naming the command that works instead (#1030 row 113):
 // - refuseAssign: what the task's own gate refuses (programme-state.cjs assignGate).
 // - The start check (programme.cjs refuseStart, INT-TK421-1673), three layers in order:
-//   1. The lane cap (programme.cjs laneCapRefusal) holds every start (G0, G1 and G2) and always comes first: the
-//      start must not take the gate chats working now (programme-state.cjs lanesInUse: one lane each, whichever task
-//      it is on, INT-TK421-1738) past this computer's lane cap (toolkit-controller-settings.cjs liveLanes). While a
-//      finished build waits for a review nobody started, a new plan or build also leaves that review its lane.
-//      Nothing running is ever stopped. A start that adds no lane (a successor, a repeated order) passes; so does
-//      every start with no lane cap, the default. The later layers never get around it, and never free or add a lane.
+//   1. The lane cap (programme.cjs laneCapRefusal) holds every new plan or build and always comes first: the
+//      start must not take the pull request cycles running now (programme-state.cjs lanesInUse: one lane each,
+//      whichever task it is on, INT-TK1808-9) past this computer's lane cap (toolkit-controller-settings.cjs
+//      liveLanes, 9 by default and where no settings are kept). Nothing running is ever stopped. A start inside a
+//      running cycle (a review, a fix round, a successor, a repeated order) adds no lane and passes. The later
+//      layers never get around it, and never free or add a lane.
 //   2. refuseOutOfOrder: the queue order, for a new plan or build.
 //   3. refuseNewBuild: the open-PR cap and ready pull requests, for G1 builds; fix rounds with --for-pr and
 //      successors of a live G1 pass it.
@@ -90,7 +90,7 @@ function checkQueueSkip(command, args, needs) {
 }
 
 // The queue order check (owner, 21 Dec 2026, INT-TK1808-9, -10; #1808 row 198): lanes fill the lowest queue number
-// first, so a new plan or build (`newWork`: a G0, or a G1 with no --for-pr that succeeds or replaces no live gate) is
+// first, so a new plan or build (`newWork`: a G0, or a G1 with no --for-pr that succeeds or replaces no gate of its own role still ASSIGNED or ACTIVE) is
 // refused (QUEUE_ORDER) while a task ahead of it in the queue can start with nothing at work on it. A review, a fix
 // round, a successor or a repeated order never is, and a task ahead with live work never refuses: its next slice is
 // the controller's judgement. `aheadOf()` reads { ahead: { issue, number } | null, own } (programme.cjs, from

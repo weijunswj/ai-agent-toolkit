@@ -51,17 +51,16 @@ const SCHEMA = 'toolkit.controller-settings.v1';
 const REGISTRY_REL = 'repo/contracts/controller-kernel/stack-registry-v3.json';
 const PLACES = Object.freeze(['remote_control', 'cloud', 'any']);
 const GATES = Object.freeze(['G0', 'G1', 'G2']);
-// The live lane cap: the most live lanes at once, a live lane being one working gate chat (G0, G1 or G2),
-// whichever task it is on; every reader counts them with programme-state.cjs lanesInUse. It is 1 to MAX_LANES,
+// The live lane cap: the most live lanes at once, a live lane being one pull request's cycle (a G0 plan until
+// it returns, or a build until its pull request merges or closes), whichever task it is on; every reader counts
+// them with programme-state.cjs lanesInUse. It is 1 to MAX_LANES,
 // MAX_LANES by default, and a settings file has no no-cap value: a stored number below 1 reads as 1 and one
 // above MAX_LANES as MAX_LANES (clampLanes), and the controller takeover rewrites such a number to the one it
 // reads as and says so (ControllerSettings.fixDrift).
 const MAX_LANES = 9;
 // The no-cap word. In a settings file it is a one-time cleanup of what an older install left on a computer: it
 // reads as MAX_LANES and the takeover rewrites it; that reading goes once every computer's settings file has
-// been through a takeover on a release with this reader (the owner confirms it). programme.cjs laneCapOf still
-// hands it back where a start check has no settings home at all (the cloud sweep), until that check uses
-// MAX_LANES too; no settings file yields it.
+// been through a takeover on a release with this reader (the owner confirms it). Nothing yields it.
 const UNCAPPED = 'uncapped';
 const inRange = value => Number.isInteger(value) && value >= 1 && value <= MAX_LANES;
 const storedLanes = value => value === UNCAPPED || Number.isSafeInteger(value);
@@ -551,5 +550,5 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
   }
 }
 
-module.exports = Object.freeze({ APP_PROFILES, MAX_LANES, UNCAPPED, ControllerSettings, DEFAULT_REL, clampLanes, defaultSettings, deviceName, gatePin, laneDrift, lanesFrom, liveLanes, localFile, localSettings, profileFor, readSettings, refusedSession, renderLines, replaceFile, stated, storePath, main });
+module.exports = Object.freeze({ APP_PROFILES, MAX_LANES, ControllerSettings, DEFAULT_REL, clampLanes, defaultSettings, deviceName, gatePin, laneDrift, lanesFrom, liveLanes, localFile, localSettings, profileFor, readSettings, refusedSession, renderLines, replaceFile, stated, storePath, main });
 if (require.main === module) process.exitCode = main();

@@ -83,12 +83,12 @@ test('red-first: the page shows the queue numbers in order, a blocked task its n
   const f = fixture([{ issue: 2, order: 1, lifecycle: 'ACTIVE' }, { issue: 3, order: 4, lifecycle: 'ACTIVE' }, { issue: 4, order: 2, lifecycle: 'ACTIVE' }, { issue: 5, order: 3, lifecycle: 'ACTIVE' }, { issue: 6, order: 5 }]);
   f.mutate(5, () => ({ blockers: ['task #6: lands first'] }));
   f.run();
-  assert.deepEqual(f.queue(), ['#2 WORKING · NEXT UP 1', '#4 WORKING · NEXT UP 2', '#5 BLOCKED 3', '#3 WORKING · NEXT UP 4', '#6 QUEUED 5'], 'the number alone');
+  assert.deepEqual(f.queue(), ['#2 NEXT UP 1', '#4 NEXT UP 2', '#5 BLOCKED 3', '#3 NEXT UP 4', '#6 QUEUED 5'], 'the number alone');
   // The blocker goes: the one row drawn on that write keeps its number and its place under its new status.
   const patch = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-patch-')), 'patch.json'); temps.push(path.dirname(patch));
   fs.writeFileSync(patch, JSON.stringify({ blockers: [] }));
   assert.equal(f.command(['update', '--issue', '5', '--patch', patch]).code, 0);
-  assert.deepEqual(f.queue(), ['#2 WORKING · NEXT UP 1', '#4 WORKING · NEXT UP 2', '#5 WORKING · NEXT UP 3', '#3 WORKING · NEXT UP 4', '#6 QUEUED 5']);
+  assert.deepEqual(f.queue(), ['#2 NEXT UP 1', '#4 NEXT UP 2', '#5 NEXT UP 3', '#3 NEXT UP 4', '#6 QUEUED 5']);
 });
 
 // INT-TK421-1783 (#1808 row 147): the page listed the open tasks by status first, so a blocked 3 sat below a
@@ -100,7 +100,7 @@ test('red-first (INT-TK421-1783): a blocked 3 sits between a running 2 and a run
   for (const issue of [12, 14]) f.mutate(issue, doc => state.assignGate(doc, { assignment: `g1-${issue}`, role: 'G1', now: new Date(epoch).toISOString() }));
   f.mutate(13, () => ({ blockers: ['task #17: lands first'] }));
   f.run();
-  const page = ['#11 QUEUED 1', '#12 WORKING · IN PROGRESS 2', '#13 BLOCKED 3', '#14 WORKING · IN PROGRESS 4', '#15 WORKING · ON HOLD 5', '#16 WORKING · NEXT UP 6', '#17 QUEUED 7', '#18 COMPLETED -'];
+  const page = ['#11 QUEUED 1', '#12 WORKING · IN PROGRESS 2', '#13 BLOCKED 3', '#14 WORKING · IN PROGRESS 4', '#15 ON HOLD 5', '#16 NEXT UP 6', '#17 QUEUED 7', '#18 COMPLETED -'];
   assert.deepEqual(f.queue(), page);
   const current = f.github.issues.get(1).body.split('**In progress**')[1].split('\n\n')[0].trim().split('\n');
   assert.deepEqual(current.map(line => line.split(' ')[1]), ['#12', '#14'], 'the In progress list in the same order');
@@ -112,7 +112,7 @@ test('red-first (INT-TK421-1783): a blocked 3 sits between a running 2 and a run
   const patch = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-patch-')), 'patch.json'); temps.push(path.dirname(patch));
   fs.writeFileSync(patch, JSON.stringify({ blockers: [] }));
   assert.equal(f.command(['update', '--issue', '13', '--patch', patch]).code, 0);
-  assert.deepEqual(f.queue(), page.map(line => line.replace('#13 BLOCKED', '#13 WORKING · NEXT UP')));
+  assert.deepEqual(f.queue(), page.map(line => line.replace('#13 BLOCKED', '#13 NEXT UP')));
 });
 
 // PR 2193 G2 L2 (#1808 row 136): between two Toolkit releases the page holds a status word this copy does not
@@ -123,15 +123,15 @@ test('red-first (row 136): one write on a page another release drew keeps a stat
   f.run();
   const page = f.github.issues.get(1);
   const { block } = state.findStateBlock(page.body);
-  const other = block.body.replace('|#3|WORKING · NEXT UP|', '|#3|WORKING · ANOTHER WORD|');
+  const other = block.body.replace('|#3|NEXT UP|', '|#3|WORKING · ANOTHER WORD|');
   assert.notEqual(other, block.body);
   page.body = page.body.slice(0, block.start) + state.renderBlock(other, VERSION, state.BLOCK_NAME) + page.body.slice(block.end);
   const patch = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-patch-')), 'patch.json'); temps.push(path.dirname(patch));
   fs.writeFileSync(patch, JSON.stringify({ lifecycle: 'HOLD' }));
   assert.equal(f.command(['update', '--issue', '2', '--patch', patch]).code, 0);
-  assert.deepEqual(f.queue(), ['#2 WORKING · ON HOLD 1', '#3 WORKING · ANOTHER WORD 2', '#4 WORKING · NEXT UP 3', '#5 COMPLETED -']);
+  assert.deepEqual(f.queue(), ['#2 ON HOLD 1', '#3 WORKING · ANOTHER WORD 2', '#4 NEXT UP 3', '#5 COMPLETED -']);
   assert.equal(f.command(['number', '--set', '3=3,4=2', '--reason', 'swapped']).code, 0);
-  assert.deepEqual(f.queue(), ['#2 WORKING · ON HOLD 1', '#4 WORKING · NEXT UP 2', '#3 WORKING · ANOTHER WORD 3', '#5 COMPLETED -'], 'the number command draws it the same way');
+  assert.deepEqual(f.queue(), ['#2 ON HOLD 1', '#4 NEXT UP 2', '#3 WORKING · ANOTHER WORD 3', '#5 COMPLETED -'], 'the number command draws it the same way');
 });
 
 test('red-first: the queue, the page and the native order go by the number alone: no class, wait or size moves a task', () => {
@@ -152,7 +152,7 @@ test('red-first: a task keeps its number through every status until it closes', 
   f.mutate(3, () => ({ ...state.newChild({ repository: 'example.test/app', outcome: { issue: 3 } }), lifecycle: 'ACTIVE', blockers: ['task #4: lands first'] }));
   assert.equal(shown(), '#3 BLOCKED 2', 'a blocked task keeps and shows its number');
   f.mutate(3, () => ({ lifecycle: 'HOLD', blockers: [] }));
-  assert.equal(shown(), '#3 WORKING · ON HOLD 2');
+  assert.equal(shown(), '#3 ON HOLD 2');
   assert.deepEqual(f.parent().outcomes.map(outcome => outcome.order), [1, 2, 3], 'no pass changed a stored number');
   f.mutate(3, () => ({ lifecycle: 'DONE' }));
   Object.assign(f.github.issues.get(3), { state: 'closed', state_reason: 'completed', closed_at: new Date(epoch).toISOString() });
@@ -312,8 +312,8 @@ test('the page lists every status by queue number: a gate starting over a note, 
   f.mutate(5, doc => ({ ...state.assignGate(doc, { assignment: 'g1-a1', role: 'G1', now: new Date(epoch).toISOString() }), blockers: ['Waiting for a key'] }));
   f.mutate(6, () => ({ blockers: ['task #2: lands first'] }));
   f.run();
-  assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`), ['#2 QUEUED -', '#3 WORKING · NEXT UP Agent: UAT on PR #33 owed, not started',
-    '#4 WORKING · AWAITING SIGN-OFF Controller: close it', '#5 WORKING · IN PROGRESS G1 starting', '#6 BLOCKED Blocked: task #2: lands first']);
+  assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`), ['#2 QUEUED -', '#3 NEXT UP Agent: UAT on PR #33 owed, not started',
+    '#4 AWAITING SIGN-OFF Controller: close it', '#5 WORKING · IN PROGRESS G1 starting', '#6 BLOCKED Blocked: task #2: lands first']);
   const current = f.github.issues.get(1).body.split('**In progress**')[1].split('\n\n')[0];
   assert.deepEqual(current.trim().split('\n').map(line => line.split(' ')[1]), ['#5'], 'only work a session is at leaves the holds');
   assert.match(f.github.issues.get(1).body, /Holds: 3 /, 'the sign-off, the owed agent UAT and the blocked task are holds');
@@ -339,11 +339,11 @@ test('red-first: the lowest number that can start wins over a started task; one 
   const f = fixture([{ issue: 2, after: [9] }, { issue: 3 }, { issue: 4 }, { issue: 5, after: [2] }, { issue: 9, lifecycle: 'ACTIVE' }]);
   f.run();
   assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`),
-    ['#2 QUEUED waits on #9', '#3 QUEUED -', '#4 QUEUED -', '#5 QUEUED waits on #2', '#9 WORKING · NEXT UP Nobody on it']);
+    ['#2 QUEUED waits on #9', '#3 QUEUED -', '#4 QUEUED -', '#5 QUEUED waits on #2', '#9 NEXT UP Nobody on it']);
   const { parent, children, facts } = boardOf(f);
   const queue = state.explainQueue(parent, children, facts);
   assert.deepEqual(queue.rows.map(row => [row.number, row.issue, row.band, row.waits]),
-    [[1, 2, 'QUEUED', true], [2, 3, 'QUEUED', false], [3, 4, 'QUEUED', false], [4, 5, 'QUEUED', true], [5, 9, 'WORKING · NEXT UP', false]]);
+    [[1, 2, 'QUEUED', true], [2, 3, 'QUEUED', false], [3, 4, 'QUEUED', false], [4, 5, 'QUEUED', true], [5, 9, 'NEXT UP', false]]);
   assert.equal(queue.next, 3, 'number 2 starts before the started number 5');
   assert.equal(state.freeLanePick(parent, children, facts), 3, 'the free-lane line takes the same one');
   assert.equal(queue.rows[0].why, 'waits (waits on #9), after #9');
@@ -373,7 +373,7 @@ test('red-first: a started task whose next step is a controller chore keeps its 
   const { parent, children, facts } = rowsBoard(f, [ROWS_DUE]);
   const queue = state.explainQueue(parent, children, facts);
   assert.deepEqual(queue.rows.map(row => [row.issue, row.band, row.chore]),
-    [[2, 'WORKING · IN PROGRESS', 'merge'], [3, 'WORKING · NEXT UP', 'note'], [4, 'WORKING · NEXT UP', 'rows'], [5, 'WORKING · NEXT UP', null], [6, 'QUEUED', null]]);
+    [[2, 'WORKING · IN PROGRESS', 'merge'], [3, 'NEXT UP', 'note'], [4, 'NEXT UP', 'rows'], [5, 'NEXT UP', null], [6, 'QUEUED', null]]);
   assert.equal(queue.next, 5, 'the first lane work, past the three chores');
   assert.match(queue.rows[0].why, /^controller's to-do now \(merge due\)$/);
   assert.deepEqual(queue.chores, [{ issue: 2, kind: 'merge', step: state.CONTROLLER_CHORES.merge }, { issue: 3, kind: 'note', step: state.CONTROLLER_CHORES.note }, { issue: 4, kind: 'rows', step: state.CONTROLLER_CHORES.rows }]);
@@ -388,7 +388,7 @@ test('red-first (#1808 S2): a merged task with rows left and no open ROWS_UNTICK
   f.mutate(4, doc => ({ lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 40, state: 'MERGED', head: SHA }, private: { ...doc.private, done_when: { ticked: 1, total: 3 } } }));
   const free = rowsBoard(f);
   const queue = state.explainQueue(free.parent, free.children, free.facts);
-  assert.deepEqual(queue.rows.map(row => [row.issue, row.band, row.chore]), [[4, 'WORKING · NEXT UP', null], [5, 'QUEUED', null], [6, 'QUEUED', null]]);
+  assert.deepEqual(queue.rows.map(row => [row.issue, row.band, row.chore]), [[4, 'NEXT UP', null], [5, 'QUEUED', null], [6, 'QUEUED', null]]);
   assert.equal(queue.next, 4);
   assert.deepEqual(queue.chores, []);
   assert.equal(state.taskBand(free.parent.outcomes[0], free.children.get(4), free.facts).reason, 'Merged; 2 of 3 rows left to build');
@@ -491,10 +491,11 @@ test('a QUEUE_NUMBER_DUE finding holds task and queue numbers only, the same in 
   }
 });
 
-// INT-TK421-1738: show --queue states the gate chats working now against this computer's lane cap, and the
-// finished builds whose review goes first. Red on 8e3bcb7: it compared idle started tasks with the cap and
-// flagged a lane-hop.
-test('show --queue lists the gate chats working now against this computer\'s lane cap, and the reviews that go first', () => {
+// INT-TK421-1738, #1808 rows 180, 186 and 30: show --queue states the lanes in use against this computer's lane cap,
+// "N lanes in use, cap C", each a pull request's cycle named; over a lowered cap every cycle goes on and no new one
+// starts. Red on 8e3bcb7: it compared idle started tasks with the cap and flagged a lane-hop. Red on 489ac6f: it
+// listed gate chats, so the returned build #3 with its open pull request took no lane and its review took one first.
+test('show --queue lists the pull request cycles running against this computer\'s lane cap', () => {
   const settings = require(path.join(ROOT, 'repo/scripts/toolkit-controller-settings.cjs'));
   // A settings file names its repository as owner/name, so this fixture uses one it accepts.
   const f = fixture([{ issue: 2, lifecycle: 'ACTIVE' }, { issue: 3, lifecycle: 'ACTIVE' }, { issue: 4 }], { repository: 'example-test/app' });
@@ -518,16 +519,18 @@ test('show --queue lists the gate chats working now against this computer\'s lan
     assert.equal(cli.main(['show', '--queue', ...(json ? ['--json'] : [])], deps), 0);
     return json ? JSON.parse(out) : out;
   };
-  assert.deepEqual(show(2, true).lanes, { working: [{ issue: 2, role: 'G1', assignment: 'g1-2-x', quiet: false }], live: 2, reviews: [3], unseen: '' });
-  assert.equal(show(2, true).queue.next, null, 'the one free lane is for the review');
+  const cycles = [{ issue: 2, slice: null, role: 'G1', assignment: 'g1-2-x', pr: null, head: null, quiet: false }, { issue: 3, slice: null, role: null, assignment: null, pr: 33, head: null, quiet: false }];
+  assert.deepEqual(show(2, true).lanes, { cycles, live: 2, cloud: false, unseen: '' });
+  assert.equal(show(2, true).queue.next, null, 'the open pull request of #3 holds its lane until it merges or closes');
   // #2 is at work, so the next free lane goes to another conflict-free slice of it first, then #4 (#1808 row 181).
   assert.deepEqual((({ next, more, then }) => [next, more, then])(show(3, true).queue), [2, true, 4]);
   assert.match(show(3), / Next: another conflict-free slice of #2 beside its running one, if it has one, then #4\.$/m);
-  assert.match(show(2), /^Gate chats working now: #2 G1 \(1; cap: 2 at once\)\.\nReviews that go first: #3 \(a finished build waits\)\.$/m);
-  assert.match(show(9), /^Gate chats working now: #2 G1 \(1; cap: 9 at once\)\.$/m);
-  assert.match(show(null), /^Gate chats working now: #2 G1 \(1; cap: no cap\)\.$/m, 'with no settings home (the cloud sweep) there is no cap yet');
+  assert.match(show(2), /^2 lanes in use, cap 2: #2 G1, #3 PR #33\.$/m);
+  assert.match(show(9), /^2 lanes in use, cap 9: #2 G1, #3 PR #33\.$/m);
+  assert.match(show(1), /^2 lanes in use, cap 1: #2 G1, #3 PR #33\. Over the cap: every running cycle goes on, and no new one starts until fewer than 1 run\.$/m);
+  assert.match(show(null), /^2 lanes in use, cap 9 \(Toolkit's default: no controller settings are kept where this runs\): #2 G1, #3 PR #33\.$/m, 'with no settings home (the cloud sweep) the cap is the default');
   fs.writeFileSync(settings.localFile(home.repositoryId, home.registryOptions), 'damaged');
-  assert.match(show(null, false, home), /^Gate chats working now: #2 G1 \(1; cap: not known \(the controller settings file on this computer cannot be used\)\)\.$/m);
+  assert.match(show(null, false, home), /^2 lanes in use, cap not known \(the controller settings file on this computer cannot be used\): #2 G1, #3 PR #33\.$/m);
 });
 
 // The turn-end check names its picks from this computer's cache, which keeps the lanes part whole or not at all. Red
@@ -549,36 +552,61 @@ for (const [queued, held] of [[16, 2], [17, 2], [18, 1], [25, 2], [9, 18], [30, 
     loadReport: builds => landingRoute.loadReport({ load: { count: builds.length, prs: [], builds: builds.map(entry => entry.issue) } }) }).items[0]?.text;
   const named = slotsNamed;
   const first = (from, count) => Array.from({ length: count }, (_, i) => from + i);
-  assert.deepEqual(named(line('uncapped')), first(2, cap), 'one per free build slot, lowest number first');
+  assert.deepEqual(named(line(cap)), first(2, cap), 'one per free build slot, lowest number first');
   // A started task nobody is on takes no lane, so no lane is in use, and a lane cap lets the lowest numbers start.
   assert.equal(cache.lanes.in_use, 0);
   assert.deepEqual(named(line(3)), first(2, 3), 'one per free lane');
 });
 
-// #1808 row 181 (owner, 21 Dec 2026, INT-TK1808-9, -10): a free lane goes by the queue number alone. A task whose lane
-// another borrowed (a lane home) gets no lane back ahead of lower numbers: after each pull request the next free lane
-// goes to the top of the queue. Red on main: the one free lane went back to the home, #30, ahead of #2.
-test('red-first (#1808 row 181): a free lane goes by the queue number alone, never back to a lane home', () => {
-  const HOME = 30, queued = Array.from({ length: 20 }, (_, i) => ({ issue: i + 2 }));
-  const f = fixture([...queued, { issue: HOME, lifecycle: 'ACTIVE' }, { issue: HOME + 1, lifecycle: 'ACTIVE' }]);
-  f.mutate(HOME + 1, doc => ({ private: { ...doc.private, lane_borrow: { home: HOME, at: new Date(epoch).toISOString() } } }));
+// #1808 row 181 (owner, 21 Dec 2026, INT-TK1808-9, -10): a free lane goes by the queue number alone. A started task
+// with nobody on it gets no lane ahead of lower numbers: after each pull request the next free lane goes to the top
+// of the queue. Red before this row landed: the one free lane went back to a started task, #30, ahead of #2.
+test('red-first (#1808 row 181): a free lane goes by the queue number alone', () => {
+  const STARTED = 30, queued = Array.from({ length: 20 }, (_, i) => ({ issue: i + 2 }));
+  const f = fixture([...queued, { issue: STARTED, lifecycle: 'ACTIVE' }, { issue: STARTED + 1, lifecycle: 'ACTIVE' }]);
   const { error, dir } = f.command(['attention'], { writer: null });
   assert.equal(error, undefined, error?.message);
   const cache = attentionCache.readCache(f.binding.repository, { attentionDir: path.join(dir, 'attention'), now: () => new Date(epoch).toISOString() });
-  assert.deepEqual([cache.lanes.returning, cache.lanes.in_use], [[HOME], 0], cache.lanes_unknown);
+  assert.equal(cache.lanes.in_use, 0, cache.lanes_unknown);
   const named = (live, lanes = cache.lanes) => {
     const text = freeSlots({ repository: f.binding.repository, cache: { ...cache, lanes }, landing: { read: true, open: [] }, cover: null, liveLanes: () => live,
       loadReport: () => landingRoute.loadReport({ load: { count: 0, prs: [], builds: [] } }) }).items[0]?.text;
     return text ? slotsNamed(text) : [];
   };
-  assert.deepEqual(named(1), [2], 'the one free lane goes to the top of the queue, not the home');
+  assert.deepEqual(named(1), [2], 'the one free lane goes to the top of the queue');
   assert.deepEqual(named(3), [2, 3, 4]);
-  assert.deepEqual(named('uncapped'), [2, 3, 4, 5, 6, 7, 8, 9, 10], 'with no lane cap the numbers decide');
+  assert.deepEqual(named(9), [2, 3, 4, 5, 6, 7, 8, 9, 10], 'with every lane free the numbers decide');
   assert.deepEqual(named(1, { ...cache.lanes, in_use: 1 }), [], 'no free lane, no start');
-  assert.deepEqual(named(2, { ...cache.lanes, reviews: [40] }), [2], 'a review that waits takes its lane first');
   const { parent, children, facts } = boardOf(f);
   assert.deepEqual([1, 2, 0, Infinity].map(lanesFree => state.explainQueue(parent, children, facts, { lanesFree }).next), [2, 2, null, 2]);
   assert.equal(state.freeLanePick(parent, children, facts), 2);
+});
+
+// Wording for #1808 row 214 (INT-TK1808-19): a pick whose start was refused and is held (the safety check, or the
+// owner said No) is named neutrally, so the line stays true whichever held it.
+test('a free build slot whose start was refused names it as refused and held', () => {
+  const f = fixture([{ issue: 2 }, { issue: 3 }, { issue: 4 }]);
+  const { error, dir } = f.command(['attention'], { writer: null });
+  assert.equal(error, undefined, error?.message);
+  const cache = attentionCache.readCache(f.binding.repository, { attentionDir: path.join(dir, 'attention'), now: () => new Date(epoch).toISOString() });
+  const held = { id: 'held-1', kind: 'denied', gate: 'G1', assignment: 'g1-3-s1', title: 'G1 #3', brief: 'Gate: G1', at: epoch - 3600000 };
+  const cover = require(path.join(ROOT, 'repo/scripts/toolkit-claude-waiting-launches.cjs')).coverOf([], [held]);
+  const text = freeSlots({ repository: f.binding.repository, cache, landing: { read: true, open: [] }, cover, liveLanes: () => 3,
+    loadReport: builds => landingRoute.loadReport({ load: { count: builds.length, prs: [], builds: builds.map(entry => entry.issue) } }) }).items[0]?.text;
+  assert.match(text, /; the start of #3 was refused and is held/);
+  assert.doesNotMatch(text, /safety check/);
+  assert.deepEqual(slotsNamed(text), [2, 4]);
+});
+
+// #1808 row 201: lane homes are gone, so a borrowed-lane record an older Toolkit wrote names no lane. A pass drops it
+// once (the one-time cleanup in the sweep's task pass) and keeps the rest of the task's private state.
+test('a pass drops a borrowed-lane record an older Toolkit left, and nothing else', () => {
+  const f = fixture([{ issue: 2, lifecycle: 'ACTIVE' }, { issue: 3, lifecycle: 'ACTIVE' }]);
+  f.mutate(3, doc => ({ private: { ...doc.private, lane_borrow: { home: 2, at: new Date(epoch).toISOString() }, started_at: new Date(epoch).toISOString() } }));
+  assert.ok(f.child(3).private.lane_borrow, 'the older record is there before the pass');
+  f.run();
+  assert.equal(f.child(3).private.lane_borrow, undefined);
+  assert.equal(f.child(3).private.started_at, new Date(epoch).toISOString(), 'the rest is kept');
 });
 
 // #1808 row 181 (owner, 21 Dec 2026, INT-TK1808-9): a task at work keeps its place in the queue as a pick for another

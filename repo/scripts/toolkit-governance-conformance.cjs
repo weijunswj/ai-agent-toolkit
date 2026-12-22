@@ -225,6 +225,19 @@ function taskMergeSettingFinding(root, options) {
 }
 
 function rulesetFindings(result) {
+  return [...rulesetStatusFindings(result), ...dependabotBlockerFindings(result)];
+}
+
+// Every other ruleset that still blocks force pushes on Dependabot's branches, named, beside whatever the
+// no-force-push ruleset itself reads as. Toolkit never changes one of these.
+function dependabotBlockerFindings(result) {
+  const blockers = Array.isArray(result.blocked_by) ? result.blocked_by : [];
+  if (!blockers.length) return [];
+  const named = blockers.map(ruleset.blockerName).join(', ');
+  return [finding('RULESET_OTHER_BLOCKS_DEPENDABOT', 'drift', `${named.charAt(0).toUpperCase()}${named.slice(1)} still ${blockers.length === 1 ? 'blocks' : 'block'} force pushes on Dependabot's own branches, so Dependabot cannot rebase or recreate its pull requests. Toolkit does not change ${blockers.length === 1 ? 'it' : 'them'}: leave ${ruleset.DEPENDABOT_BRANCHES} out of ${blockers.length === 1 ? 'it' : 'each'} on GitHub, or ask whoever owns ${blockers.length === 1 ? 'it' : 'them'}.`)];
+}
+
+function rulesetStatusFindings(result) {
   if (result.status === 'missing') return [finding('RULESET_NO_FORCE_PUSH_MISSING', 'drift', 'This governed repository has no active branch ruleset blocking force pushes on all branches but Dependabot\'s own (non_fast_forward on ~ALL). The one-time migration offers to add it, with your approval.')];
   if (result.status === 'old-shape') return [finding('RULESET_BLOCKS_DEPENDABOT', 'drift', `The ruleset that blocks force pushes (${result.old.map(entry => `"${entry.name}"`).join(', ')}) covers Dependabot's own branches too, so Dependabot cannot rebase or recreate its pull requests. Refresh governance offers to leave those branches out.`)];
   if (result.status === 'present' && result.bypass === 'allowed') return [finding('RULESET_BYPASS_ALLOWED', 'info', 'The no-force-push ruleset is present but lists bypass actors, who can still force-push.')];

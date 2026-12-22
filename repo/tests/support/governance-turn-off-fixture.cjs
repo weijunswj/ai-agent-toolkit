@@ -55,7 +55,7 @@ function world({ app = true, kept = [] } = {}) {
     outcome: () => w.outcome,
   };
   w.rulesetHelpers = {
-    list: () => ({ ok: true, rulesets: w.rulesets.map(entry => ({ ...entry })) }),
+    list: () => ({ ok: true, dependabotRules: [], rulesets: w.rulesets.map(entry => ({ ...entry })) }),
     remove: (slug, id) => { w.events.push(['removeRuleset', w.rulesets.find(entry => entry.id === id)?.name]); w.rulesets = w.rulesets.filter(entry => entry.id !== id); return { ok: true }; },
   };
   w.appReader = args => {

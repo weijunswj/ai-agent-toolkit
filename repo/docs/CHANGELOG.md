@@ -1,5 +1,39 @@
 # Toolkit Changelog
 
+## 3.338.6
+
+### Changed
+
+- **A lane is one pull request's cycle:** the lane cap now counts pull request cycles, not gate chats. A G0 plan holds a lane until it returns; a build holds one from its G1 assignment through CI, its reviews, fix rounds and the owner's merge until its pull request merges or closes. A review, fix round or successor inside a cycle takes no lane, and a pull request two tasks track is one cycle. A finished build's review no longer waits for a free lane or holds one back from the next plan or build.
+- **Lane counts say what they count:** the start refusal and `show --queue` list each running cycle and read `N lanes in use, cap C`; over a lowered cap every running cycle goes on and no new one starts until fewer run.
+- **The cloud start check uses the default cap:** where no controller settings are kept, as in the cloud sweep, a start is held to Toolkit's default of 9 lanes, and the refusal says so.
+- **Only work in progress reads WORKING:** the board's statuses are now `WORKING · IN PROGRESS`, `NEXT UP`, `AWAITING SIGN-OFF`, `ON HOLD`, `BLOCKED`, `QUEUED`, `COMPLETED` and `RETIRED`.
+- **A planned task that merged work started reads NEXT UP:** "Set back to planned" (`ON HOLD`) is only for a planned task a gate worked on before, or one with no merged work behind it.
+- **A gate start the app's safety check denied now waits like any refused start:** your next message tries it once more, with its same brief, and the safety check judges that try afresh. Nothing asks you for a yes first any more: a Needs you item that asks for one is sent back to the controller, and the review or build that start was for is not asked for again while it waits. A side-session event or another session's message never retries it, and one denied again waits for your next message after that.
+- **A start you said No to stays held:** nothing starts it or asks for it until you bring it up.
+- **A start that goes through for the same gate, task and pull request clears a waiting refusal under any title,** so the same review is not started twice.
+- **The controller reads its own evidence:** `CONTROLLER.md` says the controller reads verdicts, builder reports, findings and record state itself, trimmed with grep, jq or head, and never acts on a helper's summary of them.
+
+### Removed
+
+- **Lane homes and borrowed lanes:** a blocked task no longer lends its lane and no start records a borrowed lane; the next pass drops any `private.lane_borrow` an older copy left. The free-lane pick goes by queue number alone, as before.
+- **The no-cap wording:** the guidance no longer describes a `--live-lanes uncapped` setting; the lane cap is always 1 to 9.
+
+### Fixed
+
+- **The hook load-graph walker follows or flags more ways a hook module starts code:** it now follows each module a launch's `execArgv` list or a `NODE_OPTIONS` value (in any letter case, as node on Windows reads it, also set by a literal computed key) preloads, and fork imported by a string import name (`import { 'fork' as start }`). It flags, so a change waits for the owner's merge: a preload setting it cannot evaluate or that is relative to the working folder, a shell command line where node is the program of a later command or follows a listed runner word (`cd x && node t`, `env node t`, a path to node, `npm exec -- node`, a quoted part a shell runs), child_process taken by a dynamic import no name holds whole, and child_process itself or fork handed on (`export { cp }`, `export { default } from 'node:child_process'`, `export default cp`, `module.exports = cp`, `module.exports = { fork }`, `module.exports = cp.fork`). Twelve new hook test pack rows cover these, one for a name bound to worker_threads in one function and child_process in another.
+- **The hook scope file declares the two real preload settings hooks reach:** the test-split node piece's clock preload and the test run guard's editor-launch preload, both in `NODE_OPTIONS`; the clock preload script now counts as a hook module.
+- **A long export clause or object literal no longer stops the hook:** the walker reads every import and export clause of a file in one pass and flags a clause once, and reads a long const command line once however many calls pass it, so a clause of thousands of names takes milliseconds where 4,000 names took 10 seconds and 8,000 ran out of memory.
+- **`export *` of a local look-alike module is followed again:** only the `child_process` and `worker_threads` module names (with or without `node:`) count as handing on fork or Worker, so `export * from './child_process-helpers.mjs'` loads that file instead of being flagged.
+- **The hook-design playbook lists the walker's remaining known gaps** (child_process passed to a call or put in a list or handed on other than by a name that holds it, a runner word the walker does not list, template-literal keys, `global.process`, `--eval=` code before a script, among others) instead of pointing at an open task row.
+
+## 3.338.5
+
+### Fixed
+
+- **Another ruleset that stops Dependabot is named:** the governance check now asks GitHub which rules apply to a branch named as Dependabot names its own, and names every other ruleset that still blocks force pushes there, such as an organisation's ruleset over every branch, or the repository's own every-branch ruleset that leaves out other branches. Before, the check read the no-force-push ruleset as present and named neither, while Dependabot still could not rebase or recreate its pull requests. The governance summary lists each one as waiting for the owner, with where to change it on GitHub; Toolkit never changes it. The finding is `RULESET_OTHER_BLOCKS_DEPENDABOT`.
+- **A turn-on carries the baseline its plain-text settings name:** when a repository's plain-text settings name their own baseline path, the turn-on pull request now carries the starting baseline at that path, made from the repository's own text. Before, it carried only the default path, so its first plain-text check failed on wording already in the repository.
+
 ## 3.338.4
 
 ### Changed

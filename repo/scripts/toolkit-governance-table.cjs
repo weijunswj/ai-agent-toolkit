@@ -24,7 +24,7 @@ const ROWS = Object.freeze({
   app: ['1.4', 'GitHub App', 'For repo automation'],
   protection: ['1.5', 'Branch protection and rulesets', 'Set up with governance, as the visibility allows'],
   security: ['1.6', 'Security settings', 'Set up with governance, as the plan allows'],
-  lanes: ['1.7', 'Live lanes', cap => `Max gate chats working at once (open PRs are capped at ${cap})`],
+  lanes: ['1.7', 'Live lanes', cap => `Max pull request cycles running at once (open PRs are capped at ${cap})`],
   parent: ['1.8', 'Parent issue', 'Tracks every task as a sub-issue'],
   checks: ['1.9', 'Required checks', 'Every pull request passes these first'],
   workflows: ['1.10', 'Cloud workflows', 'Keep records in step from GitHub'],

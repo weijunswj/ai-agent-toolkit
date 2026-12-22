@@ -1081,7 +1081,7 @@ test('a nested reorder keeps the NOW task time unchanged with parent-owned inten
       change: doc => state.applyPatch('child', doc, { lifecycle: 'ACTIVE' }) });
     reconciler().run({ apply: true });
     assert.equal(reconciler().run().summary, 'No changes');
-    assert.ok(github.issues.get(421).body.includes('|Issue 423|#423|WORKING · NEXT UP|Nobody on it|2026-11-01 14:00|'));
+    assert.ok(github.issues.get(421).body.includes('|Issue 423|#423|NEXT UP|Nobody on it|2026-11-01 14:00|'));
 
     github.issues.get(423).subs.reverse();
     store.now = () => '2026-11-01T07:00:00Z';
@@ -1096,7 +1096,7 @@ test('a nested reorder keeps the NOW task time unchanged with parent-owned inten
     assert.deepEqual(report.holds, []);
     assert.deepEqual(github.issues.get(423).subs, [424, 425]);
     assert.equal(store.read('child', 423).doc.volatile.written_at, '2026-11-01T06:00:00Z');
-    assert.ok(github.issues.get(421).body.includes('|Issue 423|#423|WORKING · NEXT UP|Nobody on it|2026-11-01 14:00|'), 'bookkeeping preserves the last task update time');
+    assert.ok(github.issues.get(421).body.includes('|Issue 423|#423|NEXT UP|Nobody on it|2026-11-01 14:00|'), 'bookkeeping preserves the last task update time');
     assert.equal(patchCount(github, 421) - before, 0, 'an unchanged parent needs no edit');
     const writes = { commits: github.commits, mutations: github.mutations() };
     const again = reconciler().run({ apply: true });
@@ -1119,7 +1119,7 @@ test('an issue-scoped pass keeps every NOW task comment time and skips queued ta
   comment(github, 424, 'Second task update.', { createdAt: '2026-11-01T10:00:00Z' });
   reconciler().run({ apply: true });
   const parent = github.issues.get(421).body;
-  const sibling = '|Task 424|#424|WORKING · NEXT UP|Nobody on it|2026-11-01 18:00|';
+  const sibling = '|Task 424|#424|NEXT UP|Nobody on it|2026-11-01 18:00|';
   assert.ok(parent.includes(sibling));
   for (const apply of [false, true]) {
     const start = github.calls.length;
@@ -1600,7 +1600,7 @@ test('native sub-issues follow the queue numbers: a task in progress never moves
   const dry = reconciler().run();
   assert.deepEqual(dry.findings.filter(finding => finding.code === 'NATIVE_ORDER_DRIFT'), []);
   reconciler().run({ apply: true });
-  assert.deepEqual(github.issues.get(7).subs, [8, 9], 'the started task with only a note (WORKING · NEXT UP), then the one whose G1 just launched (WORKING · IN PROGRESS)');
+  assert.deepEqual(github.issues.get(7).subs, [8, 9], 'the started task with only a note (NEXT UP), then the one whose G1 just launched (WORKING · IN PROGRESS)');
 });
 
 test('merged PRs with green checks list open issues for the controller without closing them', () => {

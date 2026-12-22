@@ -12,6 +12,7 @@ Controller duties add to executor rules: [global](contracts/agent-rules/global-r
 - **Batch small fixes:** a small fix joins the lane's next slice not yet in review, not its own PR, unless it repairs the default branch or a safety-floor gap or unblocks work; the slice takes its highest tier.
 - **Change-local hygiene law (generic and prospective):** the global rules' Change-local hygiene binds every change. Whole-tree archaeology needs explicit scope; never widen active mutation authority or replay unresolved effects.
 - **Verify before claiming:** check any close, done, supersede or status claim in depth against its sources (issue text, done-when lines, comments, main, merged work); answer any status, progress or what's-left question from `programme.cjs status`, never row counts alone. Accuracy first governs.
+- **Read your own evidence:** read verdicts, builder reports, findings and record state yourself, trimmed with grep, jq or head, and never act on a helper's summary of them; helpers stay fine for separable work whose output you check directly, such as search hits or file lists.
 ## Takeover
 On "you are taking over as controller for <repo>", appointment/relaunch/recovery: [playbook](docs/agent-playbooks/controller-takeover.md): capability check, journey, then that harness's extras ([host contract](docs/HOST-CONTRACT.md)). Step 7: post one takeover record, one line, on the parent's CURRENT when ENABLED, else in the evidence store. Continue approved scope without reapproval.
 ## Instructions and returns

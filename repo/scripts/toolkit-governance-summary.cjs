@@ -305,6 +305,11 @@ function settingsRows(reads) {
       }
     }
     else rules.unread.push({ name: on, why: unreadWhy(result.reason) });
+    // Another ruleset that still stops Dependabot is the owner's (or its organisation's) to change.
+    for (const entry of Array.isArray(result.blocked_by) ? result.blocked_by : []) {
+      rules.waiting.push(`${rulesets.blockerName(entry)} stops Dependabot updating its own pull requests, change by hand: leave ${rulesets.DEPENDABOT_BRANCHES} out of it`);
+      rules.where = WHERE.protection;
+    }
   };
   rulesetPart(reads.rulesetResult, { key: 'no-force-push', on: 'the no-force-push ruleset', missing: 'no ruleset blocks force pushes', change: `adds the "${rulesets.RULESET_NAME}" ruleset (every branch but Dependabot's own, no bypass)` });
   rulesetPart(reads.keepState, { key: 'keep-state', on: 'the ruleset that keeps the programme state branch', missing: 'no ruleset keeps the programme state branch', change: `adds the "${rulesets.KEEP_STATE_RULESET_NAME}" ruleset (that branch only, no deletion, no bypass)` });
@@ -780,7 +785,7 @@ function summaryRows(facts) {
   if (finish.fix) step({ part: 'GitHub settings', text: `They have drifted from what governance needs, as the table shows, and one yes fixes them the way a turn-on sets them up. Answer question ${questions.fix} below.` }, null);
   for (const entry of later) step(entry, entry.next ?? null);
 
-  // The live lane cap, the most gate chats working at once (1 to 9), from this computer's controller settings
+  // The live lane cap, the most pull request cycles running at once (1 to 9), from this computer's controller settings
   // file (toolkit-controller-settings.cjs; Toolkit's default, 9, while there is none). The controller's start check
   // reads this same setting.
   const lanesRow = (text, other) => tableRow('lanes', text, { other, does: require('../../skills/github-program-reconciler/scripts/landing-route.cjs').OPEN_PR_CAP });
