@@ -318,7 +318,6 @@ function validateInstalledEnforcement(installed, repoRoot, expectedVersion) {
     ["repo/controller/roles-and-routes.md",false],
     ["repo/controller/gates.md",false],
     ["repo/controller/evidence-and-finish.md",false],
-    ["repo/ARCHITECTURE.md",false],
     ["repo/scripts/toolkit-programme-checkpoint-hook.cjs",false],
     ["repo/scripts/toolkit-owed-check-hook.cjs",false],
     ["skills/github-program-reconciler/scripts/programme-checkpoint.cjs",false],

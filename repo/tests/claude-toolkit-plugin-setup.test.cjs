@@ -842,7 +842,7 @@ function enforcementCache() {
     fs.cpSync(path.join(repoRoot,directory),path.join(cache,directory),{recursive:true});
   }
   fs.mkdirSync(path.join(cache,'repo','controller'),{recursive:true});
-  for(const file of [...controllerFiles(repoRoot),'repo/ARCHITECTURE.md'])fs.copyFileSync(path.join(repoRoot,file),path.join(cache,file));
+  for(const file of controllerFiles(repoRoot))fs.copyFileSync(path.join(repoRoot,file),path.join(cache,file));
   return cache;
 }
 
