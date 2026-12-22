@@ -1049,13 +1049,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   unread.addAll(freed.notes);
   for (const text of freed.info) unread.info(text);
   if (freed.failed) unread.live(freed.failed.what, freed.failed);
-  // A build whose checks finished with no hand-over (#1808 row 258), and the waiter that wakes this chat for one still to
-  // finish while no session at work asks for it already.
-  if (desktop) {
-    const checks = require('./toolkit-owed-checks-done.cjs').checksDone({ repository, transcript, side, turns: { SideTranscripts, sideTurns }, env, deps, gate });
-    items.push(...checks.items, ...(results.working.length ? [] : waiterOwed(checks.pending, tasks, 'whose checks have not finished')));
-    if (checks.failed) unread.live(checks.failed.what, checks.failed);
-  }
+  if (desktop) require('./toolkit-owed-checks-done.cjs').addTo({ items, unread }, { repository, transcript, side, turns: { SideTranscripts, sideTurns }, env, deps, gate }, pending => (results.working.length ? [] : waiterOwed(pending, tasks, 'whose checks have not finished')));
   const fallback = entry => (entry.code === 'PR_HEAD_MOVED' && landing.failed && !reviewed(entry)) || (entry.code === 'UNBLOCKED' && freed.failed && !cover.task(entry.issue));
   const findings = { cache, cacheModule, live, nowMs, full: lanes.full, working, fallback };
   if (!cache || !Array.isArray(cache.net)) {

@@ -93,4 +93,12 @@ function checksDone({ repository, transcript, side, turns, env, deps, gate }) {
   return { items, pending: [...new Set(pending)] };
 }
 
-module.exports = Object.freeze({ DONE_MS, STEP, checksDone, finishOf, waitingBuilds });
+// The turn end's list with what checksDone finds: its items, what `waiter(pending)` asks for to wake this chat when a build
+// still to finish does, and a read that failed as unread.
+function addTo({ items, unread }, reads, waiter) {
+  const { items: done, pending, failed } = checksDone(reads);
+  items.push(...done, ...waiter(pending));
+  if (failed) unread.live(failed.what, failed);
+}
+
+module.exports = Object.freeze({ DONE_MS, STEP, addTo, checksDone, finishOf, waitingBuilds });

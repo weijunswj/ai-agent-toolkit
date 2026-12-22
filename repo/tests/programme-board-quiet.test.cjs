@@ -1,0 +1,122 @@
+'use strict';
+
+// The board's quiet times, stopped chats and lane counts (#1808 rows 193, 194, 258 and 259), through the status rule
+// (programme-state.cjs taskBand, renderParentBlockBody) with the board facts.
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const test = require('node:test');
+const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
+const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
+const { boardShapes } = require('./support/board-shapes.cjs');
+
+const MIN = 60 * 1000;
+const HOUR = 60 * MIN;
+const T0 = Date.parse('2026-12-02T17:00:00Z');
+const SHA = 'a'.repeat(40);
+const REPO = 'example.test/app';
+const iso = ms => new Date(ms).toISOString();
+const { shape, factsFor } = boardShapes(state, { at: T0, repository: REPO });
+const bandOf = (task, options = {}) => { const read = state.taskBand(task.outcome, task.doc, factsFor(task, options)); return `${read.status} | ${read.reason}`; };
+
+const PASSED = { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: SHA, verdict: 'PASSED' }] };
+const workedAt = (task, hours) => { task.doc.private = { ...task.doc.private, worked_at: iso(T0 - hours * HOUR) }; assert.deepEqual(state.validateChild(task.doc), []); return task; };
+const checks = running => ({ state: running ? 'PENDING' : 'GREEN', at_head: SHA, required_total: 1, required_passed: running ? 0 : 1 });
+const QUIET = '; quiet since 2026-12-02 20:00 SGT';
+// #1808 row 259 (22 Dec 2026): a merge due for two days read the same as one due for a minute. An IN PROGRESS row with no work
+// for 3 hours says since when, whatever its next step.
+test('red-first (#1808 row 259): an IN PROGRESS row with no work for 3 hours ends with "quiet since <time>", whatever its next step', () => {
+  const open = (issue, extra = {}) => shape(issue, { pr: { number: issue * 10, state: 'OPEN', head: SHA }, ...extra });
+  const cases = [
+    ['a merge due', open(140, { review: PASSED }), {}, 'Merge due: PR #1400'],
+    ['a fix due', open(141, { review: PASSED }), { fixOwed: new Set([`1410:${SHA}`]) }, 'Fix due: PR #1410 (its G2 PASS lists fixes)'],
+    ['a review due', open(142), {}, 'PR #1420 open: checks or review'],
+    ['a closed session', open(143, { gate: { role: 'G1', id: 'g1-143-a', state: 'ACTIVE', at: T0 - 9 * HOUR, session: 'closed', closedAt: T0 - 5 * HOUR } }), { journal: T0 - 6 * HOUR }, 'G1 active, session closed'],
+    ['a sign-off due from the controller', shape(144, { pr: { number: 1440, state: 'MERGED', head: SHA }, rows: { ticked: 2, total: 2 } }), {}, 'Sign-off due: Controller: close it'],
+  ];
+  for (const [what, task, options, reason] of cases) {
+    assert.equal(bandOf(workedAt(task, 5), options), `WORKING · IN PROGRESS | ${reason}${QUIET}`, what);
+    assert.equal(bandOf(workedAt(task, 2), options), `WORKING · IN PROGRESS | ${reason}`, `${what}, worked on 2 hours ago`);
+  }
+});
+
+test('(#1808 row 259): a wait on the owner, a running check, a chat at work and a row of another status get no quiet time', () => {
+  const open = (issue, extra = {}) => ({ number: issue * 10, state: 'OPEN', head: SHA, ...extra });
+  const cases = [
+    ['an owner UAT', shape(150, { pr: { number: 1500, state: 'MERGED', head: SHA }, rows: { ticked: 2, total: 2 }, uat: { state: 'PENDING', at_head: SHA }, agent: { state: 'PASSED', at_head: SHA, evidence: 'evidence/uat-150/RUN.md' } }), {}],
+    ['a running check', shape(151, { pr: open(151, { checks: checks(true) }) }), {}],
+    ['a chat at work', shape(152, { gate: { role: 'G1', id: 'g1-152-a', state: 'ACTIVE', at: T0 - 9 * HOUR, session: 'open' }, pr: open(152) }), { journal: T0 - HOUR }],
+    ['NEXT UP', shape(153, { pr: { number: 1530, state: 'MERGED', head: SHA }, rows: { ticked: 1, total: 3 } }), {}],
+    ['ON HOLD', shape(154, { lifecycle: 'HOLD' }), {}],
+    ['BLOCKED', shape(155, { pr: open(155), blockers: ['task #999: its schema lands first'] }), {}],
+  ];
+  for (const [what, task, options] of cases) assert.doesNotMatch(bandOf(workedAt(task, 30), options), /quiet since/, what);
+  const finished = shape(156, { pr: open(156, { checks: checks(false) }) });
+  assert.match(bandOf(workedAt(finished, 5)), /quiet since/, 'a check that finished is no running one');
+  const old = shape(157, { pr: open(157, { checks: { ...checks(true), at_head: 'b'.repeat(40) } }) });
+  assert.match(bandOf(workedAt(old, 5)), /quiet since/, 'nor is one of an older head');
+});
+
+// #1808 row 258: a chat that stopped for a known reason is not quiet, and a usage limit is named as that. On 20 December 2026
+// builders parked at a weekly limit read "quiet, controller to confirm" for days.
+test('red-first (#1808 row 258): a chat that handed over, is parked, waits for the owner or stopped at a usage limit says so and is never called quiet', () => {
+  const at = T0 - 7 * HOUR;
+  const task = stopped => { const made = shape(160, { gate: { role: 'G1', id: 'g1-160-a', state: 'ACTIVE', at: T0 - 9 * HOUR, session: 'open' } });
+    made.doc.private.gate_sessions = made.doc.private.gate_sessions.map(entry => ({ ...entry, session: 'local_00000000-0000-4000-8000-000000000160', stopped: { at: iso(at), ...stopped } }));
+    assert.deepEqual(state.validateChild(made.doc), []);
+    return workedAt(made, 9); };
+  const says = (stopped, journal = at + 5 * MIN) => bandOf(task(stopped), { journal });
+  const until = iso(T0 + 40 * HOUR);
+  assert.equal(says({ why: 'limit', until }), 'WORKING · IN PROGRESS | G1 stopped at a usage limit since 2026-12-02 18:00 SGT, which resets 2026-12-04 17:00 SGT');
+  assert.equal(says({ why: 'limit' }), 'WORKING · IN PROGRESS | G1 stopped at a usage limit since 2026-12-02 18:00 SGT');
+  assert.equal(says({ why: 'returned' }), "WORKING · IN PROGRESS | G1 handed over, controller's step" + '; quiet since 2026-12-02 18:05 SGT');
+  assert.equal(says({ why: 'owner' }), "WORKING · IN PROGRESS | G1 waits for the owner's answer");
+  assert.equal(says({ why: 'parked' }), 'WORKING · IN PROGRESS | G1 parked, waits for its go-ahead');
+  assert.match(says({ why: 'limit', until }, T0 - 4 * HOUR), /^WORKING · IN PROGRESS \| G1 quiet since 2026-12-02 21:00 SGT, controller to confirm$/, 'it went on after the stop, then went quiet');
+  assert.match(says({ why: 'limit', until: iso(T0 - 4 * HOUR) }), /G1 quiet since/, 'a limit that reset over 3 hours ago explains nothing any more');
+  assert.doesNotMatch(says({ why: 'limit', until: iso(T0 - 2 * HOUR) }), /quiet/);
+  const chore = why => { const made = task({ why }); return state.controllerChore(made.outcome, made.doc, factsFor(made, { journal: at }))?.kind ?? null; };
+  assert.deepEqual(['limit', 'returned', 'owner', 'parked'].map(chore), [null, 'returned', null, null], 'only a hand-over is the controller\'s step');
+});
+
+test('(#1808 row 258): the stop on a gate session is checked strictly, and "seen working" clears it', () => {
+  const { doc } = shape(161, { gate: { role: 'G1', id: 'g1-161-a', state: 'ACTIVE', session: 'open' } });
+  const withStop = (stopped, session = 'local_00000000-0000-4000-8000-000000000161') => ({ ...doc, private: { ...doc.private, gate_sessions: [{ ...doc.private.gate_sessions[0], session, stopped }] } });
+  const good = { why: 'limit', at: iso(T0), until: iso(T0 + HOUR) };
+  assert.deepEqual(state.validateChild(withStop(good)), []);
+  for (const bad of [{ ...good, why: 'asleep' }, { why: 'limit' }, { ...good, at: 'today' }, { ...good, until: 'soon' }, { ...good, note: 'x' }, 'limit']) assert.ok(state.validateChild(withStop(bad)).some(error => error.startsWith('private.gate_sessions')), JSON.stringify(bad));
+  assert.ok(state.validateChild(withStop(good, null)).length, 'a stop belongs to a known chat');
+  const seen = state.recordGateSession(withStop(good), { assignment: 'g1-161-a', seen: true, readersReady: true, now: iso(T0) });
+  assert.equal(seen.private.gate_sessions[0].stopped, undefined);
+});
+
+// #1808 rows 193 and 194 (INT-TK1808-14, -15): an IN PROGRESS row counts the lanes on its task as the lane cap does, and the
+// page shows no cap; a task waiting on its landing or its sign-off reads IN PROGRESS with what is due.
+test('red-first (#1808 rows 193, 194): each IN PROGRESS row counts its lanes as the cap does, with what is due and no cap on the page', () => {
+  const gate = (issue, role = 'G1') => ({ role, id: `${role.toLowerCase()}-${issue}-a`, state: 'ACTIVE', at: T0 - HOUR, session: 'open' });
+  const open = issue => ({ number: issue * 10, state: 'OPEN', head: SHA });
+  const tasks = [
+    shape(170, { gate: gate(170, 'G0'), pr: open(170) }),
+    shape(171, { gate: gate(171) }),
+    shape(172, { pr: open(172), review: PASSED }),
+    shape(173, { pr: { number: 1730, state: 'MERGED', head: SHA }, rows: { ticked: 2, total: 2 } }),
+    shape(174, { pr: { number: 1740, state: 'MERGED', head: SHA }, rows: { ticked: 2, total: 2 }, uat: { state: 'PENDING', at_head: SHA }, agent: { state: 'PASSED', at_head: SHA, evidence: 'evidence/uat-174/RUN.md' } }),
+    shape(175, { pr: open(175), blockers: ['task #171: its schema lands first'] }),
+  ].map(task => workedAt(task, 1));
+  const parent = { ...state.newParent({ repository: REPO, parentIssue: 1, outcomes: tasks.map(task => task.outcome) }), revision: 1 };
+  const docs = new Map(tasks.map(task => [task.outcome.issue, task.doc]));
+  const journals = new Map([170, 171].map(issue => [issue, new Map([[docs.get(issue).gate.assignment.id, iso(T0 - MIN)]])]));
+  const facts = state.boardFacts(parent, docs, { now: T0, journals });
+  const body = state.renderParentBlockBody(parent, docs, new Map(), facts);
+  const rows = body.split('\n').filter(line => /^\|[^|]*\|#\d+\|/.test(line)).map(line => line.split('|').slice(2, 5).map(cell => cell.trim()).join(' | '));
+  assert.deepEqual(rows, [
+    '#170 | WORKING · IN PROGRESS · 2 lanes | G0',
+    '#171 | WORKING · IN PROGRESS · 1 lane | G1',
+    '#172 | WORKING · IN PROGRESS · 1 lane | Merge due: PR #1720',
+    '#173 | WORKING · IN PROGRESS · 0 lanes | Progress: 2/2, Sign-off due: Controller: close it',
+    '#174 | WORKING · IN PROGRESS · 0 lanes | Progress: 2/2, Sign-off due: Owner: UAT on PR #1740',
+    '#175 | BLOCKED | Blocked: task #171: its schema lands first',
+  ]);
+  const shown = rows.reduce((sum, row) => sum + Number(/· (\d+) lanes?/.exec(row)?.[1] || 0), 0);
+  assert.equal(shown, state.lanesInUse(parent, docs, facts), 'the page adds up to the count the cap is held to');
+  assert.doesNotMatch(body, /\blane cap\b|\bcap \d|\bof \d+ lanes?\b/, 'the cap is never on the page');
+});

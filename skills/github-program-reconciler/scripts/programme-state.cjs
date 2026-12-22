@@ -43,6 +43,10 @@ function archiveTools() {
 function ownPrSteps() {
   return require('./programme-own-prs.cjs');
 }
+// The open pull requests' G2 verdicts, and the quiet limit's own rules.
+const openPrVerdicts = () => require('./programme-open-verdicts.cjs');
+const quietRule = require('./programme-quiet.cjs');
+const { QUIET_HOURS } = quietRule;
 // Drift checks run in reconcile passes and child writes only.
 function drift() {
   return require('./programme-drift.cjs');
@@ -1823,11 +1827,6 @@ const hostSessionValid = (host, session) => (host === 'claude-code' ? CLAUDE_COD
 const timeText = value => isText(value) && DUE_TIME.test(value);
 // The computer a gate was launched on (INT-TK2070-1): { id, name? }, its short id (toolkit-computer-id.cjs) and the owner's name for it.
 const computerValid = value => isObject(value) && Object.keys(value).every(key => ['id', 'name'].includes(key)) && /^[0-9a-f]{12}$/.test(String(value.id)) && (value.name === undefined || /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(String(value.name)));
-// Why a gate's chat stopped, as this computer read it from the chat (programme-chat-signs.cjs): { why, at, until? }, `until` when a
-// usage limit resets.
-const CHAT_STOPS = Object.freeze(['limit', 'returned', 'owner', 'parked']);
-const chatStopValid = value => isObject(value) && Object.keys(value).every(key => ['why', 'at', 'until'].includes(key)) && CHAT_STOPS.includes(value.why) && utcTime(value.at)
-  && (value.until === undefined || (value.why === 'limit' && utcTime(value.until)));
 function validateGateSessions(errors, list) {
   const keys = ['assignment', 'role', 'at', 'host', 'session', 'closed_at'];
   check(errors, Array.isArray(list) && list.length <= GATE_SESSIONS_LIMIT && new Set(list.map(entry => JSON.stringify([entry?.assignment, entry?.host, entry?.session]))).size === list.length
@@ -1836,9 +1835,9 @@ function validateGateSessions(errors, list) {
       && optional(entry.host, host => GATE_SESSION_HOSTS.includes(host))
       && optional(entry.session, session => isText(entry.host) && hostSessionValid(entry.host, session))
       && optional(entry.closed_at, timeText)
-      && (entry.seen_at === undefined || timeText(entry.seen_at)) && (entry.stopped === undefined || (isText(entry.session) && chatStopValid(entry.stopped))) && (entry.computer === undefined || (isText(entry.host) && computerValid(entry.computer)))
+      && (entry.seen_at === undefined || timeText(entry.seen_at)) && (entry.stopped === undefined || (isText(entry.session) && quietRule.stopValid(entry.stopped, utcTime))) && (entry.computer === undefined || (isText(entry.host) && computerValid(entry.computer)))
       && (entry.reason === undefined || (isText(entry.reason) && entry.reason.length <= JOURNAL_TEXT_LIMIT && !secretShaped(entry.reason)))),
-  `private.gate_sessions must list at most ${GATE_SESSIONS_LIMIT} different sessions, each with assignment, role, at, host (${GATE_SESSION_HOSTS.join(', ')} or null), session (that host's session ID or null), closed_at, an optional seen_at (a date and time), an optional stopped (why its chat stopped, ${CHAT_STOPS.join(', ')}, when, and when a usage limit resets), an optional computer (its short id, and the owner's name for it), an optional reason and the optional name of the job it belongs to`);
+  `private.gate_sessions must list at most ${GATE_SESSIONS_LIMIT} different sessions, each with assignment, role, at, host (${GATE_SESSION_HOSTS.join(', ')} or null), session (that host's session ID or null), closed_at, an optional seen_at (a date and time), an optional stopped (why its chat stopped, ${quietRule.CHAT_STOPS.join(', ')}, when, and when a usage limit resets), an optional computer (its short id, and the owner's name for it), an optional reason and the optional name of the job it belongs to`);
 }
 
 // Adds the entry for a newly issued assignment, and the pull request its fix round works on (`forPr`, landing-route.cjs
@@ -3011,12 +3010,6 @@ const NOW_NEXT_UP = 'NEXT UP';
 const NOW_ON_HOLD = 'ON HOLD';
 const NOW_BLOCKED = 'BLOCKED';
 const QUEUED = 'QUEUED';
-// The quiet limit, the one home every reader uses (#1808 row 258): a gate chat with no sign of work for this long
-// is quiet, and an IN PROGRESS row nobody worked on for this long says since when. A sign is a checkpoint journal of
-// its assignment, a recorded "seen working" stamp (the controller's, or this computer's own reading of the chat,
-// programme-chat-signs.cjs), or, before the first one, its launch. Longer or shorter waits that are not a quiet chat
-// keep their own windows: a returned gate is the lane's hand-off for TASK_IDLE_HOURS while its session stays open.
-const QUIET_HOURS = 3;
 // An agent UAT is at work for this long after its recorded start: nothing records a sign from one.
 const AGENT_UAT_HOURS = 24;
 // Queue # is last, so a reader that finds a cell by its place (Status, Waiting on) reads the same cells.
@@ -3220,54 +3213,11 @@ const canStart = row => !row.waits && !row.chore && !row.working;
 // A row a free lane takes (INT-TK1808-9): a new start on a task with no live work, or another slice of a working one.
 const lanePick = row => row.number !== null && (row.more || (canStart(row) && !row.live));
 
-// The pull request cycles live now (owner, 21 Dec 2026, INT-TK1808-9, -10; #1808 row 180): [{ issue, slice, role,
-// assignment, pr, head, quiet }], lowest issue first. A lane is one cycle, whichever task it is on, so the lane cap
-// counts these. Each job of a task (its own, or a named slice) holds at most two: a G0 plan from its assign until it
-// returns (ASSIGNED or ACTIVE, its session not recorded closed), and a build from its G1's assign (a G1 or G2 at work
-// with no open pull request yet) through CI, every review and fix round and the owner's merge tap until its pull
-// request merges or closes (the job's own tracked pull request open or draft). Between a return at a head and the pass
-// that records that head's pull request (returnedCycle), the build still holds its lane, as it does while a returned
-// review waits for the owner. A review, fix round or successor inside a cycle is that cycle and takes no lane of its
-// own, and a pull request two tasks track is one cycle (the lower task's). None of these takes a lane: a gate that
-// returned or waits for the owner with no pull request of its own, a task nobody is on, an agent UAT, a merge train
-// or the controller. `role` is the gate at work in the cycle or null, `pr` its pull request or null, `head` the
-// head a build returned at while no pass has recorded its pull request (else null), and `quiet` marks a gate with no pull request and no sign of work for QUIET_HOURS (liveWork): nothing says
-// it stopped, so it counts until the controller closes it, and every reader that prints the count says so. A chat
-// with no gate record is counted by nobody and named where the count is shown (programme-takeover-work.cjs unseenChats).
-// A task another open task blocks takes no lane at all, whatever runs on it (blockingTasks, the build limit's own rule, INT-TK421-1759;
-// #1808 row 257): its cycles are blockedCycles', named beside the count, and count again once it is unblocked. Work already
-// running is never stopped when that takes the count past the cap. A wait for CI, a review, a landing or the owner still counts.
-// The failure it prevents: a pull request waiting on another task for days held a lane, so a start the owner's cap had room for was refused.
-const liveCycles = (parent, docs, board) => cyclesOf(parent, docs, board, { blocked: false });
-// A pull request a task at work tracks too is that task's lane, so it is not named here.
-const blockedCycles = (parent, docs, board) => {
-  const counted = new Set(liveCycles(parent, docs, board).map(cycle => cycle.pr).filter(Boolean));
-  return cyclesOf(parent, docs, board, { blocked: true }).filter(cycle => !counted.has(cycle.pr));
-};
-function cyclesOf(parent, docs, board, { blocked, signs = true }) {
-  const prsSeen = new Set();
-  return [...parent.outcomes].sort((a, b) => a.issue - b.issue).flatMap(outcome => {
-    const doc = docs.get(outcome.issue);
-    if (!doc || isFinished(outcome, doc) || (blockingTasks(outcome, doc, board).length > 0) !== blocked) return [];
-    const jobs = jobsOf(doc);
-    return jobs.views().flatMap(({ name, doc: view }) => {
-      const gate = view.gate || {};
-      const working = ['ASSIGNED', 'ACTIVE'].includes(gate.state) && Boolean(gate.assignment?.id) && gateSessionOpen(view);
-      const pr = ['OPEN', 'DRAFT'].includes(view.pr?.state) && Number.isSafeInteger(view.pr.number) ? view.pr.number : null;
-      const cycle = (role, number, head = null) => ({ issue: outcome.issue, slice: jobs.named ? name : null, role, assignment: role ? gate.assignment.id : null, pr: number,
-        head, quiet: signs && role !== null && number === null && jobWork(outcome, view, board)?.kind === 'quiet' });
-      const build = working && gate.role !== 'G0' ? gate.role : null;
-      const cycles = working && gate.role === 'G0' ? [cycle('G0', null)] : [];
-      const returned = pr === null && !build ? returnedCycle(view) : null;
-      const number = pr ?? returned?.pr ?? null;
-      if (number !== null && !prsSeen.has(number)) cycles.push(cycle(build, number));
-      else if (number === null && build) cycles.push(cycle(build, null));
-      else if (number === null && returned) cycles.push(cycle(null, null, returned.head));
-      if (number !== null) prsSeen.add(number);
-      return cycles;
-    });
-  });
-}
+// The pull request cycles live now, those a blocked task's work would be, and the lanes on each task: one count, which the
+// lane cap, `show --queue`, the turn end and the board all read (programme-lane-cycles.cjs).
+const laneCycles = () => new (require('./programme-lane-cycles.cjs').LaneCycles)({ isFinished, blockingTasks, jobsOf, gateSessionOpen, jobWork, returnedCycle });
+const liveCycles = (parent, docs, board) => laneCycles().live(parent, docs, board);
+const blockedCycles = (parent, docs, board) => laneCycles().blocked(parent, docs, board);
 
 // The build cycle a job still holds by the newest head one of its builds or reviews returned at, when no build or review
 // of the job is at work and it tracks no open pull request (#1808 rows 180 and 225, PR 2269 G2 M1, PR 2294 G2 M1): { pr,
@@ -3301,14 +3251,6 @@ function cycleText({ issue, slice, role, pr, head = null, quiet }) {
 
 // Lanes in use: one per live pull request cycle (liveCycles). Every reader of the lane setting counts here.
 function lanesInUse(parent, docs, board) { return liveCycles(parent, docs, board).length; }
-
-// The lanes on each task now: Map<issue, count>, from the same cycles as the lane cap counts (#1808 row 193), so the board
-// and a refused start never disagree. A task not in it has none.
-function lanesByTask(parent, docs, board) {
-  const counts = new Map();
-  for (const { issue } of cyclesOf(parent, docs, board, { blocked: false, signs: false })) counts.set(issue, (counts.get(issue) || 0) + 1);
-  return counts;
-}
 
 // The row (lanePickRow) or task (freeLanePick) a free lane goes to next, or null (INT-TK421-1526, INT-TK1808-9, -10): the
 // lowest queue number that can start (pickOrder, lanePick), ties to the lower issue. A finished task, one
@@ -3435,9 +3377,9 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
   const facts = Object.freeze({
     now: at,
     journals,
-    // The lanes on a task now (lanesByTask), counted when first asked. A reader that holds one task's document alone
+    // The lanes on a task now (LaneCycles byTask), counted when first asked. A reader that holds one task's document alone
     // counts that task's own, so a pull request two tasks track is drawn right by the next pass.
-    lanesOn: issue => (lanes ??= lanesByTask({ outcomes }, docs || new Map(), facts)).get(issue) || 0,
+    lanesOn: issue => (lanes ??= laneCycles().byTask({ outcomes }, docs || new Map(), facts)).get(issue) || 0,
     // The programme's parent issue: a blocker naming it is the lane's own wait (blockerWaits `lane`).
     parent: parentIssue,
     unblocked,
@@ -3583,28 +3525,6 @@ function sessionSignAt(child) {
   return times.length ? Math.max(...times) : null;
 }
 
-// Why the chat of the job's current assignment stopped, as its row says it, or null (#1808 row 258): { text, chore }. This
-// computer reads it from the chat itself and keeps it on the gate session entry (programme-chat-signs.cjs). It counts
-// until the chat goes on: a sign more than CHAT_STOP_SLACK_MS after the stop (the checkpoint its own last turn wrote comes a
-// little later than its last reply) ends it, and a usage limit counts until QUIET_HOURS after it resets.
-// The failure it prevents: a chat parked at a weekly limit read "quiet, controller to confirm" for days.
-const CHAT_STOP_SLACK_MS = 10 * 60 * 1000;
-const CHAT_STOP_TEXT = Object.freeze({
-  limit: { text: ({ at, until }) => `stopped at a usage limit since ${sgtMinute(Date.parse(at))} SGT${until ? `, which resets ${sgtMinute(Date.parse(until))} SGT` : ''}`, chore: null },
-  returned: { text: () => "handed over, controller's step", chore: 'returned' },
-  owner: { text: () => "waits for the owner's answer", chore: null },
-  parked: { text: () => 'parked, waits for its go-ahead', chore: null },
-});
-function chatStopped(child, facts, last) {
-  const open = currentGateSessions(child).filter(entry => !entry.closed_at);
-  if (!open.length || !open.every(entry => entry.stopped)) return null;
-  const { stopped } = open.reduce((a, b) => (Date.parse(b.stopped.at) > Date.parse(a.stopped.at) ? b : a));
-  if (last !== null && last - Date.parse(stopped.at) > CHAT_STOP_SLACK_MS) return null;
-  if (stopped.until && facts.now - Date.parse(stopped.until) >= QUIET_HOURS * HOUR_MS) return null;
-  const { text, chore } = CHAT_STOP_TEXT[stopped.why];
-  return { text: text(stopped), chore };
-}
-
 // The work a session is doing on the task now (rows 3 to 5b of the status rule), or null:
 // { kind, role, reason }. A gate in ASSIGNED or ACTIVE with an open session is at work while its
 // newest checkpoint is under QUIET_HOURS old (`gate`): its assignment's journal, or a sign its
@@ -3631,7 +3551,7 @@ function jobWork(outcome, child, facts) {
     if (['ASSIGNED', 'ACTIVE'].includes(gate.state)) {
       const signs = [journal, sessionSignAt(child)].filter(value => value !== null);
       const last = signs.length ? Math.max(...signs) : null;
-      const stopped = chatStopped(child, facts, last);
+      const stopped = quietRule.chatStopped(currentGateSessions(child).filter(entry => !entry.closed_at), { last, now: facts.now, time: sgtMinute });
       if (stopped) return { kind: 'stopped', role, reason: `${role} ${stopped.text}`, chore: stopped.chore };
       if (last !== null && facts.now - last < QUIET_HOURS * HOUR_MS) return { kind: 'gate', role, reason: role };
       const launched = launchAt(child);
@@ -3754,22 +3674,13 @@ function taskBand(outcome, child, facts) {
   return withQuiet(outcome, child, facts, { ...whole, reason: [{ name: lead.name, reason: whole.reason }, ...beside].map(job => `${sliceText(job.name)}: ${job.reason}`).join('; '), chore });
 }
 
-// The band with `quiet since <time>` at its reason's end when an IN PROGRESS row had no work for QUIET_HOURS (#1808 row 259),
-// whatever its next step: a merge or fix due, a returned gate, a closed session, the close. The time is the task's last work: its
-// Last Updated (lastUpdatedAt) or the newest sign of a live gate's chat. A task whose session is at work or stopped at a limit,
-// for the owner or for its go-ahead, one that waits on the owner, one whose pull request's checks still run at its head, and a
-// row that says the time already get none.
-// The failure it prevents: a merge due for two days read the same as one due for a minute.
+// The band with `quiet since <time>` at its reason's end where nobody worked on an IN PROGRESS row for the quiet limit
+// (programme-quiet.cjs quietBand): its last work is its Last Updated (lastUpdatedAt) or the newest sign of a live gate's chat.
 function withQuiet(outcome, child, facts, band) {
-  if (!child || band.status !== NOW_IN_PROGRESS || band.owner || / quiet since \d/.test(` ${band.reason}`)) return band;
+  if (!child || band.status !== NOW_IN_PROGRESS) return band;
   const views = jobsOf(child).views().map(({ doc }) => doc);
-  if (views.some(view => { const live = jobWork(outcome, view, facts); return live && !['quiet', 'returned'].includes(live.kind) && live.chore !== 'returned'; })) return band;
-  if (views.some(({ pr }) => ['OPEN', 'DRAFT'].includes(pr?.state) && pr.checks?.state === 'PENDING' && pr.checks.at_head === pr.head)) return band;
   const signs = views.filter(view => journalsNeeded(outcome, view).length).flatMap(view => [journalAt(view, facts), sessionSignAt(view), launchAt(view)]);
-  const since = Math.max(...[lastUpdatedAt(outcome, child), ...signs].filter(Number.isFinite));
-  if (!Number.isFinite(since) || facts.now - since < QUIET_HOURS * HOUR_MS) return band;
-  const said = `quiet since ${sgtMinute(since)} SGT`;
-  return { ...band, reason: band.reason === '-' ? said : `${band.reason}; ${said}` };
+  return quietRule.quietBand(band, { live: views.map(view => jobWork(outcome, view, facts)), prs: views.map(view => view.pr), signs: [lastUpdatedAt(outcome, child), ...signs], now: facts.now, time: sgtMinute });
 }
 
 // What a live job does beside the one its task's row leads with: its work (jobWork), or why nothing is at work on it.
@@ -7807,25 +7718,6 @@ function readBoarding(reader, binding, open, now) {
     { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null, account });
 }
 
-// The verdicts for the board's cells where nothing says whose the programme's pull requests are (#1808 row 259): the cloud sweep of
-// an organisation's repository acts for no user account. Each pull request's own author is then the account whose
-// verdict counts, as on the controller's own computer, where the same account opens it and posts its verdict. It decides a cell's words
-// only: the landing and review findings stay held, and a verdict any other account wrote still counts for nothing.
-// A bot's pull request has no such author, so its verdict is `unjudged`. The failure it prevents: SQAG's board said
-// "Merge or fix due (ACCOUNT_UNREAD)" on every reviewed pull request, hour after hour.
-function authoredVerdicts(reader, binding, open) {
-  const { OwnAccount, openerOf } = require('./own-account.cjs');
-  const ready = open.filter(pr => !pr.draft);
-  if (!ready.length) return [];
-  const read = reader.boardingFacts(ready.map(pr => pr.number), { required: binding.required_checks || [], whole: false });
-  return ready.flatMap(pr => {
-    const facts = read.pulls.get(pr.number);
-    const author = OwnAccount.of(openerOf(pr));
-    if (!facts || !author.known) return [{ number: pr.number, head: facts?.head ?? pr.head?.sha ?? null, verdict: 'PASS', state: 'unjudged' }];
-    return openVerdicts(new Map([[pr.number, { ...facts, comments: author.ownComments(facts.comments) }]]), read, binding.repository);
-  });
-}
-
 // The open pull requests' G2 verdicts the board reads (a PASS listing fixes is the builder's fix due, not
 // the controller's merge due), for a pass or command that reads no other open-PR facts: a holder's
 // reconcile, a single-task pass, `show --queue`. It is the open list and the same boarding read as
@@ -7835,7 +7727,7 @@ function readBoardVerdicts({ reader, binding, now }) {
   try {
     const open = reader.graphPullRequests('open', () => {});
     if (!open.some(pr => !pr.draft)) return { verdicts: [], unread: null };
-    if (!reader.ownAccount().known) return { verdicts: authoredVerdicts(reader, binding, open), unread: null };
+    if (!reader.ownAccount().known) return { verdicts: openPrVerdicts().authoredVerdicts(reader, binding, open), unread: null };
     return { verdicts: readBoarding(reader, binding, open, now).verdicts || [], unread: null };
   } catch (error) {
     if (!error.code || error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error;
@@ -7868,7 +7760,7 @@ function readOpenPrFacts({ reader, binding, parent, docs, open, now }) {
   // stack; each alone where merge trains are off), only when a pull request could be ready (one open
   // and not a draft).
   if (open.some(pr => !pr.draft)) attempt(() => { facts.boarding = readBoarding(reader, binding, open, now); }, code => { facts.boarding = null; facts.boarding_unread = code; });
-  if (facts.boarding_unread === 'ACCOUNT_UNREAD') attempt(() => { facts.authored = authoredVerdicts(reader, binding, open); }, code => { facts.boarding_unread = code; });
+  if (facts.boarding_unread === 'ACCOUNT_UNREAD') attempt(() => { facts.authored = openPrVerdicts().authoredVerdicts(reader, binding, open); }, code => { facts.boarding_unread = code; });
   const unowned = open.length ? openPrRows({ open, parent, docs, now, account: reader.ownAccount() }).filter(row => !row.task && !row.elsewhere && !row.held).map(row => row.number) : [];
   if (unowned.length) {
     attempt(() => {
@@ -7879,27 +7771,6 @@ function readOpenPrFacts({ reader, binding, parent, docs, open, now }) {
     }, code => { facts.checks_unread = code; });
   }
   return facts;
-}
-
-// Each pull request's newest verdict at its current head, lowest number first, from `pulls` (number -> facts whose
-// comments are only those that may count), with what the round cap makes of it (review-cap.cjs landingReview, the rule
-// `find` applies): `state` ready, fix (round 1 with a finding that owes it: the builder's fix), rows (round-1 Lows
-// marked row or text, and every finding from round 2: the controller rows the `unrowed` findings and ticks the
-// `unticked` rows once their body or wording fix is in, `carried` naming the row and text Lows an earlier
-// round listed, which a later round still holds for), invalid (`reason`), unread (a task page was not
-// read), or fail for a FAIL; and its `round`. `read` holds the task pages the round cap needs (boardingFacts).
-function openVerdicts(pulls, read, repository) {
-  const reviewCap = require('./review-cap.cjs');
-  const { verdictFor } = require('./g2-verdict.cjs');
-  const issueBody = number => (read.issues instanceof Map && read.issues.has(number) ? read.issues.get(number) : null);
-  return [...pulls].map(([number, pr]) => {
-    const found = verdictFor(pr.comments, pr.head);
-    if (!found) return null;
-    const review = found.verdict === 'PASS' ? reviewCap.landingReview({ comments: pr.comments, verdict: found, number, body: pr.body || '', repository, issueBody })
-      : { state: 'fail', round: reviewCap.roundOf(pr.comments, found.line), unrowed: [], unticked: [], carried: [], tasks: [], reason: null };
-    return { number, head: pr.head, verdict: found.verdict, lows: review.lows ?? found.lows, mediums: review.mediums ?? found.mediums, at: found.at,
-      state: review.state, round: review.round, unrowed: review.unrowed, unticked: review.unticked, carried: review.carried, tasks: review.tasks, reason: review.reason };
-  }).filter(Boolean).sort((a, b) => a.number - b.number);
 }
 
 // A pull request that changes this file carries its own release bump and lands alone.
@@ -7966,7 +7837,7 @@ function boardingOf(read, open, required, now, options = {}) {
   const checksRunning = pr => [...requiredChecks().checkResults(pr.contexts, required.length ? required : null).values()].some(check => check.running);
   // Each open pull request's newest verdict at its current head (REVIEW_DUE, and FIX_DUE's verdict side).
   const reviewCap = require('./review-cap.cjs');
-  const verdicts = openVerdicts(pulls, read, repository);
+  const verdicts = openPrVerdicts().openVerdicts(pulls, read, repository);
   const reviewOf = number => verdicts.find(entry => entry.number === number);
   const agentUatMissing = agentUatReader();
   // Every head a writer's verdict names on each open pull request, its current head or an older one

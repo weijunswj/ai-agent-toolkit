@@ -500,16 +500,7 @@ function openContext(args, deps = {}) {
   // GitHub says that owner is a user account; elsewhere the signed-in user. The reader reads either when it
   // needs it.
   const cloudOwner = cloud ? String(environment.GITHUB_REPOSITORY_OWNER || '') : null;
-  return { binding, transport, repository, store, writer, version, repoRoot, now: deps.now, cloud, contentWrites, login: cloud ? environment.SWEEP_LOGIN : null, cloudOwner, settingsHome: settingsHomeOf(repoRoot, cloud, deps), chatSigns: chatSignsOf(binding, cloud, deps) };
-}
-
-// The reader of this computer's gate chats a pass uses (programme-chat-signs.cjs), or null where no gate chat runs: the
-// cloud sweep, a rehearsal, or a test that brings its own GitHub without naming the chats' home (`deps.chats`).
-function chatSignsOf(binding, cloud, deps) {
-  if (cloud || deps.rehearsal || (deps.originUrl && !deps.chats)) return null;
-  const { ChatSigns } = require('./programme-chat-signs.cjs');
-  const { CHAT_STOP_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
-  return new ChatSigns({ ...(deps.chats || { env: deps.environment || process.env }), ready: { seen: readersReady(binding), stopped: readersReady(binding, CHAT_STOP_READERS_SINCE) } });
+  return { binding, transport, repository, store, writer, version, repoRoot, now: deps.now, cloud, contentWrites, login: cloud ? environment.SWEEP_LOGIN : null, cloudOwner, settingsHome: settingsHomeOf(repoRoot, cloud, deps), chatSigns: require('./programme-chat-signs.cjs').chatSignsOf(binding, cloud, deps) };
 }
 
 // Where this computer keeps the controller settings for the repository (toolkit-controller-settings.cjs

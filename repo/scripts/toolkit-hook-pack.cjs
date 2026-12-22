@@ -171,6 +171,7 @@ const EVIDENCE_METADATA = ['verified', 'public', 'wrong-head'];
 
 const desktopSessionId = index => `local_00000000-0000-4000-8000-${String(index + 2).padStart(12, '0')}`;
 
+const buildChecks = () => require(path.join(ROOT, 'repo', 'tests', 'support', 'build-checks.cjs'));
 function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
@@ -192,10 +193,7 @@ function fixtureErrors(fixture) {
       || entry.on.some(wait => !wait || !['task', 'pr'].includes(wait.kind) || !Number.isInteger(wait.number) || wait.number < 1 || typeof wait.cleared !== 'boolean' || (wait.own !== undefined && (wait.own !== true || wait.kind !== 'pr'))
         || Object.keys(wait).some(key => !['kind', 'number', 'cleared', 'own'].includes(key))))))
     errors.push('fixture.waits needs attention_net and no landing, and entries { issue, on: [{ kind: task|pr, number, cleared, own? }] }: tasks waiting only on a close or a merge, and what the live read finds');
-  if (fixture.build_checks !== undefined && (!Array.isArray(fixture.attention_net) || !Array.isArray(fixture.desktop_sessions) || fixture.landing !== undefined || fixture.waits !== undefined || !Number.isInteger(fixture.build_checks?.finished_minutes_ago)
-    || Object.keys(fixture.build_checks).some(key => !['finished_minutes_ago', 'one_runs'].includes(key)) || (fixture.build_checks.one_runs !== undefined && fixture.build_checks.one_runs !== true))) {
-    errors.push('fixture.build_checks needs attention_net and desktop_sessions, no landing and no waits, and { finished_minutes_ago, one_runs? }: what the live read finds of the checks on pull request #2');
-  }
+  errors.push(...buildChecks().packErrors(fixture));
   if (fixture.agent_uats_read_hours_ago !== undefined && (!Array.isArray(fixture.agent_uats) || typeof fixture.agent_uats_read_hours_ago !== 'number'
     || !(fixture.agent_uats_read_hours_ago > 0) || fixture.agent_uats_read_hours_ago > 24 * 30)) errors.push('fixture.agent_uats_read_hours_ago needs an agent_uats list and a number of hours above 0, at most 720');
   const issues = list => Array.isArray(list) && list.every(issue => Number.isInteger(issue) && issue > 0) && new Set(list).size === list.length;
@@ -559,7 +557,7 @@ class Fixture {
       fs.writeFileSync(file, spec.repo.legacy_answer === 'damaged' ? '{damaged' : fs.readFileSync(path.join(ROOT, 'repo', 'tests', 'fixtures', 'governance-legacy-' + spec.repo.legacy_answer + '.json')));
     }
     if (spec.evidence_merge) this.#evidenceMerge(spec.evidence_merge);
-    else this.#githubFixture({ ...this.#accountFixture(spec), ...this.#closureFixture(spec), ...this.#landingFixture(spec), ...this.#parentFixture(spec), ...this.#waitsFixture(spec), ...this.#buildChecksFixture(spec), ...this.#lanesFixture(spec) }, spec.slow_proposal === true, spec);
+    else this.#githubFixture({ ...this.#accountFixture(spec), ...this.#closureFixture(spec), ...this.#landingFixture(spec), ...this.#parentFixture(spec), ...this.#waitsFixture(spec), ...buildChecks().answers(spec.build_checks, ago => this.#now(ago)), ...this.#lanesFixture(spec) }, spec.slow_proposal === true, spec);
     // The live landing read at a controller's turn end, and the live parent re-check before a stop, read
     // GitHub only where governance reads are on.
     // A fresh attention cache (below) and a slow-CI check done just now keep the turn end from starting a
@@ -993,16 +991,6 @@ class Fixture {
       else repository[`p${wait.number}`] = { merged: wait.cleared };
     }
     return { graphql: { data: { repository } } };
-  }
-
-  // What the turn-end read of an open build's checks finds on pull request #2 (toolkit-owed-checks-done.cjs).
-  #buildChecksFixture(spec) {
-    if (!spec.build_checks) return {};
-    const head = 'a'.repeat(40);
-    const done = { __typename: 'CheckRun', completedAt: this.#now(spec.build_checks.finished_minutes_ago * 60000).toISOString() };
-    const running = spec.build_checks.one_runs === true;
-    return { graphql: { data: { repository: { p2: { state: 'OPEN', headRefOid: head, commits: { nodes: [{ commit: { oid: head, committedDate: this.#now(3 * 3600000).toISOString(),
-      statusCheckRollup: { state: running ? 'PENDING' : 'SUCCESS', contexts: { nodes: [done, ...(running ? [{ __typename: 'CheckRun', completedAt: null }] : [])] } } } }] } } } } } };
   }
 
   // The cache's held landings: `ready_held` is `ready` with that pull request's LAND_DUE disposed at
