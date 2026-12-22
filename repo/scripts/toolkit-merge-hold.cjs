@@ -275,7 +275,7 @@ const MAX_APPROVALS = 100;
 const MAX_PROMPT_CHARS = 8000;
 const MAX_COMMAND_CHARS = 1024 * 1024;
 
-const { STORE_PUSH_MESSAGE, WordsInOrder, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, joinedLines, plainGitLine, runAt, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
+const { STORE_PUSH_MESSAGE, WordsInOrder, braceBudget, SHELLS, SHELL_TOOLS, ShellCall, MOVES_TARGET, connectorTarget, argvText, assignVariable, assignmentOf, absoluteShellPath, folderWord, joinedLines, plainGitLine, readGaveUp, runAt, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, commandWord, mentions, runsProgram, shellCommands, shellOf, shellPath, shellReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
 const { CLIMBS, CheckoutExit, realFolder, within } = require('./toolkit-checkout-exit.cjs');
 const { PushDestinations, gitDirs } = require('./toolkit-push-destinations.cjs');
@@ -1283,7 +1283,7 @@ function sharedCommands(text, shell, braces, unread = null) {
   const context = shell === 'posix' ? { powershell: false, uncertainShell: false } : shell === 'powershell' ? { powershell: true, uncertainShell: false } : { powershell: false, uncertainShell: true };
   if (braces) context.braces = braces;
   if (unread) context.unread = unread;
-  try { return scriptCommands(String(text), context); } catch (error) { if (error?.code === 'SHELL_BRACE_LIMIT') throw error; return null; }
+  try { return scriptCommands(String(text), context); } catch (error) { if (readGaveUp(error)) throw error; return null; }
 }
 
 // A shared-reader command as the push and launch checks read a segment: its leading environment
@@ -2560,12 +2560,12 @@ function checkedMerge(input, merges, routes) {
 // `host` is the hook's own host ('claude' or 'codex'), set by the entry point, never read from the payload.
 // A shell command whose brace expansions spend the shell reader's budget cannot be read (BRACE_LIMIT
 // in toolkit-shell-call.cjs, thrown from any reading below): it is refused with that reason where it
-// may merge, push or touch Toolkit's user-state files, like a command too long to check.
+// may merge, push or touch Toolkit's user-state files, like a command too long to check, and whatever it holds where the reader stopped moving on.
 function decide(input, options = {}) {
   try { return decideCall(input, options); } catch (error) {
-    if (error?.code !== 'SHELL_BRACE_LIMIT') throw error;
+    if (!readGaveUp(error)) throw error;
     const call = ShellCall.from(input);
-    return unreadableMayGuard(call, options.registryOptions || {}, shellOf(input, options.host || null)) ? { deny: error.message } : null;
+    return error.code === 'SHELL_READ_STUCK' || unreadableMayGuard(call, options.registryOptions || {}, shellOf(input, options.host || null)) ? { deny: error.message } : null;
   }
 }
 // A command with its line continuations joined (joinedLines). `text` joins only those its own shell does, a backslash in bash and
@@ -2576,7 +2576,7 @@ function decide(input, options = {}) {
 const CONTINUES = { posix: '\\', powershell: '`' };
 const SPAN_ENDS_LINE = /`[^`\r\n]*`\r?\n/;
 function continuedReadings(given, shell) {
-  const joined = between => joinedLines(given, between, { powershell: shell === 'powershell' }).replace(STOP_PARSING, '$1');
+  const joined = between => joinedLines(given, between, { powershell: shell === 'powershell', unknown: !shell }).replace(STOP_PARSING, '$1');
   const textIn = known => joined(mark => (!known || mark === CONTINUES[known] ? ' ' : `${mark}\n`));
   const text = textIn(shell); const tight = joined(mark => (mark === '`' ? ' ' : ''));
   return { text, tight, readings: [...new Set([text, tight, ...(!shell && SPAN_ENDS_LINE.test(given) ? [textIn('posix')] : [])])] };
@@ -2640,7 +2640,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     }
     // A wrapper option that moves the folder (`sudo -D x`, `env --chdir x`) moves it as a cd first does: the shared reader marks it.
     // Both are looked for in each reading a merge is read from, so one cut by a line continuation counts too.
-    const movedByWrapper = reading => shellReadings(shellOf(input, host)).some(shell => { try { return (sharedCommands(reading, shell) || []).some(command => command.movesTarget); } catch { return true; } });
+    const movedByWrapper = reading => shellReadings(shellOf(input, host)).some(shell => (sharedCommands(reading, shell) || []).some(command => command.movesTarget));
     if (merges.some(merge => !merge.explicit) && [text, ...others].some(reading => MOVES_TARGET.test(reading) || movedByWrapper(reading))) {
       return deny('this merge command changes folder or GH_REPO first, so Toolkit cannot tell which repository it merges in and it is refused. Name the repository with --repo owner/name or a pull request URL.');
     }

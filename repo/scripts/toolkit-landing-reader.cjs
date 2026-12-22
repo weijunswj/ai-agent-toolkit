@@ -46,7 +46,7 @@
 // with nothing in the text that names GitHub's API (`./hub api -X PUT "$U"`), a repository with an API
 // word's own name behind a filled-in owner (`repos/$O/pages/$W`), a path that shows only part of a landing's word
 // beside a filled-in start (`$B/re$X`), api itself in a variable beside a path filled in in part
-// (`O="api -X PUT"; gh $O "${P}5/merge"`), a filled-in API path after a line break inside a ${...} value, and a command
+// (`O="api -X PUT"; gh $O "${P}5/merge"`), and a command
 // whose hidden words leave no landing word in the text (`gh repo $V`, `gh api -X POST "$URL"`).
 
 const { commandWord, runAt, runsProgram, spellingReadings, splitAsShell } = require('./toolkit-shell-call.cjs');

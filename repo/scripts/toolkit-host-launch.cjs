@@ -34,7 +34,7 @@ const PACKAGE_VALUE = ['--cwd', '--prefix', '--workspace', '-C', '-w'];
 const PACKAGE_OPTION = /^(?:-p|--package)$/;
 // More of them, under any path, each with the options that take the next word as their value. The shared reader drops its
 // own wrappers (sudo, timeout) at a command's start; behind another program they are read here.
-const RUNNERS = Object.freeze({ ...WRAPPERS, setsid: [], stdbuf: ['-i', '-o', '-e', '--input', '--output', '--error'], ionice: ['-c', '-n', '--class', '--classdata'], watch: ['-n', '-q', '--interval', '--equexit'] });
+const RUNNERS = Object.freeze({ ...WRAPPERS, setsid: [], stdbuf: ['-i', '-o', '-e', '--input', '--output', '--error'], ionice: ['-c', '-n', '--class', '--classdata'], watch: ['-n', '-q', '-s', '--interval', '--equexit', '--shotsdir'] });
 const lastPart = word => String(word || '').split(/[\\/]/).pop().toLowerCase();
 // What find runs on each file.
 const FIND_RUNS = /^-(?:exec|ok)(?:dir)?$/;

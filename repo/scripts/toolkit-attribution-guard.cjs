@@ -36,7 +36,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { STORE_PUSH_MESSAGE, ShellCall, commandWord, githubSlug, mentions, plainGitLine, runsProgram, shellCommands, shellOf, shellPath, spellingReadings } = require('./toolkit-shell-call.cjs');
+const { STORE_PUSH_MESSAGE, ShellCall, commandWord, githubSlug, mentions, plainGitLine, readGaveUp, runsProgram, shellCommands, shellOf, shellPath, spellingReadings } = require('./toolkit-shell-call.cjs');
 const { readPushes } = require('./toolkit-push-reader.cjs');
 
 const MESSAGE = 'Remove the AI attribution trailers, session links and generated footers, then retry.';
@@ -635,12 +635,12 @@ function pushCheckChild() {
 // `sessionFolderOnly` is for a host whose top-level `cwd` is the chat's folder, which may not be where
 // the command runs (Codex): for a call that names no folder of its own, the push check then finds the
 // folder itself or refuses (toolkit-push-check.cjs).
-// A command whose brace expansions spend the shell reader's budget cannot be read (BRACE_LIMIT in
-// toolkit-shell-call.cjs): it is refused with that reason where it names git or gh, as written or as
+// A command the shell reader gave up (readGaveUp in toolkit-shell-call.cjs: too many brace expansions, or a
+// place it could not get past) cannot be read: it is refused with that reason where it names git or gh, as written or as
 // the shell may spell it (mentions), since every check here judges a git or gh command.
 function attributionDecision(input, options = {}) {
   try { return readDecision(input, options); } catch (error) {
-    if (error?.code !== 'SHELL_BRACE_LIMIT') throw error;
+    if (!readGaveUp(error)) throw error;
     if (!mentions(/\b(?:git|gh)\b/i, ShellCall.from(input, { shell: true }).text)) return {};
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: error.message } };
   }
