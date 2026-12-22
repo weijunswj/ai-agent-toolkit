@@ -154,6 +154,38 @@ test('red-first (#1808 row 185): live lanes are 1 to 9, 9 by default; a saved va
   assert.equal(settingsModule.liveLanes({ repositoryId: 'repo-id-capped', repository: 'example-owner/example-repo', registryOptions }), 9);
 });
 
+// PR 2256 G2 L1 and L2 (#1808 rows 205 and 206). Red on 8c9365b: set wrote 12, which an older copy on the same computer
+// reads as a damaged file, and a change of another setting turned a saved `uncapped` into 9 with no word or record.
+test('red-first (#1808 rows 205 and 206): set writes live lanes only as 1 to 9, and says and records the rewrite of a saved value outside that', t => {
+  const file = settingsFile(t);
+  const settings = () => new settingsModule.ControllerSettings({ file, environment: {}, now: () => new Date('2026-12-22T08:00:00.000Z') });
+  const text = fs.readFileSync(file, 'utf8');
+  for (const lanes of [12, 10, 0, -1, 1.5, '4', 'uncapped', null, NaN]) {
+    assert.throws(() => settings().set({ live_lanes: lanes }, { ownerSaid: 'lanes' }), error => error.code === 'SETTINGS_ARGUMENTS' && /whole number from 1 to 9/.test(error.message), String(lanes));
+  }
+  assert.equal(fs.readFileSync(file, 'utf8'), text, 'nothing was written');
+  const at = '2026-12-22T08:00:00.000Z';
+  const rule = { at, keys: ['live_lanes'], owner_said: "Toolkit's rule (the owner's): live lanes outside 1 to 9 are rewritten to 1 or 9" };
+  const said = { at: '2026-12-09T08:00:00.000Z', owner_said: 'its supposed to be uncapped' };
+  const save = lanes => { const old = JSON.parse(text); fs.writeFileSync(file, pretty({ ...old, live_lanes: lanes, said: { ...old.said, live_lanes: said } })); };
+  for (const [saved, reads] of [['uncapped', 9], [12, 9], [0, 1]]) {
+    save(saved);
+    const changed = set(file, ['--device', 'other-pc', '--owner-said', 'use the other pc'], { now: () => new Date(at) });
+    assert.equal(changed.code, 0, changed.err);
+    assert.match(changed.out, new RegExp(`^Changed and read back: placement\\.\nLive lanes was saved as ${saved}, outside 1 to 9, so it was rewritten to ${reads} too\\.$`, 'm'));
+    assert.deepEqual([stored(file).live_lanes, stored(file).said.live_lanes, stored(file).changes.slice(-2)], [reads, said, [rule, { at, keys: ['placement'], owner_said: 'use the other pc' }]]);
+    assert.equal(settings().fixDrift(), null, 'said once: nothing is left for the takeover');
+    save(saved);
+    assert.deepEqual(JSON.parse(set(file, ['--device', 'other-pc', '--owner-said', 'x', '--json']).out).drift, { from: saved, to: reads });
+    // The owner's own number, even the one it read as, is their change and not the rule's.
+    save(saved);
+    const own = settings().set({ live_lanes: reads }, { ownerSaid: 'that many lanes' });
+    assert.deepEqual([own.changed, own.drift, stored(file).live_lanes, stored(file).said.live_lanes.owner_said, stored(file).changes.at(-1).owner_said], [['live_lanes'], null, reads, 'that many lanes', 'that many lanes']);
+  }
+  const plain = set(file, ['--device', 'third-pc', '--owner-said', 'third']);
+  assert.doesNotMatch(plain.out, /rewritten/, 'a number in range is never said to be rewritten');
+});
+
 // INT-TK421-1513: the stack profile follows the app the controller runs in, never asked where the app
 // gives one. Red on the parent: there was no per-app rule, and a file with no profile read "from the app".
 test('the stack profile follows the app: Claude Code owner-claude, Codex owner-gpt, a Claude Code cloud session owner-claude, both or neither none', () => {

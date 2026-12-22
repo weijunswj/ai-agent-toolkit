@@ -55,8 +55,8 @@ const GATES = Object.freeze(['G0', 'G1', 'G2']);
 // it returns, or a build until its pull request merges or closes), whichever task it is on; every reader counts
 // them with programme-state.cjs lanesInUse. It is 1 to MAX_LANES,
 // MAX_LANES by default, and a settings file has no no-cap value: a stored number below 1 reads as 1 and one
-// above MAX_LANES as MAX_LANES (clampLanes), and the controller takeover rewrites such a number to the one it
-// reads as and says so (ControllerSettings.fixDrift).
+// above MAX_LANES as MAX_LANES (clampLanes), and the controller takeover, or any change of another setting
+// before it, rewrites such a number to the one it reads as and says so (ControllerSettings.fixDrift, set).
 const MAX_LANES = 9;
 // The no-cap word. In a settings file it is a one-time cleanup of what an older install left on a computer: it
 // reads as MAX_LANES and the takeover rewrites it; that reading goes once every computer's settings file has
@@ -68,6 +68,8 @@ const clampLanes = value => (value === UNCAPPED ? MAX_LANES : Math.min(MAX_LANES
 // The words kept with the takeover's rewrite of a number outside 1 to MAX_LANES: the owner's rule, not words
 // they said that day.
 const DRIFT_SAID = `Toolkit's rule (the owner's): live lanes outside 1 to ${MAX_LANES} are rewritten to 1 or ${MAX_LANES}`;
+const driftChange = at => ({ at, keys: ['live_lanes'], owner_said: DRIFT_SAID });
+const LANES_REFUSED = `--live-lanes is a whole number from 1 to ${MAX_LANES}; there is no no-cap value.`;
 const MAX_CHANGES = 20;
 const MAX_BYTES = 64 * 1024;
 const KEYS = Object.freeze(['schema', 'repository', 'stack_profiles', 'stack_profile', 'live_lanes', 'placement', 'said', 'changes', 'guidance']);
@@ -384,11 +386,15 @@ class ControllerSettings {
   // Applies the owner's changes ({ repository?, stack_profile?, app?, live_lanes?, device?, folder? },
   // device or folder null to remove) with their words, writes once and reads back. A stack profile is
   // saved for `app`, else for the app this session runs in. The retired single stack_profile and
-  // placement choice an older file holds are left out of what is written.
+  // placement choice an older file holds are left out of what is written. Live lanes are only ever written as 1 to
+  // MAX_LANES. A stored number outside that is rewritten by any write to the number it reads as: with none given by
+  // the owner here, that is a change of its own (DRIFT_SAID, as fixDrift records it), returned as `drift` { from, to }
+  // for the caller to say; null otherwise.
   set(changes, { ownerSaid }) {
     const refused = refusedSession(this.#environment);
     if (refused) throw new SettingsError('SETTINGS_ROLE', `${refused} cannot change controller settings: only the controller does, on the owner's word.`);
     if (!isSaid(ownerSaid)) throw new SettingsError('SETTINGS_ARGUMENTS', 'Pass the owner\'s own words with --owner-said (text, up to 500 characters): settings change only on the owner\'s word.');
+    if (changes.live_lanes !== undefined && !inRange(changes.live_lanes)) throw new SettingsError('SETTINGS_ARGUMENTS', LANES_REFUSED);
     const app = changes.app || this.app();
     if (changes.stack_profile !== undefined && !APP.test(app)) throw new SettingsError('SETTINGS_ARGUMENTS', 'Toolkit cannot tell which app this session runs in, so name the app the stack profile is for with --app <name>.');
     const said = { at: this.#now().toISOString(), owner_said: ownerSaid.trim() };
@@ -406,10 +412,12 @@ class ControllerSettings {
       delete next.placement.gates;
       if (!Object.keys(next.placement).length) { delete next.placement; delete next.said.placement; }
     }
+    const drifted = laneDrift(before);
     const changed = [];
-    // A value the owner gives is recorded even where it equals the default they had not set.
+    // A value the owner gives is recorded even where it equals the default they had not set, or the number a stored
+    // one outside 1 to MAX_LANES reads as.
     const take = (key, value) => {
-      if (JSON.stringify(next[key]) === JSON.stringify(value) && (key === 'repository' || next.said[key])) return;
+      if (JSON.stringify(next[key]) === JSON.stringify(value) && (key === 'repository' || next.said[key]) && !(key === 'live_lanes' && drifted)) return;
       if (value === undefined) delete next[key]; else next[key] = value;
       if (key !== 'repository') next.said[key] = said;
       changed.push(key);
@@ -429,13 +437,14 @@ class ControllerSettings {
       }
       take('placement', Object.keys(placement).length ? placement : undefined);
     }
-    if (!changed.length) return { changed: [], settings: before, ...renderLines(before) };
-    next.changes = [...next.changes, { at: said.at, keys: changed, owner_said: said.owner_said }].slice(-MAX_CHANGES);
+    if (!changed.length) return { changed: [], drift: null, settings: before, ...renderLines(before) };
+    const drift = changes.live_lanes === undefined ? drifted : null;
+    next.changes = [...next.changes, ...(drift ? [driftChange(said.at)] : []), { at: said.at, keys: changed, owner_said: said.owner_said }].slice(-MAX_CHANGES);
     const text = Buffer.from(toText(next));
     // The same checks as a read, before anything is written.
     readSettings(text, this.#profiles);
     replaceFile(this.#file, bytes, text);
-    return { changed, settings: next, ...renderLines(next) };
+    return { changed, drift, settings: next, ...renderLines(next) };
   }
 
   // Rewrites a live lanes value outside 1 to MAX_LANES to the number it reads as (laneDrift), on the owner's
@@ -449,7 +458,7 @@ class ControllerSettings {
     const drift = laneDrift(before);
     if (!drift) return null;
     const next = { ...JSON.parse(JSON.stringify(before)), live_lanes: drift.to };
-    next.changes = [...next.changes, { at: this.#now().toISOString(), keys: ['live_lanes'], owner_said: DRIFT_SAID }].slice(-MAX_CHANGES);
+    next.changes = [...next.changes, driftChange(this.#now().toISOString())].slice(-MAX_CHANGES);
     const text = Buffer.from(toText(next));
     readSettings(text, this.#profiles);
     replaceFile(this.#file, bytes, text);
@@ -486,7 +495,7 @@ function parseArgs(argv) {
       if (!APP.test(text)) throw new SettingsError('SETTINGS_ARGUMENTS', '--app is the app\'s name in lowercase letters, digits and hyphens, such as claude-code or codex.');
       options.changes.app = text;
     } else if (flag === '--live-lanes') {
-      if (!/^[1-9]$/.test(text)) throw new SettingsError('SETTINGS_ARGUMENTS', `--live-lanes is a whole number from 1 to ${MAX_LANES}; there is no no-cap value.`);
+      if (!/^[1-9]$/.test(text)) throw new SettingsError('SETTINGS_ARGUMENTS', LANES_REFUSED);
       options.changes.live_lanes = Number(text);
     } else if (flag === '--placement') throw new SettingsError('SETTINGS_ARGUMENTS', '--placement is retired: where gates run is not a setting, they prefer Remote Control, then cloud (the owner\'s rule). --device and --folder still name where a Remote Control gate opens.');
     else if (flag === '--device') options.changes.device = text === 'none' ? null : text;
@@ -543,8 +552,9 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
       return 0;
     }
     const result = settings.set(options.changes, { ownerSaid: options.ownerSaid });
-    if (options.json) { stdout.write(`${JSON.stringify({ changed: result.changed, project_lines: result.project_lines, gate_route: result.gate_route })}\n`); return 0; }
+    if (options.json) { stdout.write(`${JSON.stringify({ changed: result.changed, drift: result.drift, project_lines: result.project_lines, gate_route: result.gate_route })}\n`); return 0; }
     stdout.write(`${[result.changed.length ? `Changed and read back: ${result.changed.join(', ')}.` : 'Nothing changed: the settings already say that.',
+      ...(result.drift ? [`Live lanes was saved as ${result.drift.from}, outside 1 to ${MAX_LANES}, so it was rewritten to ${result.drift.to} too.`] : []),
       '', 'Project lines:', ...result.project_lines, '', 'Project memory line:', result.gate_route,
       ...(result.changed.length ? ['', 'Saved on this computer only, which is where every controller check reads it; no other copy is kept.'] : [])].join('\n')}\n`);
     return 0;

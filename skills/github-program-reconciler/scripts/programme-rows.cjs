@@ -332,7 +332,8 @@ function rowsLeft(rows, { except = [] } = {}) {
 // The ROWS block body: the rows as a table (a mark and the id, the slice in bold and the text, the PRs),
 // then `<done> of <rows>` (dropped and moved rows not counted) and the plan and the record that set them.
 // `states` maps a row id to its rowState result; a row with none reads not started. `#n` references stay
-// as GitHub links them; a pipe in the text is escaped for the table.
+// as GitHub links them. What a reader would take for the table's own marks is escaped: a pipe in the text, a tilde
+// in a dropped row (whose text is struck through whole) and a pipe in the plan link.
 function rowsTableBody(rows, { states = storedStates(rows), repository = '', task = null } = {}) {
   // A backslash is escaped first, so a text ending in one cannot undo the pipe's escape.
   const cell = value => String(value).replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
@@ -343,10 +344,10 @@ function rowsTableBody(rows, { states = storedStates(rows), repository = '', tas
     const waits = (item.waits || []).length ? ` · waits for ${item.waits.join(', ')}` : '';
     const moved = found.state === 'moved' ? ` · moved to #${found.to}` : '';
     const what = `**${cell(item.slice)}** ${cell(item.text)}${waits}${moved}`;
-    lines.push(`| ${MARKS[found.state] || MARKS['not started']} ${item.id} | ${found.state === 'dropped' ? `~~${what}~~` : what} | ${[...new Set([...(item.prs || []), ...(found.prs || [])])].sort((a, b) => a - b).map(pr => `#${pr}`).join(', ')} |`);
+    lines.push(`| ${MARKS[found.state] || MARKS['not started']} ${item.id} | ${found.state === 'dropped' ? `~~${what.replace(/~/g, '\\~')}~~` : what} | ${[...new Set([...(item.prs || []), ...(found.prs || [])])].sort((a, b) => a - b).map(pr => `#${pr}`).join(', ')} |`);
   }
   const link = repository && task ? `[rows set](https://github.com/${repository}/issues/${task}#issuecomment-${rows.record})` : 'rows set';
-  const plan = rows.plan ? ` · [plan](${rows.plan.url}) · ${rows.plan.tier}` : '';
+  const plan = rows.plan ? ` · [plan](${rows.plan.url.replace(/\|/g, '%7C')}) · ${rows.plan.tier}` : '';
   return [...lines, '', `${done} of ${counted}${plan} · ${link}`].join('\n');
 }
 
@@ -362,11 +363,12 @@ function rowsTableBody(rows, { states = storedStates(rows), repository = '', tas
 // Pure; the readers load only for a page that holds rows. The table reader is default-deny (gate rules,
 // Input readers): a row reads settled only as the sweep draws it, so a summary-like line holding a pipe
 // is a table line, not the `<done> of <rows>` line, and a struck-through text counts as dropped only when
-// it is struck whole, one `~~` pair around it, as GitHub shows it (`~~a~~ b ~~c~~` strikes only a and c).
+// it is struck whole, one `~~` pair around it, as GitHub shows it (`~~a~~ b ~~c~~` strikes only a and c; an
+// escaped tilde is text, never part of the pair).
 const ROWS_BEGIN = /^<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ROWS /m;
 // The ROWS table marks of a settled row (MARKS): done and moved.
 const SETTLED_MARKS = new Set(['\u2705', '\u27a1\ufe0f']);
-const STRUCK_WHOLE = /^~~(?:(?!~~)[\s\S])+~~$/;
+const STRUCK_WHOLE = /^~~(?:\\[\s\S]|(?!~~)[^\\])+~~$/;
 // A ticked DONE WHEN row that was dropped, not done (PR 2211 G2 M1): struck whole, struck and then `Dropped`, or a bold
 // text that starts with that word as a verdict (`**Dropped (owner, ...): ...`), never a row about dropped things.
 const DROPPED_ROW = /^(?:~~(?:(?!~~)[\s\S])+~~\s*(?:(?:\*\*)?Dropped\b|$)|\*\*Dropped(?: \(|[:.]|\*\*))/i;
