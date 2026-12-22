@@ -24,10 +24,11 @@ test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, fo
 
 // `tasks` are outcome fields plus `lifecycle` (default PLANNED, so the task is queued); each is numbered by its
 // place in the list unless `order` says otherwise. `recorded: false` stores the numbers as an older Toolkit did.
-function fixture(tasks, { repository = 'example.test/app', recorded = true } = {}) {
+// `minToolkit` is the binding's (VERSION by default, which reads no queue 0).
+function fixture(tasks, { repository = 'example.test/app', recorded = true, minToolkit = VERSION } = {}) {
   const github = new FakeGitHub({ repository, store: 'example.test/store' });
   const binding = { schema: state.SCHEMA.binding, repository: github.repository, parent_issue: 1, record_prefix: 'TEST-', writer_prefix: 'TEST-',
-    store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'], min_toolkit: VERSION };
+    store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'], min_toolkit: minToolkit };
   const outcomes = tasks.map(({ lifecycle: _lifecycle, ...task }, i) => ({ class: 'COMMITTED', parent: 1, order: i + 1, ...task }));
   github.addIssue(1);
   for (const outcome of outcomes) github.addIssue(outcome.issue, { parent: 1 });
@@ -245,7 +246,7 @@ test('the number command refuses a shared number, a closed or unknown task, a ba
   assert.match(refused('3=1').message, /#2 already has 1: two open tasks never share a number\. Give it another in the same command, or add --shift/);
   assert.match(refused('4=9').message, /#4 is not open, and only an open task has a queue number/);
   assert.match(refused('77=9').message, /#77 is not in the outcome catalogue yet: run refresh first/);
-  for (const set of ['3=0', '3', '3=1.5', '3=4,3=5', '2=4,3=4']) assert.equal(refused(set).code, 'USAGE', set);
+  for (const set of ['3', '3=-1', '3=00', '3=1.5', '3=4,3=5', '2=4,3=4']) assert.equal(refused(set).code, 'USAGE', set);
   assert.ok(refused('3=9', { writer: { session: 'someone-else', prefix: 'TEST-' } }).code, 'only the parent\'s holder');
   assert.equal(f.parent().revision, before, 'nothing was written');
   // A swap names both tasks, so neither number is ever shared.
@@ -707,13 +708,95 @@ test('show --queue lists every open task by its number with whether it can start
 // #1546 row 161: the turn end names the working lane with the highest queue number to pause for governance work,
 // so the cache keeps each working chat's queue number, and a task with none keeps null (never a guess).
 test('red-first: the cache keeps each working chat with its task\'s queue number', () => {
-  const f = fixture([{ issue: 2 }, { issue: 3, lifecycle: 'ACTIVE' }, { issue: 4, lifecycle: 'ACTIVE', order: 0 }]);
+  const f = fixture([{ issue: 2 }, { issue: 3, lifecycle: 'ACTIVE' }, { issue: 4, lifecycle: 'ACTIVE', order: 0 }, { issue: 5, lifecycle: 'ACTIVE', order: 0, urgent: true }]);
   const bind = (issue, n) => f.mutate(issue, doc => ({ gate: { ...doc.gate, role: 'G1', state: 'ACTIVE', assignment: { id: `g1-${issue}-x`, role: 'G1' } },
     private: { ...doc.private, gate_sessions: [{ assignment: `g1-${issue}-x`, host: 'claude-code', session: `local_00000000-0000-4000-8000-00000000000${n}`, role: 'G1', at: new Date(epoch).toISOString(), closed_at: null }] } }));
   bind(3, 3);
   bind(4, 4);
+  bind(5, 5);
   const { error, dir } = f.command(['attention'], { writer: null });
   assert.equal(error, undefined, error?.message);
   const cache = attentionCache.readCache(f.binding.repository, { attentionDir: path.join(dir, 'attention'), now: () => new Date(epoch).toISOString() });
-  assert.deepEqual(cache.lanes.working.map(({ issue, queue }) => [issue, queue]), [[3, 2], [4, null]], cache.lanes_unknown);
+  assert.deepEqual(cache.lanes.working.map(({ issue, queue }) => [issue, queue]), [[3, 2], [4, null], [5, 0]], cache.lanes_unknown);
+});
+
+// #1808 rows 184 and 192 (INT-TK1808-4, -8): queue 0 is for urgent work (CI speed work, dependency updates).
+// `number --set <task>=0` gives it, several tasks may hold it, it goes ahead of every other number and tasks
+// sharing it are taken oldest filed (lowest issue number) first. Red on 233ea3d: the number command refused 0.
+const readers = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-readers.cjs'));
+const queueZero = { minToolkit: readers.QUEUE_ZERO_READERS_SINCE };
+test('red-first (#1808 rows 184, 192): queue 0 holds several tasks ahead of every number, oldest filed first, on the page, the queue and the free-lane pick', () => {
+  const f = fixture([{ issue: 2 }, { issue: 3 }, { issue: 7 }, { issue: 5 }, { issue: 9, order: 0 }], queueZero);
+  f.run();
+  const set = f.command(['number', '--set', '7=0,5=0,9=0', '--reason', 'Urgent: CI speed work (owner, INT-TK1808-8)']);
+  assert.equal(set.code, 0, set.error?.message);
+  assert.deepEqual(set.result.changed, [{ issue: 7, from: 3, to: 0, urgent: true }, { issue: 5, from: 4, to: 0, urgent: true }, { issue: 9, from: 0, to: 0, urgent: true }]);
+  assert.equal(set.result.problems, null, 'queue 0 is shared by design, so nothing is due');
+  assert.deepEqual(f.queue(), ['#5 QUEUED 0', '#7 QUEUED 0', '#9 QUEUED 0', '#2 QUEUED 1', '#3 QUEUED 2']);
+  const parent = f.parent();
+  assert.deepEqual(parent.outcomes.map(({ issue, order, urgent }) => [issue, order, urgent]), [[2, 1, undefined], [3, 2, undefined], [7, 0, true], [5, 0, true], [9, 0, true]]);
+  assert.deepEqual(Object.keys(parent.private.queue_numbers).map(Number).sort((a, b) => a - b), [2, 3, 5, 7, 9], 'each queue 0 has its record');
+  assert.deepEqual(state.validateParent(parent), []);
+  f.run();
+  assert.ok(!openCodes(f).includes('QUEUE_NUMBER_DUE'));
+  assert.equal(f.command(['number', '--check'], { writer: null }).code, 0);
+  const { parent: doc, children, facts } = boardOf(f);
+  const queue = state.explainQueue(doc, children, facts);
+  assert.deepEqual(queue.rows.map(row => [row.number, row.issue]), [[0, 5], [0, 7], [0, 9], [1, 2], [2, 3]]);
+  assert.equal(queue.next, 5, 'the free-lane pick takes queue 0 first, the oldest filed of them');
+  assert.equal(state.freeLanePick(doc, children, facts), 5);
+  assert.deepEqual(state.queueAhead(doc, children, facts, 2), { issue: 5, number: 0 });
+  assert.equal(state.queueAhead(doc, children, facts, 5), null);
+  // Any other number takes a task off queue 0; --shift moves nobody for 0.
+  const off = f.command(['number', '--set', '7=3', '--reason', 'CI fix landed']);
+  assert.deepEqual(off.result.changed, [{ issue: 7, from: 0, to: 3, urgent: false }]);
+  assert.equal(Object.hasOwn(f.parent().outcomes.find(outcome => outcome.issue === 7), 'urgent'), false);
+  assert.deepEqual(f.command(['number', '--set', '2=0', '--reason', 'Urgent now (owner agreed)', '--shift']).result.changed, [{ issue: 2, from: 1, to: 0, urgent: true }]);
+  assert.deepEqual(f.queue(), ['#2 QUEUED 0', '#5 QUEUED 0', '#9 QUEUED 0', '#3 QUEUED 2', '#7 QUEUED 3']);
+});
+
+// The risk INT-TK1808-8's queue 0 carries: a Toolkit copy older than QUEUE_ZERO_READERS_SINCE knows no `urgent` on a
+// catalogue entry and refuses the whole parent document, so every programme command there would stop. No path may
+// write it before the binding's min_toolkit names a release that reads it.
+test('red-first (#1808 row 184): queue 0 is never written before min_toolkit reads it, by the command or by any patch', () => {
+  const f = fixture([{ issue: 2 }, { issue: 3 }]);
+  f.run();
+  const before = f.parent();
+  for (const set of ['3=0', '2=5,3=0']) {
+    const { error } = f.command(['number', '--set', set, '--reason', 'urgent']);
+    assert.equal(error?.code, 'READERS_NOT_READY', set);
+    assert.match(error.message, new RegExp(`min_toolkit must be ${readers.QUEUE_ZERO_READERS_SINCE.replace(/\./g, '\\.')} or later \\(now ${VERSION.replace(/\./g, '\\.')}\\)[^]*No queue number was changed\\. Controller: raise min_toolkit to that release first`));
+  }
+  assert.equal(f.parent().revision, before.revision, 'nothing was written');
+  assert.ok(f.parent().outcomes.every(outcome => !Object.hasOwn(outcome, 'urgent')));
+  assert.equal(f.command(['number', '--set', '3=4', '--reason', 'any other number still works']).code, 0);
+  // Neither patch can write it either, whatever min_toolkit says.
+  const doc = f.parent();
+  assert.throws(() => state.applyPatch('parent', doc, { outcomes: doc.outcomes.map(outcome => (outcome.issue === 2 ? { ...outcome, urgent: true } : outcome)) }),
+    error => error.code === 'PATCH_REFUSED' && /#2: queue 0 \(urgent\) is set only with the number command/.test(error.message));
+  assert.throws(() => state.applyPatch('parent', doc, { outcome: { issue: 2, urgent: true } }), error => error.code === 'PATCH_REFUSED' && /cannot set urgent/.test(error.message));
+});
+
+test('#1808 row 184: a whole outcomes patch keeps queue 0, and the release update clears one with no record', () => {
+  const base = placed(state.newParent({ repository: 'example.test/app', parentIssue: 1, outcomes: [{ issue: 2, class: 'COMMITTED', parent: 1, order: 0, urgent: true }, { issue: 3, class: 'COMMITTED', parent: 1, order: 1 }] }));
+  const kept = state.applyPatch('parent', base, { outcomes: base.outcomes.map(({ order: _order, urgent: _urgent, ...rest }) => rest) });
+  assert.deepEqual(kept.outcomes.map(({ issue, order, urgent }) => [issue, order, urgent]), [[2, 0, true], [3, 1, undefined]]);
+  const queueNumbers = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-queue-numbers.cjs'));
+  assert.equal(queueNumbers.needsClearing(base), false, 'a recorded queue 0 stays');
+  const unrecorded = { ...base, private: { ...base.private, queue_numbers: { 3: base.private.queue_numbers[3] } } };
+  assert.equal(queueNumbers.needsClearing(unrecorded), true);
+  assert.deepEqual(queueNumbers.clearAutomatic(unrecorded).outcomes[0], { issue: 2, class: 'COMMITTED', parent: 1, order: 0 });
+});
+
+test('#1808 row 184: the validator and the schema allow urgent only as true with order 0', () => {
+  const Ajv2020 = require('ajv/dist/2020');
+  const schema = JSON.parse(fs.readFileSync(path.join(__dirname, '../contracts/programme-state/parent-state-v1.schema.json'), 'utf8'));
+  const bySchema = new Ajv2020({ strict: false, allErrors: true }).compile(schema);
+  const doc = outcome => placed(state.newParent({ repository: 'example.test/app', parentIssue: 1, outcomes: [{ issue: 2, class: 'COMMITTED', parent: 1, ...outcome }] }));
+  assert.deepEqual(state.validateParent(doc({ order: 0, urgent: true })), []);
+  assert.equal(bySchema(doc({ order: 0, urgent: true })), true, JSON.stringify(bySchema.errors));
+  for (const bad of [{ order: 5, urgent: true }, { order: 0, urgent: false }, { order: 0, urgent: 'yes' }]) {
+    assert.match(state.validateParent(doc(bad)).join('\n'), /outcomes\[0\]\.urgent marks queue 0: only true, and only with order 0/, JSON.stringify(bad));
+    assert.equal(bySchema(doc(bad)), false, `the schema refuses ${JSON.stringify(bad)}`);
+  }
 });

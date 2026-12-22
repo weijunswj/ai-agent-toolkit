@@ -223,7 +223,8 @@ const SHAPES = {
   fence: { all: ['epoch', 'holder_prefix', 'holder_session'] },
   effect: { all: ['intent_id', 'kind', 'target', 'state'] },
   // RETIRED_FIELDS are read from a document an older Toolkit wrote until the queue-numbers release update clears them.
-  outcome: { all: ['issue', 'description', 'class', 'parent', 'order', 'lane', 'owner_prefix', 'after', ...SAVED_NAMES, ...queueNumbers.RETIRED_FIELDS], optional: ['description', 'lane', 'owner_prefix', 'after', ...SAVED_NAMES, ...queueNumbers.RETIRED_FIELDS] },
+  // `urgent` marks queue 0 (programme-queue-numbers.cjs QUEUE_ZERO).
+  outcome: { all: ['issue', 'description', 'class', 'parent', 'order', 'urgent', 'lane', 'owner_prefix', 'after', ...SAVED_NAMES, ...queueNumbers.RETIRED_FIELDS], optional: ['description', 'urgent', 'lane', 'owner_prefix', 'after', ...SAVED_NAMES, ...queueNumbers.RETIRED_FIELDS] },
   release_plan: { all: ['record', 'comment_id'], optional: ['record', 'comment_id'] },
   gate: { all: ['role', 'state', 'session_id', 'assignment', 'route', 'returns'], optional: ['assignment'] },
   assignment: { all: ['id', 'role'] },
@@ -380,6 +381,7 @@ function validateParent(doc) {
       check(errors, optional(outcome.parent, value => isInt(value, 1)), `${at}.parent must be an issue number or null`);
       check(errors, outcome.parent !== outcome.issue, `${at}.parent cannot be the outcome itself`);
       check(errors, isInt(outcome.order), `${at}.order must be a whole number: the task's queue number, or ${queueNumbers.NO_NUMBER} while it has none`);
+      check(errors, outcome.urgent === undefined || (outcome.urgent === true && outcome.order === queueNumbers.QUEUE_ZERO), `${at}.urgent marks queue 0: only true, and only with order ${queueNumbers.QUEUE_ZERO}`);
       check(errors, optional(outcome.lane, isText), `${at}.lane must be text`);
       check(errors, optional(outcome.owner_prefix, value => PREFIX.test(value)), `${at}.owner_prefix must be a record prefix`);
       check(errors, optional(outcome.description, isText), `${at}.description must be text`);

@@ -4,7 +4,8 @@
 // it, the once-a-day check and the controller takeover share, and what `show --queue` prints.
 //
 //   programme.cjs number --set <task>=<number>[,...] --reason <why> [--shift]   give or change them, the only way
-//                                                                               (a number an open task has: only after the owner agreed, named in <why>)
+//                                                                               (a number an open task has: only after the owner agreed, named in <why>;
+//                                                                               0 is urgent work, once every Toolkit copy here reads it)
 //   programme.cjs number --check                                                read the live task list; exit 1 while one is due
 
 const state = require('./programme-state.cjs');
@@ -49,6 +50,16 @@ function argsProblem(args) {
   return args.check || (args.set && args.reason) ? null : 'number needs --set <task>=<number>[,...] and --reason <why>, or --check.';
 }
 
+// Queue 0 is written only once no Toolkit copy here could refuse the parent document for it (programme-readers.cjs):
+// an older copy knows no `urgent` on a catalogue entry and refuses the whole parent, so every programme command there
+// would stop.
+function refuseQueueZeroTooEarly(binding, pairs) {
+  const { readersReady, QUEUE_ZERO_READERS_SINCE } = require('./programme-readers.cjs');
+  const zero = pairs.filter(([, number]) => number === queueNumbers.QUEUE_ZERO).map(([issue]) => `#${issue}`);
+  if (!zero.length || readersReady(binding, QUEUE_ZERO_READERS_SINCE)) return;
+  throw new ProgrammeError('READERS_NOT_READY', `Queue 0 (${zero.join(', ')}) is written only once every Toolkit copy here can read it: the binding's min_toolkit must be ${QUEUE_ZERO_READERS_SINCE} or later (now ${binding?.min_toolkit || 'not set'}), as an older copy refuses the whole parent document. No queue number was changed. Controller: raise min_toolkit to that release first (refresh governance), then run this again.`);
+}
+
 class NumberCommand {
   // `context` is the command's own; `holder(doc)` gives the writer that holds the parent, or refuses; `paint(run)`
   // draws with a row painter, and `written(result, writer)` words a parent write; both return what to report.
@@ -67,6 +78,7 @@ class NumberCommand {
     const why = String(args.reason).trim();
     if (given.error) throw new ProgrammeError('USAGE', `--set: ${given.error}.`);
     if (why.length > queueNumbers.WHY_LIMIT) throw new ProgrammeError('USAGE', `--reason is at most ${queueNumbers.WHY_LIMIT} characters.`);
+    refuseQueueZeroTooEarly(this.context.binding, given.pairs);
     let changed = [];
     const result = this.context.store.mutate('parent', issue, { writer, change: doc => {
       const set = queueNumbers.giveNumbers(doc, given.pairs, { open, shift: Boolean(args.shift), why, at: this.now });
