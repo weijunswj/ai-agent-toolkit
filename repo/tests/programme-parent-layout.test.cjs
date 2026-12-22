@@ -24,7 +24,7 @@ const agentPassed = child => { child.private = { ...child.private, agent_uat: { 
 const NOW = '2026-11-08T00:00:00Z';
 const DAYS_AGO = '2026-11-06T00:00:00Z';
 const factsOf = (parent, children, checkpoint) => boardFactsOf(state, parent, children, { now: NOW, checkpoint });
-const graphOf = (f, checkpoint) => state.renderParentBlockBody(f.parent, f.children, f.issues, new Map(), factsOf(f.parent, f.children, checkpoint));
+const graphOf = (f, checkpoint) => state.renderParentBlockBody(f.parent, f.children, f.issues, factsOf(f.parent, f.children, checkpoint));
 const currentOf = (f, checkpoint) => state.renderCurrentBlockBody(f.parent, f.children, f.issues, f.now, null, factsOf(f.parent, f.children, checkpoint));
 const READABLE = 'pr #1098: the schema change lands first';
 
@@ -119,7 +119,7 @@ function ownerFixture(changes) {
     changes[outcome.issue](child);
     return [outcome.issue, child];
   }));
-  const cell = (issue, checkpoint) => cellsOf(rowsOf(state.renderParentBlockBody(parent, children, new Map(), new Map(), factsOf(parent, children, checkpoint))).find(line => cellsOf(line)[1] === `#${issue}`));
+  const cell = (issue, checkpoint) => cellsOf(rowsOf(state.renderParentBlockBody(parent, children, new Map(), factsOf(parent, children, checkpoint))).find(line => cellsOf(line)[1] === `#${issue}`));
   const current = checkpoint => state.renderCurrentBlockBody(parent, children, new Map(), '2026-11-18T00:00:00Z', null, factsOf(parent, children, checkpoint));
   return { parent, children, cell, current };
 }
