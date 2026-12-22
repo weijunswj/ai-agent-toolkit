@@ -48,7 +48,8 @@ const PAGE = 100;
 // Pages read back to find a source's last own write, and to find the record numbers in use.
 const OWN_PAGES = 3;
 const NUMBER_PAGES = 10;
-// Pages read at most to show that a repository holds no record at all; with more comments none is guessed.
+// The last page GitHub serves of any list, however long the list is. It names no next page there, as at a real
+// end, so what page 300 holds never shows that every row was read.
 const ALL_PAGES = 300;
 const CLAIM_TRIES = 8;
 const RENUMBER_TRIES = 5;
@@ -443,17 +444,20 @@ class TakeoverRun {
   // ---- reads --------------------------------------------------------------------------------
 
   // A list of rows, newest first, page by page until `enough(rows)` or the pages run out.
-  // { rows, floor }: floor is the oldest row's time when older rows were left unread, else null.
+  // { rows, floor }: floor is the oldest row's time when older rows may be left unread, else null. With no row to
+  // take that time from, the list was not read.
   list(path, { pages, at, enough }) {
     const rows = [];
     for (let page = 1; page <= pages; page += 1) {
       const response = this.get(`${path}${path.includes('?') ? '&' : '?'}per_page=${PAGE}&page=${page}`);
       if (response.status !== 200 || !Array.isArray(response.json)) throw new ProgrammeError('GH_FAILED', `Reading ${path.split('?')[0]} failed (HTTP ${response.status}).`, { status: response.status });
       rows.push(...response.json);
-      if (lastPage(response)) return { rows, floor: null };
+      if (page < ALL_PAGES && lastPage(response)) return { rows, floor: null };
       if (enough(rows)) break;
     }
-    return { rows, floor: at(rows.at(-1)) || null };
+    const floor = at(rows.at(-1));
+    if (!floor) throw new ProgrammeError('GH_FAILED', `Reading ${path.split('?')[0]} failed: GitHub names more pages, and no row read says how far back the list goes.`);
+    return { rows, floor };
   }
 
   // One source of the stop proof: { name, read, newest: { key, at, what, url } | null, floor }.
@@ -702,7 +706,15 @@ class TakeoverRun {
     const fresh = this.neverHeld(doc);
     const near = NUMBER_PAGES * PAGE;
     const answer = found => found.findIndex(row => this.settlesNumber(row));
-    const { rows, floor } = this.newestComments({ pages: fresh ? ALL_PAGES : NUMBER_PAGES, enough: found => found.length >= near && answer(found) !== -1 });
+    // Each page's own rows are looked at once: a first takeover may read 30,000.
+    let seen = 0;
+    let settled = false;
+    const enough = found => {
+      settled = settled || answer(found.slice(seen)) !== -1;
+      seen = found.length;
+      return settled && seen >= near;
+    };
+    const { rows, floor } = this.newestComments({ pages: fresh ? ALL_PAGES : NUMBER_PAGES, enough });
     const answered = fresh ? answer(rows) : -1;
     const number = this.nextNumber(rows.slice(0, Math.max(near, answered + 1)));
     if (!fresh && number !== null) return number;
@@ -711,14 +723,15 @@ class TakeoverRun {
     if (!top && (!floor || answered !== -1)) return number ?? 1;
     const trace = require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand(`trace ${this.parent}`);
     const none = `comment "No record yet: ${this.prefix}000" there instead`;
+    const exact = ` That comment is taken as the answer only when its whole first line is exactly the text between the quotes, with nothing before or after it on that line and no line above it, from an account that can write to ${this.repository}.`;
     if (top) {
       const id = this.recordId(top.used);
       throw new ProgrammeError('RECORD_NUMBER_UNREADABLE', `No controller has held #${this.parent}, but a comment by ${top.row.user?.login || 'an account GitHub no longer names'} already names record ${id}${top.row.html_url ? ` (${top.row.html_url})` : ''}, so ${this.recordId(number ?? 1)} could be a number used before. Nothing was written. `
-        + `Controller: read that comment and ${trace}. If it is a record, comment "Newest record: ${id}" on #${this.parent}, then run takeover again. If it is not, name the newest real one there the same way, or, if no comment holds a real record, ${none}.`);
+        + `Controller: read that comment and ${trace}. If it is a record, comment "Newest record: ${id}" on #${this.parent}, then run takeover again. If it is not, name the newest real one there the same way, or, if no comment holds a real record, ${none}.${exact}`);
     }
     throw new ProgrammeError('RECORD_NUMBER_UNREADABLE', `${number === null ? `No ${this.prefix} record is` : `${this.recordId(number - 1)} is the highest record`} among the newest ${rows.length} comments of ${this.repository}, and ${number === null ? 'one' : 'a higher one'} may be further back, so the next record number is not known. Nothing was written. `
       + `Controller: find the newest one with ${trace} and a search of the repository's comments for ${this.prefix}, comment "Newest record: ${this.prefix}<number>" on #${this.parent}, then run takeover again. `
-      + `If there is none, ${fresh ? none : 'stop and report that to the owner'}.`);
+      + `If there is none, ${fresh ? none : 'stop and report that to the owner'}.${fresh ? exact : ''}`);
   }
 
   lineFor(facts, number) {
