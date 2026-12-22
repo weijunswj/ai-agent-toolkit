@@ -561,7 +561,7 @@ test('large overflow respects graph group order, five posts and reaches a stable
     // No task here has a recorded queue number, so the open rows run by issue and the newest issues end the list.
     const eligible = f.parent().outcomes.filter(outcome => ['RETIRED', 'COMPLETED', 'NOW', 'NOW', 'NOW'][(outcome.issue - 100) % 5] === entry.group).map(outcome => outcome.issue).sort((a, b) => a - b);
     assert.deepEqual([...ids].sort((a, b) => a - b), entry.group === 'NOW' ? eligible.slice(-ids.length) : eligible.slice(0, ids.length), `${entry.group}: the oldest finished rows and the end of the open list move first`);
-    const graphOrder = [...state.renderParentBlockBody(f.parent(), f.children, f.issues, new Map(), f.facts()).matchAll(/^\|[^|\n]*\|#(\d+)\|/gm)].map(match => Number(match[1]));
+    const graphOrder = [...state.renderParentBlockBody(f.parent(), f.children, f.issues, f.facts()).matchAll(/^\|[^|\n]*\|#(\d+)\|/gm)].map(match => Number(match[1]));
     assert.deepEqual(ids, graphOrder.filter(id => ids.includes(id)), `${entry.group}: archive keeps graph sort`);
   }
   t.diagnostic(JSON.stringify({ fixture: 'large overflow', moved, posts: f.posts().length, body: f.page().length, planning_requests: planning, apply_requests: applyRequests }));
