@@ -43,26 +43,26 @@ function checkout(dir, { name = 'work', branch = 'feat-a', origin = 'https://git
 
 const relay = note => `<relay from="coordinator" session="s" current-time="2026-12-04T07:40:25Z" reason="spawn">\n  Started for you by the coordinator.\n  <note>\n${note}\n  </note>\n</relay>`;
 const BRIEF = {
-  G0: 'Plan it.\nGate: G0\nRoute: owner-claude DISCOVERY opus-5.5/high\nAssignment: g0-1790-plan',
-  G1: 'Build it.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-1790-s1',
-  G2: 'Review it.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh',
+  G0: 'Plan it.\nGate: G0\nRoute: owner-claude DISCOVERY opus-5.6/xhigh\nAssignment: g0-1790-plan',
+  G1: 'Build it.\nGate: G1\nRoute: owner-claude BUILDER opus-5.6/high\nAssignment: g1-1790-s1',
+  G2: 'Review it.\nGate: G2\nRoute: owner-claude opus opus-5.6/xhigh',
 };
-const EFFORT = { G0: 'high', G1: 'high', G2: 'xhigh' };
+const EFFORT = { G0: 'xhigh', G1: 'high', G2: 'xhigh' };
 function transcript(dir, gate, extra = '') {
   const file = path.join(dir, `${gate}-${Math.random().toString(36).slice(2)}.jsonl`);
-  const entries = [{ type: 'user', isMeta: true, message: { role: 'user', content: relay(`${BRIEF[gate]}${extra ? `\n${extra}` : ''}`) } }, { type: 'assistant', message: { model: 'claude-opus-5-5' }, effort: EFFORT[gate] }];
+  const entries = [{ type: 'user', isMeta: true, message: { role: 'user', content: relay(`${BRIEF[gate]}${extra ? `\n${extra}` : ''}`) } }, { type: 'assistant', message: { model: 'claude-opus-5-6' }, effort: EFFORT[gate] }];
   fs.writeFileSync(file, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n');
   return file;
 }
 
 // A verdict body with its stamp and counts, as the route check requires.
-const verdict = head => `Toolkit-G2: PASS ${head} tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md`;
+const verdict = head => `Toolkit-G2: PASS ${head} tier=RISKY\nRoute: host-verified opus-5.6/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0\n\nReport: evidence/g2/REPORT.md`;
 const comment = (head, number = 1790) => ({ tool_name: 'mcp__github__add_issue_comment', tool_input: { owner: 'acme', repo: 'app', issue_number: number, body: verdict(head) } });
 // The notes as the chat that made the call reads them: each with its step, or the test fails.
 const said = notes => notes.map(({ text, step }) => { assert.ok(text && step, 'a note names its step'); return `${text} ${step}`; }).join('\n');
 const bash = command => ({ tool_name: 'Bash', tool_input: { command } });
 // A G1 pull request body with this builder's own route stamp on its own line.
-const G1_BODY = '--body "Rows: 1\nRoute: host-verified opus-5.5/high pin=owner-claude/BUILDER"';
+const G1_BODY = '--body "Rows: 1\nRoute: host-verified opus-5.6/high pin=owner-claude/BUILDER"';
 
 // One gate chat session: its transcript, folder and chat id; `call` runs the governance hook's route
 // decision for one tool call and returns { deny, notes }.
@@ -233,7 +233,7 @@ for (const governance of ['enabled', 'disabled', 'none']) {
     assert.equal(g2.call(comment(A)).deny, null, 'R-1 first verdict');
     assert.equal(g2.call(comment(A)).deny, null, 'R-2 same head again');
     assert.match(String(g2.call(comment(B, 1791)).deny), /^Toolkit gate chat check: this review chat already gave its verdict for head aaaaaaa/, 'R-1 second head');
-    assert.match(String(g2.call(bash(`gh pr comment 1790 --body "Toolkit-G2: PASS ${C} tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0"`)).deny), /already gave its verdict/, 'R-1 by gh pr comment');
+    assert.match(String(g2.call(bash(`gh pr comment 1790 --body "Toolkit-G2: PASS ${C} tier=RISKY\nRoute: host-verified opus-5.6/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0"`)).deny), /already gave its verdict/, 'R-1 by gh pr comment');
     // R-3: the brief's Job head decides the first verdict.
     assert.match(String(run('G2', `Job: PR 1790 at ${B}`).call(comment(A)).deny), /brief says `Job: PR 1790 at b{40}`/, 'R-3');
     assert.equal(run('G2', `Job: PR 1790 at ${A}`).call(comment(A)).deny, null, 'R-3 matching head');

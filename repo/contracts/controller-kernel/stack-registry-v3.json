@@ -6,8 +6,8 @@
       "routes": {
         "DISCOVERY": {
           "provider": "openai",
-          "model": "gpt-6.2-sol",
-          "reasoning": "high"
+          "model": "gpt-6.3-astra",
+          "reasoning": "xhigh"
         },
         "BUILDER": {
           "provider": "openai",
@@ -33,17 +33,17 @@
       "routes": {
         "DISCOVERY": {
           "provider": "anthropic",
-          "model": "opus-5.5",
-          "reasoning": "high"
+          "model": "opus-5.6",
+          "reasoning": "xhigh"
         },
         "BUILDER": {
           "provider": "anthropic",
-          "model": "opus-5.5",
+          "model": "opus-5.6",
           "reasoning": "high"
         },
         "DESIGN_CHALLENGE": {
           "provider": "anthropic",
-          "model": "opus-5.5",
+          "model": "opus-5.6",
           "reasoning": "xhigh"
         }
       },
@@ -51,10 +51,47 @@
         {
           "reviewer_id": "opus",
           "provider": "anthropic",
-          "model": "opus-5.5",
+          "model": "opus-5.6",
           "reasoning": "xhigh"
         }
       ]
     }
-  }
+  },
+  "retired": [
+    {
+      "profile": "owner-gpt",
+      "member": "DISCOVERY",
+      "model": "gpt-6.2-sol",
+      "reasoning": "high",
+      "until": "2027-01-05T00:00:00Z"
+    },
+    {
+      "profile": "owner-claude",
+      "member": "DISCOVERY",
+      "model": "opus-5.5",
+      "reasoning": "high",
+      "until": "2027-01-05T00:00:00Z"
+    },
+    {
+      "profile": "owner-claude",
+      "member": "BUILDER",
+      "model": "opus-5.5",
+      "reasoning": "high",
+      "until": "2027-01-05T00:00:00Z"
+    },
+    {
+      "profile": "owner-claude",
+      "member": "DESIGN_CHALLENGE",
+      "model": "opus-5.5",
+      "reasoning": "xhigh",
+      "until": "2027-01-05T00:00:00Z"
+    },
+    {
+      "profile": "owner-claude",
+      "member": "opus",
+      "model": "opus-5.5",
+      "reasoning": "xhigh",
+      "until": "2027-01-05T00:00:00Z"
+    }
+  ]
 }

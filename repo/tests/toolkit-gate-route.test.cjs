@@ -24,7 +24,7 @@ function scratch(t) {
 // 2026): the first entry, marked meta, is the spawn relay alone, with the host's own text before the
 // coordinator's note.
 const desktopRelay = (note, lead = 'Started for you by the coordinator.') => `<relay from="coordinator" session="s" current-time="2026-12-04T07:40:25Z" reason="spawn">\n  ${lead}\n  <note>\n${note}\n  </note>\n</relay>`;
-function transcript(dir, { brief, model = 'claude-opus-5-5', effort = 'high', outside }) {
+function transcript(dir, { brief, model = 'claude-opus-5-6', effort = 'high', outside }) {
   const file = path.join(dir, `${Math.random().toString(36).slice(2)}.jsonl`);
   const first = brief && brief.plain ? brief.plain : desktopRelay(brief, outside);
   const entries = [
@@ -38,47 +38,47 @@ function transcript(dir, { brief, model = 'claude-opus-5-5', effort = 'high', ou
 }
 
 const brief = (gate, line, extra = '') => `You are the builder.\nGate: ${gate}\nRoute: ${line}\n${extra}`;
-const G1 = brief('G1', 'owner-claude BUILDER opus-5.5/high');
-const G2 = brief('G2', 'owner-claude opus opus-5.5/xhigh');
+const G1 = brief('G1', 'owner-claude BUILDER opus-5.6/high');
+const G2 = brief('G2', 'owner-claude opus opus-5.6/xhigh');
 
 test('a declared gate runs only on its pin, read from the host record', t => {
   const dir = scratch(t);
   const run = (text, { model, effort, level, environment = {} } = {}) => route.evaluate({ input: { transcript_path: transcript(dir, { brief: text, model, effort }), ...(level ? { effort: { level } } : {}) }, environment, registry });
   const cases = [
-    ['G1 on its pin', G1, { level: 'high' }, { stamp: 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER' }],
-    ['G2 on its pin', G2, { effort: 'xhigh', level: 'xhigh' }, { stamp: 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus' }],
+    ['G1 on its pin', G1, { level: 'high' }, { stamp: 'Route: host-verified opus-5.6/high pin=owner-claude/BUILDER' }],
+    ['G2 on its pin', G2, { effort: 'xhigh', level: 'xhigh' }, { stamp: 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus' }],
     // The 15 November miss: a G2 at medium against the xhigh pin, and a G1 at xhigh against high.
-    ['G2 at medium', G2, { effort: 'medium', level: 'medium' }, { deny: /runs on effort medium, but its route is opus-5.5\/xhigh/ }],
+    ['G2 at medium', G2, { effort: 'medium', level: 'medium' }, { deny: /runs on effort medium, but its route is opus-5.6\/xhigh/ }],
     ['G1 at xhigh', G1, { effort: 'xhigh', level: 'xhigh' }, { deny: /runs on effort xhigh/ }],
     ['effort from CLAUDE_EFFORT', G1, { effort: null, environment: { CLAUDE_EFFORT: 'medium' } }, { deny: /effort medium/ }],
     ['effort from the transcript', G1, { effort: 'low' }, { deny: /effort low/ }],
     ['wrong model', G1, { model: 'claude-sonnet-5-5', level: 'high' }, { deny: /model sonnet-5.5/ }],
-    ['no model on record', G1, { model: null, level: 'high' }, { stamp: 'Route: launcher-attested opus-5.5/high pin=owner-claude/BUILDER, self-check unavailable' }],
+    ['no model on record', G1, { model: null, level: 'high' }, { stamp: 'Route: launcher-attested opus-5.6/high pin=owner-claude/BUILDER, self-check unavailable' }],
     ['no host record at all', G1, { model: null, effort: null }, { stamp: /^Route: launcher-attested / }],
-    ['brief asks off the pin', brief('G1', 'owner-claude BUILDER opus-5.5/xhigh'), { effort: 'xhigh', level: 'xhigh' }, { deny: /pin is opus-5.5\/high/ }],
+    ['brief asks off the pin', brief('G1', 'owner-claude BUILDER opus-5.6/xhigh'), { effort: 'xhigh', level: 'xhigh' }, { deny: /pin is opus-5.6\/high/ }],
     ['no Route line', 'Gate: G2\nReview it.', { level: 'xhigh' }, { deny: /has no Route line/ }],
     ['a plain first prompt with only a Gate line', { plain: 'Gate: G2 for PR 5 please' }, { effort: 'low' }, { gate: null, stamp: 'Route: UNVERIFIED' }],
-    ['a plain first prompt with both lines', { plain: 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high' }, { effort: 'xhigh' }, { deny: /runs on effort xhigh/ }],
+    ['a plain first prompt with both lines', { plain: 'Gate: G1\nRoute: owner-claude BUILDER opus-5.6/high' }, { effort: 'xhigh' }, { deny: /runs on effort xhigh/ }],
     ['malformed Route line', brief('G1', 'Opus 5.5 high'), { level: 'high' }, { deny: /is not `Route: <profile>/ }],
-    ['unknown profile', brief('G1', 'owner-mixed BUILDER opus-5.5/high'), { level: 'high' }, { deny: /has no route owner-mixed\/BUILDER/ }],
-    ['G2 on the builder route', brief('G2', 'owner-claude BUILDER opus-5.5/high'), { level: 'high' }, { deny: /not the G2 route/ }],
-    ['G1 on a reviewer route', brief('G1', 'owner-claude opus opus-5.5/xhigh'), { level: 'xhigh' }, { deny: /not the G1 route/ }],
-    ['a Gate line naming no gate declares nothing', brief('please check', 'owner-claude BUILDER opus-5.5/high'), { effort: 'low' }, { gate: null, stamp: 'Route: UNVERIFIED' }],
+    ['unknown profile', brief('G1', 'owner-mixed BUILDER opus-5.6/high'), { level: 'high' }, { deny: /has no route owner-mixed\/BUILDER/ }],
+    ['G2 on the builder route', brief('G2', 'owner-claude BUILDER opus-5.6/high'), { level: 'high' }, { deny: /not the G2 route/ }],
+    ['G1 on a reviewer route', brief('G1', 'owner-claude opus opus-5.6/xhigh'), { level: 'xhigh' }, { deny: /not the G1 route/ }],
+    ['a Gate line naming no gate declares nothing', brief('please check', 'owner-claude BUILDER opus-5.6/high'), { effort: 'low' }, { gate: null, stamp: 'Route: UNVERIFIED' }],
     ['Gate: none is not a gate', 'Gate: none\nKeep the records.', { effort: 'low', level: 'low' }, { gate: null, stamp: 'Route: UNVERIFIED' }],
     ['no Gate line is not a gate', 'Do the records.', { effort: 'low' }, { gate: null, stamp: 'Route: UNVERIFIED' }],
-    ['G2 recheck is a G2', brief('G2 recheck', 'owner-claude opus opus-5.5/xhigh'), { effort: 'xhigh' }, { stamp: /pin=owner-claude\/opus$/ }],
+    ['G2 recheck is a G2', brief('G2 recheck', 'owner-claude opus opus-5.6/xhigh'), { effort: 'xhigh' }, { stamp: /pin=owner-claude\/opus$/ }],
     // The retired Route override line: every gate runs on its pin, so a stale brief that still
     // carries one is refused, whatever it cites and even when the host is on the pin.
-    ['retired override off the pin', brief('G1', 'owner-claude BUILDER opus-5.5/high', 'Route override: BUILDER deepseek-v4/high owner=rec 990'), { model: 'deepseek-v4' }, { deny: /Route override line .* is retired/ }],
-    ['retired override by message', brief('G1', 'owner-claude BUILDER opus-5.5/high', 'Route override: BUILDER opus-5.5/xhigh owner=cmsg_01ABCdef'), { effort: 'xhigh', level: 'xhigh' }, { deny: /is retired: every gate runs on its stack-registry pin/ }],
-    ['retired override with the host on the pin', brief('G1', 'owner-claude BUILDER opus-5.5/high', 'Route override: BUILDER opus-5.5/high owner=rec 990'), { level: 'high' }, { deny: /Route override line/ }],
-    ['retired override with no citation', brief('G1', 'owner-claude BUILDER opus-5.5/high', 'Route override: BUILDER deepseek-v4/high'), { model: 'deepseek-v4' }, { deny: /is retired/ }],
-    ['retired override in bold markdown', brief('G2', 'owner-claude REVIEWER opus-5.5/xhigh', '**Route override:** REVIEWER opus-5.5/high owner=rec 5'), { effort: 'high', level: 'high' }, { deny: /is retired/ }],
-    ['the off-pin refusal no longer offers an override', brief('G1', 'owner-claude BUILDER opus-5.5/xhigh'), { effort: 'xhigh', level: 'xhigh' }, { deny: /^(?![\s\S]*override)[\s\S]*pin is opus-5.5\/high/ }],
+    ['retired override off the pin', brief('G1', 'owner-claude BUILDER opus-5.6/high', 'Route override: BUILDER deepseek-v4/high owner=rec 990'), { model: 'deepseek-v4' }, { deny: /Route override line .* is retired/ }],
+    ['retired override by message', brief('G1', 'owner-claude BUILDER opus-5.6/high', 'Route override: BUILDER opus-5.6/xhigh owner=cmsg_01ABCdef'), { effort: 'xhigh', level: 'xhigh' }, { deny: /is retired: every gate runs on its stack-registry pin/ }],
+    ['retired override with the host on the pin', brief('G1', 'owner-claude BUILDER opus-5.6/high', 'Route override: BUILDER opus-5.6/high owner=rec 990'), { level: 'high' }, { deny: /Route override line/ }],
+    ['retired override with no citation', brief('G1', 'owner-claude BUILDER opus-5.6/high', 'Route override: BUILDER deepseek-v4/high'), { model: 'deepseek-v4' }, { deny: /is retired/ }],
+    ['retired override in bold markdown', brief('G2', 'owner-claude REVIEWER opus-5.6/xhigh', '**Route override:** REVIEWER opus-5.6/high owner=rec 5'), { effort: 'high', level: 'high' }, { deny: /is retired/ }],
+    ['the off-pin refusal no longer offers an override', brief('G1', 'owner-claude BUILDER opus-5.6/xhigh'), { effort: 'xhigh', level: 'xhigh' }, { deny: /^(?![\s\S]*override)[\s\S]*pin is opus-5.6\/high/ }],
     // The side-session opening Claude desktop sends today, with the brief under Task or, as in 75 of the
     // 610 recorded, its lines in the background: both are the launcher's own text, so they decide.
-    ['side session: G2 on its pin', { plain: sideSession(`${G2}Assignment: g2-x`) }, { effort: 'xhigh', level: 'xhigh' }, { gate: 'G2', stamp: 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus' }],
-    ['side session: G2 at medium', { plain: sideSession(`${G2}Assignment: g2-x`) }, { effort: 'medium', level: 'medium' }, { deny: /this G2 runs on effort medium, but its route is opus-5.5\/xhigh/ }],
+    ['side session: G2 on its pin', { plain: sideSession(`${G2}Assignment: g2-x`) }, { effort: 'xhigh', level: 'xhigh' }, { gate: 'G2', stamp: 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus' }],
+    ['side session: G2 at medium', { plain: sideSession(`${G2}Assignment: g2-x`) }, { effort: 'medium', level: 'medium' }, { deny: /this G2 runs on effort medium, but its route is opus-5.6\/xhigh/ }],
     ['side session: brief lines in the background', { plain: sideSession('Review PR 5.', G1) }, { effort: 'xhigh', level: 'xhigh' }, { deny: /this G1 runs on effort xhigh/ }],
     ['launcher mark without a brief', 'Do the work.', { level: 'high', environment: { TOOLKIT_GATE_ROLE: 'G1' } }, { gate: 'G1', stamp: 'Route: UNVERIFIED' }],
     ['launcher mark and brief agree', G1, { level: 'high', environment: { TOOLKIT_GATE_ROLE: 'G1' } }, { stamp: /^Route: host-verified/ }],
@@ -99,15 +99,15 @@ test('a wording-only G2 may run at high on the pinned model, and only its stamp 
   const run = (text, { model, effort, level } = {}) => route.evaluate({ input: { transcript_path: transcript(dir, { brief: text, model, effort }), ...(level ? { effort: { level } } : {}) }, environment: {}, registry });
   const wording = (gate, line) => brief(gate, line, 'Review class: wording-only');
   const cases = [
-    ['wording-only G2 at high', wording('G2', 'owner-claude opus opus-5.5/high'), { effort: 'high', level: 'high' }, { stamp: 'Route: host-verified opus-5.5/high pin=owner-claude/opus' }],
-    ['the same G2 without the class line', brief('G2', 'owner-claude opus opus-5.5/high'), { effort: 'high', level: 'high' }, { deny: /pin is opus-5.5\/xhigh/ }],
-    ['wording-only G2 at medium', wording('G2', 'owner-claude opus opus-5.5/medium'), { effort: 'medium', level: 'medium' }, { deny: /pin is opus-5.5\/xhigh/ }],
-    ['wording-only G2 on another model', wording('G2', 'owner-claude opus sonnet-5.5/high'), { model: 'claude-sonnet-5-5', level: 'high' }, { deny: /pin is opus-5.5\/xhigh/ }],
-    ['wording-only G2 whose host runs medium', wording('G2', 'owner-claude opus opus-5.5/high'), { effort: 'medium', level: 'medium' }, { deny: /runs on effort medium, but its route is opus-5.5\/high/ }],
-    ['the class line does not lower a G1', wording('G1', 'owner-claude BUILDER opus-5.5/medium'), { effort: 'medium', level: 'medium' }, { deny: /pin is opus-5.5\/high/ }],
-    ['the class line does not lower a design challenge', wording('Design challenge', 'owner-claude DESIGN_CHALLENGE opus-5.5/high'), { effort: 'high', level: 'high' }, { deny: /pin is opus-5.5\/xhigh/ }],
-    ['only the exact class counts', brief('G2', 'owner-claude opus opus-5.5/high', 'Review class: not wording-only'), { effort: 'high', level: 'high' }, { deny: /pin is opus-5.5\/xhigh/ }],
-    ['a class with more after it is another class', brief('G2', 'owner-claude opus opus-5.5/high', 'Review class: wording-only and code'), { effort: 'high', level: 'high' }, { deny: /pin is opus-5.5\/xhigh/ }],
+    ['wording-only G2 at high', wording('G2', 'owner-claude opus opus-5.6/high'), { effort: 'high', level: 'high' }, { stamp: 'Route: host-verified opus-5.6/high pin=owner-claude/opus' }],
+    ['the same G2 without the class line', brief('G2', 'owner-claude opus opus-5.6/high'), { effort: 'high', level: 'high' }, { deny: /pin is opus-5.6\/xhigh/ }],
+    ['wording-only G2 at medium', wording('G2', 'owner-claude opus opus-5.6/medium'), { effort: 'medium', level: 'medium' }, { deny: /pin is opus-5.6\/xhigh/ }],
+    ['wording-only G2 on another model', wording('G2', 'owner-claude opus sonnet-5.5/high'), { model: 'claude-sonnet-5-5', level: 'high' }, { deny: /pin is opus-5.6\/xhigh/ }],
+    ['wording-only G2 whose host runs medium', wording('G2', 'owner-claude opus opus-5.6/high'), { effort: 'medium', level: 'medium' }, { deny: /runs on effort medium, but its route is opus-5.6\/high/ }],
+    ['the class line does not lower a G1', wording('G1', 'owner-claude BUILDER opus-5.6/medium'), { effort: 'medium', level: 'medium' }, { deny: /pin is opus-5.6\/high/ }],
+    ['the class line does not lower a design challenge', wording('Design challenge', 'owner-claude DESIGN_CHALLENGE opus-5.6/high'), { effort: 'high', level: 'high' }, { deny: /pin is opus-5.6\/xhigh/ }],
+    ['only the exact class counts', brief('G2', 'owner-claude opus opus-5.6/high', 'Review class: not wording-only'), { effort: 'high', level: 'high' }, { deny: /pin is opus-5.6\/xhigh/ }],
+    ['a class with more after it is another class', brief('G2', 'owner-claude opus opus-5.6/high', 'Review class: wording-only and code'), { effort: 'high', level: 'high' }, { deny: /pin is opus-5.6\/xhigh/ }],
   ];
   for (const [name, text, options, want] of cases) {
     const got = run(text, options);
@@ -116,23 +116,23 @@ test('a wording-only G2 may run at high on the pinned model, and only its stamp 
     if (want.stamp) assert.equal(got.stamp, want.stamp, name);
   }
   // The finder reads a high reviewer stamp as on its pin only when it passes the wording effort.
-  const high = 'Route: host-verified opus-5.5/high pin=owner-claude/opus';
+  const high = 'Route: host-verified opus-5.6/high pin=owner-claude/opus';
   assert.equal(route.stampStatus(high, 'reviewer', registry).status, 'off-pin');
   assert.equal(route.stampStatus(high, 'reviewer', registry, { effort: route.WORDING_EFFORT }).status, 'on-pin');
-  assert.equal(route.stampStatus('Route: host-verified opus-5.5/medium pin=owner-claude/opus', 'reviewer', registry, { effort: route.WORDING_EFFORT }).status, 'off-pin');
-  assert.equal(route.stampStatus('Route: host-verified opus-5.5/xhigh pin=owner-claude/BUILDER', 'BUILDER', registry, { effort: 'xhigh' }).status, 'off-pin', 'never for a builder');
+  assert.equal(route.stampStatus('Route: host-verified opus-5.6/medium pin=owner-claude/opus', 'reviewer', registry, { effort: route.WORDING_EFFORT }).status, 'off-pin');
+  assert.equal(route.stampStatus('Route: host-verified opus-5.6/xhigh pin=owner-claude/BUILDER', 'BUILDER', registry, { effort: 'xhigh' }).status, 'off-pin', 'never for a builder');
 });
 
 test('only the launch brief counts: text outside the spawn note and later entries are not read', t => {
   const dir = scratch(t);
-  const file = transcript(dir, { brief: 'Keep the records.', outside: '\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n' });
+  const file = transcript(dir, { brief: 'Keep the records.', outside: '\nGate: G2\nRoute: owner-claude opus opus-5.6/xhigh\n' });
   const read = route.readTranscript(file);
   assert.deepEqual(route.parseBrief(read.brief), { gate: null, route: null, override: null, assignment: null, job: null, agentUat: null, wording: false, held: false, relay: true });
-  assert.equal(route.parseBrief('Gate: G1\nRoute override: BUILDER opus-5.5/xhigh owner=rec 1').override, 'BUILDER opus-5.5/xhigh owner=rec 1', 'kept only to refuse it');
-  assert.equal(read.model, 'claude-opus-5-5', 'the newest main-chain assistant entry, not a helper');
-  assert.equal(route.parseBrief('**Gate:** G1\n- Route: `owner-claude BUILDER opus-5.5/high`').gate, 'G1');
+  assert.equal(route.parseBrief('Gate: G1\nRoute override: BUILDER opus-5.6/xhigh owner=rec 1').override, 'BUILDER opus-5.6/xhigh owner=rec 1', 'kept only to refuse it');
+  assert.equal(read.model, 'claude-opus-5-6', 'the newest main-chain assistant entry, not a helper');
+  assert.equal(route.parseBrief('**Gate:** G1\n- Route: `owner-claude BUILDER opus-5.6/high`').gate, 'G1');
   assert.deepEqual(route.readTranscript(path.join(dir, 'missing.jsonl')), { brief: null, model: null, effort: null });
-  assert.equal(route.registryModel('claude-opus-5-5[1m]'), 'opus-5.5');
+  assert.equal(route.registryModel('claude-opus-5-6[1m]'), 'opus-5.6');
   assert.equal(route.registryModel('claude-haiku-5-5-20261001'), 'haiku-5.5');
   assert.equal(route.registryModel('gpt-6.2-sol'), 'gpt-6.2-sol');
 });
@@ -153,12 +153,12 @@ const sideSession = (task, background = 'The task is a review of one pull reques
 // spawn relay, or has an earlier Gate line naming nothing, keeps its own gate; a real relay is read from
 // its note, and the host's session context never declares a gate.
 test('a brief keeps its own gate when it quotes a relay or has an earlier Gate line naming nothing', () => {
-  const G1 = 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high';
+  const G1 = 'Gate: G1\nRoute: owner-claude BUILDER opus-5.6/high';
   const relay = note => desktopRelay(note);
   const ctx = inner => `<session-context>${inner}</session-context>\n`;
-  const G0 = 'Gate: G0\nRoute: owner-claude DISCOVERY opus-5.5/high';
-  const G2 = 'Review PR 5.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh';
-  const G2W = 'Review PR 5.\nGate: G2\nRoute: owner-claude opus opus-5.5/high\nReview class: wording-only';
+  const G0 = 'Gate: G0\nRoute: owner-claude DISCOVERY opus-5.6/xhigh';
+  const G2 = 'Review PR 5.\nGate: G2\nRoute: owner-claude opus opus-5.6/xhigh';
+  const G2W = 'Review PR 5.\nGate: G2\nRoute: owner-claude opus opus-5.6/high\nReview class: wording-only';
   const quoted = `\n\nFor context, the builder was started with:\n${relay('Build it.')}\nand its brief said:\n${G1}\n`;
   const real = instructions => context(instructions) + wake();
   const plain = '- Task auto-merge: Off\nBe brief.';
@@ -270,7 +270,7 @@ test('a brief keeps its own gate when it quotes a relay or has an earlier Gate l
 // bare form, a block the instructions reopen after an early close is the host's too while no bare close
 // lies inside it before its own close, so a relay quoted there never decides.
 test('with no host relay after it, the session context never declares a gate', () => {
-  const G1 = 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high';
+  const G1 = 'Gate: G1\nRoute: owner-claude BUILDER opus-5.6/high';
   const template = `- Task auto-merge: Off\nBuilder briefs start with these two lines:\n${G1}`;
   const mention = wake('mention', 'Please look at the build.');
   const relay = note => desktopRelay(note);
@@ -289,7 +289,7 @@ test('with no host relay after it, the session context never declares a gate', (
     // Row 23: a bare reopen or a closed nonce reopen quoting a G1 relay, and a host note naming no gate.
     ['bare form: an early close and a bare reopen quoting a G1 relay, host note names no gate', bare(bareReopen) + wake() + relay('Keep the records.'), null, true],
     ['bare form: an early close and a closed nonce reopen quoting a G1 relay, host note names no gate', bare(nonceReopen) + wake() + relay('Keep the records.'), null, true],
-    ['bare form: the same reopen, host note names G2', bare(bareReopen) + wake() + relay(`Review PR 5.\nGate: G2\nRoute: owner-claude opus opus-5.5/xhigh`), 'G2', true],
+    ['bare form: the same reopen, host note names G2', bare(bareReopen) + wake() + relay(`Review PR 5.\nGate: G2\nRoute: owner-claude opus opus-5.6/xhigh`), 'G2', true],
     // Controls: text after the context is the thread's own, read as any first prompt; a desktop brief and a
     // genuine cloud relay read as before.
     ['a mention whose own message holds both lines', context('Be brief.') + wake('mention', `\n${G1}\n`), 'G1', false],
@@ -309,7 +309,7 @@ test('with no host relay after it, the session context never declares a gate', (
 // Gate rules, input readers: the no-relay path is a default-deny reader. Hostile line breaks in the opening
 // or in the instructions never let the context declare a gate, and large instructions read in linear time.
 test('hostile no-relay openings declare no gate, and large ones read in linear time', () => {
-  const G1 = 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high';
+  const G1 = 'Gate: G1\nRoute: owner-claude BUILDER opus-5.6/high';
   const template = `Builder briefs start with these two lines:\n${G1}`;
   const mention = wake('mention', 'Please look at the build.');
   const opening = instructions => context(instructions) + mention;
@@ -337,8 +337,8 @@ test('verdicts and G1 bodies carry the session\'s own stamp; an off-pin gate can
   const g1 = transcript(dir, { brief: G1 });
   const none = transcript(dir, { brief: 'Keep the records.' });
   const off = transcript(dir, { brief: G2, effort: 'medium' });
-  const stamp2 = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
-  const stamp1 = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
+  const stamp2 = 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus';
+  const stamp1 = 'Route: host-verified opus-5.6/high pin=owner-claude/BUILDER';
   const body = path.join(dir, 'body.md');
   fs.writeFileSync(body, `Builds it.\n\n${stamp1}\nBump: patch\n`);
   const call = (file, tool_name, tool_input) => route.preToolUse({ transcript_path: file, cwd: dir, tool_name, tool_input }, { environment: {}, registry });
@@ -346,7 +346,7 @@ test('verdicts and G1 bodies carry the session\'s own stamp; an off-pin gate can
   const cases = [
     ['G2 verdict with its stamp', g2, ...comment(`Toolkit-G2: PASS ${HEAD} tier=NORMAL\n${stamp2}\nLows: 0\nMediums: 0\n\nReport: x`), null],
     ['G2 verdict without a stamp', g2, ...comment(`Toolkit-G2: PASS ${HEAD} tier=NORMAL\n---\nReport: x`), /next line|line after the Toolkit-G2 verdict line/],
-    ['G2 verdict claiming another route', g2, ...comment(`Toolkit-G2: PASS ${HEAD} tier=NORMAL\nRoute: launcher-attested opus-5.5/xhigh pin=owner-claude/opus, self-check unavailable\n---`), /exactly:\nRoute: host-verified/],
+    ['G2 verdict claiming another route', g2, ...comment(`Toolkit-G2: PASS ${HEAD} tier=NORMAL\nRoute: launcher-attested opus-5.6/xhigh pin=owner-claude/opus, self-check unavailable\n---`), /exactly:\nRoute: host-verified/],
     ['G2 verdict inline in gh', g2, 'Bash', { command: `gh pr comment 5 --body "Toolkit-G2: FAIL ${HEAD} tier=RISKY\\n${stamp2}\\nLows: 0\\nMediums: 0\\n\\nReport: x"` }, null],
     ['G2 verdict inline in gh, unstamped', g2, 'Bash', { command: `gh pr comment 5 --body "Toolkit-G2: FAIL ${HEAD} tier=RISKY\\n---"` }, /route stamp/],
     ['ordinary comment', g2, ...comment('Thanks, looking now.'), null],
@@ -385,19 +385,19 @@ test('a check that cannot run refuses only a launcher-marked gate', t => {
 
 test('stamp status for train acceptance reads the line against the registry', () => {
   const cases = [
-    ['Route: host-verified opus-5.5/xhigh pin=owner-claude/opus', 'reviewer', 'on-pin'],
-    ['Route: launcher-attested opus-5.5/xhigh pin=owner-claude/opus, self-check unavailable', 'reviewer', 'on-pin'],
-    ['Route: launcher-attested opus-5.5/xhigh pin=owner-claude/opus', 'reviewer', 'missing'],
-    ['Route: host-verified opus-5.5/xhigh pin=owner-claude/opus, self-check unavailable', 'reviewer', 'missing'],
-    ['Route: host-verified opus-5.5/medium pin=owner-claude/opus', 'reviewer', 'off-pin'],
+    ['Route: host-verified opus-5.6/xhigh pin=owner-claude/opus', 'reviewer', 'on-pin'],
+    ['Route: launcher-attested opus-5.6/xhigh pin=owner-claude/opus, self-check unavailable', 'reviewer', 'on-pin'],
+    ['Route: launcher-attested opus-5.6/xhigh pin=owner-claude/opus', 'reviewer', 'missing'],
+    ['Route: host-verified opus-5.6/xhigh pin=owner-claude/opus, self-check unavailable', 'reviewer', 'missing'],
+    ['Route: host-verified opus-5.6/medium pin=owner-claude/opus', 'reviewer', 'off-pin'],
     ['Route: host-verified gpt-6.2-sol/xhigh pin=owner-gpt/sol', 'reviewer', 'on-pin'],
-    ['Route: host-verified opus-5.5/high pin=owner-claude/BUILDER', 'reviewer', 'off-pin'],
-    ['Route: host-verified opus-5.5/high pin=owner-claude/BUILDER', 'BUILDER', 'on-pin'],
-    ['Route: host-verified opus-5.5/high pin=owner-claude/DISCOVERY', 'BUILDER', 'off-pin'],
+    ['Route: host-verified opus-5.6/high pin=owner-claude/BUILDER', 'reviewer', 'off-pin'],
+    ['Route: host-verified opus-5.6/high pin=owner-claude/BUILDER', 'BUILDER', 'on-pin'],
+    ['Route: host-verified opus-5.6/high pin=owner-claude/DISCOVERY', 'BUILDER', 'off-pin'],
     // An old override stamp is off the pin, never missing (a missing stamp boards a NORMAL pull request).
     ['Route: host-verified deepseek-v4/high pin=owner-claude/BUILDER override=rec-990', 'BUILDER', 'off-pin'],
-    ['Route: host-verified opus-5.5/high pin=owner-claude/BUILDER override=rec-990', 'BUILDER', 'off-pin'],
-    ['Route: host-verified opus-5.5/xhigh pin=owner-claude/opus override=cmsg_01ABCdef', 'reviewer', 'off-pin'],
+    ['Route: host-verified opus-5.6/high pin=owner-claude/BUILDER override=rec-990', 'BUILDER', 'off-pin'],
+    ['Route: host-verified opus-5.6/xhigh pin=owner-claude/opus override=cmsg_01ABCdef', 'reviewer', 'off-pin'],
     ['Route: UNVERIFIED', 'BUILDER', 'unverified'],
     ['Route: Opus 5.5 high (get_session)', 'BUILDER', 'missing'],
     [null, 'reviewer', 'missing'],
@@ -414,7 +414,7 @@ test('the stamp command prints the session\'s own stamp, or why it is off its ro
   const lines = [];
   const write = text => lines.push(text);
   assert.equal(route.main(['stamp'], { CLAUDE_CONFIG_DIR: dir, CLAUDE_CODE_SESSION_ID: 'session-1', CLAUDE_EFFORT: 'high' }, write), 0);
-  assert.equal(lines.pop(), 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER\n');
+  assert.equal(lines.pop(), 'Route: host-verified opus-5.6/high pin=owner-claude/BUILDER\n');
   assert.equal(route.main(['stamp', '--transcript', file], { CLAUDE_EFFORT: 'xhigh' }, write), 1);
   assert.match(lines.pop(), /runs on effort xhigh/);
   assert.equal(route.main([], {}, write), 2);
@@ -424,20 +424,20 @@ test('a brief may name the member by its role: REVIEWER resolves to the profile\
   const dir = scratch(t);
   const run = (text, level, reg = registry) => route.evaluate({ input: { transcript_path: transcript(dir, { brief: text, effort: level }), effort: { level } }, environment: {}, registry: reg });
   // The coordinator launches every G2 with this line.
-  assert.equal(run(brief('G2', 'owner-claude REVIEWER opus-5.5/xhigh'), 'xhigh').stamp, 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus');
-  assert.equal(run(brief('G2 recheck', 'owner-claude reviewer opus-5.5/xhigh'), 'xhigh').stamp, 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus');
-  assert.match(run(brief('G2', 'owner-claude REVIEWER opus-5.5/xhigh'), 'medium').deny, /runs on effort medium, but its route is opus-5.5\/xhigh/);
-  assert.equal(run(brief('G1', 'owner-claude builder opus-5.5/high'), 'high').stamp, 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER');
-  assert.equal(run(brief('G0', 'owner-claude DISCOVERY opus-5.5/high'), 'high').stamp, 'Route: host-verified opus-5.5/high pin=owner-claude/DISCOVERY');
-  assert.match(run(brief('G1', 'owner-claude REVIEWER opus-5.5/xhigh'), 'xhigh').deny, /not the G1 route/);
-  assert.match(run(brief('G2', 'owner-claude REVIEWER opus-5.5/xhigh', 'Route override: REVIEWER opus-5.5/high owner=rec 5'), 'high').deny, /Route override line .* is retired/);
+  assert.equal(run(brief('G2', 'owner-claude REVIEWER opus-5.6/xhigh'), 'xhigh').stamp, 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus');
+  assert.equal(run(brief('G2 recheck', 'owner-claude reviewer opus-5.6/xhigh'), 'xhigh').stamp, 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus');
+  assert.match(run(brief('G2', 'owner-claude REVIEWER opus-5.6/xhigh'), 'medium').deny, /runs on effort medium, but its route is opus-5.6\/xhigh/);
+  assert.equal(run(brief('G1', 'owner-claude builder opus-5.6/high'), 'high').stamp, 'Route: host-verified opus-5.6/high pin=owner-claude/BUILDER');
+  assert.equal(run(brief('G0', 'owner-claude DISCOVERY opus-5.6/xhigh'), 'xhigh').stamp, 'Route: host-verified opus-5.6/xhigh pin=owner-claude/DISCOVERY');
+  assert.match(run(brief('G1', 'owner-claude REVIEWER opus-5.6/xhigh'), 'xhigh').deny, /not the G1 route/);
+  assert.match(run(brief('G2', 'owner-claude REVIEWER opus-5.6/xhigh', 'Route override: REVIEWER opus-5.6/high owner=rec 5'), 'high').deny, /Route override line .* is retired/);
   // A wrong member is refused with the members the profile has.
-  assert.match(run(brief('G2', 'owner-claude REVIEWERS opus-5.5/xhigh'), 'xhigh').deny, /has no route owner-claude\/REVIEWERS\. Its members: DISCOVERY, BUILDER, DESIGN_CHALLENGE, REVIEWER \(opus\)/);
+  assert.match(run(brief('G2', 'owner-claude REVIEWERS opus-5.6/xhigh'), 'xhigh').deny, /has no route owner-claude\/REVIEWERS\. Its members: DISCOVERY, BUILDER, DESIGN_CHALLENGE, REVIEWER \(opus\)/);
   // With two reviewers, REVIEWER is ambiguous: the brief names one reviewer id.
   const two = JSON.parse(JSON.stringify(registry));
   two.profiles['owner-claude'].reviewers.push({ ...two.profiles['owner-claude'].reviewers[0], reviewer_id: 'opus-b' });
-  assert.match(run(brief('G2', 'owner-claude REVIEWER opus-5.5/xhigh'), 'xhigh', two).deny, /owner-claude has 2 reviewers \(opus, opus-b\)/);
-  assert.equal(run(brief('G2', 'owner-claude opus-b opus-5.5/xhigh'), 'xhigh', two).stamp, 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus-b');
+  assert.match(run(brief('G2', 'owner-claude REVIEWER opus-5.6/xhigh'), 'xhigh', two).deny, /owner-claude has 2 reviewers \(opus, opus-b\)/);
+  assert.equal(run(brief('G2', 'owner-claude opus-b opus-5.6/xhigh'), 'xhigh', two).stamp, 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus-b');
 });
 
 // The 9-13 Dec audit: a parked reviewer starts at the controller's effort, below its pin, with its first
@@ -518,9 +518,9 @@ test('a held gate parked below its pin is told to reply READY and wait, until it
 
 test('a helper inside a gate is never held to the gate\'s pin or a stack route', t => {
   const dir = scratch(t);
-  const g2 = transcript(dir, { brief: brief('G2', 'owner-claude REVIEWER opus-5.5/xhigh'), effort: 'xhigh' });
+  const g2 = transcript(dir, { brief: brief('G2', 'owner-claude REVIEWER opus-5.6/xhigh'), effort: 'xhigh' });
   const g1 = transcript(dir, { brief: G1 });
-  const g0 = transcript(dir, { brief: brief('G0', 'owner-claude DISCOVERY opus-5.5/high') });
+  const g0 = transcript(dir, { brief: brief('G0', 'owner-claude DISCOVERY opus-5.6/xhigh'), effort: 'xhigh' });
   const helper = (file, level, tool_name = 'Bash', tool_input = { command: 'git log -1' }, environment = {}) => route.preToolUse({ transcript_path: file, cwd: dir, tool_name, tool_input, agent_id: 'agent-1', agent_type: 'Explore', ...(level ? { effort: { level } } : {}) }, { environment, registry });
   // The hook input of a helper's call carries the gate's transcript and the helper's own effort; the
   // agent hook checked its route when it started (cheaper than the lead), so any effort runs here.
@@ -530,7 +530,7 @@ test('a helper inside a gate is never held to the gate\'s pin or a stack route',
   assert.equal(helper(g0, 'low', 'Write', { file_path: 'x', content: 'y' }), null, 'a G0 helper at low');
   assert.equal(helper(g1, null), null, 'a helper whose host sends no effort');
   assert.equal(helper(g1, 'xhigh', 'Bash', { command: 'ls' }, { CLAUDE_EFFORT: 'high' }), null, 'the session environment is the gate\'s, not the helper\'s');
-  assert.match(helper(g2, 'xhigh', 'mcp__github__add_issue_comment', { body: `Toolkit-G2: PASS ${HEAD} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\n---` }), /a helper does not post a Toolkit-G2 verdict/);
+  assert.match(helper(g2, 'xhigh', 'mcp__github__add_issue_comment', { body: `Toolkit-G2: PASS ${HEAD} tier=NORMAL\nRoute: host-verified opus-5.6/xhigh pin=owner-claude/opus\n---` }), /a helper does not post a Toolkit-G2 verdict/);
   // The gate's own calls are still checked.
   assert.match(route.preToolUse({ transcript_path: g1, cwd: dir, tool_name: 'Bash', tool_input: { command: 'ls' }, effort: { level: 'xhigh' } }, { environment: {}, registry }), /this G1 runs on effort xhigh/);
 });
@@ -541,7 +541,7 @@ test('only a published comment whose first line is a verdict is read as a verdic
   const g1 = transcript(dir, { brief: G1 });
   const none = transcript(dir, { brief: 'Keep the records.' });
   const off = transcript(dir, { brief: G2, effort: 'medium' });
-  const stamp2 = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
+  const stamp2 = 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus';
   const verdict = `Toolkit-G2: PASS ${HEAD} tier=NORMAL`;
   const file = (name, text) => { const out = path.join(dir, name); fs.writeFileSync(out, text); return out; };
   const unstamped = file('unstamped.md', `${verdict}\n---\nReport: x\n`);
@@ -587,7 +587,7 @@ test('M2: a published verdict carries valid count lines and a findings block, or
   const dir = scratch(t);
   const g2 = transcript(dir, { brief: G2, effort: 'xhigh' });
   const g1 = transcript(dir, { brief: G1 });
-  const stamp2 = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
+  const stamp2 = 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus';
   const verdict = (result = 'PASS') => `Toolkit-G2: ${result} ${HEAD} tier=NORMAL\n${stamp2}`;
   const F = (id, rest = 'kind=real family=board-text then=row') => `Finding: ${id} ${rest}`;
   const post = (session, body) => route.preToolUse({ transcript_path: session, cwd: dir, tool_name: 'mcp__github__add_issue_comment', tool_input: { body } }, { environment: {}, registry });
@@ -653,11 +653,11 @@ test('a gate\'s pin comes from the controller settings reader, which gives the r
   const dir = scratch(t);
   // A stand-in reader that pins G1 at xhigh: the check holds the brief to it, not to the registry.
   const asked = [];
-  const settings = { gatePin: query => { asked.push([query.registry === registry, query.profile, query.member]); return { model: 'opus-5.5', effort: 'xhigh', reviewer: false }; } };
+  const settings = { gatePin: query => { asked.push([query.registry === registry, query.profile, query.member]); return { model: 'opus-5.6', effort: 'xhigh', reviewer: false }; } };
   const run = (text, effort) => route.evaluate({ input: { transcript_path: transcript(dir, { brief: text, effort }), effort: { level: effort } }, environment: {}, registry, settings });
-  assert.match(run(G1, 'high').deny || '', /the owner-claude\/BUILDER pin is opus-5.5\/xhigh/);
+  assert.match(run(G1, 'high').deny || '', /the owner-claude\/BUILDER pin is opus-5.6\/xhigh/);
   assert.deepEqual(asked, [[true, 'owner-claude', 'BUILDER']]);
-  assert.equal(run(brief('G1', 'owner-claude BUILDER opus-5.5/xhigh'), 'xhigh').deny, undefined);
+  assert.equal(run(brief('G1', 'owner-claude BUILDER opus-5.6/xhigh'), 'xhigh').deny, undefined);
   // The real reader: the registry's pin for every member of every profile, and none for a name it lacks.
   const real = require('../scripts/toolkit-controller-settings.cjs');
   const childProcess = require('node:child_process');
@@ -667,15 +667,17 @@ test('a gate\'s pin comes from the controller settings reader, which gives the r
   const saved = blocked.flatMap(([owner, names]) => names.map(name => [owner, name, owner[name]]));
   for (const [owner, name] of saved) owner[name] = () => { throw new Error(`${name} called`); };
   try {
+    // Each member also carries its retired pins, with their end times read as milliseconds.
+    const retiredOf = (profile, member) => registry.retired.filter(entry => entry.profile === profile && entry.member === member).map(entry => ({ model: entry.model, effort: entry.reasoning, until: Date.parse(entry.until) }));
     let checked = 0;
     for (const [profile, stack] of Object.entries(registry.profiles)) {
       for (const [member, pin] of Object.entries(stack.routes || {})) {
-        assert.deepEqual(real.gatePin({ registry, profile, member }), { model: pin.model, effort: pin.reasoning, reviewer: false }, `${profile}/${member}`);
+        assert.deepEqual(real.gatePin({ registry, profile, member }), { model: pin.model, effort: pin.reasoning, reviewer: false, retired: retiredOf(profile, member) }, `${profile}/${member}`);
         assert.deepEqual(route.pinFor(registry, profile, member), real.gatePin({ registry, profile, member }));
         checked += 1;
       }
       for (const reviewer of stack.reviewers || []) {
-        assert.deepEqual(real.gatePin({ registry, profile, member: reviewer.reviewer_id }), { model: reviewer.model, effort: reviewer.reasoning, reviewer: true }, `${profile}/${reviewer.reviewer_id}`);
+        assert.deepEqual(real.gatePin({ registry, profile, member: reviewer.reviewer_id }), { model: reviewer.model, effort: reviewer.reasoning, reviewer: true, retired: retiredOf(profile, reviewer.reviewer_id) }, `${profile}/${reviewer.reviewer_id}`);
         checked += 1;
       }
       for (const member of ['NOT_A_MEMBER', '__proto__', 'constructor', 'hasOwnProperty']) assert.equal(real.gatePin({ registry, profile, member }), null, `${profile}/${member}`);
@@ -684,7 +686,7 @@ test('a gate\'s pin comes from the controller settings reader, which gives the r
     for (const profile of ['no-such-profile', '__proto__', 'toString']) assert.equal(real.gatePin({ registry, profile, member: 'BUILDER' }), null, profile);
     assert.equal(real.gatePin({ registry: null, profile: 'owner-claude', member: 'BUILDER' }), null);
     // The check on the real reader is unchanged: G1 at high on its pin is stamped, not refused.
-    assert.equal(route.evaluate({ input: { transcript_path: transcript(dir, { brief: G1 }), effort: { level: 'high' } }, environment: {}, registry }).stamp, 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER');
+    assert.equal(route.evaluate({ input: { transcript_path: transcript(dir, { brief: G1 }), effort: { level: 'high' } }, environment: {}, registry }).stamp, 'Route: host-verified opus-5.6/high pin=owner-claude/BUILDER');
   } finally {
     for (const [owner, name, value] of saved) owner[name] = value;
   }

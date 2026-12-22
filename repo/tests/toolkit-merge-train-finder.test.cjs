@@ -14,8 +14,8 @@ const checkFacts = require('./support/check-facts.cjs');
 const sha = n => String(n).repeat(40).slice(0, 40);
 const at = minutes => new Date(Date.UTC(2026, 10, 15, 0, minutes)).toISOString();
 // Route stamps (toolkit-gate-route.cjs): the G2 one is the verdict's second line, the G1 one a body line.
-const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
-const G1_STAMP = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
+const G2_STAMP = 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus';
+const G1_STAMP = 'Route: host-verified opus-5.6/high pin=owner-claude/BUILDER';
 // The signed-in account the finder acts for (its --live `viewer`), which opens and reviews every pull
 // request here unless a test says otherwise.
 const ME = 'example-builder';
@@ -77,7 +77,7 @@ test('Pack changes stop at the body lines after them, so a train body never copi
     '<!-- AI-AGENT-TOOLKIT:programme-state:END STATE -->',
   ].join('\r\n');
   assert.deepEqual(finder.packChanges(body), ['9 CARD rows added; one changed:', '- `MERGE.card-agent-merge-question-task-auto-merge`: question shortened under 120 characters so the new length rule does not refuse it; what it tests is unchanged.']);
-  for (const stop of ['Route: host-verified opus-5.5/high pin=owner-claude/BUILDER', 'Tier: RISKY', 'Closes #12', '<!-- note -->']) {
+  for (const stop of ['Route: host-verified opus-5.6/high pin=owner-claude/BUILDER', 'Tier: RISKY', 'Closes #12', '<!-- note -->']) {
     assert.deepEqual(finder.packChanges(`## Pack changes\n\n- row-1: why\n${stop}\n- not this`), ['- row-1: why'], stop);
   }
 });
@@ -103,7 +103,7 @@ test('an edited verdict counts from its edit', () => {
 
 test('find writes the manifest of ready pull requests, oldest first, that build takes as it is', t => {
   const f = fixture(t);
-  const live = facts(f, [ready(3, { pull: { body: 'Three.\n\nRoute: launcher-attested opus-5.5/high pin=owner-claude/BUILDER, self-check unavailable\nBump: minor\nUAT: OWNER_TEST_NEEDED (try it)\nAgent UAT: PASSED (fresh chat on the branch)\n\nCloses #30\n\n## Pack changes\n\n- row-9: changed' } }), ready(2, { comments: [verdict(sha(2), { tier: 'RISKY' })] })]);
+  const live = facts(f, [ready(3, { pull: { body: 'Three.\n\nRoute: launcher-attested opus-5.6/high pin=owner-claude/BUILDER, self-check unavailable\nBump: minor\nUAT: OWNER_TEST_NEEDED (try it)\nAgent UAT: PASSED (fresh chat on the branch)\n\nCloses #30\n\n## Pack changes\n\n- row-9: changed' } }), ready(2, { comments: [verdict(sha(2), { tier: 'RISKY' })] })]);
   const { result, out } = find(f, live);
   assert.equal(result.written, true, JSON.stringify(result));
   const manifest = JSON.parse(fs.readFileSync(out, 'utf8'));
@@ -411,9 +411,9 @@ test('route stamps: an off-pin stamp never boards, and a RISKY pull request need
   const live = facts(f, [
     ready(1), ready(2, { comments: [verdict(sha(2), { tier: 'RISKY' })] }),
     // The 15 November miss: a G2 at medium effort against the xhigh pin.
-    ready(3, { comments: [verdict(sha(3), { route: 'Route: host-verified opus-5.5/medium pin=owner-claude/opus' })] }),
-    ready(4, { pull: { body: bodyWith(4, 'Route: host-verified opus-5.5/xhigh pin=owner-claude/BUILDER') } }),
-    ready(5, { comments: [verdict(sha(5), { route: 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER' })] }),
+    ready(3, { comments: [verdict(sha(3), { route: 'Route: host-verified opus-5.6/medium pin=owner-claude/opus' })] }),
+    ready(4, { pull: { body: bodyWith(4, 'Route: host-verified opus-5.6/xhigh pin=owner-claude/BUILDER') } }),
+    ready(5, { comments: [verdict(sha(5), { route: 'Route: host-verified opus-5.6/high pin=owner-claude/BUILDER' })] }),
     ready(6, { comments: [verdict(sha(6), { tier: 'RISKY', route: 'Route: UNVERIFIED' })] }),
     ready(7, { comments: [verdict(sha(7), { tier: 'RISKY', route: null })] }),
     ready(8, { comments: [verdict(sha(8), { tier: 'RISKY' })], pull: { body: bodyWith(8, null) } }),
@@ -422,12 +422,12 @@ test('route stamps: an off-pin stamp never boards, and a RISKY pull request need
     // A retired owner override stamp is off the pin, so a non-registry model never boards, NORMAL or RISKY.
     ready(11, { comments: [verdict(sha(11), { tier: 'RISKY' })], pull: { body: bodyWith(11, 'Route: host-verified deepseek-v4/high pin=owner-claude/BUILDER override=rec-990') } }),
     ready(13, { pull: { body: bodyWith(13, 'Route: host-verified deepseek-v4/high pin=owner-claude/BUILDER override=cmsg_FAKE123') } }),
-    ready(12, { comments: [verdict(sha(12), { route: 'Route: host-verified opus-5.5/xhigh' })] }),
+    ready(12, { comments: [verdict(sha(12), { route: 'Route: host-verified opus-5.6/xhigh' })] }),
   ]);
   const { result } = find(f, live);
   assert.deepEqual(result.ready, ['#1', '#2', '#9', '#12']);
   const reasons = Object.fromEntries(result.skipped.map(line => [line.split(':')[0], line.slice(line.indexOf(': ') + 2)]));
-  assert.match(reasons['#3'], /G2 route stamp is off the stack-registry pin: Route: host-verified opus-5.5\/medium/);
+  assert.match(reasons['#3'], /G2 route stamp is off the stack-registry pin: Route: host-verified opus-5.6\/medium/);
   assert.match(reasons['#4'], /G1 route stamp is off the stack-registry pin/);
   assert.match(reasons['#5'], /G2 route stamp is off the stack-registry pin/, 'a builder pin does not stand in for the reviewer');
   assert.match(reasons['#6'], /RISKY pull request needs a verified or launcher-attested G2 route stamp \(unverified\)/);

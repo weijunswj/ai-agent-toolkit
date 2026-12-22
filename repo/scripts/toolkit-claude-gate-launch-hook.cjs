@@ -22,7 +22,9 @@
 //                declares none. The brief is read as the started session reads its first prompt: the
 //                background, then the prompt.
 //   PostToolUse  after a gate start or proposal card, prints the next steps with the session id
-//                filled in: when the start runs below the pin, a READY-only first turn, then
+//                filled in: when this session runs another model than the pin's, a get_session check
+//                that the gate got the pin's model; when the start runs below the pin (a G0 or G2
+//                from a controller at high, for their xhigh pins), a READY-only first turn, then
 //                set_session_effort to the pin, then the go-ahead; and the record step
 //                (`programme.cjs assign`) for the brief's assignment. start_session caps an effort
 //                above the caller's own without an error, so a start that asks for more runs at the
@@ -145,6 +147,13 @@ function launchCheck(toolInput, { registry, callerEffort = null } = {}) {
   return launch;
 }
 
+// The model this session last ran on, from the newest assistant entry in its own transcript, or null.
+function callerModel(input) {
+  const file = input && typeof input.transcript_path === 'string' ? input.transcript_path : '';
+  if (!file) return null;
+  try { return gateRoute().readTranscript(file, { brief: false, served: true }).model || null; } catch { return null; }
+}
+
 function callerEffortOf(input, environment) {
   const level = input && input.effort && typeof input.effort === 'object' ? input.effort.level : null;
   return [level, environment.CLAUDE_EFFORT].find(value => typeof value === 'string' && value) || null;
@@ -196,6 +205,13 @@ function postToolUse(input, { environment = process.env, registry, governanceSta
     // The brief line that keeps a below-pin first turn quiet: with it the route check tells the session to
     // reply READY and wait; without it, to ask for a fresh launch.
     const firstTurn = decision.held ? 'its `First turn:` line holds it to READY' : `its brief has no \`${require('./toolkit-gate-brief.cjs').FIRST_TURN_LINE}\` line, so its route check tells it to ask for a fresh launch instead: put that line in every below-pin brief`;
+    // The failure it prevents: start_session ignores a model above the caller's own without an error, so a
+    // controller still on an older model (one started before a pin moved, such as Opus 5.5 to 5.6) may start
+    // a gate on its own model, which that gate's route check then refuses.
+    const own = session && !decision.cloud ? callerModel(input) : null;
+    if (own && gateRoute().registryModel(own) !== gateRoute().registryModel(pin.model)) {
+      steps.push(`this session runs ${gateRoute().registryModel(own)} and start_session may not start a session above its own model, so confirm with get_session that ${id} runs ${decision.model}; if it runs another, switch it with mcp__ccd_session_mgmt__set_session_model (session_id ${id}, model ${decision.model}) before the go-ahead.`);
+    }
     if (decision.effort && rank(decision.effort) < rank(pin.effort)) {
       steps.push(`its first turn runs at ${decision.effort}, below its ${pin.model}/${pin.effort} pin (start_session cannot go above this session's own effort), so its route check refuses its tools until the raise: let that first turn end (${firstTurn}), then call mcp__ccd_session_mgmt__set_session_effort with session_id ${id} and effort ${pin.effort}, confirm it with get_session, and only then send it the go-ahead.`);
     } else if (!decision.effort && !decision.cloud) {

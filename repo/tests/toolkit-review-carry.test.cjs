@@ -16,8 +16,8 @@ const checkFacts = require('./support/check-facts.cjs');
 
 const sha = n => String(n).repeat(40).slice(0, 40);
 const BASE = 'f'.repeat(40);
-const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
-const G1_STAMP = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
+const G2_STAMP = 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus';
+const G1_STAMP = 'Route: host-verified opus-5.6/high pin=owner-claude/BUILDER';
 const green = [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }];
 const verdict = (head, { result = 'PASS', tier = 'NORMAL', route = G2_STAMP, extra = '' } = {}) => ({
   body: `Toolkit-G2: ${result} ${head} tier=${tier}\n${route}\nLows: 0\nMediums: 0\n${extra}---\nReport: evidence/g2.md`, user: { login: 'weijunswj' }, author_association: 'OWNER', created_at: '2026-11-15T00:01:00Z', html_url: `https://example.test/c/${head.slice(0, 4)}`,
@@ -86,7 +86,7 @@ test('a body-only carry refuses a weaker UAT, a footer, red checks, a FAIL witho
 });
 
 test('a body-only carry still needs its G2 route stamp on the pin', t => {
-  const { ready, skipped } = judge(t, [entry(1, { comments: [verdict(sha(1), { result: 'FAIL', route: 'Route: host-verified opus-5.5/medium pin=owner-claude/opus', extra: 'Carry: body-only uat=NOT_REQUIRED\n' })] })]);
+  const { ready, skipped } = judge(t, [entry(1, { comments: [verdict(sha(1), { result: 'FAIL', route: 'Route: host-verified opus-5.6/medium pin=owner-claude/opus', extra: 'Carry: body-only uat=NOT_REQUIRED\n' })] })]);
   assert.deepEqual(ready, []);
   assert.match(skipped, /#1: its G2 route stamp is off the stack-registry pin/);
 });
@@ -205,12 +205,12 @@ test('the sync outputs the carry trusts are exactly the files the two syncs writ
 // ---- wording-only docs: one G2 at high ----
 
 test('a high-effort G2 stamp boards only a pull request of LIGHT .md files', t => {
-  const high = 'Route: host-verified opus-5.5/high pin=owner-claude/opus';
+  const high = 'Route: host-verified opus-5.6/high pin=owner-claude/opus';
   const { ready, skipped } = judge(t, [
     entry(1, { comments: [verdict(sha(1), { route: high })], files: ['repo/docs/guide.md', 'skills/x/README.md'] }),
     entry(2, { comments: [verdict(sha(2), { route: high })], files: ['repo/docs/guide.md', 'b.txt'] }),
     entry(3, { comments: [verdict(sha(3), { route: high })], files: ['AGENTS.md'] }),
-    entry(4, { comments: [verdict(sha(4), { route: 'Route: host-verified opus-5.5/medium pin=owner-claude/opus' })], files: ['repo/docs/guide.md'] }),
+    entry(4, { comments: [verdict(sha(4), { route: 'Route: host-verified opus-5.6/medium pin=owner-claude/opus' })], files: ['repo/docs/guide.md'] }),
   ]);
   assert.deepEqual(ready, ['#1'], skipped);
   assert.match(skipped, /#2: its G2 route stamp is off the stack-registry pin/);
@@ -270,7 +270,7 @@ test('a scripted carry still needs a clean title and body and an on-pin G1 stamp
   const { ready, skipped } = judge(t, [
     refresh(1, good, { pull: { body: `${body('NOT_REQUIRED (manifest-only redistribution)', 'none')}${footer}` } }),
     refresh(2, good, { pull: { title: `Refresh shard timings (${session})` } }),
-    refresh(3, good, { pull: { body: body('NOT_REQUIRED (manifest-only redistribution)', 'none').replace(G1_STAMP, 'Route: host-verified opus-5.5/medium pin=owner-claude/BUILDER') } }),
+    refresh(3, good, { pull: { body: body('NOT_REQUIRED (manifest-only redistribution)', 'none').replace(G1_STAMP, 'Route: host-verified opus-5.6/medium pin=owner-claude/BUILDER') } }),
     sync(4, ['skills/n8n-safety-router/n8n-safety-rules.md'], {}, { pull: { title: `Sync (${session})` } }),
     sync(5, ['skills/n8n-safety-router/n8n-safety-rules.md'], {}),
   ]);
