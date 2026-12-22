@@ -305,6 +305,11 @@ function settingsRows(reads) {
       }
     }
     else rules.unread.push({ name: on, why: unreadWhy(result.reason) });
+    // Another ruleset that still stops Dependabot is the owner's (or its organisation's) to change.
+    for (const entry of Array.isArray(result.blocked_by) ? result.blocked_by : []) {
+      rules.waiting.push(`${rulesets.blockerName(entry)} stops Dependabot updating its own pull requests, change by hand: leave ${rulesets.DEPENDABOT_BRANCHES} out of it`);
+      rules.where = WHERE.protection;
+    }
   };
   rulesetPart(reads.rulesetResult, { key: 'no-force-push', on: 'the no-force-push ruleset', missing: 'no ruleset blocks force pushes', change: `adds the "${rulesets.RULESET_NAME}" ruleset (every branch but Dependabot's own, no bypass)` });
   rulesetPart(reads.keepState, { key: 'keep-state', on: 'the ruleset that keeps the programme state branch', missing: 'no ruleset keeps the programme state branch', change: `adds the "${rulesets.KEEP_STATE_RULESET_NAME}" ruleset (that branch only, no deletion, no bypass)` });

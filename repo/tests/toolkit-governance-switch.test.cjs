@@ -87,7 +87,7 @@ async function run(ctx, argv, { interactive = false, answers = [], switchTranspo
     ...(appReader ? { appReader } : {}),
     ...(proposalTransport ? { proposalTransport, cloudWorkflows: () => ({ files: {}, warning: null }) } : {}),
     // Toolkit's rulesets on the fake GitHub: none to remove before a turn-off.
-    offRulesets: { list: () => ({ ok: true, rulesets: [] }), remove: () => ({ ok: true }) },
+    offRulesets: { list: () => ({ ok: true, dependabotRules: [], rulesets: [] }), remove: () => ({ ok: true }) },
   });
   const code = await cli.main(argv);
   return { code, out, err, asked };

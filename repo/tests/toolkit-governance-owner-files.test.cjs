@@ -212,6 +212,25 @@ test('the plain-text check and the Dependabot settings on the default branch are
   both(wanted, { [PLAIN.script]: `${wanted[PLAIN.script]}// a hand edit\n` }, ({ route, result, tree }) => { assert.equal(tree[PLAIN.script], wanted[PLAIN.script], route); assert.match(result.notes[0], /edited by hand/, route); });
 });
 
+test('a baseline at the path the plain-text settings name belongs to those settings, as the default one does', t => {
+  const OWN = 'ci/plain-text-baseline.json';
+  const wanted = wantedFiles(t);
+  delete wanted[PLAIN.baseline];
+  Object.assign(wanted, { [PLAIN.settings]: `${JSON.stringify({ baseline: OWN })}\n`, [OWN]: '{"allowed":[]}\n' });
+  const rows = [
+    [{}, [], []],
+    [{ [PLAIN.settings]: '{"rules":"ours"}\n' }, [PLAIN.settings, OWN], [keptNote(PLAIN.settings)]],
+    [{ [OWN]: '{"allowed":["ours"]}\n' }, [OWN], [keptNote(OWN)]],
+    [{ [PLAIN.script]: '// our own check\n' }, [PLAIN.settings, OWN, PLAIN.script, PLAIN.workflow], [`${PLAIN.script} is not a Toolkit copy, so it is left as it is and the plain-text check is not added around it; move it aside in a pull request first.`]],
+  ];
+  for (const [base, left, notes] of rows) {
+    both(wanted, base, ({ route, result, tree }) => {
+      assert.deepEqual(result.notes, notes, route);
+      for (const name of Object.keys(wanted).filter(file => file !== BINDING)) assert.equal(tree[name], left.includes(name) ? undefined : wanted[name], `${route}: ${name} with ${Object.keys(base)}`);
+    });
+  }
+});
+
 test('answering again rewrites what its own pull request added, except guard settings and files Toolkit did not write', t => {
   const wanted = wantedFiles(t);
   const branch = { ...wanted, [BINDING]: wanted[BINDING].replace('validate', 'other'), [PLAIN.settings]: '{"rules":"an earlier answer"}\n', '.github/dependabot.yml': 'version: 2 # an earlier answer\n', [CONFIG]: 'the owner\'s own\n', [AUTO]: 'name: pushed by the owner\n' };

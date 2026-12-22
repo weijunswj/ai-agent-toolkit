@@ -29,7 +29,7 @@ const OFF = { schema: 'toolkit.programme-binding.v2', repository: REPOSITORY, go
 // What the fake transport records for the one turn-off pull request (publishOff).
 const OFF_PR = 'off';
 // Toolkit's rulesets on the fake GitHub: none to remove.
-const NO_RULESETS = { list: () => ({ ok: true, rulesets: [] }), remove: () => ({ ok: true }) };
+const NO_RULESETS = { list: () => ({ ok: true, dependabotRules: [], rulesets: [] }), remove: () => ({ ok: true }) };
 
 function fixture(t, { governed = true } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-answer-routes-'));
@@ -172,7 +172,7 @@ test('write_stdin into an allowed shell, a chat with no hooks or a Terminal pane
       process.stderr.write = text => { err += text; return true; };
       const cli = new ToolkitGovernanceCli({ cwd: ${JSON.stringify(ctx.repo)}, stdout: { write: () => true },
         proposalTransport: { canWrite: () => true, list: () => listed, read: () => proposal, publishOff() { calls.push('off'); listed = [proposal]; return { number: 9, head: proposal.head, kept: [] }; } },
-        offRulesets: { list: () => ({ ok: true, rulesets: [] }), remove: () => ({ ok: true }) },
+        offRulesets: { list: () => ({ ok: true, dependabotRules: [], rulesets: [] }), remove: () => ({ ok: true }) },
         registryOptions: ${JSON.stringify(ctx.registryOptions)}, discoveryGh: () => ({ ok: false, reason: 'offline' }), refresh: () => ({ refreshed: false, error: 'offline' }), appReader: () => ({ ok: false }) });
       cli.main(['disable']).then(exit => { require('node:fs').writeFileSync(${JSON.stringify(resultFile)}, JSON.stringify({ exit, calls, err })); process.exit(0); });`;
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:CLAUDE|CODEX|AI_AGENT|TOOLKIT_HOST)/i.test(name)));
