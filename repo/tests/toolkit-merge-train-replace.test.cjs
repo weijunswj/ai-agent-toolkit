@@ -12,13 +12,14 @@ const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { PullRequestCalls } = require('../scripts/toolkit-merge-train-replace.cjs');
 const { fixture, built } = require('./support/merge-train-fixture.cjs');
+const { G2_STAMP } = require('./support/landing-facts.cjs');
 
 const ME = 'example-builder';
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const bodyOf = manifest => train.body(train.checkManifest(manifest));
 const pull = (number, ref, head, body = 'Change.\n\nUAT: NOT_REQUIRED (internal)\n', extra = {}) => ({ number, draft: false, user: { login: ME, type: 'User' }, base: { ref: 'main' },
   head: { ref, sha: head, repo: { full_name: 'example/repo' } }, body, ...extra });
-const pass = head => ({ body: `Toolkit-G2: PASS ${head} tier=NORMAL\nRoute: host-verified opus-5.6/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, user: { login: ME }, author_association: 'OWNER', created_at: '2026-12-22T10:00:00Z' });
+const pass = head => ({ body: `Toolkit-G2: PASS ${head} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0`, user: { login: ME }, author_association: 'OWNER', created_at: '2026-12-22T10:00:00Z' });
 
 // What close-replaced asks of GitHub, in memory: the pull requests' live state, and every write.
 class Calls {
