@@ -582,6 +582,22 @@ test('red-first (#1808 row 181): a free lane goes by the queue number alone', ()
   assert.equal(state.freeLanePick(parent, children, facts), 2);
 });
 
+// Wording for #1808 row 214 (INT-TK1808-19): a pick whose start was refused and is held (the safety check, or the
+// owner said No) is named neutrally, so the line stays true whichever held it.
+test('a free build slot whose start was refused names it as refused and held', () => {
+  const f = fixture([{ issue: 2 }, { issue: 3 }, { issue: 4 }]);
+  const { error, dir } = f.command(['attention'], { writer: null });
+  assert.equal(error, undefined, error?.message);
+  const cache = attentionCache.readCache(f.binding.repository, { attentionDir: path.join(dir, 'attention'), now: () => new Date(epoch).toISOString() });
+  const held = { id: 'held-1', kind: 'denied', gate: 'G1', assignment: 'g1-3-s1', title: 'G1 #3', brief: 'Gate: G1', at: epoch - 3600000 };
+  const cover = require(path.join(ROOT, 'repo/scripts/toolkit-claude-waiting-launches.cjs')).coverOf([], [held]);
+  const text = freeSlots({ repository: f.binding.repository, cache, landing: { read: true, open: [] }, cover, liveLanes: () => 3,
+    loadReport: builds => landingRoute.loadReport({ load: { count: builds.length, prs: [], builds: builds.map(entry => entry.issue) } }) }).items[0]?.text;
+  assert.match(text, /; the start of #3 was refused and is held/);
+  assert.doesNotMatch(text, /safety check/);
+  assert.deepEqual(slotsNamed(text), [2, 4]);
+});
+
 // #1808 row 201: lane homes are gone, so a borrowed-lane record an older Toolkit wrote names no lane. A pass drops it
 // once (the one-time cleanup in the sweep's task pass) and keeps the rest of the task's private state.
 test('a pass drops a borrowed-lane record an older Toolkit left, and nothing else', () => {
