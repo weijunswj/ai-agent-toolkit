@@ -44,7 +44,7 @@ function ownPrSteps() {
   return require('./programme-own-prs.cjs');
 }
 // The open pull requests' G2 verdicts, and the quiet limit's own rules.
-const openPrVerdicts = () => require('./programme-open-verdicts.cjs');
+const openPrVerdicts = () => new (require('./programme-open-verdicts.cjs').OpenVerdicts)({ reviewCap: require('./review-cap.cjs') });
 const quietRule = require('./programme-quiet.cjs');
 const { QUIET_HOURS } = quietRule;
 // Drift checks run in reconcile passes and child writes only.
@@ -3403,7 +3403,7 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
     // The tasks whose newest merged PR, as a pass read it, still says `UAT: OWNER_TEST_NEEDED` with nothing
     // settling it (issue -> PR number; owedMergedUat): the sign-off cell names that owner test.
     owedMerged: owedMerged instanceof Map ? owedMerged : new Map(),
-    // The pull request heads whose verdict nobody can be judged the writer of (authoredVerdicts, a bot's pull request).
+    // The pull request heads whose verdict nobody can be judged the writer of (OpenVerdicts byAuthor, a bot's pull request).
     unjudged: new Set((Array.isArray(verdicts) ? verdicts : []).filter(entry => entry.state === 'unjudged').map(entry => `${entry.number}:${entry.head}`)),
     // The code of a G2 verdict read the pass tried and failed, or null: a PASS cannot be told from one that
     // lists fixes, so its cell says the verdict was not read rather than draw a merge due. The code never shows on the page.
@@ -7710,7 +7710,7 @@ const excludedGraphPr = pr => Boolean(pr && (GRAPH_BOTS.has(pr.author) || pr.bra
 // part unread with the error's code, which holds or says so, and never reads as none.
 // With the controller's own GitHub login unread the read counts as unread (ACCOUNT_UNREAD), so the
 // landing and review findings it decides are held as they stand, never cleared (#1934). The board alone then reads
-// its verdicts another way (authoredVerdicts).
+// its verdicts another way (OpenVerdicts byAuthor).
 function readBoarding(reader, binding, open, now) {
   const account = reader.ownAccount();
   if (!account.known) throw new ProgrammeError('ACCOUNT_UNREAD', `Your GitHub login could not be read (${account.reason}), so no pull request's landing or review was judged.`);
@@ -7727,7 +7727,7 @@ function readBoardVerdicts({ reader, binding, now }) {
   try {
     const open = reader.graphPullRequests('open', () => {});
     if (!open.some(pr => !pr.draft)) return { verdicts: [], unread: null };
-    if (!reader.ownAccount().known) return { verdicts: openPrVerdicts().authoredVerdicts(reader, binding, open), unread: null };
+    if (!reader.ownAccount().known) return { verdicts: openPrVerdicts().byAuthor(reader, binding, open), unread: null };
     return { verdicts: readBoarding(reader, binding, open, now).verdicts || [], unread: null };
   } catch (error) {
     if (!error.code || error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error;
@@ -7760,7 +7760,7 @@ function readOpenPrFacts({ reader, binding, parent, docs, open, now }) {
   // stack; each alone where merge trains are off), only when a pull request could be ready (one open
   // and not a draft).
   if (open.some(pr => !pr.draft)) attempt(() => { facts.boarding = readBoarding(reader, binding, open, now); }, code => { facts.boarding = null; facts.boarding_unread = code; });
-  if (facts.boarding_unread === 'ACCOUNT_UNREAD') attempt(() => { facts.authored = openPrVerdicts().authoredVerdicts(reader, binding, open); }, code => { facts.boarding_unread = code; });
+  if (facts.boarding_unread === 'ACCOUNT_UNREAD') attempt(() => { facts.authored = openPrVerdicts().byAuthor(reader, binding, open); }, code => { facts.boarding_unread = code; });
   const unowned = open.length ? openPrRows({ open, parent, docs, now, account: reader.ownAccount() }).filter(row => !row.task && !row.elsewhere && !row.held).map(row => row.number) : [];
   if (unowned.length) {
     attempt(() => {
@@ -7837,7 +7837,7 @@ function boardingOf(read, open, required, now, options = {}) {
   const checksRunning = pr => [...requiredChecks().checkResults(pr.contexts, required.length ? required : null).values()].some(check => check.running);
   // Each open pull request's newest verdict at its current head (REVIEW_DUE, and FIX_DUE's verdict side).
   const reviewCap = require('./review-cap.cjs');
-  const verdicts = openPrVerdicts().openVerdicts(pulls, read, repository);
+  const verdicts = openPrVerdicts().at(pulls, read, repository);
   const reviewOf = number => verdicts.find(entry => entry.number === number);
   const agentUatMissing = agentUatReader();
   // Every head a writer's verdict names on each open pull request, its current head or an older one
