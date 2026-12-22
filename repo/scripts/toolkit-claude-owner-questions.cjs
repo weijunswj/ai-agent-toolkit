@@ -122,7 +122,10 @@ function promptContext(input, { governance = false, room = true, owedCheck, ...d
     const end = chatEnd(input, input.session_id);
     const turn = lastTurn(end, { atPrompt: true });
     const unkept = notKept(asksOf(turn), list);
-    return replyContext(input.prompt, list.open, { unread: list.unread, unkept, governance, blind: !turn.length });
+    const context = replyContext(input.prompt, list.open, { unread: list.unread, unkept, governance, blind: !turn.length });
+    // Not saved, it is only told once more.
+    try { questions.told(list.open.filter(entry => entry.shown && !entry.shown.told)); } catch { /* told again */ }
+    return context;
   } catch (error) { return unreadContext(`the list could not be read (${String(error?.code || error?.name || 'error').slice(0, 40)})`); }
 }
 

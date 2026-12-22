@@ -333,76 +333,6 @@ test('red-first (PR 2160 G2 M5, probe N10): a question with choices in another s
   assert.match(fx.prompt('A'), /"A" names no question and 2 are open/);
 });
 
-test('red-first (PR 2160 G2 L7): every shape that asks with choices and is not kept is said, and nothing else is', t => {
-  for (const [why, reply, asked] of [
-    ['no number', '**Which?**\n- **A. One:** x\n- **B. Two:** y'],
-    ['choices not nested', '1. **Question: Which?**\n- **A. One:** x\n- **B. Two:** y'],
-    ['text between', '1. **Question: Which?**\n\nText.\n   - **A. One:** x\n   - **B. Two:** y'],
-    ['on one line', '**Which?** A. One, B. Two'],
-    ['not bold', 'Which?\nA. x\nB. y'],
-    ['one choice', '1. **Question: Which?**\n   - **A. Only:** one'],
-    ['a letter out of order', '1. **Question: Which?**\n   - **A. One:** x\n   - **B. Two:** y\n   - **D. Four:** z'],
-    ['a box with one button', 'Built.', box('Which?', ['One'])],
-    ['a box with none', 'Built.', box('Which?', [])],
-  ]) {
-    const said = controller(t).end(reply, {}, asked || null);
-    assert.equal(said.outcome, 'QUESTION_NOT_KEPT', why);
-    assert.match(said.output.reason, /question "[^"]*Which\?[^"]*" was not kept/, why);
-  }
-  for (const [why, reply, asked] of [
-    ['the house format', STORE],
-    ['a box with two buttons', 'Built.', box('Which?', ['One', 'Two'])],
-    ['a box that runs an app action', 'Built.', box('Commit it?', [{ action: 'commit' }, 'Not now'])],
-    ['a question with no choices', '**Why now?** Because it is due.'],
-    ['choices that ask nothing', 'Two ways:\nA. x\nB. y'],
-    ['Toolkit\'s own card', '1. **Question: Merge o/r#5 at abcdef1?** A. Merge, B. Not now'],
-    ['fenced code', '```\n**Which?** A. One, B. Two\n```'],
-  ]) assert.notEqual(controller(t).end(reply, {}, asked || null).outcome, 'QUESTION_NOT_KEPT', why);
-  // One on the list already, shown in a Needs you list with its choices shortened, is kept.
-  const fx = controller(t);
-  fx.end(STORE);
-  assert.doesNotMatch(fx.end('**Needs you:**\n1. **Q1: Which store do we use?** A. Old; B. New').output?.reason || '', /was not kept/);
-});
-
-// The shapes controllers really used, the first four from replies the owner answered with a bare letter or was asked to.
-const UNMARKED = Object.freeze([
-  ['a title and "Reply A or B"', '**Needs you:**\n1. **The owner line:** it can show in one of two ways. Reply A or B.\n   - **A.** Show it at every turn end (my pick).\n   - **B.** Show it only after your own turns.', 'The owner line: it can show in one of two ways. Reply A or B.'],
-  ['choices inside a line', '1. **Row home:** Reply with which task should hold the row: **A.** #1807 (my pick), or **B.** #1005.', 'Row home: Reply with which task should hold the row:'],
-  ['small letters', '**Question: Add that line to the fix?**\n- **a. Yes (my pick).** x\n- **b. No.** y', 'Add that line to the fix?'],
-  ['letters in brackets', '**Waiting on you:**\n- Whether the removal lands before the sync run (A, my pick) or after it (B).', 'Whether the removal lands before the sync run (A, my pick) or after it (B).'],
-  ['one plain line', '1. Which region? A. Near; B. Far', 'Which region?'],
-  ['a Needs you list alone', '**Needs you:**\n1. **Choice of cards:**\n   - **A. Narrow the list:** x\n   - **B. Keep it:** y', 'Choice of cards:'],
-  ['only "Reply A"', 'Two ways to show it. Reply A or B.\n\nA. Every turn\nB. Your turns', 'Two ways to show it. Reply A or B.'],
-  ['only a pick mark', 'Two ways to show it:\n- A. Every turn (recommended)\n- B. Your turns', 'Two ways to show it:'],
-  ['letters that start at B', '1. **Question: Which region?**\n   - **B. Near:** x\n   - **C. Far:** y', 'Which region?'],
-  ['after another question', '**Why now?** It is due.\n\n1. **Region:** reply A or B.\n   - **A.** Near\n   - **B.** Far', 'Region: reply A or B.'],
-]);
-test('red-first (PR 2172 G2 M1): lettered choices ask with or without a question mark, in either case, and their letter never goes to another question', t => {
-  for (const [why, reply, question] of UNMARKED) {
-    const fx = controller(t);
-    fx.end(STORE);
-    const said = fx.end(reply);
-    assert.ok(said.output.reason.includes(`your question "${question}" was not kept`), `${why}: ${said.output.reason.slice(0, 400)}`);
-    assert.equal(said.output.reason.split('was not kept').length, 2, why);
-    assert.match(fx.prompt('A'), /"A" names no question and [23] are open/, why);
-  }
-  const asked = controller(t).end('Built.', {}, box('Reply A or B: A. Near, B. Far', ['Other']));
-  assert.equal(asked.outcome, 'QUESTION_NOT_KEPT', 'the box');
-  for (const [why, reply] of [
-    ['a list that asks nothing', 'Two ways:\n- **a.** x\n- **b.** y\n\nThe port is fixed (recommended).'],
-    ['letters in passing', '**Why now?** See appendix a. It is due.'],
-    ['choices named after a whole question', `${STORE}\n\nReply A. or B. here.`],
-    ['a Needs you list with no choices', '**Needs you:**\n1. **Restart the app:** it runs the new version then.'],
-    ['past a Needs you list', '**Needs you:**\n1. **Restart the app:** now.\n\n## Notes\nA. x\nB. y'],
-    ['fenced code', '```\nReply A or B.\nA. x (my pick)\nB. y\n```'],
-  ]) assert.notEqual(controller(t).end(reply).outcome, 'QUESTION_NOT_KEPT', why);
-  // The line the stop itself asks for shows one that is on the list.
-  const fx = controller(t);
-  fx.end(STORE);
-  assert.doesNotMatch(fx.end('**Needs you:**\n1. Q1: Which store do we use? A. The old one; B. A new one.').output?.reason || '', /was not kept/);
-  assert.match(fx.prompt('A'), /one question is open, so this letter answers it/);
-});
-
 test('red-first (PR 2160 G2 M3): a question in the box beside one in the reply is kept too', t => {
   const fx = controller(t);
   const both = fx.end(`Two things are open.\n\n${STORE}`, {}, box('Which fix first?', ['Parser', 'Docs']));
@@ -605,54 +535,6 @@ test('red-first (#1808 live case, 22 Dec 2026): a saved question asked under its
   assert.match(fx.end('1. **Question Q1: Which region?**\n   - **A. Near:** x.\n   - **B. Far:** y.').output.reason, /carries the label Q1, which is not its own\. It is kept as Q2/);
 });
 
-test('red-first (#1808 row 127): choices written "A, ..." and "B, ..." are told when the question is not kept', t => {
-  for (const [why, reply] of [
-    ['one per line', '**Needs you:**\n1. **Store:** which one do we keep?\n   - A, the old one (my pick)\n   - B, a new one'],
-    ['in one line', '1. **Store:** which one do we keep? A, the old one (my pick); B, a new one.'],
-  ]) {
-    const fx = controller(t);
-    fx.end(STORE.replace('Which store', 'Which port'));
-    const said = fx.end(reply);
-    assert.match(said.output.reason, /your question "Store: which one do we keep\?" was not kept/, why);
-    assert.equal(said.output.reason.split('was not kept').length, 2, why);
-    assert.match(fx.prompt('A'), NONE, why);
-  }
-  for (const reply of ['Plan A, B and C all pass. Which one ships first is yours?', 'Is it A, B or C?']) assert.notEqual(controller(t).end(reply).outcome, 'QUESTION_NOT_KEPT', reply);
-});
-
-test('red-first (#1808 row 128, PR 2172 G2 L4): ordinary text with (a, b), steps or an answer already given is not a question', t => {
-  for (const reply of [
-    'Does `cmp(a, b)` still hold? Yes: the tests pass.',
-    '**Needs you:**\n1. **Restart the app:** it loads `merge(a, b)` then.',
-    '**Needs you:**\n1. **Restart the app:**\n   a. Close it.\n   b. Open it.',
-    'Recorded: you picked A. Near (recommended), not B. Far.',
-  ]) {
-    const fx = controller(t);
-    fx.end(STORE);
-    const said = fx.end(reply);
-    assert.doesNotMatch(said.output?.reason || '', /was not kept/, reply);
-    if (!/Needs you/.test(reply)) assert.match(fx.prompt('A'), /one question is open, so this letter answers it/, reply);
-  }
-});
-
-test('red-first (#1808 row 129, PR 2172 G2 L5): choices in other letter styles are told once when the question is not kept', t => {
-  for (const [why, reply, question] of [
-    ['"Reply A to ... Reply B to ..."', '**Needs you:**\n1. **Pick A or B:** Reply A to nudge the builder (my pick). Reply B to take control back.', 'Pick A or B: Reply A to nudge the builder (my pick). Reply B to take control back.'],
-    ['"Option A:"', '**Which region?**\n- Option A: Near\n- Option B: Far', 'Which region?'],
-    ['"A:"', '**Which region?**\n- A: Near\n- B: Far', 'Which region?'],
-    ['"**A** - Near"', '**Which region?**\n- **A** - Near\n- **B** - Far', 'Which region?'],
-    ['a table', '**Which region?**\n\n| | |\n|---|---|\n| A | Near |\n| B | Far |', 'Which region?'],
-    ['a pick mark that goes on', 'Two ways to show it:\n- A. Every turn (my pick: cheaper)\n- B. Your turns', 'Two ways to show it:'],
-  ]) {
-    const fx = controller(t);
-    fx.end(STORE);
-    const said = fx.end(reply);
-    assert.ok(said.output?.reason?.includes(`your question "${question}" was not kept`), `${why}: ${said.output?.reason?.slice(0, 300)}`);
-    assert.equal(said.output.reason.split('was not kept').length, 2, why);
-    assert.match(fx.prompt('A'), NONE, why);
-  }
-});
-
 test('red-first (#1808 row 130, PR 2172 G2 L6): a listed question asked again in other words names the listed one and never says to add it', t => {
   const fx = controller(t);
   fx.end(STORE);
@@ -662,82 +544,275 @@ test('red-first (#1808 row 130, PR 2172 G2 L6): a listed question asked again in
   assert.equal(fx.question(['list']).text, `${STORE_LINE}\n`);
 });
 
-test('red-first (#1808 row 133): the global rules\' question shape is kept as asked', t => {
+// ---- one reading of a reply ----
+
+// Every phrase the reviews and rows of this task named, read in one place (questionsIn). With Q1 (STORE) open: what
+// the turn end tells the controller (`told`: the question it says was not kept, null, or KEPT for one that joins the
+// list), and where the owner's next bare "A" goes: held for none, or to Q1. In December 2026 three review rounds each
+// found new shapes that sent the letter to the wrong question; a new shape is a row here.
+const HELD = 'held';
+const TO_Q1 = 'Q1';
+const KEPT = 'kept';
+// Told, in whatever words name it.
+const ASKED = 'asked';
+const NEEDS = '**Needs you:**\n1. ';
+const PHRASES = Object.freeze([
+  // The question mark before, among, after and below the choices.
+  ['no number', '**Which?**\n- **A. One:** x\n- **B. Two:** y', 'Which?', HELD],
+  ['choices not nested', '1. **Question: Which?**\n- **A. One:** x\n- **B. Two:** y', 'Which?', HELD],
+  ['text between', '1. **Question: Which?**\n\nText.\n   - **A. One:** x\n   - **B. Two:** y', 'Which?', HELD],
+  ['bold, on one line', '**Which?** A. One, B. Two', 'Which?', HELD],
+  ['not bold', 'Which?\nA. x\nB. y', 'Which?', HELD],
+  ['one choice', '1. **Question: Which?**\n   - **A. Only:** one', 'Which?', HELD],
+  ['a letter out of order', '1. **Question: Which?**\n   - **A. One:** x\n   - **B. Two:** y\n   - **D. Four:** z', 'Which?', HELD],
+  ['letters that start at B', '1. **Question: Which region?**\n   - **B. Near:** x\n   - **C. Far:** y', 'Which region?', HELD],
+  ['choices numbered as well', '1. **Question: Which?**\n   1. **A. One (my pick):** x\n   2. **B. Two:** y', 'Which?', HELD],
+  ['one plain line', '1. Which region? A. Near; B. Far', 'Which region?', HELD],
+  ['the listed words, other choices', '**Which store do we use?** A. A new one, or B. The old one.', 'Which store do we use?', HELD],
+  ['"?" before', 'Which store? A. the old one or B. a new one.', 'Which store?', HELD],
+  ['"?" before, a bullet', '- Which store? A. the old one or B. a new one.', 'Which store?', HELD],
+  ['"?" before, on the list', `${NEEDS}**Store:** which one? A. the old one or B. a new one.`, 'Store: which one?', HELD],
+  ['"?" among', 'Which store, A. the old one? Or B. a new one?', 'Which store,', HELD],
+  ['"?" after (row 235)', 'Which store, A. the old one or B. a new one?', 'Which store,', HELD],
+  ['"?" after, no comma', 'Do we keep store A. the old one or B. a new one?', 'Do we keep store', HELD],
+  ['"?" after, a bullet', '- Which store, A. the old one or B. a new one?', 'Which store,', HELD],
+  ['"?" after a colon', 'Which one: A. Near or B. Far?', 'Which one:', HELD],
+  ['"?" after, in brackets', 'Do we ship now (A. yes, today) or wait (B. next week)?', 'Do we ship now (A. yes, today) or wait (B. next week)?', HELD],
+  ['"?" after, letters after the choices', 'Shall we keep the old one (A) or build a new one (B)?', 'Shall we keep the old one (A) or build a new one (B)?', HELD],
+  ['"?" after, "A)"', 'Which region do we use: A) Near, B) Far?', 'Which region do we use:', HELD],
+  ['"?" after, "A:"', 'Which store, A: the old one, or B: a new one?', 'Which store,', HELD],
+  ['"?" after, small letters', 'Which store, a) the old one or b) a new one?', 'Which store,', HELD],
+  ['"?" after, on the list', `${NEEDS}**Store:** A. the old one or B. a new one?`, 'Store:', HELD],
+  ['"?" after, letters after a verb', `${NEEDS}**Store:** keep A. the old one, or take B. a new one?`, 'Store: keep', HELD],
+  ['"?" after, a wrapped line', 'Which store do we use from now on, A. the old\none or B. a new one?', 'Which store do we use from now on,', HELD],
+  ['"?" after, one choice per line', 'Which store:\n- A. the old one, or\n- B. a new one?', 'Which store:', HELD],
+  ['"?" on the next line (row 240)', 'Two ways: A. the old one or B. a new one.\nWhich do you want?', 'Two ways:', HELD],
+  ['"?" in the next paragraph', 'Two ways: A. the old one or B. a new one.\n\nWhich do you want?', 'Two ways:', HELD],
+  ['a bold "?" in the next paragraph', 'Two ways: A. the old one or B. a new one.\n\n**Which do you want?**', 'Two ways:', HELD],
+  ['"?" below a list', 'Two ways:\n- A. the old one\n- B. a new one\n\nWhich do you want?', 'Two ways:', HELD],
+  // Asked without a question mark.
+  ['a title and "Reply A or B"', `${NEEDS}**The owner line:** it can show in one of two ways. Reply A or B.\n   - **A.** Show it at every turn end (my pick).\n   - **B.** Show it only after your own turns.`, 'The owner line: it can show in one of two ways. Reply A or B.', HELD],
+  ['choices inside a line', '1. **Row home:** Reply with which task should hold the row: **A.** #1807 (my pick), or **B.** #1005.', 'Row home: Reply with which task should hold the row:', HELD],
+  ['small letters', '**Question: Add that line to the fix?**\n- **a. Yes (my pick).** x\n- **b. No.** y', 'Add that line to the fix?', HELD],
+  ['letters in brackets', '**Waiting on you:**\n- Whether the removal lands before the sync run (A, my pick) or after it (B).', 'Whether the removal lands before the sync run (A, my pick) or after it (B).', HELD],
+  ['a Needs you list alone', `${NEEDS}**Choice of cards:**\n   - **A. Narrow the list:** x\n   - **B. Keep it:** y`, 'Choice of cards:', HELD],
+  ['only "Reply A"', 'Two ways to show it. Reply A or B.\n\nA. Every turn\nB. Your turns', 'Two ways to show it. Reply A or B.', HELD],
+  ['only a pick mark', 'Two ways to show it:\n- A. Every turn (recommended)\n- B. Your turns', 'Two ways to show it:', HELD],
+  ['a pick mark that goes on', 'Two ways to show it:\n- A. Every turn (my pick: cheaper)\n- B. Your turns', 'Two ways to show it:', HELD],
+  ['after another question', '**Why now?** It is due.\n\n1. **Region:** reply A or B.\n   - **A.** Near\n   - **B.** Far', 'Region: reply A or B.', HELD],
+  ['"Reply A to ... Reply B to ..."', `${NEEDS}**Pick A or B:** Reply A to nudge the builder (my pick). Reply B to take control back.`, 'Pick A or B: Reply A to nudge the builder (my pick). Reply B to take control back.', HELD],
+  ['"Reply A to ..., or B to ..."', '1. **Memory note:** Reply **A** to remove it, or **B** to keep it.', 'Memory note: Reply A to remove it, or B to keep it.', HELD],
+  ['on the list, letters after a verb', `${NEEDS}**Store:** keep A. the old one, or take B. a new one.`, 'Store: keep', HELD],
+  ['on the list, letters in brackets', `${NEEDS}**Order:** it lands before the sync run (A) or after it (B).`, 'Order: it lands before the sync run (A) or after it (B).', HELD],
+  // Other letter styles.
+  ['"A, ..." one per line', `${NEEDS}**Store:** which one do we keep?\n   - A, the old one (my pick)\n   - B, a new one`, 'Store: which one do we keep?', HELD],
+  ['"A, ..." in one line', '1. **Store:** which one do we keep? A, the old one (my pick); B, a new one.', 'Store: which one do we keep?', HELD],
+  ['"A, ..." on the list, one per line', `${NEEDS}**Store:** pick one.\n   - A, the old one\n   - B, a new one`, 'Store: pick one.', HELD],
+  ['"Option A:"', '**Which region?**\n- Option A: Near\n- Option B: Far', 'Which region?', HELD],
+  ['"Option A:" in one line', 'Option A: Near, or Option B: Far - which?', 'a question with lettered choices', HELD],
+  ['"A:"', '**Which region?**\n- A: Near\n- B: Far', 'Which region?', HELD],
+  ['"**A** - Near"', '**Which region?**\n- **A** - Near\n- **B** - Far', 'Which region?', HELD],
+  ['a table', '**Which region?**\n\n| | |\n|---|---|\n| A | Near |\n| B | Far |', 'Which region?', HELD],
+  // Lettered choices that ask nothing are not told, but may be what a letter answers (row 219).
+  ['a list with no "?" (row 219)', 'Pick one:\n- A. Near\n- B. Far', null, HELD],
+  ['plain lines with no "?"', 'Two ways:\nA. x\nB. y', null, HELD],
+  ['small letters with no "?"', 'Two ways:\n- **a.** x\n- **b.** y\n\nThe port is fixed (recommended).', null, HELD],
+  ['one line with no "?"', 'Two ways: A. near or B. far.', null, HELD],
+  ['a list past the Needs you list', `${NEEDS}**Restart the app:** now.\n\n## Notes\nA. x\nB. y`, null, HELD],
+  ['a check list', 'Checks:\n- A. Did it build? Yes.\n- B. Did it pass?', null, HELD],
+  // What the owner chose already is no choice; what the text asks besides it is.
+  ['a recap', 'Recorded: you picked A. Near (recommended), not B. Far.', null, TO_Q1],
+  ['two recaps', 'You picked A. Near for staging. They chose B. Far for prod.', null, TO_Q1],
+  ['a recap below a bold question', '**Why this one?**\n\nYou picked A. Near (recommended), not B. Far.', null, TO_Q1],
+  ['a recap, then a new "?"', 'Should we keep it? You picked A. Near last time, so A. Near or B. Far?', 'Should we keep it? You picked', HELD],
+  ['a recap, then a "?" on the list', `${NEEDS}**Region:** you chose A. Near for staging; for prod, A. Near or B. Far?`, 'Region: you chose', HELD],
+  ['a recap, then a pick mark (row 234)', 'You picked A. Near last time; this time A. Near (my pick) or B. Far.', 'You picked', HELD],
+  ['a recap, then "Reply A" (row 234)', 'You picked A. Near before. Reply A to keep A. Near, reply B for B. Far.', 'You picked', HELD],
+  ['a recap, then choices on the list (row 234)', `${NEEDS}**Region:** you chose A. Near for staging; for prod, A. Near or B. Far.`, 'Region: you chose', HELD],
+  ...[
+    ['a dash', 'You picked the old store - now the port: A. 8080 (my pick), B. 9090.'],
+    ['a colon', 'You picked the old store: now the port is A. 8080 (my pick), B. 9090.'],
+    ['a colon, then "Reply A"', 'You picked the old store: reply A for port 8080, reply B for 9090.'],
+    ['"so"', 'You picked the old store so for the port reply A for 8080, reply B for 9090.'],
+    ['"but"', 'You picked the old store but now the port: A. 8080 (my pick), B. 9090.'],
+    ['"and"', 'You picked the old store and the port is open: A. 8080 (my pick), B. 9090.'],
+    ['"and", then "Reply A"', 'You picked the old store and for the port reply A for 8080, reply B for 9090.'],
+    ['a line with no full stop, then "Reply A"', 'You picked the old store\nReply A to keep 8080, reply B to take 9090.'],
+    ['a line with no full stop, then a pick mark', 'You picked the old store\nNow the port: A. 8080 (my pick), B. 9090.'],
+  ].map(([why, reply]) => [`a recap, then an ask after ${why} (row 234)`, reply, ASKED, HELD]),
+  ['a recap with a colon after its verb', 'You picked: A. Near, not B. Far.', null, TO_Q1],
+  ['a recap with "and not"', 'You picked A. Near and not B. Far.', null, TO_Q1],
+  // Where it is unsure whether the words ask, the letter is held.
+  ['on the list: choose between', `${NEEDS}**Port:** choose between A. 8080 and B. 9090.`, null, HELD],
+  ['on the list: letters after the choices', `${NEEDS}**Port:** keep 8080 (A), take 9090 (B).`, null, HELD],
+  ['on the list: "or" far from B', `${NEEDS}**Port:** either stay with A. the old one, or we switch over to B. a new one.`, null, HELD],
+  ['a bold question, numbered facts, then choices', '**Which port do we use?**\n\n1. 8080 is free.\n2. 9090 is free too.\n\nPort A: 8080, or port B: 9090.', null, HELD],
+  ['a bold question, a heading, then choices in two lines', '**Which port do we use?**\n\n### Ports\n\nPort A: 8080 is free.\n\nPort B: 9090 is free.', null, HELD],
+  // A line that says a kept question again in plain words asks nothing new; any other line below one does.
+  ['the listed one, then an ELI5 line', `${STORE}\n\n**ELI5:** do we keep the old box (A) or buy a new box (B)?`, null, TO_Q1],
+  ['the listed one, then another question', `${STORE}\n\nWhich port, A. 8080 or B. 9090?`, 'Which port,', HELD],
+  ['an ELI5 line on its own', '**ELI5:** do we keep the old box (A) or buy a new box (B)?', ASKED, HELD],
+  ['a recap and a pick in one clause', 'You picked A. Near before but now choose A. Near (my pick), B. Far.', 'You picked', HELD],
+  // A letter that names a thing is no choice.
+  ['steps: a tab (row 233)', `${NEEDS}**Test:** open tab A. Then open tab B.`, null, HELD],
+  ['steps: a column (row 233)', `${NEEDS}**Test:** copy column A. Paste it into column B.`, null, HELD],
+  ['steps: "A)" (row 233)', `${NEEDS}**Test:** run step A) then step B) in the app.`, null, HELD],
+  ['steps: two things', `${NEEDS}**Test:** click button A. Wait for the list. Open menu B. Check it.`, null, HELD],
+  ['steps: a row of them', `${NEEDS}**Test:** run steps A), B) and C) in the app.`, null, HELD],
+  ['steps: letters in brackets', `${NEEDS}**Test:** open panel (A) on the left and panel (B) on the right.`, null, HELD],
+  ['steps: a question that asks for no letter', `${NEEDS}**Test:** open tab A. Then open tab B. Does it load?`, null, HELD],
+  ['steps: or', `${NEEDS}**Test:** open tab A. Then press Yes or No in tab B. Check it.`, null, HELD],
+  ['steps: "tap A, then tap B"', `${NEEDS}**Test:** tap A, then tap B.`, null, TO_Q1],
+  ['steps: checks', `${NEEDS}**Test:** run check A, then check B, then report back.`, null, TO_Q1],
+  ['steps: sections', `${NEEDS}**Test:** open the page at Section A: the top, then Section B: the bottom.`, null, TO_Q1],
+  ['steps: small letters', `${NEEDS}**Restart the app:**\n   a. Close it.\n   b. Open it.`, null, TO_Q1],
+  ['tabs in plain text', 'I opened tab A. Then I opened tab B.', null, TO_Q1],
+  ['a call', 'Does `cmp(a, b)` still hold? Yes: the tests pass.', null, TO_Q1],
+  ['a call on the list', `${NEEDS}**Restart the app:** it loads \`merge(a, b)\` then.`, null, TO_Q1],
+  ['names in passing', 'Plan A, B and C all pass. Which one ships first is yours?', null, TO_Q1],
+  ['letters with no words', 'Is it A, B or C?', null, TO_Q1],
+  ['an appendix', '**Why now?** See appendix a. It is due.', null, TO_Q1],
+  // Nothing lettered, or nothing to read.
+  ['a question with no choices', '**Why now?** Because it is due.', null, TO_Q1],
+  ['bold words with no choices', '**Which store is faster?** The old one, by far.', null, TO_Q1],
+  ['a Needs you list with no choices', `${NEEDS}**Restart the app:** it runs the new version then.`, null, TO_Q1],
+  ['fenced code', '```\n**Which?** A. One, B. Two\n```', null, TO_Q1],
+  ['fenced code with a cue', '```\nReply A or B.\nA. x (my pick)\nB. y\n```', null, TO_Q1],
+  // The listed question itself, and the shapes the list keeps.
+  ['the listed one, asked again', STORE, null, TO_Q1],
+  ['choices named after a whole question', `${STORE}\n\nReply A. or B. here.`, null, TO_Q1],
+  ['its letters named after it', `${STORE}\n\nReply (A) or (B).`, null, TO_Q1],
+  ['its choices named on their own', 'Two ways: A. the old one or B. a new one.', null, TO_Q1],
+  ['its choices named after it', `${STORE}\n\nIn short: A. The old one; B. A new one.`, null, TO_Q1],
+  ['the listed one, in one line', `${NEEDS}Q1: Which store do we use? A. The old one; B. A new one.`, null, TO_Q1],
+  ['the listed one, choices shortened', `${NEEDS}**Q1: Which store do we use?** A. Old; B. New`, null, TO_Q1],
+  ['the listed one, "?" after its choices', `${NEEDS}Q1: Which store do we use, A. The old one or B. A new one?`, null, TO_Q1],
+  ['choices not bold, no bullet', '1. **Which port do we use?**\n   A. The old one (my pick): it is simpler.\n   B. A new one: more work.', KEPT, HELD],
+  ['bold letters, no bullet', '1. **Question: Which port do we use?**\n   **A.** The old one (my pick): it is simpler.\n   **B.** A new one: more work.', KEPT, HELD],
+  ['a bullet, not bold', '1. **Which port do we use?**\n   - A. The old one - it is simpler.\n   - B. A new one - more work.', KEPT, HELD],
+  ['the number inside the bold, two questions', '**1. Which port do we use?**\n   - **A. The old one (my pick):** it is simpler.\n   - **B. A new one:** more work.\n\n**2. Which day?**\n   - **A. Today:** x\n   - **B. Monday:** y', KEPT, HELD],
+  ['the number inside the bold, no empty line before', 'Done.\n**1. Question: Which port do we use?**\n   - **A. The old one:** x\n   - **B. A new one:** y\n**2. Which day?**\n   - **A. Today:** x\n   - **B. Monday:** y', KEPT, HELD],
+  ['Toolkit\'s own card', '1. **Question: Merge o/r#5 at abcdef1?** A. Merge, B. Not now', null, HELD],
+]);
+test('red-first (#1808 rows 233, 234, 235 and 240; row 219 guarded): one reading decides which question is told as not kept and where a bare letter goes', async t => {
+  for (const [why, reply, told, letter] of PHRASES) await t.test(why, t => {
+    const fx = controller(t);
+    fx.end(STORE);
+    const reason = fx.end(reply).output?.reason || '';
+    if (told === null || told === KEPT) assert.doesNotMatch(reason, /was not kept/);
+    else {
+      assert.ok(reason.includes(told === ASKED ? '" was not kept' : `your question "${told}" was not kept`), reason.slice(0, 400) || 'nothing was told');
+      assert.equal(reason.split('was not kept').length, 2, 'told once');
+      assert.match(reason, /numbered, fully bold.* question add --text/);
+    }
+    if (told === KEPT) assert.match(fx.list(), /\nOpen question Q2: Which port do we use\? A\. The old one; B\. A new one\. /);
+    assert.match(fx.prompt('A'), letter === HELD ? NONE : /one question is open, so this letter answers it\. Q1 \("Which store do we use\?"\): A, The old one\./);
+  });
+});
+
+test('#1808: the app\'s box in a shape that is not kept is told, and a kept or app-run one is not', t => {
+  for (const [why, asked, told] of [
+    ['one button', box('Which?', ['One']), true],
+    ['none', box('Which?', []), true],
+    ['choices in its words', box('Reply A or B: A. Near, B. Far', ['Other']), true],
+    ['two buttons', box('Which?', ['One', 'Two']), false],
+    ['an app action', box('Commit it?', [{ action: 'commit' }, 'Not now']), false],
+  ]) assert.equal(controller(t).end('Built.', {}, asked).outcome === 'QUESTION_NOT_KEPT', told, why);
+});
+
+test('red-first (#1808 row 220): a listed question shown under its own label with changed choices is told once, without a stop, and its letter is held', t => {
+  const region = labels => ask('Which region?', labels).replace('Question:', 'Question Q1:');
+  const CHANGED = /Q1 \("Which region\?"\) was last shown with other choices \([^)]+\) than the list holds \(A\. Near; B\. Far\): .*close Q1 --because "<why>".* ask it again as a new question/;
+  for (const [why, reply, letter] of [
+    ['swapped', region(['Far', 'Near']), 'A'],
+    ['swapped and one more', region(['Far', 'Near', 'Both']), 'A'],
+    ['the new choice', region(['Near', 'Far', 'Both']), 'C'],
+    ['in one line', '**Needs you:**\n1. Q1: Which region? A. Far; B. Near.', 'A'],
+    ['turned round', region(['Not near', 'Far']), 'A'],
+    ['half the words', region(['Near', 'Far from the owner, by sea']).replace('Far from', 'Not so far from'), 'B'],
+  ]) {
+    const fx = controller(t);
+    fx.end(ask('Which region?', ['Near', 'Far']));
+    assert.equal(fx.end(reply).output?.decision, undefined, `${why}: no stop`);
+    const said = fx.prompt(`Q1 ${letter}`);
+    assert.match(said, CHANGED, why);
+    assert.doesNotMatch(said, /record the answer/, why);
+    // Told once, and the letter is still held after another turn, when that reply is no longer the last one.
+    assert.doesNotMatch(fx.prompt('thanks'), /other choices/, `${why}: told once`);
+    fx.end('.');
+    assert.match(fx.prompt(`Q1 ${letter}`), CHANGED, `${why}: a later letter`);
+  }
+  // One word put in another's place is another choice, however long the rest is.
+  for (const [was, now] of [
+    ['Start the second lane after the merge', 'Stop the second lane after the merge'],
+    ['Turn the check on for every repository', 'Turn the check off for every repository'],
+    ['Delete the branch after the merge', 'Delete the branch before the merge'],
+    ['Keep the old store for now', 'Drop the old store for now'],
+    ['Start the second lane once the merge is done and all of the checks on main are green', 'Stop the second lane once the merge is done and all of the checks on main are green'],
+    ['Move staging before production', 'Move production before staging'],
+  ]) {
+    const fx = controller(t);
+    fx.end(ask('What next?', [was, 'Leave it as it is']));
+    assert.equal(fx.end(ask('What next?', [now, 'Leave it as it is']).replace('Question:', 'Question Q1:')).output?.decision, undefined, `${now}: no stop`);
+    const said = fx.prompt('Q1 A');
+    assert.match(said, /was last shown with other choices .* Apply A to neither/, now);
+    assert.doesNotMatch(said, /record the answer/, now);
+  }
+  // The owner's next message says it whatever it is, also turns later, and showing the kept choices again settles it.
+  const fx = controller(t);
+  fx.end(ask('Which region?', ['Near', 'Far']));
+  fx.end(region(['Far', 'Near']));
+  fx.end('.');
+  assert.match(fx.prompt('thanks'), CHANGED);
+  fx.end(region(['Near', 'Far']));
+  assert.match(fx.prompt('Q1 A'), /Q1 \("Which region\?"\): A, Near\./);
+  // The turn end did not run: the chat's last turn says it.
+  fx.says(region(['Far', 'Near']));
+  assert.match(fx.prompt('Q1 A'), CHANGED);
+  // Controls: a letter whose choice did not change, and choices only shortened or reworded.
+  fx.end(region(['Near', 'Far', 'Both']));
+  assert.match(fx.prompt('Q1 B'), /Q1 \("Which region\?"\): B, Far\./);
+  const same = controller(t);
+  same.end(ask('Which store do we use?', ['The old one, on port 5', 'A new one']));
+  for (const labels of [['Old', 'New'], ['The old one on port 5, which is no extra work', 'A new one'], ['Keep the old one, on port 5', 'Build a new one']]) {
+    same.end(ask('Which store do we use?', labels).replace('Question:', 'Question Q1:'));
+    assert.match(same.prompt('Q1 A'), /Q1 \("Which store do we use\?"\): A, The old one, on port 5\./, labels.join());
+  }
+});
+
+test('red-first (#1808 row 221): only the Needs you section names a question on that list', t => {
+  const over = '**Needs you:**\n1. **Test:** open the page.';
   for (const [why, reply] of [
-    ['choices not bold, no bullet', '1. **Which store do we use?**\n   A. The old one (my pick): it is simpler.\n   B. A new one: more work.'],
-    ['bold letters, no bullet', '1. **Question: Which store do we use?**\n   **A.** The old one (my pick): it is simpler.\n   **B.** A new one: more work.'],
-    ['a bullet, not bold', '1. **Which store do we use?**\n   - A. The old one - it is simpler.\n   - B. A new one - more work.'],
-  ]) {
-    const fx = controller(t);
-    const said = fx.end(reply);
-    assert.equal(said.output, null, `${why}: ${said.output?.reason?.slice(0, 300)}`);
-    assert.equal(fx.list(), `${STORE_LINE}\n`, why);
-  }
-});
-
-// ---- PR 2275 G2 round 1 ----
-
-test('red-first (PR 2275 G2 M1): a line that recaps a choice and asks a new one is still told, and its letter goes to no other question', t => {
-  for (const reply of [
-    'Should we keep it? You picked A. Near last time, so A. Near or B. Far?',
-    '**Needs you:**\n1. **Region:** you chose A. Near for staging; for prod, A. Near or B. Far?',
+    ['a status line above it', `Status: Q1: Which store do we use? is still open.\n\n${over}`],
+    ['a section below it', `${over}\n\n## Notes\nQ1: Which store do we use? is still open.`],
+    ['shown whole above it', `Q1: Which store do we use? A. The old one; B. A new one.\n\n${over}`],
   ]) {
     const fx = controller(t);
     fx.end(STORE);
     const said = fx.end(reply);
-    assert.equal(said.output?.reason?.split('was not kept').length, 2, `${reply}: ${said.output?.reason?.slice(0, 300)}`);
-    assert.match(fx.prompt('A'), NONE, reply);
+    assert.equal(said.outcome, 'QUESTION_DROPPED', why);
+    assert.match(said.output.reason, /your Needs you list left out Q1/, why);
   }
-  // Control (row 128): a recap that asks nothing stays silent.
-  const fx = controller(t);
-  fx.end(STORE);
-  assert.equal(fx.end('Recorded: you picked A. Near (recommended), not B. Far.').outcome, 'REMINDED');
-  assert.match(fx.prompt('A'), /one question is open, so this letter answers it/);
-});
-
-test('red-first (PR 2275 G2 L1): plain steps under Needs you that name A and B in passing ask nothing', t => {
-  for (const step of ['tap A, then tap B.', 'run check A, then check B, then report back.', 'open the page at Section A: the top, then Section B: the bottom.']) {
-    const said = controller(t).end(`**Needs you:**\n1. **Test:** ${step}`);
-    assert.deepEqual(said, { outcome: 'NOTHING_OWED', output: null }, step);
-  }
-  // Controls: the same letter styles with a question mark, or one per line, are still choices.
-  assert.equal(controller(t).end('**Needs you:**\n1. **Store:** which one do we keep? A, the old one; B, a new one.').outcome, 'QUESTION_NOT_KEPT');
-  assert.equal(controller(t).end('**Needs you:**\n1. **Store:** pick one.\n   - A, the old one\n   - B, a new one').outcome, 'QUESTION_NOT_KEPT');
-});
-
-test('red-first (PR 2275 G2 M3): a question whose "?" comes after its lettered choices holds a bare letter', t => {
-  for (const reply of [
-    'Which store, A. the old one or B. a new one?',
-    'Which one: A. Near or B. Far?',
-    'Do we ship now (A. yes, today) or wait (B. next week)?',
-    'Which region do we use: A) Near, B) Far?',
+  for (const [why, reply, asked] of [
+    ['named on it', `${over}\n2. **Q1: Which store do we use?** still open.`],
+    ['asked again on it without its label', `**Needs you:**\n${STORE}`],
+    ['asked again in the box', over, box('Which store do we use?', ['The old one', 'A new one'])],
   ]) {
     const fx = controller(t);
     fx.end(STORE);
-    fx.end(reply);
-    assert.match(fx.prompt('A'), NONE, reply);
+    assert.doesNotMatch(fx.end(reply, {}, asked || null).output?.reason || '', /left out/, why);
   }
 });
 
-test('a letter never goes to another question, wherever the "?" sits around the choices', t => {
-  for (const reply of [
-    'Which store? A. the old one or B. a new one.',
-    'Which store, A. the old one or B. a new one?',
-    'Which store, A. the old one? Or B. a new one?',
-    '- Which store? A. the old one or B. a new one.',
-    '- Which store, A. the old one or B. a new one?',
-    '**Needs you:**\n1. **Store:** which one? A. the old one or B. a new one.',
-    '**Needs you:**\n1. **Store:** A. the old one or B. a new one?',
-    '**Needs you:**\n1. **Store:** keep A. the old one, or take B. a new one?',
-  ]) {
-    const fx = controller(t);
-    fx.end(STORE);
-    fx.end(reply);
-    assert.match(fx.prompt('A'), NONE, reply);
-  }
-  // Control: bold words with no choices ask nothing, so the letter still answers the one open question.
+test('red-first (#1808 row 222): a pick mark inside a choice changes nothing: the question is one, and is seen whole', t => {
+  const choices = '\n   - **A.** Yes, close it after the merge **(my pick)**. A queued train reruns its checks.\n   - **B.** No, keep it open.';
   const fx = controller(t);
-  fx.end(STORE);
-  fx.end('**Which store is faster?** The old one, by far.');
-  assert.match(fx.prompt('A'), /one question is open, so this letter answers it/);
+  fx.end(`1. **Question: Close the old task?**${choices}`);
+  assert.deepEqual(shown(fx.end(`**Needs you:**\n1. **Question Q1: Close the old task?**${choices}`)), []);
+  assert.deepEqual(shown(fx.end('**Needs you:**\n1. **Q1: Close the old task?** A. Yes, close it after the merge. A queued train reruns its checks (my pick); B. No, keep it open.')), [], 'the mark elsewhere');
+  // Saved by hand with the mark in the choice, then asked without it.
+  const saved = controller(t);
+  saved.question(['add', '--text', 'Close the old task?', '--option', 'Yes, close it (my pick)', '--option', 'No']);
+  assert.equal(saved.end(ask('Close the old task?', ['Yes, close it', 'No'])).output, null);
+  assert.match(saved.list(), /^Open question Q1: [^\n]+\n$/, 'one question');
 });

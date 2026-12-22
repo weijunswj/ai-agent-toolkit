@@ -1060,8 +1060,6 @@ test('reconciliation rejects every unrelated command flag before mutation', () =
     ['--enable-update-reports'],
     ['--disable-update-reports'],
     ['--update-report-retention-days', '1'],
-    ['--enable-update-report-open'],
-    ['--disable-update-report-open'],
     ['--enable-codex-plugin-auto-refresh'],
     ['--disable-codex-plugin-auto-refresh'],
     ['--suppress-update-report'],
@@ -3156,21 +3154,16 @@ test('update report opening is Windows-only notepad and rejects non-report paths
   }).ok, false);
 });
 
-test('legacy update-report open flags retain failure-only behavior', () => {
+// Removal guard for task 1047 (old flags removed); delete it in that task's last pull request.
+test('the removed update-report open flags are refused and write nothing', () => {
   const root = tmpRoot();
   const hub = path.join(root, 'hub', 'current');
-  let result = run(['--hub', hub, '--enable-update-report-open', '--write'], {
-    env: isolatedHomeEnv(root)
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(readJson(path.join(hub, 'state.json')).update_report_open_enabled, false);
-  assert.equal(readJson(path.join(hub, 'state.json')).update_report_open_behavior, 'action-required-only');
-
-  result = run(['--hub', hub, '--disable-update-report-open', '--write'], {
-    env: isolatedHomeEnv(root)
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(readJson(path.join(hub, 'state.json')).update_report_open_enabled, false);
+  for (const flag of ['--enable-update-report-open', '--disable-update-report-open']) {
+    const result = run(['--hub', hub, flag, '--write'], { env: isolatedHomeEnv(root) });
+    assert.notEqual(result.status, 0, flag);
+    assert.match(result.stderr, new RegExp(`Unknown argument: ${flag}\\. Run the bridge with --help for the options to use instead`));
+    assert.equal(fs.existsSync(path.join(hub, 'state.json')), false, flag);
+  }
 });
 
 test('legacy persisted all-report opening migrates while retention is preserved', () => {

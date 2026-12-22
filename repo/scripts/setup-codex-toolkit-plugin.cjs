@@ -49,7 +49,6 @@ const CACHE_FINGERPRINT_PATHS = [
   "repo/controller/roles-and-routes.md",
   "repo/controller/gates.md",
   "repo/controller/evidence-and-finish.md",
-  "repo/ARCHITECTURE.md",
   '.codex-plugin/plugin.json',
   '.codex-plugin/hooks/hooks.json',
   'repo/scripts/codex-delegation-backup.cjs',

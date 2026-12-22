@@ -200,7 +200,7 @@ test('a setup run records its own app\'s setup rows as seen and clears only that
   assert.equal(readJson(path.join(hub, 'state.json')).setup_rows_seen, null);
   // Setup passes its own app on every run that writes its preferences.
   const setup = fs.readFileSync(path.join(repoRoot, 'repo', 'scripts', 'setup-toolkit-core.cjs'), 'utf8');
-  assert.equal(setup.split("const reportArgs = ['--disable-update-report-open', '--setup-rows-seen', host];").length - 1, 2);
+  assert.equal(setup.split("const reportArgs = ['--setup-rows-seen', host];").length - 1, 2);
 });
 
 test('the update notice lists the changelog titles between the versions and the global rules and new-session lines', () => {
