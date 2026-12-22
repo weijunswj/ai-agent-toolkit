@@ -268,7 +268,7 @@ function lanesOf(value) {
     if (!Array.isArray(value.working) || value.working.length > BUILDER_LIMIT) return null;
     working = [];
     for (const entry of value.working) {
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !/^[0-9a-f]{32}$/.test(String(entry.session)) || !(entry.queue === undefined || entry.queue === null || positive(entry.queue))
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !/^[0-9a-f]{32}$/.test(String(entry.session)) || !(entry.queue === undefined || entry.queue === null || entry.queue === 0 || positive(entry.queue))
         || working.some(other => other.issue === entry.issue && other.session === entry.session)) return null;
       working.push({ issue: entry.issue, session: entry.session, queue: entry.queue ?? null });
     }

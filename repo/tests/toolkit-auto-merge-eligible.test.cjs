@@ -1180,6 +1180,50 @@ test('held packages are read in other lock files too: a Cargo block names its pa
   assert.deepEqual(eligible.eligibilityOf(repo.root, base, other), { eligible: true, reasons: [] }, 'log is not held');
 });
 
+// #1807 row 102 (PR 2250 G2 L1). Red before: a held typing-extensions spelt typing_extensions in requirements.txt
+// merged on the standing answer. Python reads a name with each run of -, _ and . as one -, in any letter case.
+test('a held Python package is read in its normalised form, however the file or the hold spells it', t => {
+  const files = (spelt, version, other = '0.9.0') => ({ 'requirements.txt': `${spelt}==${version}\ntyping-inspect==${other}\n`, 'pyproject.toml': `[project]\nname = "fixture"\ndependencies = [\n  "${spelt}>=${version}",\n]\n` });
+  // The pull request's own shape, through git.
+  const repo = gitRepo(t, 'held-python');
+  const base = repo.commit({ [BINDING]: held(['typing-extensions']), ...files('typing_extensions', '4.7.0') }, 'base');
+  const bump = repo.commit(files('typing_extensions', '4.8.0'), 'bump typing_extensions');
+  assert.deepEqual(eligible.eligibilityOf(repo.root, base, bump), { eligible: false, reasons: [heldReason('pyproject.toml', 'typing-extensions'), heldReason('requirements.txt', 'typing-extensions')] });
+  repo.reset(base);
+  const other = repo.commit(files('typing_extensions', '4.7.0', '0.9.1'), 'bump typing-inspect');
+  assert.deepEqual(eligible.eligibilityOf(repo.root, base, other), { eligible: true, reasons: [] }, 'typing-inspect is not it');
+  // Every other spelling, on both sides, read by the same check on the same two texts.
+  const read = (hold, before, after, file) => eligible.heldUpdates([file], { lists: [held([hold])], ends: () => [before[file], after[file]], changedLines: () => [[0], [0]] });
+  for (const [hold, spelt] of [['typing-extensions', 'Typing.Extensions'], ['typing_extensions', 'typing-extensions'], ['Typing.Extensions', 'typing__extensions'], ['zope.interface', 'Zope_Interface']]) {
+    assert.deepEqual(read(hold, files(spelt, '4.7.0'), files(spelt, '4.8.0'), 'requirements.txt'), [heldReason('requirements.txt', hold.toLowerCase())], `${hold} held, ${spelt} written`);
+    assert.deepEqual(read(hold, files(`${spelt}-x`, '4.7.0'), files(`${spelt}-x`, '4.8.0'), 'requirements.txt'), [], `${hold} held, ${spelt}-x is another package`);
+  }
+  // An npm name keeps its own spelling: acorn_walk is not acorn-walk there.
+  const npmFiles = name => ({ 'package.json': `{\n  "${name}": "8.3.5"\n}\n` });
+  assert.deepEqual(eligible.heldUpdates(['package.json'], { lists: [held(['acorn-walk'])], ends: () => [npmFiles('acorn_walk')['package.json'], npmFiles('acorn_walk')['package.json'].replace('8.3.5', '8.3.6')], changedLines: () => [[1], [1]] }), []);
+});
+
+// #1807 row 103 (PR 2250 G2 L2). Red before: a name written with string escapes ("\u0061corn") was not read as acorn.
+test('a held package name written with string escapes is read as the name it stands for', t => {
+  const repo = gitRepo(t, 'held-escaped');
+  const escaped = (acorn, walk = '8.3.4') => `{\n  "name": "fixture",\n  "devDependencies": {\n    "\\u0061corn": "${acorn}",\n    "\\u0061corn-walk": "${walk}",\n    "\\x61corn\\/x": "1.0.0"\n  }\n}\n`;
+  const base = repo.commit({ [BINDING]: held(['acorn']), 'package.json': escaped('8.19.0') }, 'base');
+  const bump = repo.commit({ 'package.json': escaped('8.19.2') }, 'bump acorn');
+  assert.deepEqual(eligible.eligibilityOf(repo.root, base, bump), { eligible: false, reasons: [heldReason('package.json', 'acorn')] });
+  repo.reset(base);
+  const walk = repo.commit({ 'package.json': escaped('8.19.0', '8.3.5') }, 'bump acorn-walk');
+  assert.deepEqual(eligible.eligibilityOf(repo.root, base, walk), { eligible: true, reasons: [] }, 'acorn-walk is not acorn');
+  // In a lock file the key line names the entry above a changed version, escaped as well.
+  repo.reset(base);
+  const lockEscaped = version => lock({ acorn: version }, { resolved: false }).replace('"node_modules/acorn"', '"node_modules/\\u0061\\u0063orn"');
+  const start = repo.commit({ 'package-lock.json': lockEscaped('8.19.0') }, 'escaped lock');
+  const locked = repo.commit({ 'package-lock.json': lockEscaped('8.19.2') }, 'bump escaped lock');
+  assert.deepEqual(eligible.eligibilityOf(repo.root, start, locked), { eligible: false, reasons: [heldReason('package-lock.json', 'acorn')] });
+  // A backslash before a letter stays as written, so a Windows path that names the package still does.
+  const docker = version => `FROM node:22\nCOPY .\\acorn-${version} C:\\app\\acorn\n`;
+  assert.deepEqual(eligible.heldUpdates(['Dockerfile'], { lists: [held(['acorn'])], ends: () => [docker('1'), docker('2')], changedLines: () => [[1], [1]] }), [heldReason('Dockerfile', 'acorn')]);
+});
+
 test('the CLI says a held package update waits, naming the package', t => {
   const repo = gitRepo(t, 'held-cli');
   const base = repo.commit({ [BINDING]: held(['acorn']), ...npm() }, 'base');

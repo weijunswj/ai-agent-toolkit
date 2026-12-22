@@ -22,14 +22,15 @@ const { BLOCKER_PARTS_READERS_SINCE, readersReady } = require('./programme-reade
 const ROW_WORDS = /\brows? ((?:[1-9][0-9]{0,3})(?:(?:, | and |, and )[1-9][0-9]{0,3})*)\b/gi;
 
 // The rows of a page a text names: by number after the word row, or by their whole label when it is more than one plain
-// word (`PR 2207 G2 L1`, `Audit rows`), each as the id the row form takes.
+// word (`PR 2207 G2 L1`, `Audit rows`), each as the id the row form takes: null for a row that has neither (no number
+// on its page yet, and no bold label), which no blocker can name.
 function rowsNamed(text, page) {
   const numbers = new Set([...text.matchAll(ROW_WORDS)].flatMap(match => match[1].match(/[0-9]+/g).map(Number)));
   const words = ` ${text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
   return page.rows.filter(row => {
     const label = String(row.label || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
     return numbers.has(row.id) || (/ |[0-9]/.test(label) && words.includes(` ${label} `));
-  }).map(row => (page.numbered ? row.id : null) ?? String(row.label || '').replace(/:$/, ''));
+  }).map(row => (page.numbered ? row.id : null) ?? (row.label ? String(row.label).replace(/:$/, '') : null));
 }
 
 class BlockerWrite {
@@ -82,9 +83,11 @@ class BlockerWrite {
     const whole = 'when the whole task must close first, say why without naming a row';
     const form = id => `\`task #${wait.target} row ${id}: ...\``;
     // Each form offered is one this command would take: the row reads open by that name.
-    const open = named.filter(id => blockerWait(`task #${wait.target} row ${id}: x`)?.row === String(id) && this.facts.row(wait.target, id)?.state === 'open');
+    // A row with no number and no label (null) is neither open nor settled by any name: it has no number yet.
+    const nameable = named.filter(id => id !== null);
+    const open = nameable.filter(id => blockerWait(`task #${wait.target} row ${id}: x`)?.row === String(id) && this.facts.row(wait.target, id)?.state === 'open');
     if (!open.length) {
-      const settled = named.filter(id => ['ticked', 'gone'].includes(this.facts.row(wait.target, id)?.state));
+      const settled = nameable.filter(id => ['ticked', 'gone'].includes(this.facts.row(wait.target, id)?.state));
       this.refuse(text, `it waits for the whole of #${wait.target}, but its words name ${settled.length ? `a row of it, and row ${settled[0]} of #${wait.target} is settled already, so there is nothing to wait for on it` : 'a row of it that has no number yet, so no blocker can name it: the next row-write on its page gives one'}; ${whole}`);
     }
     this.refuse(text, `it waits for the whole of #${wait.target}, but its words name ${named.length === 1 ? 'a row' : 'rows'} of it. Write ${open.map(form).join(' and ')}, met when that row is ticked; for a row of this task that the wait holds, write \`task #${wait.target} holds row <id>: ...\`; ${whole}`);

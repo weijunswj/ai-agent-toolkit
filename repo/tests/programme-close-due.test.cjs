@@ -604,7 +604,7 @@ function builders() {
   return {
     fx, ok,
     // The refusal a builder chat's push of feat-a gets from the hook, or null.
-    push: id => route.preToolUse({ session_id: `cli-${id}`, transcript_path: transcript, cwd: folder, effort: { level: 'high' }, tool_name: 'Bash', tool_input: { command: 'git push origin feat-a' } },
+    push: (id, { cwd = folder, command = 'git push origin feat-a' } = {}) => route.preToolUse({ session_id: `cli-${id}`, transcript_path: transcript, cwd, effort: { level: 'high' }, tool_name: 'Bash', tool_input: { command } },
       { environment: { CLAUDE_CODE_HOST_SESSION_ID: id }, registry: route.loadRegistry(), notes: [], gateChats: store }),
     assign: (assignment, { issue = 30, over = false } = {}) => ok(['assign', '--issue', String(issue), '--role', 'G1', '--assignment', assignment, ...(over ? ['--supersede', '--reason', 'fix round'] : [])]),
     bind: (assignment, id, { issue = 30 } = {}) => ok(['gate-session', '--issue', String(issue), '--assignment', assignment, '--host', 'claude-code', '--host-session', id]),
@@ -636,6 +636,32 @@ test('red-first (#1808, INT-TK421-1727): closing the old assignment of a chat bo
   assert.equal(b.close('g1-30-b').gate_chats, 'released 1');
   assert.match(String(b.push(chat)), /gate record was closed/, 'a chat that is truly closed cannot push');
   assert.equal(b.push(successor), null, 'its branch is free for one successor');
+});
+
+// #1808 row 43: on 10 Dec 2026 the #466 builder pushed `main` of a scratch repository it had just made; that clone
+// had no origin/HEAD and tracked no branch, so `main` became the chat's build branch and every push of its real pull
+// request branch was refused. With no default branch recorded, main and master are that default and never tie.
+// Red on 45104fa: the PR branch push was refused as another job.
+test('red-first (#1808 row 43): a builder that first pushes main of a new scratch repository still pushes its own PR branch, and no second one', () => {
+  const b = builders();
+  const chat = localId(1);
+  b.assign('g1-30-a');
+  b.bind('g1-30-a', chat);
+  // A fresh clone of a new, empty repository: no origin/HEAD and no remote-tracking branch yet.
+  const scratch = tmp();
+  fs.mkdirSync(path.join(scratch, '.git', 'refs', 'heads'), { recursive: true });
+  fs.writeFileSync(path.join(scratch, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  fs.writeFileSync(path.join(scratch, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/acme/scratch-push.git\n');
+  for (const name of ['main', 'master']) {
+    fs.writeFileSync(path.join(scratch, '.git', 'HEAD'), `ref: refs/heads/${name}\n`);
+    assert.equal(b.push(chat, { cwd: scratch, command: `git push -u origin ${name}` }), null, `the scratch repository's ${name} push passes`);
+  }
+  assert.equal(b.push(chat), null, 'the builder then pushes its own pull request branch');
+  assert.equal(b.push(chat), null, 'and again');
+  assert.match(String(b.push(chat, { command: 'git push origin feat-b' })), /this builder chat builds branch feat-a of github\.com\/acme\/app/, 'a second pull request branch is still refused');
+  // A scratch repository's other branch is still a job of its own.
+  assert.equal(b.push(localId(2), { cwd: scratch, command: 'git push origin topic' }), null);
+  assert.match(String(b.push(localId(2))), /this builder chat builds branch topic of github\.com\/acme\/scratch-push/);
 });
 
 test('red-first (#1808, INT-TK421-1727): binding a live assignment to a chat whose old one was closed first opens it again, unless a successor took its branch', () => {

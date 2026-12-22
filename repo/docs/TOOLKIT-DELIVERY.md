@@ -33,12 +33,13 @@ Optional work the user keeps has a queue number like any other task. Committed w
 
 ### One queue in work order
 
-Every open task has one fixed queue number, a plain whole number with 1 first. The queue number is the only order work is taken in: no priority, size or status goes ahead of it.
+Every open task has one fixed queue number, a plain whole number with the lowest first. The queue number is the only order work is taken in: no priority, size or status goes ahead of it.
 
 - **Who sets it:** only the controller gives or changes a number, with one command that records why: `programme.cjs number --set <task>=<number>[,...] --reason <why>` (`--shift` moves the tasks in the way to the next number free). No sweep, refresh, setup or takeover ever does.
 - **When the owner agrees first:** the controller gives a new task its first number by itself. It changes a number an open task already has, those `--shift` moves included, only after the owner agreed, and names that agreement in `--reason`.
 - **How long it lasts:** a task keeps its number until it closes, whether it is at work, on hold, blocked or waiting.
-- **Never shared:** two open tasks never have the same number; the command refuses it.
+- **Never shared:** two open tasks never have the same number of 1 or more; the command refuses it.
+- **Queue 0:** urgent work, such as CI speed work and dependency updates, holds queue 0 (`number --set <task>=0`). Several tasks may hold it, ahead of every other number, the oldest filed first. Any other number takes a task off it. Older Toolkit copies cannot read it, so the command refuses 0 until the binding's `min_toolkit` reaches the release that reads it: raise `min_toolkit` first, then set the number.
 - **New tasks:** a task the sweep finds has no number. It shows none, is never picked, and waits for the controller to place it.
 - **What is taken next:** every free lane takes the lowest number that can start, by its number alone; of two tasks sharing a number, the lower issue number goes first. A task already at work keeps its place and takes another conflict-free slice beside its running one, as many as it has, before the next number. A task that cannot start (a listed blocker, an unfinished task its `after` names, its own pull request waiting, or a next step that is the controller's own) is skipped and keeps its number. A gate already running is never stopped for a lower number, and no lane belongs to a task: after each pull request the next free lane goes to the top of the queue again.
 - **Out of order:** `programme.cjs assign` refuses a new plan or build (`QUEUE_ORDER`) while a lower number can start with nothing at work on it, and names that task. Start it, record a readable blocker on it or put it on hold (a task with no number is told to get one with `number --set`); where the owner ordered the start ahead of it, `--queue-skip <the owner's decision record ID>` lets it through and the gate log keeps that ID. Reviews, fix rounds and a successor of a same-role gate still at work never wait for the queue; a plan or build after a returned gate, or over another role's gate, is new work and does.

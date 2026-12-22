@@ -321,6 +321,25 @@ test('an API landing with its method in a variable is read past the options besi
   ]), []);
 });
 
+// #1807 row 93 (PR 2227 G2 L3): a quoted option value may hold a pipe or a semicolon, which is text to gh and never
+// ends its command.
+test('an API landing in a variable is refused whatever a quoted option value beside it holds', t => {
+  const ctx = context(t);
+  const readers = [BASH[0], BASH[2], POWERSHELL[0]];
+  const values = [`--jq '.[] | .x'`, '--jq ".x; .y"', `-q '.a | .b; .c'`, `-H 'a | b'`, `--template '{{.x}} | ; y'`, `-f 'a=b | c'`, `-f "a=b; c"`, `--jq='.[] | .x'`, `-q'.a|.b'`,
+    // PR 2273 G2 M1: a backslash outside quotes and inside $'...' keeps the next character, a quote or a separator, in the word.
+    String.raw`--jq '.a'\''x | .b'`, String.raw`--jq '.a'\''; .b'`, String.raw`--jq $'.a\' | .b'`, String.raw`--jq .a\|.b`, String.raw`--jq .a\;.b`, String.raw`--jq ".a\" | .b"`, String.raw`-H a\'b' | 'c`];
+  const landings = [['PUT', '"$P/5/merge"'], ['PUT', '"${P}5/merge"'], ['PATCH', '"$P/heads/main"'], ['POST', '"$P/merges"'], ['PUT', '$P/5/merge']];
+  assert.deepEqual(passing(ctx, readers, landings.flatMap(([method, path]) => values.flatMap(value => [
+    `gh api -X ${method} ${value} ${path}`, `gh api ${value} -X ${method} ${path}`, `gh api -X ${method} ${path} ${value}`, `O="-X ${method}"; gh api $O ${value} ${path}`,
+  ]))), []);
+  // Reads beside the same values still pass.
+  assert.deepEqual(refused(ctx, readers, [
+    `gh api --jq '.[] | .x' "$P/5/comments"`, `gh api --jq '.[] | .x; .y' "$P/5"`, `gh api -H 'a | b' "$URL" --jq '.x | .y'`, `gh api --template '{{.x}} | ; y' "$P/5/files"`, `gh api --paginate "$URL" -q '.[] | .sha'`,
+    String.raw`gh api --jq '.a'\''x | .b' "$P/5/comments"`, String.raw`gh api --jq .a\|.b "$P/5"`, String.raw`gh api --jq $'.a\' | .b' "$URL"`,
+  ]), []);
+});
+
 // #1807 row 82 (PR 2209's re-review): gh fills in the name of the folder's own branch, which may be the default one. Red
 // before: each of the first list passed.
 test('a write to the branch gh itself fills in waits like one to a branch that may be main', t => {
@@ -545,6 +564,12 @@ test('hostile shapes beside an unread landing never let it through, and the read
     if (read === closes) continue; // One shell alone is next to no work there, so four against it say little.
     const deeper = growth(read, levels => nested(levels, 1 << 16), { startSize: 1, maxSize: 4 });
     assert.ok(deeper.ok, `${name}, four shells inside one another against one: ${deeper.message}`);
+  }
+  // A long run of one repeated option (#1807 row 95). Red before: the closing check copied the list for each one, so
+  // 128 KB of `-H a` took 50 times as long as 32 KB.
+  for (const piece of ['-H a ', '-F a=b ', '--raw-field a=b ']) {
+    const result = growth(closes, size => `gh api x ${piece.repeat(Math.floor(size / piece.length))}`, { maxSize: 1 << 17 });
+    assert.ok(result.ok, `the closing check, ${JSON.stringify(piece)} again and again: ${result.message}`);
   }
   // The screens read it too. Red before: a run of redirections after pr took twice as long for each one more.
   for (const screen of [landing.landingWords, command => codex.flagged({ tool_name: 'Bash', tool_input: { command } })]) for (const piece of ['<&>', '>|', 'pr ', 'pr >&1 ', '1']) {

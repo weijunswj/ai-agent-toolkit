@@ -436,6 +436,23 @@ function namesPackage(line, name) {
   return false;
 }
 
+// Python's own dependency files. Python reads a package name with each run of -, _ and . as one -, in any letter case
+// (typing_extensions is typing-extensions), so their lines and the held names are compared in that form.
+const PYTHON_FILE = /(?:^|\/)(?:requirements[^/]*\.(?:txt|in)|Pipfile|Pipfile\.lock|pyproject\.toml|poetry\.lock|uv\.lock|setup\.py|setup\.cfg)$/;
+const pythonName = text => text.toLowerCase().replace(/[-_.]+/g, '-');
+// A string escape in JSON, TOML or YAML (`"\u0061corn"` is acorn), read as what it stands for before names are matched.
+// An escaped letter or digit (\n, a Windows path's \acorn) stays as written, as it was read before, so no name it showed
+// is lost; a code past Unicode's last stays too.
+const ESCAPE = /\\(?:u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|x([0-9A-Fa-f]{2})|([\s\S]))/g;
+function unescaped(line) {
+  if (!line.includes('\\')) return line;
+  return line.replace(ESCAPE, (all, four, eight, two, other) => {
+    if (other !== undefined) return /[A-Za-z0-9]/.test(other) ? all : other;
+    const code = parseInt(four || eight || two, 16);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : all;
+  });
+}
+
 const indentOf = line => /^[ \t]*/.exec(line)[0].length;
 const NAME_KEY = /^[ \t]*(?:"name"[ \t]*:|name[ \t]*=)/;
 
@@ -501,7 +518,9 @@ function heldUpdates(files, { lists, ends, changedLines: lines }) {
   const reasons = [];
   for (const file of dependencies) {
     const changed = lines(file);
-    const texts = ends(file).map(text => (typeof text === 'string' ? text.split('\n').map(line => line.replace(/\r$/, '')) : []));
+    const texts = ends(file).map(text => (typeof text === 'string' ? text.split('\n').map(line => unescaped(line.replace(/\r$/, ''))) : []));
+    const python = PYTHON_FILE.test(file);
+    const spelt = names.map(name => [python ? pythonName(name) : name, name]);
     if (!changed || changed.some((side, end) => side.some(index => index >= texts[end].length))) {
       reasons.push({ path: file, why: 'a dependency file whose changes could not be read for the packages the programme binding holds (dependency_updates.hold)', held: true });
       continue;
@@ -509,7 +528,10 @@ function heldUpdates(files, { lists, ends, changedLines: lines }) {
     const found = new Set();
     changed.forEach((side, end) => {
       const owners = entryOwners(texts[end]);
-      for (const index of side) for (const line of owners(index)) for (const name of names) if (namesPackage(line, name)) found.add(name);
+      for (const index of side) for (const line of owners(index)) {
+        const read = python ? pythonName(line) : line;
+        for (const [form, name] of spelt) if (namesPackage(read, form)) found.add(name);
+      }
     });
     if (found.size) reasons.push({ path: file, why: `an update of ${[...found].sort().join(', ')}, a package the programme binding holds for the owner's merge (dependency_updates.hold)`, held: true });
   }
@@ -896,6 +918,6 @@ function setupHeld(cwd) {
 }
 
 // Exports first: the readiness read can reach this file again through a require cycle.
-module.exports = Object.freeze({ GENERAL, HELD_NAME, SECTIONS, TOOLKIT, UAT_STATES, agentUatVerdict, commitOf, eligibility, eligibilityOf, main, minToolkitRaise, sectionOf, uatVerdict, withoutStamps });
+module.exports = Object.freeze({ GENERAL, HELD_NAME, SECTIONS, TOOLKIT, UAT_STATES, agentUatVerdict, commitOf, eligibility, eligibilityOf, heldUpdates, main, minToolkitRaise, sectionOf, uatVerdict, withoutStamps });
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

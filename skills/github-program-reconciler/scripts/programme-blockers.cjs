@@ -85,24 +85,30 @@ function isOwnerRecord(entry) {
 // The first reason a blocker gives (its text after the clause, or all of it without one, up to the first ";"
 // or full stop) when that reason is a wait for a build slot, a free lane or the pick order (#1808 row 63,
 // owner, 14 Dec 2026), in one of these shapes: slots or lanes that are full or in use ("build slots are
-// full", "build slots: all in use", "all 6 non-v4 build slots are in use"), a slot or lane cap reached, slots
-// that go by the pick order or queue number or a wait for it, no free slot, a wait for a free slot or lane, or a start in one
-// or when one frees ("its G1 starts when a build slot frees"). Default-deny: the slot, lane or pick-order
-// word must end its phrase ("waits for the slot reader", "waits for the pick order redesign" and "no lane
-// for OpenCode until ..." are no slot waits), and only that first reason is read, so a real prerequisite
+// full", "build slots: all in use", "all 6 non-v4 build slots are in use", "the gate lanes are full", "full again",
+// "full until a G1 finishes"), a slot or lane cap reached ("build slot cap of 9 reached"), slots that go by the pick
+// order or queue number or a wait for it, no free slot ("no slot yet"), a wait for a free slot or lane ("next G1 waits
+// for a free slot"), or a start in one or when one frees ("its G1 starts when a build slot frees"). Default-deny: the
+// slot, lane or pick-order word must end its phrase ("waits for the slot reader" and "no lane for OpenCode until ..."
+// are no slot waits); a pick-order phrase ends the reason itself ("waits for the next slot by the pick order redesign"
+// and "waits for the pick order (the redesign in #1678)" are real prerequisites); a comma tail is read as part of the
+// reason, so "lanes are busy, #2092 must land first" holds; and only that first reason is read, so a real prerequisite
 // that mentions a slot later ("lands first; that frees a build slot") holds.
 const COUNT = String.raw`(?:(?:all|every|the) )?(?:[0-9]{1,3}(?:/[0-9]{1,3}| of [0-9]{1,3})? )?`;
-const SLOT = String.raw`(?:non-[a-z0-9]+ )?(?:(?:next|free|open|build) )*(?:slots?|lanes?)`;
+const SLOT = String.raw`(?:non-[a-z0-9]+ )?(?:(?:next|free|open|build|gate) )*(?:slots?|lanes?)`;
 const ORDER = String.raw`(?:(?:the|its) )?(?:pick order|queue numbers?)`;
-const ENDS = String.raw`(?=$|,| \(| -)`;
-const SLOT_ENDS = String.raw`(?=$|,| \(| -| (?:by|in) ${ORDER}\b| (?:after|when|frees?|opens?|is free|free|open|left|available|yet|now)\b)`;
+const ENDS = String.raw`(?=$| \(| -)`;
+const BY_ORDER = String.raw` (?:by|in) ${ORDER}$`;
+const SLOT_ENDS = String.raw`(?=$| \(| -|${BY_ORDER}| (?:after|when|frees?|opens?|is free|free|open|left|available|yet|now)\b)`;
+// After full slots or lanes: only when ("again", "right now"), the pick order, or until a gate ends; never a task or PR.
+const FULL_ENDS = String.raw`(?=$| \(| -|${BY_ORDER}| (?:again|(?:right )?now)$| until (?:a|an|one|the next) (?:G[0-9]|build|gate|slice)s? (?:finishes|ends|lands|frees(?: up)?)$)`;
 const SUBJECT = String.raw`(?:(?:its|this task's|the|a|new|next) )*(?:(?:G[0-9]|build|slice|gate|task)s? )*`;
 const SLOT_REASON = [
-  new RegExp(String.raw`^${COUNT}${SLOT}(?: \([^)]*\))?(?::| (?:are|is|were|stay|stays|remain|remains))? (?:all |still )?(?:full|in use|taken|busy|occupied|at capacity)${ENDS}`, 'i'),
-  new RegExp(String.raw`^(?:the )?(?:build )?(?:slot|lane) (?:cap|limit) (?:is )?(?:reached|hit)${ENDS}`, 'i'),
-  new RegExp(String.raw`^(?:${COUNT}${SLOT} (?:go|goes) by |(?:waits?|waiting) (?:for|on) (?:its turn in )?|by |in |next in )${ORDER}${ENDS}`, 'i'),
-  new RegExp(String.raw`^no (?:(?:free|open) (?:build )?(?:slots?|lanes?)(?=$|,| \(| -| (?:until|yet|now|left|available)\b)|(?:build )?(?:slots?|lanes?) (?:free|open|left|available)(?: yet| now)?${ENDS})`, 'i'),
-  new RegExp(String.raw`^(?:waits?|waiting|queued) (?:for|on) (?:a |an |the |the next )?${SLOT}${SLOT_ENDS}`, 'i'),
+  new RegExp(String.raw`^${COUNT}${SLOT}(?: \([^)]*\))?(?::| (?:are|is|were|stay|stays|remain|remains))? (?:all |still )?(?:full|in use|taken|busy|occupied|at capacity)${FULL_ENDS}`, 'i'),
+  new RegExp(String.raw`^(?:the )?(?:build )?(?:slot|lane) (?:cap|limit)(?: of [0-9]{1,3})? (?:is )?(?:reached|hit)${ENDS}`, 'i'),
+  new RegExp(String.raw`^(?:${COUNT}${SLOT} (?:go|goes) by |(?:waits?|waiting) (?:for|on) (?:its turn in )?|by |in |next in )${ORDER}$`, 'i'),
+  new RegExp(String.raw`^no (?:(?:free|open) (?:build )?(?:slots?|lanes?)(?=$| \(| -| (?:until|yet|now|left|available)\b)|(?:build )?(?:slots?|lanes?) (?:(?:free|open|left|available)(?: yet| now)?${ENDS}|(?:yet|right now)$))`, 'i'),
+  new RegExp(String.raw`^${SUBJECT}(?:waits?|waiting|queued) (?:for|on) (?:a |an |the |the next )?${SLOT}${SLOT_ENDS}`, 'i'),
   new RegExp(String.raw`^${SUBJECT}(?:starts?|runs?|builds?|goes) (?:in|into|at|with) (?:a |an |the |the next )?${SLOT}${SLOT_ENDS}`, 'i'),
   new RegExp(String.raw`^${SUBJECT}(?:starts?|runs?) when (?:a |an |the |the next )?(?:${SLOT}|one) (?:frees(?: up)?|opens|is free)${ENDS}`, 'i'),
 ];
@@ -195,8 +201,8 @@ function recheck(blockers, facts, compare, own = {}) {
 // GitHub transport's request, `comments(n)` reads an issue's comments, `issues` and `comments` maps hold
 // what the caller read already, and `version` gives the version to compare against (a function
 // returning 'x.y.z', null when none applies, undefined when unread), else this repository's main
-// version file is read. `pageRows` reads the rows of a page (programme-rows.cjs; with the task named, programme-moved-rows.cjs rowReader). A read that fails is undefined (not read); a missing issue, pull request or
-// version file null. An error whose code is in `stops` (a pass stop) is never swallowed.
+// version file is read. `pageRows` reads the rows of a page (programme-rows.cjs; with the task named, programme-moved-rows.cjs rowReader). A read that fails is undefined (not read); a missing (404) or deleted (410)
+// issue, pull request or version file null. An error whose code is in `stops` (a pass stop) is never swallowed.
 class BlockerFacts {
   constructor({ request, repository, prefix, history, readComments, issues = new Map(), comments = new Map(), version = null, stops = new Set(), pageRows }) {
     Object.assign(this, { request, repository, prefix, history, readComments, seenIssues: issues, seenComments: comments, versionOf: version, stops, pageRows });
@@ -239,7 +245,8 @@ class BlockerFacts {
 
   get(endpoint) {
     const response = this.request('GET', `repos/${this.repository}/${endpoint}`);
-    if (response.status === 404) return null;
+    // A deleted issue answers 410: gone, as a missing one, as the programme's issue reader takes both.
+    if (response.status === 404 || response.status === 410) return null;
     return response.status === 200 ? response.json : undefined;
   }
 

@@ -11,6 +11,9 @@ const { turnOpening } = require('./toolkit-message-sender.cjs');
 // The end-of-turn box is the turn's last call, so the transcript's end holds it.
 const TAIL_BYTES = 256 * 1024;
 const LINES_MAX = 12;
+// What the owner's question lines may take of the host's 10,000-character hook text, leaving room for the other
+// owner lines.
+const LINES_BYTES = 7000;
 
 // This chat's own rows at the end of its transcript, or null when it cannot be read.
 function chatEnd(input, sessionId) {
@@ -82,23 +85,36 @@ function turnEnd({ input, repository, sessionId, needsYou, deps }) {
   }
 }
 
-// The owner's lines (toolkit-claude-hook-route.cjs OWNER_STEPS `answer`), one for each question, 12 at most.
-const ownerLines = entries => [...entries.slice(0, LINES_MAX).map(lineOf),
-  ...(entries.length > LINES_MAX ? [`${entries.length - LINES_MAX} more open questions; the controller lists them.`] : [])].map(text => ({ step: 'answer', text }));
+// The owner's lines (toolkit-claude-hook-route.cjs OWNER_STEPS `answer`), oldest first: the newest questions, 12 at
+// most and within LINES_BYTES, one line each, and the older ones counted.
+function ownerLines(entries) {
+  const shown = [];
+  let bytes = 0;
+  for (const entry of [...entries].reverse()) {
+    const line = lineOf(entry);
+    if (shown.length === LINES_MAX || bytes + Buffer.byteLength(line) + 1 > LINES_BYTES) break;
+    shown.unshift(line);
+    bytes += Buffer.byteLength(line) + 1;
+  }
+  const more = entries.length - shown.length;
+  return [...shown, ...(more ? [`${more} more open questions; the controller lists them.`] : [])].map(text => ({ step: 'answer', text }));
+}
 
 // The prompt hook's line for a message that reaches a controller's chat, or ''. A chat is a controller's when the
 // turn-end check keeps a memory of it. Who sent the message is not known yet: the app writes its record after this
 // hook (toolkit-message-sender.cjs), so each line says "if the owner sent this". Beside the list it reads this chat's
 // last turn, so a question asked there counts as open even when the list never got it. `room` false is a hook with
-// too little time left to read: a message that is only letters is told so, and any other passes. `owedCheck()` gives
-// that script, loaded only in a governed repository. Cost per message in a controller's chat: one small file for each
-// question kept, and one read of the transcript's end.
+// too little time left to read the list: a message that is only letters, in a controller's chat, is told so, and any
+// other passes. `owedCheck()` gives that script, loaded only in a governed repository. Cost per message in a
+// controller's chat: one small file for each question kept, and one read of the transcript's end.
 function promptContext(input, { governance = false, room = true, owedCheck, ...deps }) {
   let questions;
   try {
     if (!require('../../skills/github-program-reconciler/scripts/programme-refresh-trigger.cjs').governedRoot(input.cwd)) return '';
-    if (!room) return answerShaped(input.prompt) ? unreadContext('this computer ran out of time before the list could be read') : '';
+    if (!room && !answerShaped(input.prompt)) return '';
+    // Only a controller's chat has a list; its memory is one file.
     if (!owedCheck().controllersChat(input.session_id, deps)) return '';
+    if (!room) return unreadContext('this computer ran out of time before the list could be read');
     questions = owedCheck().questionsHere(input.cwd, deps);
   } catch { return ''; }
   try {
