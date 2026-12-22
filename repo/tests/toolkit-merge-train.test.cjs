@@ -511,7 +511,7 @@ test('the controller, the changelog guide and the repo map describe the train th
   assert.doesNotMatch(finish, /ready PRs board the open train stacked on it/);
   assert.match(finish, /RISKY members each need the owner's typed OK; the train's tier and UAT line are its strictest member's/);
   const guide = read('repo/docs/changelog.d/README.md');
-  for (const command of ['build', 'verify', 'body', 'land', 'eject']) assert.match(guide, new RegExp(`toolkit-merge-train\\.cjs ${command} --manifest`));
+  for (const command of ['build', 'verify', 'body', 'land', 'eject', 'close-replaced']) assert.match(guide, new RegExp(`toolkit-merge-train\\.cjs ${command} --manifest`));
   assert.match(guide, /\*\*Eject after boarding:\*\* .*It never rewrites the branch/);
   assert.match(guide, /\*\*Batches:\*\* several merge-ready pull requests land as one merge train that bumps once/);
   assert.match(guide, /With no train open while a lone landing is still in CI .*`find` writes nothing: the ready pull requests start the next train once it merges.*A train whose boarding failed takes no more joiners and lands with the rest; .*`join` \(a dropped conflicting joiner\) and `eject` record the failure on this computer at once.*The rule lives in one place, `skills\/github-program-reconciler\/scripts\/landing-route\.cjs`\./);
@@ -519,7 +519,7 @@ test('the controller, the changelog guide and the repo map describe the train th
   // Stacking is the script's default, and land lists what is owed after the merge.
   assert.match(guide, /A build on main reads the open train pull requests first .* and refuses while one is open, .*`--separate "<reason>"` builds beside it on purpose/);
   assert.match(guide, /A ready `land` also lists what is owed once the merge is in: the closing story on the train and each member, each owner-test member's agent UAT start with its tasks .* or "agent UAT: none owed", the sessions to archive/);
-  assert.match(read('repo/ARCHITECTURE.md'), /`repo\/scripts\/toolkit-merge-train\.cjs` \(`find` via `toolkit-merge-train-finder\.cjs`, `build`, `catchup`, `verify`, `body`, `split`, `land`, `eject`; never merges/);
+  assert.match(read('repo/ARCHITECTURE.md'), /`repo\/scripts\/toolkit-merge-train\.cjs` \(`find` via `toolkit-merge-train-finder\.cjs`, `build`, `catchup`, `verify`, `body`, `split`, `land`, `eject`, `close-replaced`; never merges/);
   // Every controller type learns the train is its own default: CONTROLLER.md routes the merge step
   // to the page that holds it, the Projects skill puts it ahead of the one-PR bump route, and the
   // hourly nudge flags ready PRs that should ride together.
