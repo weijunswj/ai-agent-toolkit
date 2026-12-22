@@ -1,5 +1,25 @@
 # Toolkit Changelog
 
+## 3.340.2
+
+### Changed
+
+- **The startup text check measures what a chat really gets:** the session text it checks is now built by the hooks themselves on stubbed state, not put together in the test: the Claude Code session start after a compaction and of a new chat, the first message that brings the governed rules, the message after Toolkit moved during a chat, the cloud session start and the whole Codex session start. The stale-copy, catch-up, slow-CI and Codex permissions lines are driven at their longest wording, and the paths they print are fixed, so the size is the same on every computer. A text over its limit fails CI with the size of each line it knows and, as other text, the rest, so a line it does not know of shows there.
+- **The "not checked" notes name every line left out:** per app, each line a start or message can send that the check does not drive. The functions that word the session lines and the bridge's output are listed line by line, and a test reads their code and fails when a line has no entry, so a new line there is named before it ships. The bridge note names what the installed plugin's bridge prints and when, the sync complete line included. The Codex skill list note says a configured context size replaces the context window in its 2% budget.
+
+## 3.340.1
+
+### Changed
+
+- The hook design notes now say that a Claude Code chat whose plugin folder goes missing refuses plain git reads only while the folder is missing: in the cases seen, a sync of the Claude desktop app's own copy put it back within seconds and the next call ran normally, so a new chat is needed only when the folder stays missing. A chat that runs Toolkit from the managed checkout has no old folder to lose; an update that changes the hook list itself still takes a new chat.
+- **Last Updated moves only when a task is worked on:** on the programme page, a task's Last Updated time now moves only when a gate starts, returns or is reviewed, a pull request opens, gets a push, merges or closes, or a UAT result comes in. Comments, decision and rows records, row ticks, blockers, releases, lifecycle changes and next actions no longer move it, since agents post with the owner's account. The page's order line says in plain words what the column means.
+- **One time on every drawing:** the full pass and the single-row paint read Last Updated from the task's record alone, so they always show the same time. A time an older drawing left on the page is corrected to the task's recorded work time, never kept and never set to now. A time recorded before this release can still be one of the writes that no longer count, until the task's next real work.
+- **Quiet tasks age from their last real work:** the 24-hour `WAIT_AGED` finding counts from the same time, so a comment no longer holds it off, and its detail says the task has had no work since then.
+
+### Fixed
+
+- **Desktop chat records found on macOS and Linux:** the merge hold now reads the Claude desktop app's chat record from the app's own data folder on each platform (`~/Library/Application Support/Claude` on macOS, `~/.config/Claude` on Linux, `%APPDATA%\Claude` on Windows, and each one's `Claude-3p` twin), as well as `%LOCALAPPDATA%\Claude-Data`. Before, every chat on a Mac read as unreadable, so standing task auto-merge was refused there and a rewound chat could not carry its session mark.
+
 ## 3.340.0
 
 ### Fixed

@@ -147,6 +147,37 @@ test('a row whose text is unchanged sends no edit', () => {
   assert.deepEqual([fx.page(TASK), fx.page(PARENT)], drawn);
 });
 
+// #1467 row 232 (owner, 22 Dec 2026, INT-TK1467-5): Last Updated moves only when the task is worked on. The pass
+// counted a record comment as work (agents post with the owner's account), and the painter kept any later time
+// the page showed, so the two drew different times. Red on 41ad7d4: the pass drew the comment's time, and the
+// painter kept a later time an older drawing left on the page.
+test('red-first (#1467 row 232): the pass and the painter draw the same Last Updated, the last real work, whatever comments or the page say', () => {
+  const fx = fixture();
+  const HOUR = 3600 * 1000;
+  const cell = () => rowOf(fx.page(PARENT), LIVE).split('|')[5];
+  const sgt = at => new Date(Date.parse(at) + 8 * HOUR).toISOString().slice(0, 16).replace('T', ' ');
+  fx.run(['assign', '--issue', String(LIVE), '--assignment', 'g1-423-a', '--role', 'G1']);
+  const worked = sgt(fx.child(LIVE).private.worked_at);
+  assert.equal(cell(), worked, 'the painter draws the gate start');
+  fx.github.clock += 3 * HOUR;
+  fx.github.addComment(LIVE, { body: 'INT-TK421-9 OWNER-DECISION: a record\n---\nWhat was decided.' });
+  fx.pass();
+  assert.equal(cell(), worked, 'the pass: a record comment is no work');
+  // A row an older Toolkit drew from a comment shows a later time: the next drawing corrects it to the last real work, never keeps it or takes now.
+  const page = fx.page(PARENT);
+  const { block } = state.findStateBlock(page);
+  const later = rowOf(page, LIVE).replace(`|${worked}|`, `|${sgt(new Date(fx.github.clock).toISOString())}|`);
+  fx.github.issues.get(PARENT).body = `${page.slice(0, block.start)}${state.renderBlock(block.body.replace(rowOf(page, LIVE), later), VERSION, state.BLOCK_NAME)}${page.slice(block.end)}`;
+  assert.notEqual(cell(), worked);
+  fx.github.clock += HOUR;
+  const result = fx.run(['update', '--issue', String(LIVE), '--patch', fx.patch({ next_action: 'Executor: build slice two' })]);
+  assert.equal(result.paint.parent.outcome, 'DONE', JSON.stringify(result.paint));
+  assert.equal(cell(), worked, 'the painter: a next action is no work, and the page\'s later time is not kept');
+  fx.pass();
+  assert.equal(cell(), worked, 'the pass draws the same time');
+  assert.match(fx.page(PARENT), /Last Updated is when the task was last worked on: a gate started, returned or was reviewed, a pull request opened, got a push, merged or closed, or a UAT result came in\. Comments, records, row ticks, blockers, releases and next actions never move it\./);
+});
+
 for (const writer of ['refresh', 'sweep', 'audit']) {
   test(`a ${writer} pass holding an older snapshot skips the page a later write drew, and the next pass draws it`, () => {
     const fx = fixture();

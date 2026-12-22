@@ -5,8 +5,8 @@
 //
 //   - startedBySession says whether another session (a side session) or a scheduled task started this
 //     chat, so standing task auto-merge is refused there.
-//   - sessionFiles lists the app's session files:
-//     <LOCALAPPDATA>/Claude-Data/claude_<account>/claude-code-sessions/<a>/<b>/local_<id>.json.
+//   - sessionFiles lists the app's session files, <data>/claude-code-sessions/<a>/<b>/local_<id>.json,
+//     in each of the app's data folders on this platform (dataFolders).
 //   - rewindAncestors says whether the app's own record proves that this Claude Code session is the
 //     app's Rewind of an earlier session of the same chat, and which earlier sessions it came from.
 //   - movedChat says whether that record shows the chat was rewound at all, whichever session asks:
@@ -32,7 +32,9 @@
 // Accepted gaps (hook-design playbook, Proportionate): an agent that deliberately edits the app's
 // session record to add a Rewind edge naming its own session could borrow the earlier session's
 // mark, the same class as hand-editing Toolkit's user state; and a fork the app records anywhere but
-// rewindEdges, or the terminal's own --fork-session, stays without a mark.
+// rewindEdges, or the terminal's own --fork-session, stays without a mark. A copy of a chat's record
+// left in a second data folder (a Windows data move that failed part way) is two records: refused.
+// A data folder the user chose themselves (the app's --user-data-dir) is not read.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -47,14 +49,35 @@ const MAX_EDGES = 256;
 const MAX_STEPS = 4;
 const UNREADABLE = 'continuation-record-unreadable';
 
+const list = dir => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } };
+
+// The app's data folders on this platform, by the app's own rule: Electron's appData folder (the
+// user's %APPDATA% on Windows, ~/Library/Application Support on macOS, an absolute $XDG_CONFIG_HOME or
+// ~/.config on Linux) holds "Claude", or "Claude-3p" in the app's third-party mode (%LOCALAPPDATA% on Windows);
+// a Windows install moves its data into %LOCALAPPDATA%\Claude-Data\claude_<package>, which is read on
+// every platform (absent outside Windows). The home folder is the environment's own (USERPROFILE on
+// Windows, else HOME). `deps` may name the platform, home and %LOCALAPPDATA%.
+function dataFolders(env, deps = {}) {
+  const platform = deps.platform || process.platform;
+  const named = platform === 'win32' ? env.USERPROFILE : env.HOME;
+  const home = deps.home || (typeof named === 'string' && path.isAbsolute(named) ? named : os.homedir());
+  const local = deps.localAppData || env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+  const moved = path.join(local, 'Claude-Data');
+  const appData = platform === 'win32' ? env.APPDATA || path.join(home, 'AppData', 'Roaming')
+    : platform === 'darwin' ? path.join(home, 'Library', 'Application Support')
+      : typeof env.XDG_CONFIG_HOME === 'string' && path.isAbsolute(env.XDG_CONFIG_HOME) ? env.XDG_CONFIG_HOME : path.join(home, '.config');
+  return [
+    ...list(moved).filter(entry => entry.isDirectory() && /^claude_/.test(entry.name)).map(entry => path.join(moved, entry.name)),
+    path.join(appData, 'Claude'),
+    path.join(platform === 'win32' ? local : appData, 'Claude-3p'),
+  ];
+}
+
 // The Claude desktop app's session files.
 function sessionFiles(env, deps = {}) {
-  const base = path.join(deps.localAppData || env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Claude-Data');
   const files = [];
-  const list = dir => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } };
-  for (const account of list(base)) {
-    if (!account.isDirectory() || !/^claude_/.test(account.name)) continue;
-    const sessions = path.join(base, account.name, 'claude-code-sessions');
+  for (const data of dataFolders(env, deps)) {
+    const sessions = path.join(data, 'claude-code-sessions');
     for (const a of list(sessions)) {
       if (!a.isDirectory()) continue;
       for (const b of list(path.join(sessions, a.name))) {
