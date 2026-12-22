@@ -10,12 +10,13 @@
 // with `is_error: true`. Which refusals wait for the owner is decided by default-deny openings (refusalKind):
 // the "only on the user's own words" and the auto-mode "gave no verdict" refusals (`go`; the safety check failed and
 // judged nothing: 60 starts in 30 days to 20 Dec 2026) and the Remote
-// Control refusals (`desktop`) all wait for a turn the owner's own message opens. Toolkit's own launch-check
-// refusals and a stale proposal are known and wait for nothing. A start the app's safety check denied (`denied`)
-// waits for nothing either: only the owner's yes allows it, so it is named once as denied and then covers its gate,
-// and no text asks for it again (PR 2219 G2 H1: 40 denied gate starts in 21 days to 20 Dec 2026). A start the owner
-// said No to (`declined`) is held the same way. Such a start stays held whatever the app answers to a later try of its
-// gate, under any name, until one goes through (PR 2219 G2 M2). Any other error
+// Control refusals (`desktop`) all wait for a turn the owner's own message opens. So does a start the app's safety
+// check denied (`denied`), but only a turn the owner's own message opens tries it again, never a side-session event,
+// and the safety check judges that try afresh (INT-TK1808-19: holding denied starts for the owner's yes left #1005 and
+// #2127 waiting on 21-22 Dec 2026). Toolkit's own launch-check refusals and a stale proposal are known and wait for
+// nothing. A start the owner said No to (`declined`) is held: it waits for nothing, covers its gate, and no text asks
+// for it again. It stays held whatever the app answers to a later try of its gate, under any name, until one goes
+// through (PR 2219 G2 M2). Any other error
 // text is unknown and counted, so a new app wording shows up as a note instead of passing silently.
 //
 // A waiting start is never an owner ask (#1467 S1, INT-TK421-1581): the owner's next message starts it, so
@@ -55,11 +56,10 @@ const NO_VERDICT = /^The server-side auto mode classifier gave no verdict(?: for
 const REMOTE = 'The user is working over Remote Control';
 const DENIED = 'Permission for this action was denied by the Claude Code auto mode classifier';
 const DECLINED = 'The user doesn\'t want to proceed with this tool use. The tool use was rejected';
-const HELD = new Set(['denied', 'declined']);
+const HELD = new Set(['declined']);
 
 // What to do about a start that is held: one home for the turn end, the waiter and the refusal itself.
 const HELD_STEPS = Object.freeze({
-  denied: 'Never start one again on your own, under this or another name: only the owner\'s yes allows it, and this check asks for it no more. If it is still needed, put it once on the **Needs you:** list: say that the app\'s safety check refused the start, what that chat would do, and ask for their yes; then start it in the turn their yes opens. If it is not, say so on its task.',
   declined: 'Start it only once the owner says yes, and never ask again: name in your closing message, once and in one plain line, the work that waits on their No. If it is no longer needed, say so on its task.',
 });
 
@@ -144,21 +144,22 @@ const nameOf = entry => entry.title || entry.name || 'a session with no title';
 const toldAs = entry => `${nameOf(entry)}${!entry.title && entry.proposal ? ` (proposal_id ${entry.proposal})` : ''}`;
 
 // The waiting launches among `calls` (transcript order, { id, name, input, at } with `at` in epoch ms):
-// each refused start (an id in `errors`, kind go or desktop, under a day old) that no later real start
+// each refused start (an id in `errors`, kind go, desktop or denied, under a day old) that no later real start
 // cleared, newest per title, or per proposal for one with no title. A later real start clears a refusal of the
 // same title, the same proposal, or the same assignment id when its brief names one, whatever note follows it
 // (assignmentId; #2069: a fix round restarts
-// under a new title, "X at sha2" after "X at sha1", and the refusal must not wait on). A later try the app answers
+// under a new title, "X at sha2" after "X at sha1", and the refusal must not wait on), as does one of the same gate,
+// task and pull request (sameGate). A later try the app answers
 // with "Proposal <id> is no longer pending" clears that proposal's refusal too: the owner started it from its card
 // (PR 2139 G2 L5), or it was withdrawn.
 // `startedTitles` ({ title, at }) are the sessions the desktop app shows started from this chat (titles only);
 // `bound` ({ assignment, at }) the assignments a gate session was recorded for on this computer, at `at`: one recorded after a refusal of that assignment clears
 // it. A call's `turn` (how many turns had opened) and `ownerTurn` (it came in a turn the owner opened, before that
 // turn's first stop), both by its place in the transcript (scanTranscript), set each entry's `turn` and `fallback`.
-// A start the safety check denied, or the owner said No to, joins `denied` at any age, and takes the waiting ones for
+// A start the owner said No to joins `denied` (the held starts) at any age, and takes the waiting ones for
 // its gate out with it (`others`, their titles), until one of the same title, proposal or assignment, or of the same
 // gate, task and pull request, goes through. One for the same gate and task where a brief names no pull request may be
-// another builder's, so it only marks the held one `passed`. A later refusal of its gate that is no denial waits for
+// another builder's, so it only marks the held one `passed`. A later refusal of its gate of any other kind waits for
 // nothing: it is kept as `again`, the last try's { id, at }.
 // Returns { entries (oldest first), denied (the same shape), unknown (errored starts of unknown kind) }.
 function waitingLaunches({ calls = [], results = new Map(), errors = new Set(), startedTitles = [], bound = [], nowMs = Date.now() } = {}) {
@@ -176,6 +177,8 @@ function waitingLaunches({ calls = [], results = new Map(), errors = new Set(), 
       if (!/session_id: local_/.test(textOf(results.get(call.id)))) continue;
       const made = startOf(call);
       drop(byTitle, own, made);
+      // So does a start of the same gate for the same task and pull request, under any title or id (#1808 row 214).
+      for (const [key, entry] of byTitle) if (sameGate(entry, made) === 'same') byTitle.delete(key);
       drop(denied, own, made);
       for (const [key, entry] of denied) {
         const match = sameGate(entry, made);
@@ -205,8 +208,7 @@ function waitingLaunches({ calls = [], results = new Map(), errors = new Set(), 
     }
     drop(denied, own, entry);
     if (before) denied.delete(before.own);
-    // The owner's No outlives a denial: the safety check never speaks for them.
-    denied.set(own, { ...entry, own, kind: before?.kind === 'declined' ? 'declined' : kind, others: othersOf(names, entry) });
+    denied.set(own, { ...entry, own, others: othersOf(names, entry) });
   }
   const open = entries => [...entries.values()].filter(entry => !startedTitles.some(started => entry.title && oneLine(started.title) === entry.title && Number(started.at) > entry.at)
     && !(assignmentId(entry.assignment) && bound.some(record => record.assignment === assignmentId(entry.assignment) && Number(record.at) > entry.at)));
@@ -246,37 +248,35 @@ function sameGate(entry, made) {
   return mine.some(number => theirs.includes(number)) ? 'same' : null;
 }
 
+// Only a turn the owner's own message opens tries again a start of this kind: a side-session event never does
+// (INT-TK1808-19), nor does it over Remote Control, where the app refuses starts there.
+const ownerTurnOnly = entry => entry.kind === 'desktop' || entry.kind === 'denied';
+// How the app refused a waiting start, in the words the controller reads.
+const refusedHow = entry => (entry.kind === 'desktop' ? 'refused over Remote Control' : entry.kind === 'denied' ? 'denied by the app\'s safety check' : 'refused');
+
 // The turn-end owed check's read of this chat's waiting launches (#1430 S4, #1467 S1): { entries, denied, items, notes }.
-// A gate or agent UAT start the safety check denied in the last day is one item, told once and once more for each later
-// try (`denied`); one the owner said No to is none, since the chat was told when they did.
+// A start the owner said No to (`denied`, the held starts) is no item, since the chat was told when they did.
 // `transcript` is the owed check's scanTranscript (none: nothing), `side` its finished-side-sessions read (the
 // sessions the app shows this chat started) and `recorded` this computer's gate-session records. Waiting
 // starts are never owed work and never the owner's step: the owner's next message starts them (the prompt hook
 // says so at the top of that turn), and each turn end shows the owner one line. Only a turn the owner opened
-// (or a side-session event the app allows starts in, except over Remote Control, which refuses them there)
-// that ends with one still waiting from before it is owed (`waitmiss`): it stops that turn once, for the next
-// owner turn, never to retry in this one (a start after a stop may be refused because of the stop, RK1).
+// (or a side-session event the app allows starts in, for a start refused for its turn: `go`) that ends with one
+// still waiting from before it is owed (`waitmiss`): it stops that turn once, for the next owner turn, never to
+// retry in this one (a start after a stop may be refused because of the stop, RK1; a start denied again in that
+// turn waits for the next one).
 function turnEnd({ transcript, side, recorded, nowMs }) {
   if (!transcript) return { entries: [], denied: [], items: [], notes: [] };
   const startedTitles = side && !side.note ? side.started.map(entry => ({ title: entry.title, at: entry.at })) : [];
   const found = waitingLaunches({ ...transcript.starts, startedTitles, bound: boundOf(recorded), nowMs });
   const current = (transcript.turns || []).at(-1);
-  const items = !current?.starts ? [] : found.entries.filter(entry => entry.turn < transcript.turns.length && (current.owner || entry.kind !== 'desktop')).map(entry => ({ key: `waitmiss:${current.at}:${entry.id}`, section: 'waitmiss', daily: false,
-    text: `${entry.title ? `"${entry.title}"` : toldAs(entry)}, ${entry.kind === 'desktop' ? 'refused over Remote Control' : 'refused'} at ${minute(entry.at)}${entry.gate ? ` (${entry.gate}${entry.assignment ? `, assignment ${entry.assignment}` : ''})` : ''}` }));
-  items.push(...found.denied.filter(entry => entry.kind === 'denied' && (entry.gate || entry.agentUat) && nowMs - lastTry(entry) <= WINDOW_MS).map(entry => ({ key: `denied:${entry.id}${entry.again ? `:${entry.again.id}` : ''}`, section: 'denied', daily: false, text: deniedText(entry) })));
+  const items = !current?.starts ? [] : found.entries.filter(entry => entry.turn < transcript.turns.length && (current.owner || !ownerTurnOnly(entry))).map(entry => ({ key: `waitmiss:${current.at}:${entry.id}`, section: 'waitmiss', daily: false,
+    text: `${entry.title ? `"${entry.title}"` : toldAs(entry)}, ${refusedHow(entry)} at ${minute(entry.at)}${entry.gate ? ` (${entry.gate}${entry.assignment ? `, assignment ${entry.assignment}` : ''})` : ''}` }));
   const notes = found.unknown ? [{ kind: 'starts', text: `${found.unknown} session start${found.unknown === 1 ? '' : 's'} in this chat failed with an error this check does not know, so ${found.unknown === 1 ? 'it is' : 'they are'} not listed as waiting for the owner` }] : [];
   return { entries: found.entries, denied: found.denied, items, notes };
 }
 
 // When a held start was last tried.
 const lastTry = entry => entry.again?.at ?? entry.at;
-function deniedText(entry) {
-  const { taskOf } = require('./toolkit-owed-ready-line.cjs');
-  return [`${entry.title ? `"${entry.title}"` : toldAs(entry)}${entry.gate ? ` (${entry.gate}${entry.assignment ? `, assignment ${entry.assignment}` : ''})` : ''}, denied at ${minute(entry.at)}`,
-    ...(entry.again ? [`, tried again at ${minute(entry.again.at)} and refused`] : []),
-    ...(entry.others.length ? [`; also tried for the same gate as ${entry.others.map(name => `"${name}"`).join(', ')}`] : []),
-    ...(entry.passed ? [`; another start for #${taskOf(entry.assignment)} went through since`] : [])].join('');
-}
 
 // What the waiting launches `entries` already start (#2069 S2, gap D of its G0 plan): the turn-end owed check
 // asks for no start a waiting launch covers, since the owner's next message starts it, so a turn the owner did
@@ -287,8 +287,11 @@ function deniedText(entry) {
 // agent UAT of task n at that head (or at no head); `review(pr, since)` a G2 for that pull request; `next(gate,
 // task, prs, since)` that gate for the task, on one of the pull requests when any are given. `since` (epoch ms)
 // counts only a start made after it (after the PASS or the return it answers), so an older refused start of an
-// earlier round covers nothing.
-// The held starts (`denied`: the safety check refused them, or the owner said No) cover the same things, whenever they
+// earlier round covers nothing. A start the app's safety check denied is the exception: it waits for the owner's next
+// message with its same brief whenever it was made, so it covers its gate at any age, and `next` also when its brief
+// names no pull request yet (a review parked beside its builder): a turn the owner did not open never asks for it
+// (#1808 row 214, PR 2268 G2 M1).
+// The held starts (`denied`: the owner said No to them) cover the same things, whenever they
 // were made, since a later start that went through has cleared them; `next` leaves them to `refused(gate, task, prs,
 // { since, served })`, which gives the held start or null. One whose Assignment line names no task is read by the
 // numbers its title and brief name; with none, it covers the gate of work that began before it (`since`), and only
@@ -297,7 +300,7 @@ function deniedText(entry) {
 // with no start of its own (`served` false).
 function coverOf(entries, denied = []) {
   const { plainPrs, taskOf, launchPrs } = require('./toolkit-owed-ready-line.cjs');
-  const read = entry => ({ gate: entry.gate, task: taskOf(entry.assignment), prs: launchPrs(entry.brief), agentUat: entry.agentUat, at: entry.at });
+  const read = entry => ({ gate: entry.gate, task: taskOf(entry.assignment), prs: launchPrs(entry.brief), agentUat: entry.agentUat, at: entry.at, kind: entry.kind });
   const waits = (entries || []).map(read);
   const refused = denied.map(entry => {
     const words = `${entry.title}\n${entry.brief}`;
@@ -305,7 +308,8 @@ function coverOf(entries, denied = []) {
       named: [...[...words.matchAll(/#(\d+)\b/g)].map(match => Number(match[1])), ...plainPrs(words)] };
   });
   const list = [...waits, ...refused.filter(item => !item.passed)];
-  const after = (item, since) => !Number.isFinite(since) || item.at > since || HELD.has(item.kind);
+  const lasting = item => HELD.has(item.kind) || item.kind === 'denied';
+  const after = (item, since) => !Number.isFinite(since) || item.at > since || lasting(item);
   return Object.freeze({
     task: issue => list.some(item => item.task !== null && item.task === issue),
     build: issue => list.some(item => (item.gate === 'G0' || item.gate === 'G1') && (item.task === issue || (item.task === null && item.named?.includes(issue)))),
@@ -314,7 +318,8 @@ function coverOf(entries, denied = []) {
     refused: (gate, task, prs = [], { since = -Infinity, served = false, sole = () => true } = {}) => refused.find(item => item.gate === gate && !(item.passed && served)
       && (item.task !== null ? item.task === task && (!prs.length || !item.prs.length || item.prs.some(number => prs.includes(number)))
         : item.named.length ? item.named.some(number => number === task || prs.includes(number)) : item.at > since && !served && sole(item.at))) ?? null,
-    next: (gate, task, prs = [], since) => waits.some(item => item.gate === gate && item.task === task && (!prs.length || item.prs.some(number => prs.includes(number))) && after(item, since)),
+    next: (gate, task, prs = [], since) => waits.some(item => item.gate === gate && item.task === task
+      && (!prs.length || item.prs.some(number => prs.includes(number)) || (item.kind === 'denied' && !item.prs.length)) && after(item, since)),
   });
 }
 
@@ -339,7 +344,7 @@ function line(entries, untried = []) {
 
 function describe(entry) {
   const uat = entry.agentUat ? `#${entry.agentUat.issue}${entry.agentUat.head ? ` at ${entry.agentUat.head}` : ''}` : 'none';
-  const why = entry.kind === 'desktop' ? `refused over Remote Control${entry.fallback ? ' on a turn the owner opened: if it is refused again, the owner starts it in the desktop app' : ''}` : 'refused';
+  const why = `${refusedHow(entry)}${entry.fallback ? ' on a turn the owner opened: if it is refused again, the owner starts it in the desktop app' : ''}${entry.kind === 'denied' ? ': only a turn the owner\'s own message opens tries it again' : ''}`;
   return [`- ${toldAs(entry)} (${why})`,
     `  assignment: ${entry.assignment || 'none'}; Agent UAT: ${uat}`, '  brief:', ...entry.brief.split(/\r?\n/).map(text => `    ${text}`)].join('\n');
 }
@@ -434,8 +439,9 @@ function read(environment, { nowMs = Date.now(), localAppData, home, cwd = proce
   const controller = scan.controller === true;
   const starts = scan.turns.at(-1)?.starts === true;
   const { entries: first, denied } = waitingLaunches(given);
-  // Every assignment a start here named and that is not to be started again: launched, or denied by the safety check.
-  const assigned = [...scan.launchedAssignments, ...denied.map(entry => entry.assignment).filter(Boolean)];
+  // Every assignment a start here named and that is not to be asked for as a gate nobody tried: launched, held (the
+  // owner said No), or denied by the safety check and so waiting under its own brief.
+  const assigned = [...scan.launchedAssignments, ...[...denied, ...first.filter(entry => entry.kind === 'denied')].map(entry => entry.assignment).filter(Boolean)];
   if (!first.length && !denied.length) return { entries: [], denied: [], note: null, controller, starts, assigned };
   // Only the session files written since the oldest refusal can clear one.
   const startedTitles = startedFromHere(environment, Math.min(...[...first, ...denied].map(entry => entry.at)), { localAppData });
@@ -480,7 +486,8 @@ const gateChat = file => Boolean(route().declaredGate(route().parseBrief(route()
 // the result text as `error`). A refusal that waits for the owner (go or desktop) waits for a turn the
 // owner's own message opens, and an owner message sent while this turn runs joins it and opens none, so the
 // controller is told to keep chained background work short until the start runs and never to retry it in
-// this turn. For a start that was held before this try it gives that step instead: no message starts it. The failure it prevents: the advice reached the controller only inside an owed-check stop, so in
+// this turn. For a start whose gate the owner said No to before this try it gives that step instead: no message
+// starts it. The failure it prevents: the advice reached the controller only inside an owed-check stop, so in
 // a turn that refused a start and owed nothing else the controller chained long background work and the
 // start waited behind it. '' outside the chats promptContext serves (governance on, no launcher, not a gate,
 // acted as the controller), for any other error, and when anything cannot be read: it is advice. Accepted
@@ -498,7 +505,7 @@ function refusalContext(input, { environment = process.env, nowMs = Date.now(), 
     const title = oneLine(input.tool_input?.title) || 'this session';
     const tried = startOf({ input: input.tool_input });
     const held = heldStart(new Map(waitingLaunches({ ...scan.starts, nowMs }).denied.map(entry => [entry.own, entry])), tried.title || `proposal:${tried.proposal}`, tried);
-    if (held) return `Toolkit: the app refused ${title}, whose gate ${held.kind === 'declined' ? 'the owner had said no to' : 'its safety check had denied'} before. ${HELD_STEPS[held.kind]}`;
+    if (held) return `Toolkit: the app refused ${title}, whose gate the owner had said no to before. ${HELD_STEPS[held.kind]}`;
     return [`Toolkit waiting session start: the app refused ${title}; it waits for a turn the owner's own message opens, and an owner message sent while this turn runs joins it and opens none.`,
       'Keep chained background work in this turn short until it starts: no long waits, watchers or sleeps chained after this, so this turn can end.',
       'Never retry it in this turn; the owner owes no go-ahead for it.'].join(' ');
@@ -531,7 +538,8 @@ function refusedText(entries, by) {
 
 // Whether a session start in `rows`, a transcript tail, came in a turn after the one whose end was saved (`mark`, its
 // `turn` as "<turn index>:<opening ms>"), or may have where the tail does not reach that turn. Then the saved turn end no
-// longer says what waits: a start denied since must never be asked for again, nor one made since asked for twice
+// longer says what waits: a start denied since waits under its own brief, so it is not asked for again as a gate
+// nobody tried, nor is one made since asked for twice
 // (PR 2225 G2 M1: a turn interrupted, or whose check crashed or was cut off, saves nothing). Turns, not clocks, decide.
 function overtaken(rows, mark) {
   const name = row => (turnOpening(row) ? `${row.turnPosition.turnIndex}:${Date.parse(row.timestamp)}` : null);
@@ -550,7 +558,7 @@ const memoryOf = (sessionId, home) => require('./toolkit-owed-check-hook.cjs').c
 // The gates the last turn end named and nobody started (the owed check's `memory`, `starts`: { name, id }), less those
 // a start here named since.
 function untriedStarts(memory, { assigned, denied } = {}) {
-  // A start denied since that turn end (its own end was cut off) may be one of them under another name.
+  // A start denied or held since that turn end (its own end was cut off) may be one of them under another name.
   if ((denied || []).some(entry => lastTry(entry) > memory?.checked_at)) return [];
   const starts = memory?.starts;
   const used = new Set((assigned || []).map(assignmentId));
@@ -612,7 +620,9 @@ function promptContext(input, { environment = process.env, nowMs = Date.now(), l
     // `starts` is the newest turn's: the one before an event whose row is not written yet, else the event's own.
     if (by === 'event' && (!starts || entries.some(entry => entry.kind === 'desktop'))) return '';
     const memory = memoryOf(sessionId, home);
-    return answer(entries, memory && !overtaken(own, memory.mark) ? untriedStarts(memory, { assigned, denied }) : []);
+    // A start the safety check denied, newly made since that turn end, may be one of its gates under another name.
+    const since = [...denied, ...entries.filter(entry => entry.kind === 'denied')];
+    return answer(by === 'event' ? entries.filter(entry => !ownerTurnOnly(entry)) : entries, memory && !overtaken(own, memory.mark) ? untriedStarts(memory, { assigned, denied: since }) : []);
   } catch { return ''; }
 }
 

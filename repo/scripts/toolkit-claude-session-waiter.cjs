@@ -85,8 +85,8 @@ class StartedSessions {
   }
 }
 
-// What came back and what to do about it: work whose next gate is held (the app's safety check or the owner refused its
-// start) gets the turn end's own step, never "start its next gate" (PR 2219 G2 M2).
+// What came back and what to do about it: work whose next gate is held (the owner said No to its start) gets the turn
+// end's own step, never "start its next gate" (PR 2219 G2 M2).
 function returnedText(items) {
   const { HELD_STEPS } = require('./toolkit-claude-waiting-launches.cjs');
   const list = rows => rows.map(item => `- ${item.text}`).join('\n');

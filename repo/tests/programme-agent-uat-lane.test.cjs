@@ -224,13 +224,13 @@ test('row 8: the board and the task page tell a started agent UAT from one not s
   };
   const fresh = fixture();
   fresh.sweep();
-  assert.deepEqual(cells(fresh), ['WORKING · NEXT UP', 'Agent: UAT on PR #22 owed, not started', 'MERGED · Agent UAT owed, not started']);
+  assert.deepEqual(cells(fresh), ['NEXT UP', 'Agent: UAT on PR #22 owed, not started', 'MERGED · Agent UAT owed, not started']);
   fresh.recordAgent('STARTED');
   fresh.sweep();
   assert.deepEqual(cells(fresh), ['WORKING · IN PROGRESS', 'Agent: UAT on PR #22', 'MERGED · Agent UAT owed, started'], 'the write stamps the start\'s time, so the agent UAT reads as work in progress for a day');
   fresh.recordAgent('FAILED');
   fresh.sweep();
-  assert.deepEqual(cells(fresh), ['WORKING · NEXT UP', 'Agent: UAT failed on PR #22', 'MERGED · Agent UAT owed']);
+  assert.deepEqual(cells(fresh), ['NEXT UP', 'Agent: UAT failed on PR #22', 'MERGED · Agent UAT owed']);
   // Until the binding's min_toolkit reads `agent_uat.at`, no write adds it (older copies refuse it), so a
   // started agent UAT reads as owed and started, not at work.
   const older = fixture({ readers: false });
@@ -238,7 +238,7 @@ test('row 8: the board and the task page tell a started agent UAT from one not s
   older.recordAgent('STARTED');
   older.sweep();
   assert.equal(older.child(LANDED).private.agent_uat.at, undefined);
-  assert.deepEqual(cells(older), ['WORKING · NEXT UP', 'Agent: UAT on PR #22 owed, started', 'MERGED · Agent UAT owed, started']);
+  assert.deepEqual(cells(older), ['NEXT UP', 'Agent: UAT on PR #22 owed, started', 'MERGED · Agent UAT owed, started']);
 });
 
 // The agent's record names the owed UAT's head (uatOwer reads only that head). A write that records a
@@ -375,15 +375,23 @@ test('S4.11 a STARTED record for a UAT whose start the app refused is refused, a
   assert.equal(fx.child(LANDED).private.agent_uat, undefined, 'the store is unchanged');
 });
 
-test('S4.11b a UAT start the app\'s safety check denied is refused a STARTED record too, and the message asks for the owner\'s yes', () => {
+// #1808 row 214: a start the safety check denied waits for the owner's next message like any refused start; only the
+// owner's No holds it for their yes.
+test('S4.11b a UAT start the app\'s safety check denied is refused a STARTED record too, and waits for the owner\'s next message', () => {
   const DENIED = 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [External System Writes].';
   const fx = fixture();
   const run = started(fx, chat(fx, [['Agent UAT #423', UAT_BRIEF, DENIED]]));
   assert.equal(run.error?.code, 'WAITING_LAUNCH');
-  assert.match(run.error.message, /was refused by the app's safety check and has not started since\. Nothing was written\. Only the owner's yes allows it/);
+  assert.match(run.error.message, /was refused by the app and has not started since\. Nothing was written\. It waits for the owner's next message, which needs no ask/);
   assert.equal(fx.child(LANDED).private.agent_uat, undefined, 'the store is unchanged');
   const again = fixture();
-  assert.equal(started(again, chat(again, [['Agent UAT #423', UAT_BRIEF, DENIED], ['Agent UAT #423', UAT_BRIEF, false]])).error, null, 'started after the yes');
+  assert.equal(started(again, chat(again, [['Agent UAT #423', UAT_BRIEF, DENIED], ['Agent UAT #423', UAT_BRIEF, false]])).error, null, 'started at the owner\'s next message');
+  // The owner's No holds it until they bring it up again.
+  const NO = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).";
+  const no = fixture();
+  const held = started(no, chat(no, [['Agent UAT #423', UAT_BRIEF, NO]]));
+  assert.equal(held.error?.code, 'WAITING_LAUNCH');
+  assert.match(held.error.message, /was refused by the owner and has not started since\. Nothing was written\. Only the owner brings it up again: wait for their yes/);
 });
 
 test('S4.12 a later start of that title, another task\'s UAT, a PASSED record and a brief with no Agent UAT line are written', () => {

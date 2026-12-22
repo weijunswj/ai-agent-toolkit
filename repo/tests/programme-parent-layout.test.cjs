@@ -41,7 +41,7 @@ test('graph columns: the task name, its child number, one status, what it waits 
     const issue = Number(/^#(\d+)$/.exec(cells[1])[1]);
     const child = f.children.get(issue);
     const status = child.lifecycle === 'DONE' ? 'COMPLETED' : child.lifecycle === 'RETIRED' ? 'RETIRED'
-      : child.lifecycle === 'ACTIVE' ? 'WORKING · NEXT UP' : 'QUEUED';
+      : child.lifecycle === 'ACTIVE' ? 'NEXT UP' : 'QUEUED';
     assert.equal(cells[2], status, row);
     assert.match(cells[0], /^Programme task \d+/, 'the Task cell is the name alone; the number has its own column');
     for (const pr of [child.pr, ...child.prs]) assert.ok(!row.includes(`#${pr.number}`), `${row} names no PR`);
@@ -79,10 +79,10 @@ test('a gate at work is the current step and a UAT still owed shows after it; on
   assert.match(currentOf(f), /^- #504 [^\n]* · G1, then Owner: UAT on PR #2017$/m, 'CURRENT names no merged PR beside the new work');
   child.gate.state = 'ASSIGNED';
   assert.equal(board(504), 'WORKING · IN PROGRESS | G1, then Owner: UAT on PR #2017', 'an assigned gate that checkpointed is at work too');
-  assert.equal(board(504, DAYS_AGO), 'WORKING · AWAITING SIGN-OFF | Owner: UAT on PR #2017', 'a gate quiet for two days is nobody at work: merged, only the owner\'s UAT is left');
+  assert.equal(board(504, DAYS_AGO), 'AWAITING SIGN-OFF | Owner: UAT on PR #2017', 'a gate quiet for two days is nobody at work: merged, only the owner\'s UAT is left');
   for (const idle of ['SUBMITTED', 'INTERRUPTED', 'RETIRED']) {
     child.gate.state = idle;
-    assert.equal(board(504, null), 'WORKING · AWAITING SIGN-OFF | Owner: UAT on PR #2017', `a ${idle} gate with no checkpoint is the close's to tidy`);
+    assert.equal(board(504, null), 'AWAITING SIGN-OFF | Owner: UAT on PR #2017', `a ${idle} gate with no checkpoint is the close's to tidy`);
     assert.doesNotMatch(currentOf(f, null), /^- #504 /m, 'a task nobody is on is a hold, not in progress');
   }
   child.gate.state = 'ACTIVE';
@@ -102,7 +102,7 @@ test('a task waiting on the owner with a UAT still owed awaits that sign-off; a 
   Object.assign(child.pr, { number: 2017, state: 'MERGED', head: 'c'.repeat(40) });
   Object.assign(child.uat, { state: 'PENDING', at_head: 'c'.repeat(40) });
   agentPassed(child);
-  assert.equal(board(504), 'WORKING · AWAITING SIGN-OFF | Owner: UAT on PR #2017');
+  assert.equal(board(504), 'AWAITING SIGN-OFF | Owner: UAT on PR #2017');
   assert.doesNotMatch(currentOf(f), /^- #504 /m);
   Object.assign(child.gate, { role: 'G2', state: 'WAITING_OWNER', assignment: { id: 'a-504-g2', role: 'G2' } });
   assert.equal(board(504, null), 'BLOCKED | Owner: decision', 'the gate asked the owner something');
@@ -255,10 +255,10 @@ test('CURRENT lists only tasks in flight: a task nobody is on is a hold and left
 });
 
 // A task whose tracked task PR merged while its issue stays open, every row done and nothing left but
-// the owner's sign-off, reads `WORKING · AWAITING SIGN-OFF`, never the gate that already returned. The
+// the owner's sign-off, reads `AWAITING SIGN-OFF`, never the gate that already returned. The
 // fixture copies the shape the sweep recorded after two real merges: PR MERGED, lifecycle ACTIVE and an
 // accepted G2 left RETIRED with its role still set.
-const SIGN_OFF = 'WORKING · AWAITING SIGN-OFF';
+const SIGN_OFF = 'AWAITING SIGN-OFF';
 const MERGED_HEAD = 'c'.repeat(40);
 function mergedFixture() {
   const f = renderScaleFixture(state);
@@ -277,12 +277,12 @@ function mergedFixture() {
   return { f, graph, row, board, order, current, merge };
 }
 
-test('merged task, issue open, gate returned, nothing owed: WORKING · AWAITING SIGN-OFF "Controller: close it"; held on purpose it is ON HOLD', () => {
+test('merged task, issue open, gate returned, nothing owed: AWAITING SIGN-OFF "Controller: close it"; held on purpose it is ON HOLD', () => {
   const t = mergedFixture();
   t.merge(500);
   assert.equal(t.board(500), `${SIGN_OFF} | Controller: close it`);
   t.merge(501, { lifecycle: 'HOLD' });
-  assert.equal(t.board(501), 'WORKING · ON HOLD | On hold');
+  assert.equal(t.board(501), 'ON HOLD | On hold');
   t.merge(502, { gate: { role: null, state: null, session_id: null, route: null, returns: [] } });
   assert.equal(t.board(502), `${SIGN_OFF} | Controller: close it`, 'no gate recorded at all');
 });
@@ -291,7 +291,7 @@ test('merged and waiting on the owner with a UAT owed: the agent\'s UAT first (N
   const t = mergedFixture();
   const child = t.merge(501, { lifecycle: 'WAITING_OWNER' });
   Object.assign(child.uat, { state: 'PENDING', at_head: MERGED_HEAD });
-  assert.equal(t.board(501), 'WORKING · NEXT UP | Agent: UAT on PR #3501 owed, not started', 'the agent\'s UAT comes first, and it is agent work, not sign-off');
+  assert.equal(t.board(501), 'NEXT UP | Agent: UAT on PR #3501 owed, not started', 'the agent\'s UAT comes first, and it is agent work, not sign-off');
   agentPassed(child);
   assert.equal(t.board(501), `${SIGN_OFF} | Owner: UAT on PR #3501`);
 });
@@ -328,12 +328,12 @@ test('a readable blocker makes a merged task BLOCKED, so a multi-slice task wait
   assert.equal(t.current().split('\n').find(text => text.startsWith('- #502 ')), undefined, 'a BLOCKED task leaves CURRENT');
 });
 
-test('a closed issue is COMPLETED, and a merged task set back to planned reads WORKING · ON HOLD, never QUEUED or a sign-off', () => {
+test('a closed issue is COMPLETED, and a merged task set back to planned reads ON HOLD, never QUEUED or a sign-off', () => {
   const t = mergedFixture();
   t.merge(500, { lifecycle: 'DONE', completed_at: '2026-11-07T00:00:00Z' });
   t.merge(501, { lifecycle: 'PLANNED' });
   assert.equal(t.board(500), 'COMPLETED | -');
-  assert.equal(t.board(501), 'WORKING · ON HOLD | Set back to planned');
+  assert.equal(t.board(501), 'ON HOLD | Set back to planned');
 });
 
 test('a task PR opened after the merge ends the sign-off: in progress under a gate at work, and in progress while that PR is open', () => {
@@ -355,8 +355,8 @@ test('a gate still at the task keeps it in progress while its session checkpoint
   for (const [gateState, live, quiet] of [
     ['ASSIGNED', 'WORKING · IN PROGRESS | Progress: 1/2, G1', 'WORKING · IN PROGRESS | Progress: 1/2, G1 quiet since 2026-11-06 08:00 SGT, controller to confirm'],
     ['ACTIVE', 'WORKING · IN PROGRESS | Progress: 1/2, G1', 'WORKING · IN PROGRESS | Progress: 1/2, G1 quiet since 2026-11-06 08:00 SGT, controller to confirm'],
-    ['SUBMITTED', 'WORKING · IN PROGRESS | Progress: 1/2, G1 returned, controller\'s step', 'WORKING · NEXT UP | Progress: 1/2, G1 returned, controller\'s step'],
-    ['INTERRUPTED', 'WORKING · NEXT UP | Progress: 1/2, G1 interrupted', 'WORKING · NEXT UP | Progress: 1/2, G1 interrupted'],
+    ['SUBMITTED', 'WORKING · IN PROGRESS | Progress: 1/2, G1 returned, controller\'s step', 'NEXT UP | Progress: 1/2, G1 returned, controller\'s step'],
+    ['INTERRUPTED', 'NEXT UP | Progress: 1/2, G1 interrupted', 'NEXT UP | Progress: 1/2, G1 interrupted'],
     ['WAITING_OWNER', 'WORKING · IN PROGRESS | Progress: 1/2, G1, then Owner: decision', 'BLOCKED | Progress: 1/2, Owner: decision']]) {
     const t = mergedFixture();
     const child = t.merge(500);
@@ -367,19 +367,19 @@ test('a gate still at the task keeps it in progress while its session checkpoint
   }
 });
 
-test('a task whose tracked PR closed unmerged or that has no PR, with its gate retired, reads WORKING · NEXT UP', () => {
+test('a task whose tracked PR closed unmerged or that has no PR, with its gate retired, reads NEXT UP', () => {
   const t = mergedFixture();
   Object.assign(t.merge(500).pr, { state: 'CLOSED', merge_sha: null });
   Object.assign(t.f.children.get(501).gate, { role: 'G2', state: 'RETIRED' });
   t.f.children.get(501).pr = { ...t.f.children.get(501).pr, number: null, state: null };
   t.f.children.get(501).prs = [];
-  assert.equal(t.board(500), 'WORKING · NEXT UP | Nobody on it');
-  assert.equal(t.board(501), 'WORKING · NEXT UP | Nobody on it');
+  assert.equal(t.board(500), 'NEXT UP | Nobody on it');
+  assert.equal(t.board(501), 'NEXT UP | Nobody on it');
 });
 
 test('rows with no merged task PR draw no sign-off', () => {
   const t = mergedFixture();
-  assert.equal(t.board(500), 'WORKING · NEXT UP | Nobody on it');
+  assert.equal(t.board(500), 'NEXT UP | Nobody on it');
   assert.equal(t.board(510), 'QUEUED | -');
   assert.equal(t.board(520), 'COMPLETED | -');
   assert.ok(!rowsOf(t.graph()).some(line => cellsOf(line)[2] === SIGN_OFF), 'the fixture draws no sign-off row until a PR merges');

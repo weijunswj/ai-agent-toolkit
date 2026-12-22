@@ -68,7 +68,7 @@ test('red-first: a #1546-shaped task blocked on `task #1592: ...` raises UNBLOCK
   f.close(1592);
   f.time(epoch + HOUR); const report = f.run();
   assert.deepEqual(f.open('UNBLOCKED'), [2]);
-  assert.deepEqual([f.status(2), f.waiting(2)], ['WORKING · NEXT UP', 'Ready: task #1592 met'], 'met: ready for the next free lane');
+  assert.deepEqual([f.status(2), f.waiting(2)], ['NEXT UP', 'Ready: task #1592 met'], 'met: ready for the next free lane');
   assert.equal(state.FINDING_CODES.UNBLOCKED.queue, true, 'a work-queue finding: the controller resumes the task');
   assert.match(report.findings.find(entry => entry.code === 'UNBLOCKED').detail, /every blocker it lists is met now: "task #1592: automation reruns/);
   // Once the controller removes the met blockers, the finding resolves.
@@ -307,7 +307,7 @@ test('red-first: a Ready task whose UNBLOCKED was disposed raises WAIT_AGED dail
   const f = fixture(['task #1592: automation reruns setup on its own PC once 1592 lands']);
   f.close(1592);
   f.time(epoch + HOUR); f.run();
-  assert.deepEqual([f.status(2), f.waiting(2), f.open('UNBLOCKED')], ['WORKING · NEXT UP', 'Ready: task #1592 met', [2]]);
+  assert.deepEqual([f.status(2), f.waiting(2), f.open('UNBLOCKED')], ['NEXT UP', 'Ready: task #1592 met', [2]]);
   f.time(epoch + 26 * HOUR); f.run();
   assert.deepEqual(aged(f), [], 'the open UNBLOCKED says why it waits');
   disposeOpen(f, 'UNBLOCKED', 'resumes after the release train');
@@ -320,7 +320,7 @@ test('red-first: a Ready task whose UNBLOCKED was disposed raises WAIT_AGED dail
 test('red-first: a waiting task whose BLOCKED_RECHECK was disposed raises WAIT_AGED daily', () => {
   const f = fixture(['Waits on the automation PC usage reset']);
   f.run();
-  assert.deepEqual([f.status(2), f.open('BLOCKED_RECHECK')], ['WORKING · NEXT UP', [2]]);
+  assert.deepEqual([f.status(2), f.open('BLOCKED_RECHECK')], ['NEXT UP', [2]]);
   disposeOpen(f, 'BLOCKED_RECHECK', 'the owner resets it on Friday');
   f.time(epoch + 26 * HOUR); f.run();
   assert.deepEqual([f.open('BLOCKED_RECHECK'), aged(f)], [[], ['2 1d']]);
@@ -334,7 +334,7 @@ for (const [clause, reason] of [['toolkit 3.300.0: the account copy ships the fi
     const f = fixture([clause]);
     f.setVersion('3.229.0');
     f.run();
-    assert.deepEqual([f.status(2), f.waiting(2)], ['WORKING · AWAITING SIGN-OFF', reason]);
+    assert.deepEqual([f.status(2), f.waiting(2)], ['AWAITING SIGN-OFF', reason]);
     f.time(epoch + 26 * HOUR); f.run();
     assert.deepEqual(aged(f), ['2 1d']);
     f.time(epoch + 50 * HOUR); f.run();

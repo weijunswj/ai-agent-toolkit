@@ -32,12 +32,12 @@ const slotsOf = result => sectionOf(result, SLOTS);
 const PICKS = [{ issue: 6, pr: null }, { issue: 9, pr: null }, { issue: 11, pr: null }, { issue: 14, pr: null }, { issue: 15, pr: null }, { issue: 17, pr: null }];
 
 // A controller chat whose open task work is `prs` open task pull requests (none ready: no review yet) plus
-// `builds` (as the cache holds them), with the cached pick order and lanes uncapped.
+// `builds` (as the cache holds them), with the cached pick order and the default lane cap of 9.
 function slotsCase(t, { prs, builds, picks = PICKS, net = [] }) {
   const fx = fixture(t).controller().writeTranscript().desktop();
   fx.lanes = { in_use: prs.length, picks, chores: { items: [], count: 0 }, held: [], builds };
   fx.net(net);
-  fx.deps.liveLanes = () => 'uncapped';
+  fx.deps.liveLanes = () => 9;
   fx.github.mainContexts = GREEN_RUN;
   for (const number of prs) fx.github.addPr(number, { head: String(number % 10).repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 3 * HOUR), branch: `toolkit/task-${number}` });
   return fx;
@@ -119,7 +119,7 @@ test('S-4 picks skip a stacked start and never pass the free lanes', t => {
   // A lane cap with two lanes free: two picks, and the reason the rest wait.
   const capped = slotsCase(t, { prs: [21, 22], builds: [] });
   capped.deps.liveLanes = () => 4;
-  assert.match(slotsOf(capped.run()), /7 build slots free: fill from the lowest queue number that can start: #6, then #9 .*; only 2 lanes free \(2 of 4 in use\)/);
+  assert.match(slotsOf(capped.run()), /7 build slots free: fill from the lowest queue number that can start: #6, then #9 .*; only 2 lanes free \(2 lanes in use, cap 4\)/);
 });
 
 test('S-5 a cache with no builds (an older Toolkit wrote it) is a read to repair, and no slot is listed', t => {
@@ -135,14 +135,14 @@ test('S-5 a cache with no builds (an older Toolkit wrote it) is a read to repair
   assert.match(JSON.stringify(unread.run().output), /does not hold the builds the open-PR cap counts \(the last pass could not read it\)/);
   // No lanes part ever written (the cloud sweep holds the parent): nothing is said, as the free-lane check says nothing.
   const none = fixture(t).controller().writeTranscript().desktop().net([]);
-  none.deps.liveLanes = () => 'uncapped';
+  none.deps.liveLanes = () => 9;
   none.github.addPr(21, { head: '1'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 3 * HOUR), branch: 'toolkit/task-21' });
   assert.equal(cache.readCache(none.repository, { home: none.home }).lanes_unknown, 'NOT_RECORDED');
   assert.doesNotMatch(JSON.stringify(none.run().output), /build slot|open-PR cap/);
 });
 
 test('S-6 the cache keeps a pick per build slot and the builds, and refuses a malformed builds list whole', t => {
-  assert.equal(cache.LANE_PICKS, 2 * OPEN_PR_CAP, 'one pick per build slot of any task, and one of the tasks that go on in their own lanes (lanePicks)');
+  assert.equal(cache.LANE_PICKS, OPEN_PR_CAP, 'one pick per build slot (lanePicks)');
   const fx = fixture(t);
   const deps = { home: fx.home, now: () => iso(NOW) };
   const write = lanes => { cache.writeCache(fx.repository, { complete: true, net: [], lanes }, deps); const read = cache.readCache(fx.repository, deps); return [read.lanes, read.lanes_unknown]; };
@@ -265,7 +265,7 @@ test('red-first: S-gov-2 with every lane in use, the lane with the highest queue
   const result = fx.run();
   assert.equal(result.outcome, 'BLOCK', JSON.stringify(result));
   const pause = sectionOf(result, 'Governance work waits for a lane');
-  assert.match(pause, /^Governance work waits for a lane \(1\):\n- every lane is in use \(2 of 2\) while governance waits on #41: pause #9's chat, the working lane with the highest queue number \(7\), start #41's gate in its lane, and resume the paused chat once #41's gate is done\n/);
+  assert.match(pause, /^Governance work waits for a lane \(1\):\n- every lane is in use \(2 lanes in use, cap 2\) while governance waits on #41: pause #9's chat, the working lane with the highest queue number \(7\), start #41's gate in its lane, and resume the paused chat once #41's gate is done\n/);
   assert.match(pause, /stop the turn of the chat named \(it keeps its context; never archive or close it\)/);
   assert.equal(slotsOf(result), '', 'no lane is free for a new start');
   // A working lane with no queue number here: the highest is not guessed.
@@ -274,11 +274,11 @@ test('red-first: S-gov-2 with every lane in use, the lane with the highest queue
   unknown.lanes.working = [{ issue: 6, session: cache.gateSessionHash('a'), queue: 3 }, { issue: 9, session: cache.gateSessionHash('b'), queue: null }];
   governanceOwes(unknown);
   assert.match(sectionOf(unknown.run(), 'Governance work waits for a lane'), /pause the chat of the working lane with the highest queue number \(not every working lane has its queue number here, so show --queue names it\)/);
-  // No lane cap: no lane is ever full, so nothing pauses.
-  const uncapped = slotsCase(t, { prs: [21, 22], builds: [] });
-  uncapped.lanes.working = fx.lanes.working;
-  governanceOwes(uncapped);
-  assert.equal(sectionOf(uncapped.run(), 'Governance work waits for a lane'), '');
+  // Lanes free under the cap: no lane is full, so nothing pauses.
+  const free = slotsCase(t, { prs: [21, 22], builds: [] });
+  free.lanes.working = fx.lanes.working;
+  governanceOwes(free);
+  assert.equal(sectionOf(free.run(), 'Governance work waits for a lane'), '');
 });
 
 // PR 2186 G2 L6: the task is closed, but the last governance table still names it.

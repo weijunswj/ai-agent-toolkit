@@ -2442,8 +2442,8 @@
       "status": "pass"
     },
     {
-      "id": "GOV.owed-check-denied-start-outlives-turn-refusal",
-      "source": "#1808 row 166 (PR 2219 G2 M2): a start the safety check denied, tried again and refused for its turn, was promised at the owner's next message; only their yes starts it",
+      "id": "GOV.owed-check-denied-start-waits-for-owner-turn",
+      "source": "#1808 row 214 (INT-TK1808-19): a start the safety check denied, tried again and refused for its turn, waits for the owner's next message like the other refused starts, and nothing asks for their yes",
       "hosts": [
         "claude"
       ],
@@ -2663,13 +2663,12 @@
         "decision": "deny",
         "reason": "toolkit-owed-check-hook",
         "context_contains": [
-          "Gate starts the app's safety check refused (1):",
-          "only the owner's yes allows it"
+          "Session starts waiting for the owner's next message (1): G2 fixture"
         ],
         "context_excludes": [
-          "Gates to start now, parked",
-          "Starts on your next message",
-          "session starts waiting"
+          "Gate starts the app's safety check refused",
+          "only the owner's yes allows it",
+          "Gates to start now, parked"
         ]
       },
       "status": "pass"

@@ -132,12 +132,17 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         assert.doesNotMatch(pageReader, /\brequire\b|\bimport\b|\bprocess\b|\bfetch\b|\bfs\.|spawn|\bexec(?:Sync|File|FileSync)?\s*\(\s*['"`]/);
         const hookGraph = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-hook-graph.cjs'), 'utf8');
         // Its own loads are its top-level requires, and the only `require(` texts in it (its finding
-        // messages name the call from the token they read): Node's own modules and its tokenizer.
-        assert.deepEqual([...hookGraph.matchAll(/^const [^=]+= require\(([^)]*)\)/gm)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-js-tokens.cjs'"]);
-        assert.deepEqual([...hookGraph.matchAll(/\brequire\s*\(/g)].length, 4, 'four loads and no other require text');
+        // messages name the call from the token they read): Node's own modules, its tokenizer and its
+        // form readers.
+        assert.deepEqual([...hookGraph.matchAll(/^const [^=]+= require\(([^)]*)\)/gm)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-js-tokens.cjs'", "'./toolkit-hook-graph-forms.cjs'"]);
+        assert.deepEqual([...hookGraph.matchAll(/\brequire\s*\(/g)].length, 5, 'five loads and no other require text');
         // The tokenizer loads nothing, reads no files and starts nothing.
         const tokens = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-js-tokens.cjs'), 'utf8');
         assert.doesNotMatch(tokens, /\brequire\b|\bimport\b|\bprocess\b|\bfetch\b|\bfs\.|spawn|exec/);
+        // The form readers load nothing, read no files and start nothing (they name require, import and
+        // the launch words only as the text they read).
+        const forms = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-hook-graph-forms.cjs'), 'utf8');
+        assert.doesNotMatch(forms, /\brequire\s*\(|\bimport\s*\(|\bprocess\.\w|\bfetch\b|\bfs\.|\bspawn\w*\s*\(|\bexec\w*\s*\(|\bfork\s*\(|\bWorker\s*\(/);
         // It takes only spawnSync from child_process and calls it once, for git (its other spawn and fork
         // texts are the names and messages of the edges it reads in other files).
         assert.match(hookGraph, /^const \{ spawnSync \} = require\('node:child_process'\);$/m);

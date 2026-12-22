@@ -81,15 +81,13 @@ class NumberCommand {
   }
 }
 
-// The queue with what can start in the lanes left (programme-state.cjs explainQueue), and those lanes: the gate chats
-// working now, the lane cap `live` (a count, 'uncapped', or null for a settings file that cannot be used), the finished
-// builds whose review goes first, and `unseen`, what the count cannot see (programme-takeover-work.cjs unseenNote).
-function queueLanes(parentDoc, children, facts, { live, now, unseen }) {
-  // `review_slices` names the slice of each waiting review (null on a task with one job), only while a task has slices.
-  const waiting = state.reviewsWaiting(parentDoc, children, now);
-  const lanes = { working: state.gatesWorking(parentDoc, children, facts), live, reviews: waiting.map(({ issue }) => issue), unseen,
-    ...(waiting.some(({ slice }) => slice !== null) ? { review_slices: waiting.map(({ slice }) => slice) } : {}) };
-  const lanesFree = Number.isSafeInteger(live) ? Math.max(0, live - lanes.working.length - lanes.reviews.length) : Infinity;
+// The queue with what can start in the lanes left (programme-state.cjs explainQueue), and those lanes: the live pull
+// request cycles (programme-state.cjs liveCycles), the lane cap `live` (1 to 9, or null for a settings file that cannot be
+// used; `cloud` where no settings are kept, so Toolkit's default) and `unseen`, what the count cannot see
+// (programme-takeover-work.cjs unseenNote).
+function queueLanes(parentDoc, children, facts, { live, cloud = false, unseen }) {
+  const lanes = { cycles: state.liveCycles(parentDoc, children, facts), live, cloud, unseen };
+  const lanesFree = Number.isSafeInteger(live) ? Math.max(0, live - lanes.cycles.length) : Infinity;
   return { queue: state.explainQueue(parentDoc, children, facts, { lanesFree }), lanes };
 }
 
@@ -110,14 +108,14 @@ function formatQueue(result) {
   return `${lines.join('\n')}\n`;
 }
 
-// The gate chats working now against the lane cap, under the queue.
+// The lanes in use against the lane cap, under the queue (#1808 row 186): "N lanes in use, cap C", each live cycle named.
+// Over a lowered cap every running cycle goes on and no new one starts until the count is under it.
 function laneLines(lanes) {
   if (!lanes) return [];
-  const cap = lanes.live === null ? 'not known (the controller settings file on this computer cannot be used)' : lanes.live === 'uncapped' ? 'no cap' : `${lanes.live} at once`;
-  const working = lanes.working.map(gate => `#${gate.issue} ${gate.role}${gate.quiet ? ' (quiet for a day)' : ''}`).join(', ') || 'none';
-  return [`Gate chats working now: ${working} (${lanes.working.length}; cap: ${cap}).`,
-    ...(lanes.reviews.length ? [`Reviews that go first: ${lanes.reviews.map((issue, at) => `#${issue}${lanes.review_slices?.[at] ? ` slice ${lanes.review_slices[at]}` : ''}`).join(', ')} (a finished build waits).`] : []),
-    ...(lanes.unseen ? [lanes.unseen] : [])];
+  const used = lanes.cycles.length;
+  const cap = lanes.live === null ? 'cap not known (the controller settings file on this computer cannot be used)' : `cap ${lanes.live}${lanes.cloud ? " (Toolkit's default: no controller settings are kept where this runs)" : ''}`;
+  const over = Number.isSafeInteger(lanes.live) && used > lanes.live ? ` Over the cap: every running cycle goes on, and no new one starts until fewer than ${lanes.live} run.` : '';
+  return [`${used} ${used === 1 ? 'lane' : 'lanes'} in use, ${cap}: ${lanes.cycles.map(state.cycleText).join(', ') || 'none'}.${over}`, ...(lanes.unseen ? [lanes.unseen] : [])];
 }
 
 module.exports = Object.freeze({ NumberCommand, QueueNumberReader, argsProblem, formatQueue, queueLanes });

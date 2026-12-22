@@ -181,7 +181,7 @@ test('Live lanes is changed from the table on a computer with no settings file y
   const id = governance.governanceState(ctx.repo, ctx.registryOptions).repository_id;
   const file = settings.localFile(id, ctx.registryOptions);
   ctx.cli = { ...QUIET, settingsMaker: () => ({ state: 'unread', text: 'the evidence store could not be read' }) };
-  assert.equal(rowOf((await run(ctx, ['setup'])).out, 'Live lanes'), '| 1.7 | Live lanes | Max gate chats working at once (open PRs are capped at 9) | ON - 9 | A. CURRENT | B. SET A NUMBER |');
+  assert.equal(rowOf((await run(ctx, ['setup'])).out, 'Live lanes'), '| 1.7 | Live lanes | Max pull request cycles running at once (open PRs are capped at 9) | ON - 9 | A. CURRENT | B. SET A NUMBER |');
   const stopped = await reply(ctx, 'change 1.7 to 3');
   assert.match(stopped.out, /^Live lanes: not changed, because the evidence store could not be read\. Nothing was written\.$/m);
   assert.equal(fs.existsSync(file), false);
@@ -194,7 +194,7 @@ test('Live lanes is changed from the table on a computer with no settings file y
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.deepEqual([saved.live_lanes, saved.said.live_lanes.owner_said], [3, 'change 1.7 to 3'], 'the owner\'s own words are kept beside the value');
   askAgain(ctx);
-  assert.equal(rowOf((await run(ctx, ['setup'])).out, 'Live lanes'), '| 1.7 | Live lanes | Max gate chats working at once (open PRs are capped at 9) | ON - 3 | A. CURRENT | B. SET A NUMBER |');
+  assert.equal(rowOf((await run(ctx, ['setup'])).out, 'Live lanes'), '| 1.7 | Live lanes | Max pull request cycles running at once (open PRs are capped at 9) | ON - 3 | A. CURRENT | B. SET A NUMBER |');
   assert.match((await reply(ctx, 'change 1.7 to 9')).out, /^Live lanes: 9 from now on\./m);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).live_lanes, 9);
   assert.equal(made, 1, 'the file there is used, never made again');

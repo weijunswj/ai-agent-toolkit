@@ -887,19 +887,19 @@ for (const [row, uat, agent, gate, lifecycle, waiting, line, waits, prRow] of AG
 });
 
 const statusOf = (f, n = 2) => f.github.issues.get(1).body.split('\n').find(line => line.startsWith('|') && line.includes(`|#${n}|`)).slice(1, -1).split('|')[2];
-test('agent UAT first (#1405): a merged task with a UAT owed and no agent result reads WORKING · NEXT UP on the agent\'s UAT and never waits on the owner',()=>{
+test('agent UAT first (#1405): a merged task with a UAT owed and no agent result reads NEXT UP on the agent\'s UAT and never waits on the owner',()=>{
   const f=fixture(); pr(f,22,merged('2026-11-07T00:00:00Z','Refs #2',{head:UAT_HEAD}));
   owing(f, doc=>({pr:{...doc.pr,number:22},uat:{state:'PENDING',at_head:UAT_HEAD}}));
   f.run();
-  assert.deepEqual([statusOf(f),owedOn(f).waiting],['WORKING · NEXT UP','Agent: UAT on PR #22 owed, not started']);
+  assert.deepEqual([statusOf(f),owedOn(f).waiting],['NEXT UP','Agent: UAT on PR #22 owed, not started']);
   assert.equal(owedOn(f).current,undefined,'agent work owed is a hold until its session starts');
   assert.doesNotMatch(f.github.issues.get(1).body,/waiting on you/);
   assert.deepEqual(state.ownerWaits(f.parent(),new Map([[2,f.child(2)]])),[]);
   // The agent's FAILED result keeps it the agent's; its PASS hands the UAT to the owner.
   f.store.mutate('child',2,{writer:holder,parentDoc:f.parent(),change:doc=>({...doc,private:{...doc.private,agent_uat:agentRecord('FAILED')}})}); f.run();
-  assert.deepEqual([statusOf(f),owedOn(f).waiting],['WORKING · NEXT UP','Agent: UAT failed on PR #22']);
+  assert.deepEqual([statusOf(f),owedOn(f).waiting],['NEXT UP','Agent: UAT failed on PR #22']);
   f.store.mutate('child',2,{writer:holder,parentDoc:f.parent(),change:doc=>({...doc,private:{...doc.private,agent_uat:agentRecord('PASSED')}})}); f.run();
-  assert.deepEqual([statusOf(f),owedOn(f).waiting],['WORKING · AWAITING SIGN-OFF','Owner: UAT on PR #22']);
+  assert.deepEqual([statusOf(f),owedOn(f).waiting],['AWAITING SIGN-OFF','Owner: UAT on PR #22']);
   const waitOf = () => state.ownerWaits(f.parent(),new Map([[2,f.child(2)]])).map(entry=>[entry.issue,entry.agent_uat,entry.uat_head,entry.pr_state,entry.head]);
   assert.deepEqual(waitOf(),[[2,'PASSED',UAT_HEAD,'MERGED',UAT_HEAD]]);
   // A UAT owed at a train merge names that head, not the PR head: the owner's OK is recorded there.
@@ -956,7 +956,7 @@ test('agent UAT first: a task owing the agent\'s UAT is next up, between its nei
   f.store.mutate('child',4,{writer:holder,parentDoc:f.parent(),change:doc=>({...doc,pr:{...doc.pr,number:44}})});
   f.run();
   const rows=f.github.issues.get(1).body.split('\n').filter(line=>/^\|[^|]*\|#\d+\|/.test(line)).map(line=>line.split('|').slice(2,4).join(' '));
-  assert.deepEqual(rows,['#2 WORKING · NEXT UP','#3 WORKING · IN PROGRESS','#4 WORKING · AWAITING SIGN-OFF'],'#3 was just assigned, so its G1 is starting');
+  assert.deepEqual(rows,['#2 NEXT UP','#3 WORKING · IN PROGRESS','#4 AWAITING SIGN-OFF'],'#3 was just assigned, so its G1 is starting');
   assert.match(f.github.issues.get(1).body,/Order: every open task by Queue #, lowest first, whatever its status/);
 });
 

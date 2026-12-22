@@ -676,24 +676,23 @@ test('a return that names no head is judged by its own job\'s pull request, and 
   assert.deepEqual(fx.child().review.verdicts.map(entry => entry.head), [TASK_HEAD]);
 });
 
-test('the queue page, the takeover\'s free lanes and the attention cache count the same reviews due, one per slice', () => {
+// #1808 row 180: each slice's pull request is a cycle of its own, and its review takes no lane of its own.
+test('the queue page, the start check and the attention cache count one lane per slice\'s pull request', () => {
   const fx = fixture();
   fx.pr(TASK_PR, TASK_HEAD); fx.pr(SECOND_PR, SECOND_HEAD); fx.tracks(TASK_PR, [SECOND_PR]);
   fx.ok(assign('g1-a1'), '--for-pr', String(TASK_PR)); fx.ok(assign('g1-b1', 'G1', 'docs'), '--for-pr', String(SECOND_PR));
   fx.ok(`return --issue ${TASK} --record ra --assignment g1-a1 --at-head ${TASK_HEAD}`);
   fx.ok(`return --issue ${TASK} --record rb --assignment g1-b1 --at-head ${SECOND_HEAD}`);
   fx.lanes(3);
-  const now = new Date(fx.github.clock).toISOString();
-  assert.deepEqual(state.reviewsDue(fx.parent(), docsOf(fx), now), [TASK, TASK]);
   fx.output = '';
   cli.main(['show', '--queue'], fx.deps());
-  assert.match(fx.output, /Reviews that go first: #424 slice main, #424 slice docs \(a finished build waits\)/);
+  assert.match(fx.output, new RegExp(`^2 lanes in use, cap 3: #424 slice main PR #${TASK_PR}, #424 slice docs PR #${SECOND_PR}\\.$`, 'm'));
   assert.equal(fx.run(['attention'], []).error, null);
-  assert.deepEqual(cache.readCache(REPOSITORY, { attentionDir: fx.attentionDir }).lanes.reviews, [TASK, TASK]);
-  // One lane is left for a new plan; a fix round of one of the two takes the place of its own review, not the other's.
+  assert.equal(cache.readCache(REPOSITORY, { attentionDir: fx.attentionDir }).lanes.in_use, 2);
+  // One lane is left for a new plan, and then every lane is in use.
   fx.ok(`assign --issue ${OTHER} --role G0 --assignment g0-o1`);
   const { error } = run(fx, `assign --issue ${THIRD} --role G0 --assignment g0-n1`);
-  assert.match(error?.message || '', /The review of #424 slice main, #424 slice docs goes before/);
+  assert.match(error?.message || '', /every lane is in use \(3 of 3: #424 slice main PR #\d+, #424 slice docs PR #\d+, #425 G0\)/);
   // The review findings name each slice with its own pull request.
   const due = sweep(fx).findings.filter(entry => entry.code === 'REVIEW_DUE').map(entry => entry.detail);
   assert.ok(due.some(text => text.includes(`PR #${TASK_PR}, slice main`)) && due.some(text => text.includes(`PR #${SECOND_PR}, slice docs`)), due.join(' | ') || 'no REVIEW_DUE');
