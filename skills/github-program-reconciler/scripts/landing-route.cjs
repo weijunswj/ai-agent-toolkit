@@ -23,7 +23,7 @@
 //   - An open train: the last train in the queue (the newest at the end of a chain) takes joiners
 //     (JOIN) while it waits behind another train, or, at the front, while main's required checks run.
 //     It is closed to joiners once they finish, once its own required checks are green at its head (`green`: a
-//     join would restart its CI and move the owner's merge card back, so it lands next; INT-TK1030-4), once a boarding failed (a member ejected after red CI,
+//     join would restart its CI and move the owner's merge card back; it lands next, or after the train below it; INT-TK1030-4), once a boarding failed (a member ejected after red CI,
 //     or a joiner or member dropped for a conflict: the train body's `Ejected:` lines and `### Ejected`
 //     conflict rows, or an `Ejected:` line in a writer's comment on the train pull request, posted at
 //     once because its body is not edited while its CI runs), or with `nextTrain`: the ready ones then

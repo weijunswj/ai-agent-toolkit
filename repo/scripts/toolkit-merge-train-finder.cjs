@@ -74,7 +74,7 @@
 // are running; the moment they finish it closes to joiners and lands. A train whose body records a
 // failed boarding (an `Ejected:` line, or a conflict row under `### Ejected`) takes no more joiners
 // either, nor does one whose required checks are all green at its head (a join would restart its CI and move
-// the owner's merge card back, so it lands next; INT-TK1030-4). So the ready pull requests join that train (the manifest gets `join: { pr, branch, head }`
+// the owner's merge card back; it lands next, or after the train below it; INT-TK1030-4). So the ready pull requests join that train (the manifest gets `join: { pr, branch, head }`
 // and `toolkit-merge-train.cjs join` adds them to it, its CI then runs again), or, when it is closed,
 // start the next train stacked behind it (`onto`, as build reads it). With no open train while main's
 // checks run, even one ready pull request starts a train on main. With no open train while a pull
@@ -926,8 +926,10 @@ class LandingSurvey {
   }
 
   // Whether the last train's required checks all passed at its head: then it takes no joiners (INT-TK1030-4).
-  // With no required check listed nothing shows it green. find reads it only when a join could follow; the lone
-  // landing check never does, since any open train keeps a pull request from landing alone. A failed read throws.
+  // With no required check listed nothing shows it green. find reads it only where it can change the route: a
+  // train waiting behind another, or one at the front while main's checks run (a front train with them done takes
+  // no joiners anyway); the lone landing check never does, since any open train keeps a pull request from landing
+  // alone. A failed read throws.
   get tipGreen() {
     this.#green ??= Boolean(this.tip && this.required.length) && !missingChecks(this.facts.checks(this.tip.head), this.required, this.producers).length;
     return this.#green;
@@ -978,7 +980,7 @@ function find(cwd, options, maxMembers) {
     if (!pulls.some(pull => pull.number === number)) skipped.push(`#${number}: not an open pull request here`);
   }
   const running = survey.mainRunning;
-  if (ready.length && tip && !tip.closed && !options.nextTrain) tip.green = survey.tipGreen;
+  if (ready.length && tip && !tip.closed && !options.nextTrain && (tip.base !== branch || running)) tip.green = survey.tipGreen;
   const plan = survey.route(ready.map(member => member.pr), { nextTrain: Boolean(options.nextTrain) });
   const members = ready.filter(member => plan.board.includes(member.pr));
   const later = plan.later.map(pr => `#${pr}`);
@@ -1013,7 +1015,13 @@ function find(cwd, options, maxMembers) {
   else if (!onto && members.length === 1) next.push(`#${members[0].pr} starts a train on main: ${state}, so it does not land alone; later ready pull requests join it until they finish`);
   if (onto) {
     if (tip.closed && !options.nextTrain) next.push(`train #${onto.pr} had a failed boarding (its body, or a comment on it, records an ejected or conflicting member), so it takes no more joiners and lands with the rest: this starts the next train behind it`);
-    else if (tip.green && !options.nextTrain) next.push(`train #${onto.pr}'s required checks are green at its head ${onto.head.slice(0, 12)}, so it takes no more joiners and lands next (each join would restart its CI): this starts the next train behind it`);
+    else if (tip.green && !options.nextTrain) {
+      // A stacked train lands only after the train below it and its catchup, so it does not land next.
+      const below = tip.base === branch ? null : survey.trains.find(entry => entry.branch === tip.base);
+      const then = tip.base === branch ? 'and lands next (each join would restart its CI)'
+        : `(each join would restart its CI); it waits for ${below ? `train #${below.pr}` : 'the train'} below it to land, then catches up`;
+      next.push(`train #${onto.pr}'s required checks are green at its head ${onto.head.slice(0, 12)}, so it takes no more joiners ${then}: this starts the next train behind it`);
+    }
     else if (!options.nextTrain) next.push(`train #${onto.pr} closed to joiners (${state}) and lands next: this starts the next train behind it`);
     next.push(`stack ${members.map(member => `#${member.pr}`).join(', ')} onto train #${onto.pr} (${onto.branch} at ${onto.head.slice(0, 12)}): fetch it, then build takes onto from this manifest`);
     if (others.length) next.push(`${others.map(entry => `#${entry.pr}`).join(', ')} ${others.length > 1 ? 'are' : 'is'} also open on a chain of its own: this train stacks onto the newest, #${onto.pr}`);

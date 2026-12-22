@@ -325,3 +325,20 @@ test('verify refuses a stacked train that owes no bump, and land names catchup, 
   const done = train.run(['verify', '--manifest', manifest, '--head', caught.head, '--main', 'main'], f.repo, f.opts);
   assert.equal(done.ok, true, done.problems.join('\n'));
 });
+
+// PR 2272 G2 L1: a stacked train whose required checks are green takes no joiners, but it does not land next:
+// the train below lands first, then this one catches up. find said "lands next" for it. Red on e41af51.
+test('row 146 L1: find names the train below when a stacked train is green, not "lands next"', t => {
+  const f = fixture(t);
+  const { trains } = stackedTrains(f);
+  const three = f.branch('pr-3', { 'd.txt': 'd\n' });
+  const live = facts(f, 'stacked-green', { ready: [[3, three]], trains, main: running });
+  const value = read(live);
+  const at = checkFacts.live(trains[1].head, green);
+  for (const key of ['checks', 'workflow_runs', 'statuses']) value[key] = { ...value[key], ...at[key] };
+  fs.writeFileSync(live, JSON.stringify(value));
+  const found = find(f, live, 'found-stacked-green');
+  assert.equal(found.manifest.join, undefined);
+  assert.equal(found.manifest.onto.pr, 51);
+  assert.equal(found.result.next[0], `train #51's required checks are green at its head ${trains[1].head.slice(0, 12)}, so it takes no more joiners (each join would restart its CI); it waits for train #50 below it to land, then catches up: this starts the next train behind it`);
+});

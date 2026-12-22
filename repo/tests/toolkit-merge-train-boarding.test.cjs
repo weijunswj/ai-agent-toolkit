@@ -148,3 +148,26 @@ test('row 146: find joins no train whose required checks are green at its head; 
   assert.deepEqual(green.manifest.onto, { pr: 50, branch: 'toolkit-train/one', head });
   assert.equal(green.result.next[0], `train #50's required checks are green at its head ${head.slice(0, 12)}, so it takes no more joiners and lands next (each join would restart its CI): this starts the next train behind it`);
 });
+
+// PR 2272 G2 L2: find read the last train's own checks whenever a pull request was ready, even for a front train
+// with main's checks done, which takes no joiners whatever its checks say, so a failed read there threw where
+// main answered. It reads them only where they can change the route: a train waiting behind another, or one
+// at the front while main's checks run. Red on e41af51: find threw at the hidden workflow runs.
+test('row 146 L2: a front train with main\'s checks done takes no joiners, and find reads none of its checks', t => {
+  const f = fixture(t);
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+  const first = built(f, [f.member(1, one)]);
+  const head = first.result.head;
+  const file = liveWithTrain(f, head, [2]);
+  const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+  // Main's required checks are done; the train's head answers with its workflow runs hidden, which throws if read.
+  Object.assign(value, checkFacts.live(null, checkFacts.GREEN));
+  const at = checkFacts.live(head, checkFacts.GREEN);
+  at.workflow_runs[head] = [];
+  for (const key of ['checks', 'workflow_runs', 'statuses']) value[key] = { ...value[key], ...at[key] };
+  fs.writeFileSync(file, JSON.stringify(value));
+  const found = find(f, file);
+  assert.equal(found.result.written, true, JSON.stringify(found.result));
+  assert.deepEqual(found.manifest.onto, { pr: 50, branch: 'toolkit-train/one', head });
+  assert.equal(found.result.next[0], 'train #50 closed to joiners (main\'s required checks are done) and lands next: this starts the next train behind it');
+});
