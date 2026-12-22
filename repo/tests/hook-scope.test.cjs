@@ -574,6 +574,20 @@ test('launch and load forms beyond the plain ones are followed or flagged, never
     ["spawn('cross-env', ['A=1', 'node', t])", `cp.spawn('cross-env', ['A=1', 'node', ${T}]);`, { flagged: [/^spawn\('cross-env', \['A=1'.*starts node through another program/] }],
     ["spawn(runner, ['--', 'node', t]), a program the check cannot evaluate", `cp.spawn(runner, ['--', 'node', ${T}]);`, { flagged: [/^spawn\(runner, \['--'.*starts node through another program/] }],
     ["execFileSync('ssh', ['host', 'node t.cjs'])", "cp.execFileSync('ssh', ['host', 'node t.cjs']);", { flagged: [/^execFileSync\('ssh', \['host'.*starts node through another program/] }],
+    ["ssh given 'cd x && node t.cjs'", "cp.spawnSync('ssh', ['host', 'cd x && node t.cjs']);", { flagged: [/^spawnSync\('ssh', \['host'.*starts node through another program/] }],
+    ["timeout given a list item 'cd . && node ' + script", "cp.spawnSync('timeout', ['5', 'sh', '-c', 'cd . && node ' + script]);", { flagged: [/^spawnSync\('timeout', \['5'.*starts node through another program/] }],
+    ["['cd x', 'node t.cjs'].join(' && ')", "cp.execSync(['cd x', 'node t.cjs'].join(' && '));", { flagged: [/^execSync\(\['cd x','node t\.cjs'\]\.join\(' && '\)\) is a shell command line/] }],
+    ["['cd x', 'node ' + script].join(separator)", "cp.execSync(['cd x', 'node ' + script].join(separator));", { flagged: [/^execSync\(\['cd x','node '\+script\]\.join\(separator\)\) is a shell command line/] }],
+    ["an echo line and 'sh' joined by ' | '", "cp.execSync(['echo \"node t.cjs\"', 'sh'].join(' | '));", { flagged: [/^execSync\(\['echo.*is a shell command line/] }],
+    // The rest of the line is out of the reader's sight, so node text a quiet program is given counts.
+    ['an echo line piped to a shell joined on', "cp.execSync('echo \"node t.cjs\" | ' + shell);", { flagged: [/^execSync\('echo "node t\.cjs"/] }],
+    ['the same, unquoted', "cp.execSync('echo node t.cjs | ' + shell);", { flagged: [/^execSync\('echo node t\.cjs/] }],
+    ['a const echo line with more joined on', "const line = 'echo \"node t.cjs\"';\ncp.execSync(line + ' | sh');", { flagged: [/^execSync\(line\) is a shell command line/] }],
+    ['a template echo line piped to a part of its own', 'cp.execSync(`echo "node t.cjs" | ${shell}`);', { flagged: [/^execSync\('echo "node t\.cjs"/] }],
+    ['a list joined to an echo line with more joined on', "cp.execSync(['echo', '\"node t.cjs\"'].join(' ') + ' | sh');", { flagged: [/^execSync\(\['echo'.*is a shell command line/] }],
+    ['a shell given an echo line and the pipe after it', "cp.spawnSync('cmd', ['/c', 'echo \"node t.cjs\"', '| sh']);", { flagged: [/^spawnSync\(\.\.\., \['echo "node t\.cjs"/] }],
+    ['echo given node text and the pipe after it, with a shell', "cp.spawnSync('echo', ['node t.cjs', '| sh'], { shell: true });", { flagged: [/^spawnSync\('echo', \['node t\.cjs'.*starts node through another program/] }],
+    ['an echo line given with a list, and a shell', "cp.spawnSync('echo \"node t.cjs\"', ['| sh'], { shell: true });", { flagged: [/^spawnSync\('echo "node t\.cjs"/] }],
     // child_process itself handed on other than by a name's own statement
     ["module.exports = require('node:child_process')", "module.exports = require('node:child_process');", { flagged: [/^require\('node:child_process'\) hands on child_process/] }],
     ["module.exports.cp = require('node:child_process')", "module.exports.cp = require('node:child_process');", { flagged: [/^require\('node:child_process'\) hands on child_process/] }],
@@ -680,6 +694,8 @@ test('launch and load forms beyond the plain ones are followed or flagged, never
     // Programs that never run what they are given, also with a text about node, and child_process read
     // further, tested, or taken for its functions.
     "cp.execSync('git commit -m \"say how node t.cjs runs\"');\ncp.execSync('git log ' + range + ' -- node_modules');\ncp.spawnSync('git', ['commit', '-m', 'node t.cjs']);\ncp.spawnSync('which', ['node']);",
+    // Quoted node text is excused on a line read whole: by value, through a const, joined from a list.
+    "const said = 'git commit -m \"node t.cjs now says why\"';\ncp.execSync(said);\ncp.execSync(said, { cwd });\ncp.execSync(['echo', '\"node t.cjs\"'].join(' '));\ncp.execSync(['echo node', 'npm test'].join(' && '));",
     "const spawnOf = given || cp.spawn;\nconst sync = (cp).spawnSync;\nif (cp) run(1);\nfunction starts(path, cp) { return cp.spawnSync; }\nconst arrow = (cp, x) => cp.spawn;\nconst bound = cp.spawn.bind(cp);\nconst [first, cp2] = both;\nconst { spawnSync: go, ...others } = require('node:child_process');\nconst once = require('node:child_process').execFile;",
   ].join('\n'));
   assert.deepEqual({ ...quiet }, { loads: [], data: [], spawned: [], unresolved: [], unresolvedSpawns: [], specScripts: [] });
@@ -701,7 +717,10 @@ test('a long export clause, object literal or const command line is read in line
   const groups = size => `const cp = require('node:child_process');\nmodule.exports = ${'('.repeat(Math.ceil(size / 2))}cp${')'.repeat(Math.ceil(size / 2))};\n`;
   const nested = size => `const cp = require('node:child_process');\nconst x = 'node ';\n${'cp.exec('.repeat(Math.ceil(size / 10))}1${')'.repeat(Math.ceil(size / 10))};\n`;
   const exported = size => `import * as cp from 'node:child_process';\n${'export const a = [1]\n'.repeat(Math.ceil(size / 21))}`;
-  for (const [label, build] of [['an export clause', exportClause], ['an object literal', objectLiteral], ['a const command line passed to many calls', constLine],
+  // Each call joins the list with a separator of its own, and with a blank.
+  const joins = size => Array.from({ length: Math.ceil(size / 128) }, (_, n) => `cp.execSync(parts.join(' ${n} '));\ncp.execSync(parts.join(' '));\n`).join('');
+  const joinedList = size => `const cp = require('node:child_process');\nconst parts = [${"'x', ".repeat(Math.ceil(size / 10))}'nodes'];\n${joins(size)}const n = 'node t';\n`;
+  for (const [label, build] of [['a const list joined by many calls', joinedList], ['an export clause', exportClause], ['an object literal', objectLiteral], ['a const command line passed to many calls', constLine],
     ['a joined const command line passed to many calls', joinedLine], ['child_process in many groups', groups], ['calls in calls', nested], ['many exported declarations with no semicolon', exported]]) {
     const read = hostile.timing(source => edgesOf(reader, 'repo/scripts/u.cjs', source), build);
     assert.ok(read.ok, `${label}: ${read.message}`);
@@ -721,6 +740,27 @@ test('a shell command line or NODE_OPTIONS value is read in one pass', () => {
     '$(which node) t.cjs', '"$(which node)" t.cjs', '`which node` t.cjs', 'echo "$(node t.cjs)"', 'echo node t.cjs | sh', 'echo node t.cjs | cat | sh', '(echo node t.cjs) | sh', 'echo node t.cjs |& sh', './test node t.cjs', "echo it's & node t.cjs & echo it's", 'echo \\"; node t.cjs; echo \\"', 'echo "a\\"b" ; node t.cjs ; echo "c"', 'echo "node t.cjs" 2>&1 | sh', 'cat t.cjs | /usr/bin/node', 'sh <(echo node t.cjs)', 'node<t.cjs', '>out node t.cjs',
     'git bisect run node t.cjs', 'git submodule foreach node t.cjs', 'git -c alias.x=!node x', 'git rebase --exec "node t.cjs"', 'pm2 start t.cjs --interpreter=node', 'N=node; $N t.cjs', 'env /usr/bin/node', 'cd x; ./bin/node',
     'if true; then node t.cjs; fi', 'find . -exec node t.cjs +', `a "b 'c \\"d node t\\"'"`]) assert.equal(startsNode(line), true, line);
+  // Quoted node text given to a quiet program counts where anything else on the line may run it (PR 2298's
+  // review ran most of these: each started t.cjs), by every reason the reader has to call a line quiet.
+  for (const line of [
+    // the program's name, where a setting or an option runs the text or keeps it
+    'GIT_EXTERNAL_DIFF="node t.cjs" git diff', 'GIT_EDITOR="node t.cjs" git commit', 'PAGER="node t.cjs" git log', 'GIT_EXTERNAL_DIFF=./node git diff', 'GIT_EDITOR=sh git commit -e -m "node t.cjs"',
+    'printf -v X "node t.cjs"; $X', 'printf -v X "node t.cjs"; eval "$X"', 'printf -v GIT_EDITOR "node t.cjs"; git commit', 'git log --format="node t.cjs" -1 --output=.git/hooks/pre-commit; git commit', 'echo "node t.cjs" | cp /dev/stdin .git/hooks/pre-commit; git commit',
+    // the command, where another one of the line runs its output
+    '(echo "node t.cjs"; echo true) | sh', '((echo "node t.cjs"); true) | sh', '{ true; echo "node t.cjs"; } | sh', 'for x in a; do true; echo "node t.cjs"; done | sh', 'if true; then true; echo "node t.cjs"; fi | sh', 'case a in a) echo "node t.cjs";; esac | sh', 'f() { true; echo "node t.cjs"; }; f | sh',
+    "bash -c 'echo \"node t.cjs\"' | sh", "echo \"node t.cjs\" it's | sh & echo it's",
+    // the output, where it goes to a file, also one git runs by itself
+    'echo "node t.cjs" > >(sh)', 'echo "node t.cjs" > x.sh; sh x.sh', 'echo "node t.cjs" >> x.sh; sh x.sh', 'echo "node t.cjs" &> x.sh; sh x.sh', 'echo "node t.cjs" >| x.sh; sh x.sh', 'echo "node t.cjs" 1> x.sh; sh x.sh', 'echo "node t.cjs" > nul.sh; ls', 'printf "node t.cjs" > .git/hooks/pre-commit; git commit',
+    '{ true; echo "node t.cjs"; } > x.sh; sh x.sh', '(echo "node t.cjs"; true) > x.sh; sh x.sh', 'exec 3> x.sh; echo "node t.cjs" >&3; sh x.sh', 'cat <<< "node t.cjs" > x.sh; sh x.sh',
+    // the quotes, where a shell may end them elsewhere
+    'echo ^" & node t.cjs ^"', 'echo "$(cd "$D" && node t.cjs)"', 'git commit -m "$(cat "x"; node t.cjs)"', 'echo "$(test -f "t.cjs" && node t.cjs)" > out.txt', 'echo "$(sh -c "node t.cjs")"', 'echo "$("node" t.cjs)"', 'echo "`cd "$D" && node t.cjs`"',
+    "echo 'node t.cjs' # 6\"\nsh x", 'echo "node t.cjs" # "\nsh x # "', 'cat <<E\necho "\nE\necho " node t.cjs" | cat | sh # "', 'echo "node t.cjs" > x.sh; sh x.sh; echo "',
+    // the word, where a character of the shell touches it, a block holds it or a loop reads its command
+    'node$(true) t.cjs', './x "a b"/node', '@node t.cjs', '^node t.cjs', 'call,node t.cjs', 'powershell -c "& {node t.cjs}"', 'powershell -c "1..3 | %{node t.cjs}"', 'powershell -c "1 | where { node t.cjs }"', 'powershell -c "1 | where{node t.cjs}"', 'bash -c "{node,t.cjs}"',
+    "for /f \"delims=\" %n in ('where node') do \"%n\" t.cjs", "for /f %n in ( 'which node' ) do %n t.cjs",
+  ]) assert.equal(startsNode(line), true, line);
+  for (const line of ['git commit -m "node t.cjs now says why"', 'git log --grep="node t" | head -1', 'echo "node t.cjs" >&2', 'echo "node t.cjs" 2>&1 | cat', 'git log --format="node %s" 2>/dev/null', 'cd x && git add . && git commit -m "node t.cjs now says why"',
+    'cd "$(git rev-parse --show-toplevel)/node_modules" && ls', 'which node > /dev/null && npm test', 'cat ${DIR}/x; echo node', 'git log HEAD@{1} node']) assert.equal(startsNode(line), false, line);
   for (const line of ['which node', 'where node', 'echo node t.cjs', 'echo "node t.cjs"', 'git commit -m "run node t.cjs; then stop"', "echo 'node t.cjs'", 'git log --grep=node | head -1', 'ls; echo node && npm test', 'NODE_ENV=test echo node', 'grep -r node . || true', 'test -x /usr/bin/node',
     'C:/Program Files/nodejs/node.exe', '"C:\\Program Files\\nodejs\\node.exe"', 'prettier --check node.md', 'npm run node-tests']) assert.equal(startsNode(line), false, line);
   for (const line of ['node t.cjs', 'git status; node t.cjs', '"C:/Program Files/nodejs/node.exe" t.cjs', 'sudo -u x node t.cjs', "sh -c 'cd x && node t.cjs'", 'x $(node t.cjs)']) assert.equal(startsNode(line), true, line);
@@ -734,6 +774,8 @@ test('a shell command line or NODE_OPTIONS value is read in one pass', () => {
     ['runner flags before node', size => `${'npx -y '.repeat(Math.ceil(size / 7))}node t.cjs`],
     ['substitutions left open', size => 'echo node $('.repeat(Math.ceil(size / 12)).replaceAll('node', 'nodes')],
     ['versions with no end', size => `echo ${'=node@'.repeat(Math.ceil(size / 6))}/`],
+    ['blocks and redirects', size => `echo "node t" ${'{ >&2 '.repeat(Math.ceil(size / 6))}`],
+    ['quotes in substitutions', size => `echo ${'"$(x "'.repeat(Math.ceil(size / 6))}`],
     ['quoted parts after a quiet program', size => `echo ${'"node t" '.repeat(Math.ceil(size / 9))}`],
   ]) {
     const read = hostile.timing(startsNode, build, { maxSize: 1 << 18 });

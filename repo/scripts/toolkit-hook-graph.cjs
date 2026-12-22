@@ -49,8 +49,8 @@
 // also `export { default } from` it) or taken by a dynamic import no name holds whole (also one read
 // through `.then`), npx, or any program a child_process function is given, with a list naming node, and
 // a shell command line that names node in any of its commands (`cd x && node t`, `cross-env A=1 node t`,
-// a path to node, a quoted part a shell runs), unless that command's program is one the forms module
-// lists as never running its arguments (`echo`, `git log`), given to a child_process function by value,
+// a path to node, a quoted part), unless its program is one the forms module lists as never running its
+// arguments (`echo`, `git log`; for a quoted part, every one of the line), given to a child_process function by value,
 // through a const, joined with + from texts any of which starts node, or from a list with join, directly
 // or held in a const. Beside a launch spec that holds node's path, the repository scripts it
 // names are listed (`specScripts`: its items, a const list it names, and what this file's own calls
@@ -63,8 +63,8 @@
 // program reached only through a variable that never held node's path (a path from a setting), a
 // shell command line built elsewhere and passed to a helper or to a renamed child_process function, a
 // spec script another file hands to a helper, fork or Worker through a computed key the check cannot
-// evaluate, a command line another call builds (`util.format('node %s', t)`) or one written to a file
-// that is then run, node under another program name (`nodejs`), process.argv destructured as a list,
+// evaluate, a command line another call builds (`util.format('node %s', t)`) or one written unquoted to
+// a file that is then run, node under another program name (`nodejs`), process.argv destructured as a list,
 // template-literal keys, `global.process`, `--eval=` code before a script, and a data file named other
 // than by a path from the reading module's own folder (from the working folder, a setting or a
 // caller's argument).
@@ -77,7 +77,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { MemberSlots, matchedBrackets, tokenize } = require('./toolkit-js-tokens.cjs');
-const { PRELOAD_FLAGS, PROCESS_MODULES, aliasesOf, clauseOf, listStartsNode, moduleNamesOf, nodeNamesOf, preloadsIn, preloadsOf, processNamesOf, startsNode } = require('./toolkit-hook-graph-forms.cjs');
+const { NODE_NAMED, PRELOAD_FLAGS, PROCESS_MODULES, aliasesOf, clauseOf, listStartsNode, moduleNamesOf, nodeNamesOf, preloadsIn, preloadsOf, processNamesOf, startsNode } = require('./toolkit-hook-graph-forms.cjs');
 const { Bindings, CONTROL_WORDS } = require('./toolkit-hook-graph-bindings.cjs');
 
 const SCOPE = 'repo/contracts/hooks/hook-scope.json';
@@ -314,9 +314,9 @@ const PROGRAM_SEGMENT = /(?:^|[\\/])(?:node|cmd|sh|bash|zsh|dash|pwsh|powershell
 // first test for the many strings that hold none.
 const PROGRAM_PART = /node|cmd|sh|env/i;
 const namesProgram = value => PROGRAM_PART.test(value) && PROGRAM_SEGMENT.test(value);
-// A string that is (part of) a command line starting node. Only a call named like a child_process
+// A string that may be (part of) a command line starting node. Only a call named like a child_process
 // function runs one, so a file without such a name is not asked.
-const namesNodeLine = value => startsNode(value) || NODE_PROGRAM.test(value.trim());
+const namesNodeLine = value => NODE_NAMED.test(value);
 
 // The bracket pairs, bindings and node names of one file, each built on first use: most files load
 // only literal paths and start no node process, and need none of them.
@@ -443,11 +443,16 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
   for (const [name, entries] of modules) for (const entry of entries) { const shape = entry.direct ? HANDED_MODULE.exec(entry.name) : null; if (shape && !wholes.has(name)) wholes.set(name, shape[1]); }
   // Export clauses already flagged, by clause and kind.
   const flaggedClauses = new Set();
-  // Each string's answer is kept, so a long const command line passed to many calls is read once.
+  // Each string's answer is kept, and each list's words and joined lines, so a long const command line or
+  // list passed to many calls is read once.
   const nodeLines = new Map();
   const lineStarts = new Map();
+  const listTexts = new Map();
+  const joinedLines = new Map();
   let templates = null;
-  const nodeLine = value => { let starts = nodeLines.get(value); if (starts === undefined) nodeLines.set(value, starts = startsNode(value)); return starts; };
+  const kept = (map, key, read) => { if (!map.has(key)) map.set(key, read()); return map.get(key); };
+  // Whether a text is a command line starting node; `part` where it is not the whole line.
+  const nodeLine = (value, part) => kept(nodeLines, `${part} ${value}`, () => startsNode(value, { part }));
   // The words the readers below look for (NODE_OPTIONS by its length, in any letter case); an ES
   // module's clauses can hold any name.
   const watched = new Set(['require', 'import', 'export', '_load', 'createRequire', 'execArgv', ...forks, ...workers, ...wholes.keys()]);
@@ -923,49 +928,64 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
   // The shown text of a shell command line that starts node, given to a call at tokens[k]; else null.
   function commandLine(k) {
     const token = tokens[k];
-    if ((token.type === 'string' || token.type === 'template') && nodeLine(token.value)) return `'${token.value.slice(0, 40)}...'`;
+    if ((token.type === 'string' || token.type === 'template') && nodeLine(token.value, token.expressions || !endsLine(k + 1))) return `'${token.value.slice(0, 40)}...'`;
     // What a template's first `${}` part holds: the template itself is read at its own token.
     if (templateFrom(k) !== k || !lineAt(k)) return null;
     return token.type === 'ident' ? token.value : shown(tokens, k, SITE_TOKENS);
   }
+  // Whether a command line whose expression ends before tokens[at] is whole there: nothing is joined to it,
+  // and no list follows it, which a shell reads as more of the line (`spawn(line, ['| sh'], { shell: true })`).
+  function endsLine(at) {
+    const value = tokens[at]?.value;
+    return value === undefined || value === ')' || value === ';' || (value === ',' && tokens[at + 1]?.value === '{');
+  }
   // Whether the expression at tokens[from] (an argument, a list item or a const's value) builds a command
   // line that starts node: any text in it does (`'cd ' + d + ' && node ' + t`), 'node' with more
-  // joined on by +, a list joined into such a line, or a const holding one. What a call in it is given is
-  // not read. Each expression is read once, however many calls it is passed to.
-  function lineAt(from) {
-    if (!lineStarts.has(from)) { lineStarts.set(from, false); lineStarts.set(from, buildsLine(from)); }
-    return lineStarts.get(from);
+  // joined on by +, a list joined into such a line, or a const holding one. `part`: the expression is only a
+  // part of its line. What a call in it is given is not read. Each expression is read once for each answer of
+  // `part`, however many calls it is passed to.
+  function lineAt(from, part = false) {
+    const key = part ? -from - 1 : from;
+    if (!lineStarts.has(key)) { lineStarts.set(key, false); lineStarts.set(key, buildsLine(from, part)); }
+    return lineStarts.get(key);
   }
-  function buildsLine(from) {
+  function buildsLine(from, part) {
     let groups = 0;
+    // Whether the piece that ends before tokens[end] is not the whole line.
+    const piece = (start, end) => part || start !== from || !endsLine(end);
     for (let at = from; at < tokens.length; at += 1) {
       at = templateFrom(at);
-      const { type, value } = tokens[at];
+      const { type, value, expressions } = tokens[at];
       const next = tokens[at + 1]?.value;
       if (type === 'string' || type === 'template') {
-        if (nodeLine(value) || (next === '+' && NODE_PROGRAM.test(value.trim()))) return true;
+        if (nodeLine(value, expressions || piece(at, at + 1)) || (next === '+' && NODE_PROGRAM.test(value.trim()))) return true;
       } else if (type === 'ident') {
         // A value straight after a value starts the next statement (no `;` between them).
         const last = tokens[at - 1];
         if (at > from && (last.type !== 'punct' ? !CONTROL_WORDS.has(last.value) : [')', ']', '}'].includes(last.value)) && !CONTROL_WORDS.has(value)) return false;
         if (['.', '?.'].includes(last?.value) || !context.mayHold(value)) continue;
-        const joined = next === '.' && tokens[at + 2]?.value === 'join';
-        if (['.', '?.', '(', '['].includes(next) && !joined) continue;
+        const joined = joinAfter(at);
+        if (['.', '?.', '(', '['].includes(next) && joined < 0) continue;
         const bound = context.bindings.valueAt(value, at);
         if (bound === null) continue;
-        const list = joined ? listAt(bound) : null;
-        if (joined ? list && joinedLine(...list) : lineAt(bound) || (next === '+' && ['string', 'template'].includes(tokens[bound].type) && NODE_PROGRAM.test(tokens[bound].value.trim()))) return true;
+        const list = joined < 0 ? null : listAt(bound);
+        if (joined >= 0 ? list && joinedLine(...list, joined, piece(at, joined + 1)) : lineAt(bound, piece(at, at + 1)) || (next === '+' && ['string', 'template'].includes(tokens[bound].type) && NODE_PROGRAM.test(tokens[bound].value.trim()))) return true;
       } else if (type === 'punct') {
         if (value === ')' && groups > 0) { groups -= 1; continue; }
         if ([',', ';', ')', ']', '}', '=>'].includes(value)) return false;
         if (!context.pairs.has(at)) continue;
         if (value === '(' && !calledBy(at - 1)) { groups += 1; continue; }
         const close = context.pairs.get(at);
-        if (value === '[' && tokens[close + 1]?.value === '.' && tokens[close + 2]?.value === 'join' && joinedLine(at, close)) return true;
+        const joined = value === '[' ? joinAfter(close) : -1;
+        if (joined >= 0 && joinedLine(at, close, joined, piece(at, joined + 1))) return true;
         at = close;
       }
     }
     return false;
+  }
+  // The closing bracket of the `.join(...)` after the list or name at tokens[at], or -1.
+  function joinAfter(at) {
+    return tokens[at + 1]?.value === '.' && tokens[at + 2]?.value === 'join' ? context.pairs.get(at + 3) ?? -1 : -1;
   }
   // The template whose `${}` parts start at tokens[at] (their tokens come before its own), or `at`.
   function templateFrom(at) {
@@ -980,22 +1000,30 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
     }
     return templates.get(at) ?? at;
   }
-  // Whether the list from tokens[open] to tokens[close], joined into one line, starts node
-  // (`['node', t].join(' ')`, `['cross-env', 'node', t].join(' ')`); npx first counts too.
-  function joinedLine(open, close) {
-    const words = listWords(open + 1, close);
-    return NODE_PROGRAM.test(words[0]?.trim()) || NPX_PROGRAM.test(words[0]?.trim()) || startsNode(words.join(' '));
+  // Whether the list from tokens[open] to tokens[close], joined into one line by the call that ends at
+  // tokens[joined], starts node (`['node', t].join(' ')`, `['cd x', 'node t'].join(' && ')`); npx first counts
+  // too. Only what the text between the items does to a line matters, so each list is read a few times at most.
+  function joinedLine(open, close, joined, part) {
+    const given = tokens[joined - 1].value === '(' ? ',' : tokens[joined - 2]?.value === '(' && tokens[joined - 1].type === 'string' ? tokens[joined - 1].value : '|';
+    const between = /[|>(`]/.test(given) ? ' | ' : /[;&\n\r]/.test(given) ? ' ; ' : ' ';
+    return kept(joinedLines, `${open}${between}${part}`, () => {
+      const words = listWords(open + 1, close);
+      return NODE_PROGRAM.test(words[0]?.trim()) || NPX_PROGRAM.test(words[0]?.trim()) || startsNode(words.join(between), { part });
+    });
   }
-  // The items of a list literal from tokens[at], each its text, or '?' where the check cannot evaluate it.
+  // The items of the list literal from tokens[at] to tokens[close], each its text; for one the check cannot
+  // evaluate, '?', or a node command where it builds one (`'cd x && node ' + t`).
   function listWords(at, close) {
-    const words = [];
-    while (at >= 0 && at < close) {
-      const item = evaluate(tokens, at, context);
-      const whole = item && [',', ']'].includes(tokens[item.end]?.value);
-      words.push(whole ? item.value : '?');
-      at = whole ? item.end + 1 : skipItem(at);
-    }
-    return words;
+    return kept(listTexts, at, () => {
+      const words = [];
+      for (let item = at; item >= 0 && item < close;) {
+        const read = evaluate(tokens, item, context);
+        const whole = read && [',', ']'].includes(tokens[read.end]?.value);
+        words.push(whole ? read.value : lineAt(item, true) ? 'node ?' : '?');
+        item = whole ? read.end + 1 : skipItem(item);
+      }
+      return words;
+    });
   }
   // A child_process function given a program that is not node, a shell or npx, and a literal list naming
   // node (`spawn('cross-env', ['A=1', 'node', t])`): flagged, unless the program never runs its arguments.
@@ -1027,7 +1055,7 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
     while (at >= 0 && tokens[at] && tokens[at].value !== ']') {
       const item = evaluate(tokens, at, context);
       if (!item || ![',', ']'].includes(tokens[item.end]?.value)) {
-        if (lineAt(at)) { unresolvedSpawns.push(`${callee}(..., [${shown(tokens, at, SITE_TOKENS)}]) is a shell command line the check cannot follow`); return; }
+        if (lineAt(at, true)) { unresolvedSpawns.push(`${callee}(..., [${shown(tokens, at, SITE_TOKENS)}]) is a shell command line the check cannot follow`); return; }
         at = skipItem(at);
         continue;
       }
@@ -1036,7 +1064,7 @@ function edgesOf(reader, rel, source, tokens = tokenize(source)) {
         if (!scriptsFrom(callee, next)) unresolvedSpawns.push(`${callee}(..., ['node', ${shown(tokens, next, SITE_TOKENS)}]) names no script the check can follow`);
         return;
       }
-      if (nodeLine(item.value)) { unresolvedSpawns.push(`${callee}(..., ['${item.value.slice(0, 40)}...']) is a shell command line the check cannot follow`); return; }
+      if (nodeLine(item.value, tokens[item.end].value === ',')) { unresolvedSpawns.push(`${callee}(..., ['${item.value.slice(0, 40)}...']) is a shell command line the check cannot follow`); return; }
       at = tokens[item.end].value === ',' ? item.end + 1 : item.end;
     }
   }
