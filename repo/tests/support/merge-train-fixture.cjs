@@ -66,6 +66,8 @@ function baseRepository() {
     runGit(repo, ['config', 'user.name', 'Train test']);
     runGit(repo, ['config', 'user.email', 'train@example.com']);
     runGit(repo, ['config', 'commit.gpgsign', 'false']);
+    // Else a merge starts git's own upkeep in the background, which can still write while a test removes its folder.
+    runGit(repo, ['config', 'maintenance.auto', 'false']);
     writeIn(repo, 'VERSION', '1.0.0\n');
     writeIn(repo, 'a.txt', 'one\ntwo\nthree\n');
     writeIn(repo, 'scripts/bump.cjs', BUMP_SCRIPT);

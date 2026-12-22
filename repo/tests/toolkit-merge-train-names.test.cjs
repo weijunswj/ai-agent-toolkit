@@ -20,6 +20,16 @@ const ONE = 'toolkit-train/one';
 const amend = (file, change) => { const value = read(file); change(value); fs.writeFileSync(file, JSON.stringify(value)); return file; };
 const build = (f, members, branch, live, ...more) => run(f, 'build', '--manifest', f.manifestFile({ members }), '--branch', branch, '--main', 'main', '--live', live, '--out', path.join(f.root, 'built.json'), ...more);
 
+// Git's own upkeep once outlived a test and left its folder behind, which failed the whole run (#2249).
+test('the scratch repository starts no background git upkeep', t => {
+  const f = fixture(t);
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+  const merged = spawnSync('git', ['merge', '--no-ff', '-m', 'merge', one], { cwd: f.repo, encoding: 'utf8', env: { ...process.env, GIT_TRACE: '1' } });
+  assert.equal(merged.status, 0, merged.stderr);
+  assert.match(merged.stderr, /trace: built-in: git merge/);
+  assert.doesNotMatch(merged.stderr, /maintenance|repack|\bgc\b/);
+});
+
 test('build refuses a branch that is on GitHub already and names the next free one, which then builds', t => {
   const f = fixture(t);
   const one = f.branch('pr-1', { 'b.txt': 'b\n' });
