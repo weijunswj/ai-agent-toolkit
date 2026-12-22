@@ -151,7 +151,7 @@ test('a published turn-off names no other repository and no command: the App is 
   const stdout = sink(), stderr = sink();
   const cli = new ToolkitGovernanceCli({ cwd: repo, registryOptions: { registryPath: ctx.registryPath, testOnly: true }, interactive: true, environment: {}, stdout, stderr,
     proposalTransport: { canWrite: () => true, list: () => open, publishOff() { open = [proposal]; return { number: 3, head: proposal.head, kept: [] }; }, read: () => proposal },
-    offRulesets: { list: () => ({ ok: true, rulesets: [] }), remove: () => ({ ok: true }) },
+    offRulesets: { list: () => ({ ok: true, dependabotRules: [], rulesets: [] }), remove: () => ({ ok: true }) },
     appReader: answering(found) });
   assert.equal(await cli.main(['disable']), 0, stderr.text());
   const text = stdout.text();

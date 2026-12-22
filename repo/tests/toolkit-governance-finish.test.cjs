@@ -48,7 +48,7 @@ function cli(ctx, rulesets, created, overrides = {}) {
     stdout: { write: text => { out.push(String(text)); return true; } }, stderr: { write: text => { out.push(String(text)); return true; } }, interactive: true, cwd: ctx.repo,
     ask: async question => { throw Error(`the finish asked: ${question}`); },
     registryOptions: ctx.registryOptions,
-    rulesetReader: () => ({ ok: true, rulesets }),
+    rulesetReader: () => ({ ok: true, dependabotRules: [], rulesets }),
     rulesetCreator: () => { created.push('no-force-push'); rulesets.push(ruleset.noForcePushRulesetBody()); return { ok: true, id: 1 }; },
     stateRulesetCreator: () => ({ ok: false, reason: 'not expected' }),
     protectionReader: () => ({ ok: false, reason: 'gh-unavailable' }),

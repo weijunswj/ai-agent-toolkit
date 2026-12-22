@@ -145,7 +145,7 @@ async function finish(ctx, firstSweep) {
   const code = await new ToolkitGovernanceCli({
     stdout: { write }, stderr: { write }, interactive: true, cwd: ctx.repo, registryOptions: ctx.registryOptions, firstSweep,
     ask: async question => { throw Error(`the finish asked: ${question}`); },
-    rulesetReader: () => ({ ok: true, rulesets: [ruleset.noForcePushRulesetBody()] }), rulesetCreator: () => ({ ok: false, reason: 'not expected' }), stateRulesetCreator: () => ({ ok: false, reason: 'not expected' }),
+    rulesetReader: () => ({ ok: true, dependabotRules: [], rulesets: [ruleset.noForcePushRulesetBody()] }), rulesetCreator: () => ({ ok: false, reason: 'not expected' }), stateRulesetCreator: () => ({ ok: false, reason: 'not expected' }),
     protectionReader: () => ({ ok: true, default_branch: 'main', repository: { allow_merge_commit: true, allow_squash_merge: true, allow_rebase_merge: true }, rules: [], classic: null, toolkit_ruleset: null }),
     securityReader: () => ({ ok: true, binding: { status: 'ok', text: fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8') }, visibility: 'public', allow_auto_merge: false, delete_branch_on_merge: 'enabled', alerts: 'enabled', security_updates: 'enabled',
       secret_scanning: 'enabled', push_protection: 'enabled', code_scanning: 'enabled', private_reporting: 'enabled', advanced_codeql: null }),

@@ -165,7 +165,7 @@ function fakeGitHub(ctx, { squash = true, alerts = 'enabled', unreadable = null,
   const failed = () => ({ ok: false, reason: unreadable });
   ctx.cli = {
     ...QUIET,
-    rulesetReader: () => (unreadable ? failed() : { ok: true, rulesets: github.rulesets }),
+    rulesetReader: () => (unreadable ? failed() : { ok: true, dependabotRules: [], rulesets: github.rulesets }),
     protectionReader: () => (unreadable ? failed() : { ok: true, default_branch: 'main', repository: github.merge, rules: rules(), classic: null, toolkit_ruleset: github.own ? { id: 99 } : null }),
     securityReader: () => (unreadable ? failed() : { ok: true, ...SETTINGS_ON, alerts: github.alerts, binding }),
     rulesetCreator: slug => { github.writes.push(['no-force-push ruleset', slug]); return { ok: false, reason: 'not-expected' }; },
@@ -249,7 +249,7 @@ function ownRulesetGitHub(t, { requiredChecks, ci = CI, noForcePush = true, depe
   const { ghOwnRulesetWriter } = require(path.join(scripts, 'toolkit-governance-protection.cjs'));
   ctx.cli = {
     ...QUIET,
-    rulesetReader: () => ({ ok: true, rulesets: github.noForcePush ? [NO_FORCE_PUSH] : [] }),
+    rulesetReader: () => ({ ok: true, dependabotRules: [], rulesets: github.noForcePush ? [NO_FORCE_PUSH] : [] }),
     protectionReader: () => ({ ok: true, default_branch: 'main', repository: { allow_merge_commit: true, allow_squash_merge: true, allow_rebase_merge: true },
       rules: [...own.rules.map(rule => ({ ...rule, ruleset_id: 7 })), ...(github.toolkit ? github.toolkit.rules.map(rule => ({ ...rule, ruleset_id: 99 })) : [])],
       classic: null, toolkit_ruleset: github.toolkit ? { id: 99 } : null,

@@ -71,7 +71,7 @@ function github(ctx, visibility, { on = [], gh = false } = {}) {
           return { setting, ok: true, reason: null };
         });
       },
-      rulesetReader: () => (free ? { ok: true, rulesets } : { ok: false, reason: 'plan-has-no-rulesets' }),
+      rulesetReader: () => (free ? { ok: true, dependabotRules: [], rulesets } : { ok: false, reason: 'plan-has-no-rulesets' }),
       rulesetCreator: () => { written.rulesets.push('no-force-push'); rulesets.push(ruleset.noForcePushRulesetBody()); return { ok: true, id: 1 }; },
       stateRulesetCreator: () => { written.rulesets.push('keep-state'); return { ok: false, reason: 'not expected' }; },
       protectionReader: () => (free ? unprotected() : { ok: false, reason: 'plan-has-no-protection' }),

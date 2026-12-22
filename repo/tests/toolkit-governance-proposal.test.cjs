@@ -618,7 +618,7 @@ test('publication errors explain read-only access, conflicting proposals and exp
     }
     const stdout = [], stderr = [];
     const cli = new ToolkitGovernanceCli({ cwd: f.cwd, registryOptions: f.registryOptions, proposalTransport: transport,
-      offRulesets: { list: () => ({ ok: true, rulesets: [] }), remove: () => ({ ok: true }) },
+      offRulesets: { list: () => ({ ok: true, dependabotRules: [], rulesets: [] }), remove: () => ({ ok: true }) },
       stdout: { write: text => stdout.push(text) }, stderr: { write: text => stderr.push(text) } });
     assert.equal(await cli.main(['publish', '--run', request.run]), 2);
     assert.match(stderr.join(''), pattern, code);
