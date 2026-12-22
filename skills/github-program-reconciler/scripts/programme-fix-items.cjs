@@ -9,6 +9,11 @@
 // What programme-task-shape.cjs writes for a part nobody gave.
 const NOT_WRITTEN = /^Not written yet\.?$/i;
 const BULLET = /^\s*(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?/;
+// A heading or bold label that starts with FIX. Outside the part the page layout reads as FIX it is one written in
+// another way (`### FIX (owner, 3 Dec)`), so what stands under it would be missed.
+const FIX_HEADING = /^ {0,3}(?:#{1,6}[ \t]+|\*\*)(?:the[ \t]+)?fix\b/i;
+// The same heading inside a code block, for a page with no other FIX part (a shell comment has one hash).
+const FIX_IN_CODE = /^\s*#{2,6}[ \t]+(?:the[ \t]+)?fix\b/i;
 const ITEM_TEXT = 300;
 const ITEMS_SHOWN = 20;
 // The line a closing story says it with, as `Plan in short:` is said (programme-freeze.cjs).
@@ -16,13 +21,19 @@ const FIX_CHECKED = /^FIX checked:[ \t]*\S/m;
 
 // The items of a task page's FIX part, in page order: each list line (a nested one too) and table row is one, and so
 // is each sentence, or part of one after a semicolon, of a paragraph. [] when the page has no FIX part to check, null
-// when it has one that cannot be read.
+// when it has one that cannot be read: a page that does not split, a comment left open, a FIX heading written in another
+// way, or items only inside a code block.
 function fixItems(page, layout) {
   const source = String(page || '');
   if (!new RegExp(`^# ${layout.TASK_HEADING}[ \\t]*\\r?$`, 'm').test(source)) return [];
-  let text;
-  try { text = layout.splitPage(source).specs.get('FIX')?.text; }
-  catch (error) { if (error.code !== 'PAGE_LAYOUT_HELD') throw error; return /\bFIX\b/i.test(source) ? null : []; }
+  let text, others;
+  try {
+    const { specs, extra } = layout.splitPage(source);
+    text = specs.get('FIX')?.text;
+    others = [...specs].filter(([name]) => name !== 'FIX').map(([, part]) => part.text).concat(extra.map(part => part.text));
+  } catch (error) { if (error.code !== 'PAGE_LAYOUT_HELD') throw error; return /\bFIX\b/i.test(source) ? null : []; }
+  const missed = line => (line.top ? FIX_HEADING.test(line.text) : text === undefined && FIX_IN_CODE.test(line.text));
+  if (others.some(part => layout.markdownLines(part).lines.some(missed))) return null;
   // A comment left open hides what follows on the page or not, by where it stands: not guessed.
   if (/<!--(?![\s\S]*?-->)/.test(text || '')) return null;
   const items = [];
@@ -38,10 +49,10 @@ function fixItems(page, layout) {
     if (NOT_WRITTEN.test(words)) return;
     items.push(...(list ? [words] : words.split(/(?<=[.!?])\s+(?=[^a-z\s])|;\s+/).filter(Boolean)));
   };
-  let fenced = false;
+  let fenced = false, code = false;
   for (const raw of String(text || '').replace(/<!--[\s\S]*?(?:--!?>|$)/g, '').split(/\r?\n/)) {
     if (/^\s*(?:```|~~~)/.test(raw)) { fenced = !fenced; continue; }
-    if (fenced) continue;
+    if (fenced) { code = code || Boolean(raw.trim()); continue; }
     if (!raw.trim() || /^\s*#{1,6}\s/.test(raw) || /^\s*\|[\s|:-]*$/.test(raw)) { end(); continue; }
     if (BULLET.test(raw) || /^\s*\|/.test(raw)) {
       end();
@@ -51,7 +62,7 @@ function fixItems(page, layout) {
     } else open = { list: open?.list || false, text: `${open ? `${open.text} ` : ''}${raw}` };
   }
   end();
-  return items;
+  return !items.length && code ? null : items;
 }
 
 const shorten = text => (text.length > ITEM_TEXT ? `${text.slice(0, ITEM_TEXT - 3).trimEnd()}...` : text);

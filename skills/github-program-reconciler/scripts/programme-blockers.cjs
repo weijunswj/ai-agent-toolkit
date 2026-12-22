@@ -89,35 +89,54 @@ function isOwnerRecord(entry) {
 // "full until a G1 finishes"), a slot or lane cap reached ("build slot cap of 9 reached"), slots that go by the pick
 // order or queue number or a wait for it, no free slot ("no slot yet"), a wait for a free slot or lane ("next G1 waits
 // for a free slot"), or a start in one or when one frees ("its G1 starts when a build slot frees"). Default-deny: the
-// slot, lane or pick-order word must end its phrase ("waits for the slot reader" and "no lane for OpenCode until ..."
-// are no slot waits); a pick-order phrase ends the reason itself ("waits for the next slot by the pick order redesign"
-// and "waits for the pick order (the redesign in #1678)" are real prerequisites); a comma tail is read as part of the
-// reason, so "lanes are busy, #2092 must land first" holds; and only that first reason is read, so a real prerequisite
-// that mentions a slot later ("lands first; that frees a build slot") holds.
+// slot, lane or pick-order word must end its phrase ("waits for the slot reader", "waits for the next slot by the pick
+// order redesign" and "no lane for OpenCode until ..." are no slot waits), and only that first reason is read, so a real
+// prerequisite that mentions a slot later ("lands first; that frees a build slot") holds.
+// Each part of the reason, split at a comma, a dash or a bracket, is read by itself (slotParts; #1808 rows 227, 228):
+// "build slots are full, its G1 starts when one frees" is a slot wait, while "lanes are busy, #2092 must land first",
+// "lanes are busy - another task must land first" and "waits for the pick order (the redesign in #1678)" hold. A part
+// may also be a count of what fills the slots (FILLED in a bracket, TALLY anywhere), never the only one.
 const COUNT = String.raw`(?:(?:all|every|the) )?(?:[0-9]{1,3}(?:/[0-9]{1,3}| of [0-9]{1,3})? )?`;
 const SLOT = String.raw`(?:non-[a-z0-9]+ )?(?:(?:next|free|open|build|gate) )*(?:slots?|lanes?)`;
 const ORDER = String.raw`(?:(?:the|its) )?(?:pick order|queue numbers?)`;
-const ENDS = String.raw`(?=$| \(| -)`;
 const BY_ORDER = String.raw` (?:by|in) ${ORDER}$`;
-const SLOT_ENDS = String.raw`(?=$| \(| -|${BY_ORDER}| (?:after|when|frees?|opens?|is free|free|open|left|available|yet|now)\b)`;
+const SLOT_ENDS = String.raw`(?=$|${BY_ORDER}| (?:after|when|frees?|opens?|is free|free|open|left|available|yet|now)\b)`;
 // After full slots or lanes: only when ("again", "right now"), the pick order, or until a gate ends; never a task or PR.
-const FULL_ENDS = String.raw`(?=$| \(| -|${BY_ORDER}| (?:again|(?:right )?now)$| until (?:a|an|one|the next) (?:G[0-9]|build|gate|slice)s? (?:finishes|ends|lands|frees(?: up)?)$)`;
+const FULL_ENDS = String.raw`(?=$|${BY_ORDER}| (?:again|(?:right )?now)$| until (?:a|an|one|the next) (?:G[0-9]|build|gate|slice)s? (?:finishes|ends|lands|frees(?: up)?)$)`;
 const SUBJECT = String.raw`(?:(?:its|this task's|the|a|new|next) )*(?:(?:G[0-9]|build|slice|gate|task)s? )*`;
 const SLOT_REASON = [
-  new RegExp(String.raw`^${COUNT}${SLOT}(?: \([^)]*\))?(?::| (?:are|is|were|stay|stays|remain|remains))? (?:all |still )?(?:full|in use|taken|busy|occupied|at capacity)${FULL_ENDS}`, 'i'),
-  new RegExp(String.raw`^(?:the )?(?:build )?(?:slot|lane) (?:cap|limit)(?: of [0-9]{1,3})? (?:is )?(?:reached|hit)${ENDS}`, 'i'),
+  new RegExp(String.raw`^${COUNT}${SLOT}(?::| (?:are|is|were|stay|stays|remain|remains))? (?:all |still )?(?:full|in use|taken|busy|occupied|at capacity)${FULL_ENDS}`, 'i'),
+  new RegExp(String.raw`^(?:the )?(?:build )?(?:slot|lane) (?:cap|limit)(?: of [0-9]{1,3})? (?:is )?(?:reached|hit)$`, 'i'),
   new RegExp(String.raw`^(?:${COUNT}${SLOT} (?:go|goes) by |(?:waits?|waiting) (?:for|on) (?:its turn in )?|by |in |next in )${ORDER}$`, 'i'),
-  new RegExp(String.raw`^no (?:(?:free|open) (?:build )?(?:slots?|lanes?)(?=$| \(| -| (?:until|yet|now|left|available)\b)|(?:build )?(?:slots?|lanes?) (?:(?:free|open|left|available)(?: yet| now)?${ENDS}|(?:yet|right now)$))`, 'i'),
+  new RegExp(String.raw`^no (?:(?:free|open) (?:build )?(?:slots?|lanes?)(?=$| (?:until|yet|now|left|available)\b)|(?:build )?(?:slots?|lanes?) (?:(?:free|open|left|available)(?: yet| now)?|yet|right now)$)`, 'i'),
   new RegExp(String.raw`^${SUBJECT}(?:waits?|waiting|queued) (?:for|on) (?:a |an |the |the next )?${SLOT}${SLOT_ENDS}`, 'i'),
   new RegExp(String.raw`^${SUBJECT}(?:starts?|runs?|builds?|goes) (?:in|into|at|with) (?:a |an |the |the next )?${SLOT}${SLOT_ENDS}`, 'i'),
-  new RegExp(String.raw`^${SUBJECT}(?:starts?|runs?) when (?:a |an |the |the next )?(?:${SLOT}|one) (?:frees(?: up)?|opens|is free)${ENDS}`, 'i'),
+  new RegExp(String.raw`^${SUBJECT}(?:starts?|runs?) when (?:a |an |the |the next )?(?:${SLOT}|one) (?:frees(?: up)?|opens|is free)$`, 'i'),
 ];
+// How many of the slots are taken ("9 of 9", "all 6 in use").
+const TALLY = /^(?:(?:all )?[0-9]{1,3}(?:\/[0-9]{1,3}| of [0-9]{1,3})? (?:full|in use|taken|busy)|all [0-9]{1,3}|[0-9]{1,3}(?:\/| of )[0-9]{1,3})$/i;
+// What fills them, in a bracket: a count or a list of pull requests or builds, and nothing but such words after it
+// ("9 of 9 with the fix rounds", "7 PRs plus the #1047 and #1808 builds", "PRs 1958, 1960 and builds on #1585").
+const FILLED = /^(?:(?:all |the )?[0-9]{1,3}(?:\/[0-9]{1,3}| of [0-9]{1,3})?|(?:PRs|builds(?: on)?) #?[0-9]{1,6})(?:,? (?:and|plus|with|the|on|of|PRs?|builds?|gates?|slices?|lanes?|slots?|fix rounds?|full|in use|taken|busy|G[0-9]s?|#?[0-9]{1,6}))*$/i;
+// A comma that only goes on with a list of numbers ("after #1030, #2044 and #2050 land") ends no part.
+const COMMA = /(?<!#[0-9]{1,6}),|,(?!\s*(?:and )?#[0-9]{1,6}(?:,? and #[0-9]{1,6})?(?: (?:land|merge|finish|close))?\s*(?:,|$))/;
+const DASH = /\s-+|\s*[\u2013\u2014]\s*/;
 const CLAUSE_HEAD = /^(?:task #[1-9][0-9]{0,8}(?: row [^:]+)?|pr #[1-9][0-9]{0,8}|toolkit [0-9.]+|owner #[1-9][0-9]{0,8} after [0-9-]+)(?: holds [^:]+)?: /;
+
+// The parts of a reason: its words split at commas and dashes, and each bracket's, without a bracket that only says what
+// fills the slots.
+function slotParts(reason) {
+  const brackets = [];
+  const words = reason.replace(/ ?\(([^()]*)\)/g, (whole, inside) => { if (!FILLED.test(inside.trim())) brackets.push(inside); return ''; });
+  return [words, ...brackets].flatMap(piece => piece.split(COMMA)).flatMap(piece => piece.split(DASH)).map(part => part.trim()).filter(Boolean);
+}
 
 function slotWait(text) {
   if (typeof text !== 'string' || text.length > 500 || UNSAFE.test(text)) return false;
-  const reason = text.replace(CLAUSE_HEAD, '').split(/;|\.(?:\s|$)/)[0].trim();
-  return SLOT_REASON.some(pattern => pattern.test(reason));
+  const parts = slotParts(text.replace(CLAUSE_HEAD, '').split(/;|\.(?:\s|$)/)[0]);
+  const waits = part => SLOT_REASON.some(pattern => pattern.test(part));
+  // A bracket left open or nested is not read.
+  return parts.some(waits) && parts.every(part => !/[()]/.test(part) && (waits(part) || TALLY.test(part)));
 }
 
 // Whether one blocker is the lane's own wait, never a prerequisite (INT-TK421-1675, -1702; #1808 row 63): a

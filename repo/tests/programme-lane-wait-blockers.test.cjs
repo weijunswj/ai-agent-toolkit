@@ -66,6 +66,9 @@ const SLOT_MENTIONS = [
   'task #1592: the lane is full of stale assignments; clean them first',
   'pr #2000: starts in a lane that #2000 adds',
   'pr #2050: in pick order terms it lands first',
+  // A dash or bracket tail is part of the reason (#1808 row 228). Red on 8c9365b: each read as a lane wait.
+  'task #1592: lanes are busy - another task must land first',
+  'pr #2092: build slots are full (and #2092 must land first)',
   'owner #421 after 2026-12-14: waits for a free slot the owner approves',
   'toolkit 3.311.0: no slot to run until this release ships the runner',
   // The live v4 blockers on #1335, #1474, #1599 and #1656, word for word: they wait on #1256, never on a slot.
@@ -78,6 +81,8 @@ const SLOT_WAITS_ON_PR = [
   'pr #1592: its G1 starts when a build slot frees',
   'pr #1592: all 6 non-v4 build slots are in use (PRs 1958, 1960); this task\'s next G1 starts when one frees',
   'pr #1592: build slots full; starts in the next free slot',
+  // A comma that joins two slot waits (#1808 row 227). Red on 8c9365b: it showed Blocked.
+  'pr #1592: build slots are full, its G1 starts when one frees',
 ];
 
 // Tasks #2 and #3, each started with an interrupted G2 and one row of two still to build, #2 listing `two`
