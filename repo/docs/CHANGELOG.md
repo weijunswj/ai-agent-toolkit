@@ -1,5 +1,18 @@
 # Toolkit Changelog
 
+## 3.340.1
+
+### Changed
+
+- The hook design notes now say that a Claude Code chat whose plugin folder goes missing refuses plain git reads only while the folder is missing: in the cases seen, a sync of the Claude desktop app's own copy put it back within seconds and the next call ran normally, so a new chat is needed only when the folder stays missing. A chat that runs Toolkit from the managed checkout has no old folder to lose; an update that changes the hook list itself still takes a new chat.
+- **Last Updated moves only when a task is worked on:** on the programme page, a task's Last Updated time now moves only when a gate starts, returns or is reviewed, a pull request opens, gets a push, merges or closes, or a UAT result comes in. Comments, decision and rows records, row ticks, blockers, releases, lifecycle changes and next actions no longer move it, since agents post with the owner's account. The page's order line says in plain words what the column means.
+- **One time on every drawing:** the full pass and the single-row paint read Last Updated from the task's record alone, so they always show the same time. A time an older drawing left on the page is corrected to the task's recorded work time, never kept and never set to now. A time recorded before this release can still be one of the writes that no longer count, until the task's next real work.
+- **Quiet tasks age from their last real work:** the 24-hour `WAIT_AGED` finding counts from the same time, so a comment no longer holds it off, and its detail says the task has had no work since then.
+
+### Fixed
+
+- **Desktop chat records found on macOS and Linux:** the merge hold now reads the Claude desktop app's chat record from the app's own data folder on each platform (`~/Library/Application Support/Claude` on macOS, `~/.config/Claude` on Linux, `%APPDATA%\Claude` on Windows, and each one's `Claude-3p` twin), as well as `%LOCALAPPDATA%\Claude-Data`. Before, every chat on a Mac read as unreadable, so standing task auto-merge was refused there and a rewound chat could not carry its session mark.
+
 ## 3.340.0
 
 ### Fixed
