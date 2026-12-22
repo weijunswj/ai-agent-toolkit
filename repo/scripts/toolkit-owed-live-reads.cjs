@@ -230,7 +230,7 @@ function unblockRead({ root, cache, env, deps, cover, gate = new LiveGate() }) {
 function askStates({ state, deps, gate, binding, operation, tasks, prs = [] }) {
   const live = new LiveRead(PARENT_DEADLINE_MS);
   const [owner, name] = binding.repository.split('/');
-  const fields = [...tasks.map(number => `t${number}: issue(number:${number}) { state }`), ...prs.map(number => `p${number}: pullRequest(number:${number}) { merged }`)].join('\n');
+  const fields = [...tasks.map(number => `t${number}: issue(number:${number}) { state }`), ...prs.map(number => `p${number}: pullRequest(number:${number}) { merged closed }`)].join('\n');
   try {
     const transport = readOnlyTransport(live.watch(recheckTransport(state, deps)));
     const response = transport.request('POST', 'graphql', { query: `query ${operation}($owner:String!,$name:String!){repository(owner:$owner,name:$name){${fields}}}`, variables: { owner, name } });
@@ -241,19 +241,29 @@ function askStates({ state, deps, gate, binding, operation, tasks, prs = [] }) {
   }
 }
 
-// Which of `issues` (the tasks governance waits on) are closed on GitHub now, in one request
-// (askStates): { closed: [number], failed? }. The record naming them is the last governance table's, so a task closed since stayed named first (PR 2186 G2 L6). One that could not be
-// read is not closed, so it stays named, and the note says so. Where governance reads are off (a test run) it
-// reads nothing unless a transport is given, nor while `gate` is shut.
-function closedRead({ root, env, deps, issues, gate = new LiveGate() }) {
-  if (!issues.length || (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1')) return { closed: [] };
-  const unread = failure => ({ closed: [], failed: { what: 'whether the tasks governance waits on are closed', ...failure } });
-  if (gate.shut) return gate.shut.after ? { closed: [] } : unread(gate.shut);
+// Which of `issues` (the tasks governance waits on) are closed on GitHub now, and which waiting session starts are for
+// work that is over (`starts`: { id, task, prs }, toolkit-claude-waiting-launches.cjs workOf), in one request
+// (askStates): { closed: [number], ended: [start id], failed? }. The record naming the tasks is the last governance
+// table's, so a task closed since stayed named first (PR 2186 G2 L6). A start's work is over once its task is closed,
+// or every pull request it names is merged or closed (#1808 row 232). What could not be read is not closed, so it
+// stays named, and the note says so. Where governance reads are off (a test run) it reads nothing unless a transport is
+// given, nor while `gate` is shut.
+function closedRead({ root, env, deps, issues, starts = [], gate = new LiveGate() }) {
+  const nothing = { closed: [], ended: [] };
+  if (!(issues.length + starts.length) || (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1')) return nothing;
+  const what = [...(issues.length ? ['whether the tasks governance waits on are closed'] : []), ...(starts.length ? ['whether the work the waiting session starts are for is still open'] : [])].join('; ');
+  const unread = failure => ({ ...nothing, failed: { what, ...failure } });
+  if (gate.shut) return gate.shut.after ? nothing : unread(gate.shut);
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   let binding;
   try { binding = validBinding(root, state); } catch { return unread({ cause: 'other', why: 'the programme file could not be read' }); }
-  const { found, failure } = askStates({ state, deps, gate, binding, operation: 'governedTaskStates', tasks: issues.slice(0, PREREQUISITE_LIMIT) });
-  return found ? { closed: issues.filter(number => found[`t${number}`]?.state === 'CLOSED') } : unread(failure);
+  const some = numbers => [...new Set(numbers)].slice(0, PREREQUISITE_LIMIT);
+  const { found, failure } = askStates({ state, deps, gate, binding, operation: 'governedTaskStates',
+    tasks: some([...issues, ...starts.map(start => start.task).filter(Boolean)]), prs: some(starts.flatMap(start => start.prs)) });
+  if (!found) return unread(failure);
+  const closed = number => found[`t${number}`]?.state === 'CLOSED';
+  const over = start => closed(start.task) || (start.prs.length > 0 && start.prs.every(number => found[`p${number}`]?.closed === true));
+  return { closed: issues.filter(closed), ended: starts.filter(over).map(start => start.id) };
 }
 
 // The one live re-check before a stop (#1467 S5): the attention cache can hold a finding or close already
