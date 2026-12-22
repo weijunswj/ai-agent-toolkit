@@ -639,11 +639,30 @@ test('red-first: a sign-off or a paused wait left a day raises WAIT_AGED naming 
   f.at(T0 + 20 * HOUR);
   const report = f.run();
   assert.deepEqual(aged(), ['167 1d', '442 1d']);
-  assert.match(report.findings.find(entry => entry.code === 'WAIT_AGED' && entry.issue === 442).detail, /^shown AWAITING SIGN-OFF \(Owner: UAT on PR #450\), with nothing on it changed since .*Z \(1 day\)$/);
+  assert.match(report.findings.find(entry => entry.code === 'WAIT_AGED' && entry.issue === 442).detail, /^shown AWAITING SIGN-OFF \(Owner: UAT on PR #450\), with no work on it since .*Z \(1 day\)$/);
   assert.equal(state.FINDING_CODES.WAIT_AGED.queue, true, 'a work-queue finding: act, or dispose with a reason');
   f.at(T0 + 44 * HOUR);
   f.run();
   assert.deepEqual(aged(), ['167 2d', '442 2d'], 'the next day is a new finding, so a dispose holds only a day');
+});
+
+// #1467 row 232 (owner, 22 Dec 2026, INT-TK1467-5; PR 2286 G2 L1): agents post records with the owner's account,
+// so a record comment is no work and never holds WAIT_AGED off. Red on defe178: the comment an hour before the
+// pass reset the clock and nothing was raised.
+test('red-first (#1467 row 232): a record comment on a sign-off wait left a day does not hold WAIT_AGED off', () => {
+  const f = fixture([{ issue: 442, lifecycle: 'ACTIVE' }], { readers: true });
+  const HEAD = 'c'.repeat(40);
+  f.github.addPr(450, { head: HEAD, body: 'Refs #442', merged: true, mergedAt: iso(T0 - 7 * HOUR) });
+  f.at(T0 - 6 * HOUR);
+  f.mutate(442, doc => ({ lifecycle: 'WAITING_OWNER', pr: { ...doc.pr, number: 450 }, uat: { state: 'PENDING', at_head: HEAD },
+    private: { ...doc.private, agent_uat: { state: 'PASSED', at_head: HEAD, evidence: 'evidence/uat-442/REPORT.md' } } }));
+  f.run();
+  f.github.addComment(442, { body: 'TEST-7 OWNER-DECISION: the owner tests it after the release\n---\nWhat was decided.', createdAt: iso(T0 + 19 * HOUR) });
+  f.at(T0 + 20 * HOUR);
+  const report = f.run();
+  assert.equal(f.row(442)[1], 'AWAITING SIGN-OFF');
+  assert.deepEqual(state.openFindings(f.parent().attention).filter(entry => entry.code === 'WAIT_AGED').map(entry => `${entry.issue} ${entry.kind}`), ['442 1d']);
+  assert.match(report.findings.find(entry => entry.code === 'WAIT_AGED').detail, /, with no work on it since 2026-12-02T11:00Z \(1 day\)$/);
 });
 
 // S2 review round 2: the one skip that rests on no finding is a lane holding the task; it ends with the hold.

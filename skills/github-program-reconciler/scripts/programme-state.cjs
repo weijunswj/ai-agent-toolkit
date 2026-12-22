@@ -3097,7 +3097,7 @@ function completedAt(child, issue) {
   return child?.completed_at || issue?.closed_at || null;
 }
 
-// When a row last changed (Last Updated), as a time in milliseconds, or null: a finished row's completion;
+// When the task was last worked on (Last Updated), as a time in milliseconds, or null: a finished row's completion;
 // a started row's last real work (private.worked_at, else its last write until its first real work); a
 // queued row none. Read from the task's document alone, so the full pass and the row painter draw the same
 // time. No comment moves it (INT-TK1467-5): agents post records with the owner's account, so a comment
@@ -9253,7 +9253,7 @@ class Reconciler {
 
   // Work queue: WAIT_AGED (INT-TK421-1507), a task nobody is at work on (shown NEXT UP, AWAITING
   // SIGN-OFF, ON HOLD, or WORKING · IN PROGRESS on its open pull request alone) that has
-  // not changed (Last Updated) for WAIT_AGED_HOURS, naming what it waits on, or one shown WORKING · IN PROGRESS
+  // had no work (Last Updated) for WAIT_AGED_HOURS, naming what it waits on, or one shown WORKING · IN PROGRESS
   // for a quiet gate (quietGate), counted from its last checkpoint; each further day of the same wait is a
   // new finding (its kind is the whole days waited), so it can never sit unseen, whatever was done with the
   // finding before. It skips a task only while a lane holds it, or while a wait finding (TASK_IDLE,
@@ -9279,7 +9279,7 @@ class Reconciler {
       const latest = quiet ? quiet.since : lastUpdatedAt(outcome, doc, observed.issues.get(outcome.issue));
       if (latest === null || facts.now - latest < WAIT_AGED_HOURS * HOUR_MS) continue;
       const days = Math.floor((facts.now - latest) / (24 * HOUR_MS));
-      const what = quiet ? 'no checkpoint from its gate' : 'nothing on it changed';
+      const what = quiet ? 'no checkpoint from its gate' : 'no work on it';
       findings.push({ code: 'WAIT_AGED', issue: outcome.issue, kind: `${days}d`, detail: `shown ${status} (${cutText(reason, 160)}), with ${what} since ${new Date(latest).toISOString().slice(0, 16)}Z (${days} day${days === 1 ? '' : 's'})` });
     }
   }
