@@ -128,12 +128,14 @@ function blockerGraph({ tasks, state, gaining, moves, ticked = () => false }) {
 // BLOCKER_CHAIN_STUCK (on a chain's end that no lane holds and no build can start: parked on hold or set back
 // to planned, or out of the pick order with nothing outside the task graph to wait for). A task with an
 // UNBLOCKED standing waits on nothing here. A task state this pass could not read decides no loop, closed or
-// stuck finding, and a page it did not read no whole-task one: those open findings are carried as they stand.
+// stuck finding, and a page it did not read no whole-task one: those open and disposed findings are carried as they stand.
 // The caller writes them only once the binding's readers know the codes (newReadersReady).
 function blockerGraphFindings({ parent, docs, observed, findings, board, facts, helpers }) {
   const { openFindings, isFinished, splitWaits, holdingWaits, taskStarted, pickOrder, workLive, laneParked, laneHeld, controllerChore, canStart, ownerAsk, uatOwer, taskBand, cutText, publicText, closureRows } = helpers;
   const added = [];
-  const open = openFindings(parent.attention || []);
+  // A finding this pass cannot decide is carried as it stands, open or disposed: one dropped here would settle as resolved
+  // and come back new on the next readable pass, losing the controller's disposal (PR 2107 G2 L4).
+  const open = [...openFindings(parent.attention || []), ...(parent.attention || []).filter(entry => entry.state === 'disposed')];
   const carry = (codes, issue = null) => added.push(...open.filter(entry => codes.includes(entry.code) && (issue === null || entry.issue === issue)).map(entry => ({ code: entry.code, issue: entry.issue, detail: entry.detail })));
   const byIssue = new Map(parent.outcomes.map(outcome => [outcome.issue, outcome]));
   const unblockedNow = new Set(findings.filter(entry => entry.code === 'UNBLOCKED').map(entry => entry.issue));
@@ -169,8 +171,9 @@ function blockerGraphFindings({ parent, docs, observed, findings, board, facts, 
     if (parked && !live) return { moves: false, why: parked };
     const row = picks.get(number);
     if (live || laneHeld(outcome, doc, board) || controllerChore(outcome, doc, board) || (row && canStart(row))) return { moves: true };
-    // The owner's decision, or a UAT owed by the owner or the agent (uatOwer; after merge too), clears without any task moving.
-    if (ownerAsk(doc) === 'decision' || uatOwer(doc)) return { moves: true };
+    // The owner's decision, or a UAT owed by the owner or the agent (uatOwer; after merge too), clears without any task moving;
+    // so does an owner test owed only through the newest merged PR's UAT line, not yet recorded in state (owedMerged).
+    if (ownerAsk(doc) === 'decision' || uatOwer(doc) || board.owedMerged?.has(number)) return { moves: true };
     // A wait outside the task graph (a pull request, a release, the owner, a note) moves on its own; its own findings cover it.
     if (holdingWaits(doc, parent.parent_issue).some(entry => entry.wait?.kind !== 'task')) return { moves: true };
     return { moves: false, why: cutText(publicText(taskBand(outcome, doc, board).reason), 120) };

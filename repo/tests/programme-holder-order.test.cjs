@@ -370,7 +370,9 @@ test('a number order that would share a number, names no reason or a task not op
   for (const [id, op, pattern] of [
     ['number-shared', { command: 'number', set: '424=1', reason: 'first' }, /#423 already has 1: two open tasks never share a number/],
     ['number-unknown', { command: 'number', set: '999=7', reason: 'first' }, /#999 is not in the outcome catalogue yet/],
-    ['number-shape', { command: 'number', set: '424=0', reason: 'first' }, /both whole numbers of 1 or more/],
+    ['number-shape', { command: 'number', set: '424=1.5', reason: 'first' }, /the task 1 or more and the number a whole number/],
+    // Queue 0 (#1808 row 184) waits for a min_toolkit that reads it: a holder order is held to it like the command.
+    ['number-zero-early', { command: 'number', set: '424=0', reason: 'urgent' }, /READERS_NOT_READY[^]*min_toolkit must be/],
     ['number-why', { command: 'number', set: '424=7' }, /reason/],
   ]) {
     const result = f.run(f.order({ order_id: id, ops: [op] }));

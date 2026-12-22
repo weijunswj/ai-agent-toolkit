@@ -351,6 +351,33 @@ test('a push line outside the stated set is refused with its reason', () => {
 const document = (header, body, end = 'EOF') => `${header}\n${body}\n${end}`;
 const NOTE = "Run `git push origin main` when it's green.";
 
+// #1808 row 44: on 10 Dec 2026 a builder's `git push origin <branch> 2>&1` was refused because the gate chat check
+// took `2>&1` as a second branch. Each redirect form is read as one branch by the reader and by the gate chat
+// check's own effect reader, and a real second branch is still refused.
+test('a push with a redirect is one branch for the gate chat check, and a second branch is still refused', (t) => {
+  const fs = require('node:fs');
+  const route = require('../scripts/toolkit-gate-route.cjs');
+  const { GateChats } = require('../scripts/toolkit-gate-chats.cjs');
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'push-reader-redirect-'));
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'push-reader-chats-'));
+  t.after(() => { for (const dir of [repo, state]) fs.rmSync(dir, { recursive: true, force: true }); });
+  fs.mkdirSync(path.join(repo, '.git', 'refs', 'remotes', 'origin'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.git', 'HEAD'), 'ref: refs/heads/feat-a\n');
+  fs.writeFileSync(path.join(repo, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/acme/app.git\n');
+  fs.writeFileSync(path.join(repo, '.git', 'refs', 'remotes', 'origin', 'HEAD'), 'ref: refs/remotes/origin/main\n');
+  const redirects = ['2>&1', '>push.log', '> push.log', '2>/dev/null', '2> /dev/null', '> push.log 2>&1', '2>&1 | tail -3'];
+  const chats = new GateChats({ directory: state });
+  const judge = (command) => chats.judge({ chat: { id: 'builder-1', gate: 'G1', job: null }, effects: route.chatEffects({ tool_name: 'Bash', cwd: repo, tool_input: { command } }, null) });
+  for (const redirect of redirects) {
+    const line = `git push origin feat-a ${redirect}`;
+    assert.deepEqual(pushes(line, 'posix'), [['origin', 'feat-a']], label('posix', line));
+    const effects = route.chatEffects({ tool_name: 'Bash', cwd: repo, tool_input: { command: line } }, null);
+    assert.deepEqual(effects.map(({ kind, remote, destinations }) => ({ kind, remote, destinations })), [{ kind: 'push', remote: 'origin', destinations: ['feat-a'] }], line);
+    assert.equal(judge(line).deny, undefined, `${line} is this chat's own branch`);
+  }
+  for (const redirect of redirects) assert.match(String(judge(`git push origin feat-b ${redirect}`).deny), /this builder chat builds branch feat-a of github\.com\/acme\/app/, redirect);
+});
+
 test('text that only names a push is data for a listed program', () => {
   for (const line of [
     'git commit -m "Explain how git push works"',

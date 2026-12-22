@@ -47,7 +47,8 @@
 // user-state folder, so this stops slips, not an attacker; a chat started before its record existed
 // ties at its first effect; a chat idle for 30 days loses its record, so it or another chat may then
 // take a job afresh; a G0's plan bind and evidence folder both use its plan name (the brief's Job plan,
-// else the first word of its Assignment line), or the second is refused; Codex runs no check yet.
+// else the first word of its Assignment line), or the second is refused; in a clone that records no default
+// branch, main and master never tie, even where the default has another name; Codex runs no check yet.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -176,7 +177,7 @@ function checkoutKey(dirs) {
 
 // A push or new pull request read as { repo, home, branches, all, base } against the checkout, or null
 // outside one: `repo` is where it goes, `home` the checkout's own repository (origin), `base` the
-// default branch, which the push floor owns and which never ties.
+// default branch (null when none is recorded), which the push floor owns and which never ties.
 function branchTarget(effect) {
   const dirs = gitDirs(effect.folder);
   if (!dirs) return null;
@@ -438,7 +439,10 @@ function tiesFor(chat, effects, notes) {
       // Only the checkout's own repository is the builder's job; the evidence store or another repository is not.
       if (!target || !target.repo || target.repo !== target.home) continue;
       if (target.all) return { error: `this push sends every branch of ${target.repo}. A G1 chat pushes its own pull request's branch only: push that branch by name.` };
-      for (const branch of target.branches) if (branch !== target.base) add({ repo: target.repo, branch });
+      // With no default branch recorded (a fresh clone of a new repository has no origin/HEAD and tracks no
+      // branch), main and master are taken as it, so a scratch repository's first push never ties (#1808 row 43).
+      const base = branch => (target.base ? branch === target.base : ['main', 'master'].includes(branch));
+      for (const branch of target.branches) if (!base(branch)) add({ repo: target.repo, branch });
     }
   }
   return { ties };

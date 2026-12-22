@@ -1,5 +1,36 @@
 # Toolkit Changelog
 
+## 3.340.0
+
+### Fixed
+
+- **Merge hold:** a pull request merge through the API whose path is in a variable is refused even when an option value beside it holds a pipe or a semicolon the shell keeps in the word: in quotes, after a backslash or in `$'...'` (`gh api -X PUT --jq '.[] | .x' "$P/5/merge"`).
+- **Merge hold:** a merge behind a wrapper option that moves the folder (`env -C`, `sudo -D`, `sudo -R` and their long forms) is refused like one after `cd`, unless the repository is named.
+- **Merge hold:** a Claude or Codex launch is read past long wrapper options whose value is the next word (`timeout --signal KILL 5`, `sudo --user me`, `nice --adjustment 5`), the options of `bun run`, `npx`, `npm exec` and `yarn dlx` (`-p x`), a `start` folder glued to `/d` with a blank in it, any number of `cmd` options glued together, and printed text piped on past `tee >(...)`, a `{ ...; }` group, `. /dev/stdin` or a `cmd` that runs nothing of its own.
+- **Closing check:** a long run of one repeated `gh api` option (`-H a -H a ...`) is read in step with its length.
+- **Task auto-merge:** a held Python package is found however its name is spelt (`typing_extensions` for `typing-extensions`), and a held name written with string escapes in a dependency file (`"\u0061corn"`) is read as the name it stands for.
+- **A scratch repository's first push no longer takes a builder's one branch:** a builder chat that pushes `main` or `master` of a repository it just made, whose clone records no default branch yet, no longer has that push counted as its build branch. Before, the gate chat check tied the chat to that `main`, and every later push of its real pull request branch was refused until the controller marked the chat lost. A second pull request branch is still refused. Any other branch of the scratch repository still counts as a build branch: pushed first, it ties the chat, and the real pull request branch is then refused as before.
+- **A question asked again under its own label stays one question:** a question saved with `question add` and then shown under its label in its own words, with its choices worded a little differently, was kept a second time under a new label and the reply was sent back three times. It now counts as the listed question, a Needs you list that names it by its label and words is not said to leave it out, and `Q1 A` answers it.
+- **The owner's lines show the newest questions:** with more than 12 open, the newest was the one left out, and many long ones could pass the host's 10,000-character limit. The newest now show, within 7,000 bytes, and the older ones are counted.
+- **A closed question keeps no answer words:** `question close` no longer stores the owner's answer or the reason on disk; only the question, its choices and when it closed are kept, which is all the list reads back.
+- **Fewer wrong stops over questions:** a label inside a choice or its reason ("In Q4") no longer counts as another question; Toolkit's governance setup and turn-off cards keep their own record; bold text with no choices after it, `cmp(a, b)`, lettered steps under Needs you and a line that tells what the owner already chose no longer count as questions; with too little time left only the controller's chat is told a letter counts for none; and a listed question asked in other words names the listed one instead of saying to add a second copy.
+- **More ways of writing choices are read:** the global rules' question shape (choices nested with or without a bullet or bold) is kept as asked, and choices written "A, ...", "A: ...", "Option A: ...", "**A** - ...", in a table, "Reply A to ... Reply B to ..." or with a pick mark that goes on ("(my pick: cheaper)") are told once when they are not kept.
+- **A blocker with a real prerequisite after a slot wait holds the task again:** a pick-order phrase must now end the blocker's first reason, and a comma no longer ends a slot phrase, so `waits for the next slot by the pick order redesign`, `waits for the pick order (the redesign in another task)` and `build slots are full, and a pull request must land first` show the task Blocked instead of reading as the lane's own wait.
+- **More plain slot waits read as the lane's own wait:** `build slots are full again`, `full right now`, `full by the pick order`, `full until a G1 finishes`, `no slot yet`, `next G1 waits for a free slot`, `the gate lanes are full` and `build slot cap of 9 reached` no longer show the task Blocked.
+- **A blocker finding the controller disposed of stays disposed:** a sweep pass that could not read a task a loop, closed-blocker or stuck-chain finding rests on dropped the disposed finding, so the next readable pass raised it again as new. The pass now carries it as it stands.
+- **A chain end owing the owner a test through its merged pull request's UAT line is not stuck:** a task whose newest merged pull request says `UAT: OWNER_TEST_NEEDED`, with no UAT recorded yet, raised a stuck-chain finding saying to start it or rewrite the blockers behind it. That owed test now counts as a wait that moves.
+- **`update` names a row with no number for what it is:** on a page whose rows have no numbers yet, a whole-task blocker naming a row with no bold label was refused as a settled row with an empty name, though the row is open. It now says the row has no number yet.
+- **A blocker on a deleted issue reads dead:** GitHub answers 410 for a deleted issue, which the blocker check took as a read that failed, so the waiting task stayed blocked with no finding. A 410 now reads as gone, as the programme's issue reader already takes it.
+
+### Added
+
+- **Queue 0 for urgent work:** `programme.cjs number --set <task>=0` puts a task at queue 0, ahead of every other number, for work such as CI speed fixes and dependency updates. Several tasks may hold it, taken oldest filed (lowest issue number) first. The programme page shows them at 0, `show --queue` and the free-lane pick take them first, and `number --check` never reports a shared 0. Any other number takes a task off queue 0.
+- **Queue 0 waits for every copy to read it:** the command refuses 0 (`READERS_NOT_READY`) until the binding's `min_toolkit` reaches the release that reads it, as an older copy refuses the whole parent document. A whole catalogue patch keeps queue 0 and cannot set or clear it; the queue-numbers release update clears a queue 0 the number command never recorded.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release:** it adds the catalogue entry key `urgent` (queue 0), whose only value is `true` and which needs `order` `0`, and the readers gate `QUEUE_ZERO_READERS_SINCE`, which older copies refuse; queue 0 is written only once `min_toolkit` reaches it.
+
 ## 3.339.0
 
 ### Added
