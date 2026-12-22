@@ -49,6 +49,16 @@ const CASES = [
   { name: 'no preset files: nothing is created or backed up', files: {}, removed: [], kept: [] },
 ];
 
+test('a helper file that cannot even be looked at is reported as unreadable, never as gone', t => {
+  const { directory, presets } = home(t, 'claude-code', { 'toolkit-g0-helper': 'toolkit' });
+  const lstat = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (file, ...rest) => {
+    if (path.dirname(String(file)) === directory && path.basename(file).startsWith('toolkit-g0')) throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    return lstat(file, ...rest);
+  });
+  assert.deepEqual(presets.check().kept.map(({ why }) => why), ['unreadable'], 'and the absent second file is no entry');
+});
+
 for (const app of ['claude-code', 'codex']) {
   for (const row of CASES) {
     test(`${app}: ${row.name}`, t => {

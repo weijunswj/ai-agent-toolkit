@@ -412,6 +412,11 @@ function commandOutput(result) {
   return `${result.stdout || ''}${result.stderr || ''}${result.error || ''}`.trim();
 }
 
+// What git itself said about a failed step: its messages go to the error output, progress to the other one.
+function gitReason(result) {
+  return (result.stderr || result.stdout || result.error || '').trim();
+}
+
 function isCredentialError(message = '') {
   return /SEC_E_NO_CREDENTIALS|could not read Username|Authentication failed|Authentication|permission denied|terminal prompts disabled/i.test(
     String(message)
@@ -513,17 +518,20 @@ function applyRepoUpdateStatus(state, status, details = {}) {
 function buildValidationSuite({ hookMode = false } = {}) {
   return [
     {
+      kind: 'files',
       label: 'node repo/scripts/validate-toolkit.cjs',
       args: [path.join('repo', 'scripts', 'validate-toolkit.cjs')],
       timeout: VALIDATE_TOOLKIT_TIMEOUT_MS
     },
     hookMode
       ? {
+          kind: 'tests',
           label: 'node --test repo/tests/toolkit-local-bridge-hook-light.test.cjs',
           args: ['--test', HOOK_LIGHT_VALIDATION_TEST],
           timeout: HOOK_LIGHT_VALIDATION_TIMEOUT_MS
         }
       : {
+          kind: 'tests',
           label: 'node --test repo/tests/toolkit-local-bridge.test.cjs repo/tests/toolkit-local-bridge-codex.test.cjs repo/tests/toolkit-local-bridge-claude.test.cjs repo/tests/toolkit-local-bridge-repo-update.test.cjs repo/tests/toolkit-local-bridge-hook-update.test.cjs',
           args: ['--test', ...FULL_VALIDATION_TESTS],
           timeout: VALIDATE_TOOLKIT_TIMEOUT_MS
@@ -557,6 +565,7 @@ function runRepoValidation(repoPath, options = {}) {
         `${validation.label} failed: ${commandOutput(result)}`,
         {
           error: validation.label,
+          kind: validation.kind,
           validationStatus: 'failed',
           validationCommand: validation.label
         }
@@ -606,19 +615,26 @@ function remoteCheckFile(args) {
   return path.join(controlRootOf(args), REMOTE_CHECK_FILE);
 }
 
+// The open problems as the app whose session start runs knows them; a manual or repo run is no app.
+function openProblems(state, args) {
+  return new OpenProblems(state.open_action_report, APP_NAMES[args.syncSource] ? args.syncSource : '');
+}
+
 // Whether this session start may skip the repository update. Any doubt (a failed last update, a
 // checkout moved by hand, another branch, an unreadable remote, a version not yet recorded for this
-// source, an update problem still open) answers false, so the full update path runs and reports as before.
+// source, an update problem of this app still open) answers false, so the full update path runs and reports as before.
 function checkoutAlreadyCurrent(args, state, { now = Date.now() } = {}) {
   if (!args.hook || !state.repo_path || args.syncSource === 'codex-plugin') return false;
   if (!CURRENT_STATUSES.has(state.last_repo_update_status) || !state.last_repo_update_to_commit) return false;
   if (recordedBridgeVersionForSource(state, args.syncSource) !== BRIDGE_VERSION) return false;
-  if (new OpenProblems(state.open_action_report).anyUpdate()) return false;
+  if (openProblems(state, args).anyUpdate()) return false;
   const repoPath = path.resolve(state.repo_path);
   const branch = state.repo_branch || DEFAULT_REPO_BRANCH;
   const last = readJsonIfExists(remoteCheckFile(args));
   const recordMatches = last && last.repo_path === repoPath && last.branch === branch && last.commit === state.last_repo_update_to_commit;
   if (recordMatches && now - Date.parse(last.checked_at) >= 0 && now - Date.parse(last.checked_at) < REMOTE_CHECK_INTERVAL_MS) return true;
+  // An app that cannot start Git gets its report from the full path, like any other failure of the update.
+  try { resolvePathExecutable('git'); } catch { return false; }
   const local = gitCommand(repoPath, ['rev-parse', 'HEAD', '--abbrev-ref', 'HEAD']);
   const [head, current] = local.ok ? local.stdout.trim().split(/\r?\n/) : [];
   if (!head || current !== branch || head !== state.last_repo_update_to_commit) return false;
@@ -645,6 +661,8 @@ function validateAndUpdateRepo(state, args = {}) {
     });
   }
   const inside = updateGit(repoPath, ['rev-parse', '--is-inside-work-tree']);
+  // No exit code: git itself did not start here, which says nothing about the folder.
+  if (inside.status === null) throw new Error(`git could not be started: ${inside.error}`);
   if (!inside.ok || inside.stdout.trim() !== 'true') {
     throw repoUpdateError('skipped', `configured repo_path is not a git worktree: ${repoPath}`, {
       error: REPO_ERRORS.NOT_GIT
@@ -675,7 +693,8 @@ function validateAndUpdateRepo(state, args = {}) {
     const switchResult = throwIfReadersBusy(whileTreeMoves(controlRootOf(args), () => updateGit(repoPath, ['switch', branch], { timeout: 120000 })), {});
     if (!switchResult.ok) {
       throw repoUpdateError('skipped', `git switch ${branch} failed: ${commandOutput(switchResult)}`, {
-        error: REPO_ERRORS.SWITCH_FAILED
+        error: REPO_ERRORS.SWITCH_FAILED,
+        reason: gitReason(switchResult)
       });
     }
     branchSwitchedFrom = currentBranch;
@@ -693,7 +712,8 @@ function validateAndUpdateRepo(state, args = {}) {
       throw repoUpdateError('skipped', `git fetch origin ${branch} failed: ${fetchError}${credentialHint}`, {
         fromCommit,
         branchSwitchedFrom,
-        error: REPO_ERRORS.FETCH_FAILED
+        error: REPO_ERRORS.FETCH_FAILED,
+        reason: gitReason(fetchResult)
       });
     }
     const fetchedCommit = requireGit(repoPath, ['rev-parse', `${fetchRef}^{commit}`], 'read fetched commit');
@@ -714,7 +734,8 @@ function validateAndUpdateRepo(state, args = {}) {
           fromCommit,
           toCommit: fetchedCommit,
           branchSwitchedFrom,
-          error: REPO_ERRORS.MERGE_FAILED
+          error: REPO_ERRORS.MERGE_FAILED,
+          reason: gitReason(merge)
         });
       }
     }
@@ -734,6 +755,7 @@ function validateAndUpdateRepo(state, args = {}) {
       changedFiles,
       branchSwitchedFrom,
       error: error.repoUpdateDetails?.error || error.message,
+      kind: error.repoUpdateDetails?.kind || '',
       validationStatus: error.repoUpdateDetails?.validationStatus || 'failed',
       validationCommand: error.repoUpdateDetails?.validationCommand || ''
     });
@@ -1578,19 +1600,20 @@ function codexGlobalRulesCheck(result) {
   if (result.status !== 'held' && !restored && !limitChanged) return null;
   const summary = describeGlobalRules(result).join(' ');
   const entry = { id: 'global-rules', label: 'Global rules' };
-  return result.status === 'held' ? { ...entry, status: 'action-required', summary: `held: ${summary}`, action: summary }
+  return result.status === 'held' ? { ...entry, status: 'action-required', summary: `held: ${summary}`, action: summary, kind: result.held_kind || '' }
     : { ...entry, status: 'passed', summary, updated: true, run: result.run_id || '' };
 }
 
 // The Codex session start's own checks: the global rules refresh plus, once the user keeps Toolkit's skills
 // in Antigravity, their refresh from the managed checkout (Claude Code runs it in its install check). A
-// rules refresh that threw or did not run (null), and a refresh another start holds, looked at nothing.
+// rules refresh that threw or did not run (null), and a refresh another start holds, looked at nothing; one
+// that could not read Codex's config.toml did not look at all it checks.
 function codexSessionStartChecks(globalRules, hubPath) {
   const found = new InstallChecks();
-  if (globalRules) found.add('global-rules', codexGlobalRulesCheck(globalRules));
+  if (globalRules) found.add('global-rules', codexGlobalRulesCheck(globalRules), { unread: globalRules.unread === true });
   const checkout = normalizedState(readJsonIfExists(path.join(hubPath, 'state.json'))).repo_path;
   const refresh = new AntigravitySessionRefresh({ checkout, lock: refreshLock(() => ({ acquireLock, releaseLock })) }).run();
-  if (sessionRefreshLooked(refresh)) found.add('antigravity-skills', sessionRefreshCheck(refresh));
+  found.add('antigravity-skills', sessionRefreshCheck(refresh), { unread: !sessionRefreshLooked(refresh) });
   return found.result();
 }
 
@@ -1663,9 +1686,8 @@ function repoReportContextFromUpdate(state, updateResult, previousObservedCommit
   };
 }
 
-function shouldConsiderUpdateReport(args, state) {
+function shouldConsiderUpdateReport(args) {
   return Boolean(
-    state.update_report_enabled !== false &&
     !args.suppressUpdateReport &&
     (
       args.hook ||
@@ -1736,6 +1758,24 @@ function pluginVersionRow(syncSource, state) {
   return label ? [`- ${label}: ${inlineCode(state.bridge_versions_by_source[syncSource] || 'not recorded')}`] : [];
 }
 
+// The commits a report names. An update that stopped before its last steps may not have moved Toolkit's own
+// folder at all, so that report says what the folder is on, read from the folder itself, and never calls the
+// published commit the one it was updated to.
+function reportCommits(repo, state) {
+  const from = repo.externalAdvanceFromCommit || repo.fromCommit || 'none';
+  if (!['skipped', 'git-out-of-time'].includes(repo.status)) {
+    const commit = repo.externalAdvanceToCommit || repo.toCommit || currentToolkitCommit(state);
+    return { commit, from, moved: true, lines: [`- Toolkit updated to commit: ${inlineCode(commit)}`, `- Previous commit: ${inlineCode(from)}`] };
+  }
+  const commit = (state.repo_path && currentToolkitCommit(state)) || 'unknown';
+  // With no first commit read the update stopped before the only step that moves the folder forward.
+  const moved = Boolean(repo.fromCommit) && commit !== 'unknown' && commit !== repo.fromCommit;
+  const known = commit !== 'unknown' || !repo.fromCommit;
+  return { commit, from, moved, lines: [
+    `- Toolkit's own folder is on commit: ${inlineCode(commit)}${moved ? `; this start moved it there from ${inlineCode(from)}, then stopped` : known ? '; this start did not move it to a newer one' : ', as it could not be read'}`,
+    ...(repo.toCommit && repo.toCommit !== commit ? [`- Published commit, not applied: ${inlineCode(repo.toCommit)}`] : [])] };
+}
+
 function buildUpdateReport({ args, state, checksum, context, problems, reportPath }) {
   const repo = context.repo || {};
   const nativePluginCache = context.nativePluginCache || {};
@@ -1743,8 +1783,7 @@ function buildUpdateReport({ args, state, checksum, context, problems, reportPat
   const cleanup = context.cleanup || state.last_update_report_cleanup || {};
   const dirty = problems.find((problem) => problem.id === 'dirty');
   const hints = [...new Set(problems.map((problem) => problem.hint))];
-  const commit = repo.externalAdvanceToCommit || repo.toCommit || currentToolkitCommit(state);
-  const previousCommit = repo.externalAdvanceFromCommit || repo.fromCommit || 'none';
+  const { commit, from: previousCommit, moved, lines: commitLines } = reportCommits(repo, state);
   const validationStatus = repo.validationStatus || repo.validation?.status || 'not run';
   const lines = [
     '# AI Agent Toolkit Update',
@@ -1764,8 +1803,7 @@ function buildUpdateReport({ args, state, checksum, context, problems, reportPat
     ...pluginVersionRow(args.syncSource, state),
     `- Hub reporting version: ${inlineCode(state.hub_version || 'not recorded')}`,
     `- Downgrade enforcement scope: ${inlineCode(`${args.syncSource} only`)}`,
-    `- Toolkit updated to commit: ${inlineCode(commit)}`,
-    `- Previous commit: ${inlineCode(previousCommit)}`,
+    ...commitLines,
     `- Report/log retention days: ${inlineCode(cleanup.retention_days || state.update_report_retention_days || DEFAULT_UPDATE_REPORT_RETENTION_DAYS)}`,
     '',
     'Changed files:'
@@ -1773,6 +1811,8 @@ function buildUpdateReport({ args, state, checksum, context, problems, reportPat
 
   if ((repo.changedFiles || []).length) {
     for (const file of repo.changedFiles) lines.push(`- ${inlineCode(slash(file))}`);
+  } else if (repo.status === 'git-out-of-time' && moved) {
+    lines.push('- Not listed: the update stopped right after it moved the folder.');
   } else if (repo.externalAdvanceDetected) {
     lines.push('- Local repo was already advanced before this hook run.');
   } else if (repo.branchSwitchedFrom) {
@@ -1849,6 +1889,7 @@ function buildUpdateReport({ args, state, checksum, context, problems, reportPat
   lines.push(`- checksum: ${inlineCode(checksum)}`);
   if (repo.error) {
     lines.push(`- warning/error: ${inlineCode(repo.error)}`);
+    if (repo.reason) lines.push(`- Git said: ${inlineCode(repo.reason.split(/\s+/).join(' ').slice(0, 500))}`);
     if (dirty) lines.push(`- Suggested fix: ${dirty.hint}.`);
   }
   return `${lines.join('\n')}\n`;
@@ -1906,23 +1947,41 @@ function updateReportSignature({ args, checksum, context }) {
 // The reports a person may still need: cleanup never deletes these, whatever their age.
 function openReportPaths(state) { return new OpenProblems(state.open_action_report).paths(); }
 
-// Writes the run's report when there is something new to say, and opens it once per problem. The path is
-// picked first, because the report names its own file in the line to paste.
-function maybeWriteUpdateReport({ args, hubPath, state, checksum, context, nextReportPath = nextUpdateReportPath, writeReport = writeUpdateReportFile, openReport = openUpdateReport }) {
-  if (!shouldConsiderUpdateReport(args, state)) return { state, reportPath: '' };
+// Writes the run's report when there is something new to say, saves the record, then opens the report, once per
+// problem. A report whose problem is not on record would open again at every start, so a failed save opens
+// nothing: `failure` holds it, for finishReport. `save(state)` stores the changed state. `unsaved` is what
+// stopped the run's first save (trySave): it still counts when nothing after it is saved.
+function maybeWriteUpdateReport({ save = () => {}, unsaved = null, openReport = openUpdateReport, ...run }) {
+  const { opens, ...report } = prepareUpdateReport(run);
+  if (!report.reportPath && !report.stateChanged) return report.failure || !unsaved ? report : { ...report, failure: unsaved };
+  try { save(report.state); }
+  catch (error) { return { ...report, failure: report.failure || error }; }
+  if (opens) openReport(report.reportPath);
+  return report;
+}
+
+// A run's first save, before its report. A failure is handed back, so the run names its problem before it stops.
+function trySave(save) {
+  try { save(); return null; }
+  catch (error) { return error; }
+}
+
+// The report file and the changed record of one run. The path is picked first, because the report names its own
+// file in the line to paste.
+function prepareUpdateReport({ args, hubPath, state, checksum, context, nextReportPath = nextUpdateReportPath, writeReport = writeUpdateReportFile }) {
+  if (!shouldConsiderUpdateReport(args)) return { state, reportPath: '' };
   const reportContext = {
     cleanup: state.last_update_report_cleanup || {},
     ...context,
     timestamp: context.timestamp || timestamp()
   };
   const classification = classifyUpdateReport(context);
-  const open = new OpenProblems(state.open_action_report);
+  const open = openProblems(state, args);
   const found = runProblems(args, state, reportContext, open, reportContext.timestamp);
-  const solved = open.solved(found, lookedAt(context, args.syncSource));
-  open.close(solved);
+  const changed = open.settle(found, lookedAt(context, args.syncSource)) ? { stateChanged: true } : {};
   state.open_action_report = open.value();
-  const changed = solved.length ? { stateChanged: true } : {};
-  if (!classification.meaningful) return { state, reportPath: '', ...changed };
+  // With reports turned off a start still closes what it solved, so nothing stays open for good.
+  if (!classification.meaningful || state.update_report_enabled === false) return { state, reportPath: '', ...changed };
 
   const problems = open.ranked(found, reportContext.timestamp);
   const unwritten = args.openUpdateReport ? problems : open.unwritten(problems, fs.existsSync);
@@ -1931,19 +1990,29 @@ function maybeWriteUpdateReport({ args, hubPath, state, checksum, context, nextR
   // What a run refreshed is reported once, also while an older problem is still open.
   const refreshed = classification.successfulActivity && state.last_update_report_signature !== signature;
   const write = args.openUpdateReport || unwritten.length > 0 || refreshed;
-  let reportPath = '';
+  let reportPath = '', failure = null;
   if (write) {
-    reportPath = nextReportPath();
-    writeReport(buildUpdateReport({ args, state, checksum, context: reportContext, problems, reportPath }), reportPath);
-    state.last_update_report_path = reportPath;
-    state.last_update_report_signature = signature;
-    if (opens) openReport(reportPath);
+    const newPath = nextReportPath();
+    try {
+      writeReport(buildUpdateReport({ args, state, checksum, context: reportContext, problems, reportPath: newPath }), newPath);
+      reportPath = newPath;
+      state.last_update_report_path = reportPath;
+      state.last_update_report_signature = signature;
+    } catch (error) { failure = error; }
   }
-  if (!classification.actionable) return { state, reportPath, ...changed };
+  const result = { state, reportPath, opens: opens && Boolean(reportPath), ...(failure ? { failure } : {}) };
+  if (!classification.actionable) return { ...result, ...changed };
   // Every session start that meets a problem hears about it, also when its report is already written.
   open.meet(problems, { now: reportContext.timestamp, written: unwritten, path: reportPath });
   state.open_action_report = open.value();
-  return { state, reportPath, actionRequired: open.notice(problems, { written: reportPath, exists: fs.existsSync }), stateChanged: true };
+  return { ...result, actionRequired: open.notice(problems, { written: reportPath, exists: fs.existsSync, now: reportContext.timestamp }), stateChanged: true };
+}
+
+// The run's one line, then its failure to write the report or save the record: the line already named the problem
+// itself, so the failure never hides it.
+function finishReport(args, report) {
+  printUpdateReportLine(args, report);
+  if (report.failure) throw report.failure;
 }
 
 const OUTPUT_PATH_PLACEHOLDER = '<private-path>';
@@ -2094,7 +2163,8 @@ function printUpdateReportLine(args, report) {
     const since = open.since ? ` since ${String(open.since).slice(0, 10)}` : '';
     const count = open.sessions > 1 ? `${open.sessions} session starts in a row${since}` : 'this session start';
     const [need, tell] = open.waits ? ['no action needed yet', ''] : ['action needed', ' Tell the owner before other work.'];
-    console.log(`Toolkit: ${need} (${count}): ${open.cause}. Update report: ${path.basename(open.path)} in the Toolkit update-report folder.${tell}`);
+    const where = open.path ? `Update report: ${path.basename(open.path)} in the Toolkit update-report folder.` : 'Its update report could not be written.';
+    console.log(`Toolkit: ${need} (${count}): ${open.cause}. ${where}${tell}`);
     return;
   }
   if (!value.reportPath) return;
@@ -2594,6 +2664,7 @@ function refreshCodexNativePluginCacheFromRepo({ args, state, repoPath, validate
       return {
         ...before,
         status: 'refresh-failed',
+        kind: 'files-not-trusted',
         errors: [`Codex plugin cache auto-refresh skipped because trusted repo validation failed: ${error.message}`]
       };
     }
@@ -2603,6 +2674,7 @@ function refreshCodexNativePluginCacheFromRepo({ args, state, repoPath, validate
     return {
       ...before,
       status: 'refresh-failed',
+      kind: 'helper-missing',
       errors: [`Codex plugin setup helper not found in trusted repo: ${setupScript}`]
     };
   }
@@ -2625,6 +2697,7 @@ function refreshCodexNativePluginCacheFromRepo({ args, state, repoPath, validate
     return {
       ...before,
       status: 'refresh-failed',
+      kind: 'helper-failed',
       errors: [`Codex plugin cache auto-refresh failed: ${commandOutput(result)}`]
     };
   }
@@ -2636,6 +2709,7 @@ function refreshCodexNativePluginCacheFromRepo({ args, state, repoPath, validate
     return {
       ...before,
       status: 'refresh-failed',
+      kind: 'helper-said-nothing',
       errors: ['Codex plugin setup helper finished without reporting the installed cache folder']
     };
   }
@@ -2646,6 +2720,7 @@ function refreshCodexNativePluginCacheFromRepo({ args, state, repoPath, validate
       ...before,
       plugin_root: installedRoot,
       status: 'refresh-failed',
+      kind: 'copy-still-old',
       errors: afterErrors.slice(0, NATIVE_PLUGIN_CACHE_REPORT_ERROR_LIMIT)
     };
   }
@@ -2778,8 +2853,8 @@ class RepositoryAutoUpdateOperation {
       fromCommit: details.fromCommit || '', toCommit: details.toCommit || '', error: details.error || error.message });
     let snapshot = this.#snapshotFor(statusState);
     statusState = snapshot.state;
-    this.#write(snapshot);
-    const report = maybeWriteUpdateReport({ args, hubPath: this.#hubPath, state: statusState, checksum: snapshot.checksum,
+    const unsaved = trySave(() => this.#write(snapshot));
+    const report = maybeWriteUpdateReport({ args, unsaved, hubPath: this.#hubPath, state: statusState, checksum: snapshot.checksum,
       context: {
         repo: {
           status: error.repoUpdateStatus || 'skipped',
@@ -2789,16 +2864,15 @@ class RepositoryAutoUpdateOperation {
           changedFiles: details.changedFiles || [],
           validationStatus: details.validationStatus || (error.repoUpdateStatus === 'validation-failed' ? 'failed' : 'not run'),
           branchSwitchedFrom: details.branchSwitchedFrom || '',
-          error: details.error || error.message
+          error: details.error || error.message,
+          kind: details.kind || '',
+          reason: details.reason || ''
         },
         nativePluginCache: nativePluginCacheStatus(args, statusState)
-      } });
+      }, save: (changed) => this.#write({ ...snapshot, state: changed }) });
     statusState = report.state;
-    if (report.reportPath || report.stateChanged) {
-      snapshot = { ...snapshot, state: statusState };
-      this.#write(snapshot);
-    }
-    printUpdateReportLine(args, report);
+    snapshot = { ...snapshot, state: statusState };
+    finishReport(args, report);
     return this.#hookSafe(error, snapshot, statusState);
   }
 
@@ -2832,12 +2906,11 @@ class RepositoryAutoUpdateOperation {
         if (relock.acquired) {
           const latestState = this.#hubState(this.#statusState);
           assertSourceDowngradeAllowed(latestState, args);
-          let failedState = applyRepoUpdateStatus(latestState, status, {
+          const failedState = applyRepoUpdateStatus(latestState, status, {
             fromCommit: updateResult.fromCommit, toCommit: updateResult.toCommit, error: error.message });
-          let failedSnapshot = this.#snapshotFor(failedState);
-          failedState = failedSnapshot.state;
-          this.#write(failedSnapshot);
-          report = maybeWriteUpdateReport({ args, hubPath, state: failedState, checksum: failedSnapshot.checksum,
+          const failedSnapshot = this.#snapshotFor(failedState);
+          const unsaved = trySave(() => this.#write(failedSnapshot));
+          report = maybeWriteUpdateReport({ args, unsaved, hubPath, state: failedSnapshot.state, checksum: failedSnapshot.checksum,
             context: {
               repo: {
                 status,
@@ -2849,18 +2922,13 @@ class RepositoryAutoUpdateOperation {
                 error: error.message
               },
               nativePluginCache: this.#nativePluginCache
-            } });
-          failedState = report.state;
-          if (report.reportPath || report.stateChanged) {
-            failedSnapshot = { ...failedSnapshot, state: failedState };
-            this.#write(failedSnapshot);
-          }
-          this.#snapshot = failedSnapshot;
+            }, save: (changed) => this.#write({ ...failedSnapshot, state: changed }) });
+          this.#snapshot = { ...failedSnapshot, state: report.state };
         }
       } finally {
         releaseLock(relock);
       }
-      printUpdateReportLine(args, report);
+      finishReport(args, report);
       return this.#hookSafe(error, this.#snapshot, report.state);
     }
   }
@@ -2877,25 +2945,22 @@ class RepositoryAutoUpdateOperation {
       if (reportLock.acquired) {
         const latestState = this.#hubState(finalState);
         assertSourceDowngradeAllowed(latestState, args);
-        let reportSnapshot = this.#snapshotFor(latestState);
+        const reportSnapshot = this.#snapshotFor(latestState);
         const reportState = reportSnapshot.state;
         const reportContext = {
           repo: repoReportContextFromUpdate(reportState, this.#updateResult, this.#previousObservedRepoCommit),
           nativePluginCache: this.#nativePluginCache,
           installCheck: this.#installCheck
         };
-        report = maybeWriteUpdateReport({ args, hubPath, state: reportState, checksum: reportSnapshot.checksum, context: reportContext });
-        if (testHooks.afterFinalReportBuild) testHooks.afterFinalReportBuild({ args, report, reportContext, reportSnapshot });
-        if (report.reportPath || report.stateChanged) {
-          reportSnapshot = { ...reportSnapshot, state: report.state };
-          this.#write(reportSnapshot);
-        }
-        this.#snapshot = reportSnapshot;
+        report = maybeWriteUpdateReport({ args, hubPath, state: reportState, checksum: reportSnapshot.checksum, context: reportContext,
+          save: (changed) => this.#write({ ...reportSnapshot, state: changed }) });
+        if (testHooks.afterFinalReport) testHooks.afterFinalReport();
+        this.#snapshot = { ...reportSnapshot, state: report.state };
       }
     } finally {
       releaseLock(reportLock);
     }
-    printUpdateReportLine(args, report);
+    finishReport(args, report);
     if (!report.reportPath && !args.hook && this.#updateResult.status === 'up-to-date') {
       console.log('Toolkit already up to date.');
     }
@@ -2992,23 +3057,21 @@ function persistActiveWrite({
     assertSourceDowngradeAllowed(latestState, args);
     let state = applyRequestedState(latestState, args);
     state.last_update_report_cleanup = cleanupResult;
-    let snapshot = deriveSnapshotGeneration({ args, hubPath, state, prepareForWrite: true });
+    const snapshot = deriveSnapshotGeneration({ args, hubPath, state, prepareForWrite: true });
     state = snapshot.state;
 
     // Source-version persistence is independent of optional report creation.
-    writeHubSnapshot({ hubPath, args, ...snapshot }, testHooks);
+    const unsaved = trySave(() => writeHubSnapshot({ hubPath, args, ...snapshot }, testHooks));
     const report = maybeWriteUpdateReport({
       args,
+      unsaved,
       hubPath,
       state,
       checksum: snapshot.checksum,
-      context: buildReportContext(state)
+      context: buildReportContext(state),
+      save: (changed) => writeHubSnapshot({ hubPath, args, ...snapshot, state: changed }, testHooks)
     });
-    if (report.reportPath || report.stateChanged) {
-      snapshot = { ...snapshot, state: report.state };
-      writeHubSnapshot({ hubPath, args, ...snapshot }, testHooks);
-    }
-    return { ...report, snapshot, persisted: true };
+    return { ...report, snapshot: { ...snapshot, state: report.state }, persisted: true };
   } finally {
     releaseLock(lock);
   }
@@ -3089,7 +3152,7 @@ class LocalBridgeRun {
     // A check that refreshed something (helpers, global rules, Antigravity copies) still gets its report,
     // and one that no longer finds an open problem still closes it.
     const updated = (check?.checks || []).some((entry) => entry.updated === true);
-    const solved = new OpenProblems(state.open_action_report).solved([], lookedAt({ installCheck: check }, this.#args.syncSource)).length > 0;
+    const solved = openProblems(state, this.#args).settle([], lookedAt({ installCheck: check }, this.#args.syncSource));
     if (!check || (check.status === 'passed' && !updated && !solved)) return { status: 0, audit: null };
     this.#installCheck = check;
     this.#checkoutCurrent = true;
@@ -3124,7 +3187,7 @@ class LocalBridgeRun {
       buildReportContext: (state) => this.#reportContext(state) });
     const { checksum } = report.snapshot || snapshot;
     const finalAudit = buildAudit({ args, hubPath, state: report.state, checksum });
-    if (report.reportPath || report.actionRequired) printUpdateReportLine(args, report);
+    if (report.reportPath || report.actionRequired || report.failure) finishReport(args, report);
     else if (!args.hook) console.log('Toolkit local bridge sync complete.');
     return { status: 0, audit: finalAudit };
   }
@@ -3147,19 +3210,16 @@ class LocalBridgeRun {
       assertSourceDowngradeAllowed(lockedState, args);
       let state = applyRequestedState(lockedState, args);
       state.last_update_report_cleanup = cleanupResult;
-      let snapshot = deriveSnapshotGeneration({ args, hubPath, state, prepareForWrite: true });
+      const snapshot = deriveSnapshotGeneration({ args, hubPath, state, prepareForWrite: true });
       state = snapshot.state;
       const { checksum } = snapshot;
-      writeHubSnapshot({ hubPath, args, ...snapshot }, testHooks);
-      const report = maybeWriteUpdateReport({ args, hubPath, state, checksum, context: this.#reportContext(state) });
+      const unsaved = trySave(() => writeHubSnapshot({ hubPath, args, ...snapshot }, testHooks));
+      const report = maybeWriteUpdateReport({ args, unsaved, hubPath, state, checksum, context: this.#reportContext(state),
+        save: (changed) => writeHubSnapshot({ hubPath, args, ...snapshot, state: changed }, testHooks) });
       state = report.state;
-      if (report.reportPath || report.stateChanged) {
-        snapshot = { ...snapshot, state };
-        writeHubSnapshot({ hubPath, args, ...snapshot }, testHooks);
-      }
       const finalAudit = buildAudit({ args, hubPath, state, checksum });
-      if (args.audit) console.log(JSON.stringify(finalAudit, null, 2));
-      else if (report.reportPath || report.actionRequired) printUpdateReportLine(args, report);
+      if (args.audit && !report.failure) console.log(JSON.stringify(finalAudit, null, 2));
+      else if (report.reportPath || report.actionRequired || report.failure) finishReport(args, report);
       else if (!args.hook) console.log('Toolkit local bridge sync complete.');
       return { status: 0, audit: finalAudit };
     } finally {

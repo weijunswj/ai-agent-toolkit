@@ -10,7 +10,8 @@
 // OpenProblems remembers the problems still open on this computer, so a report opens once per problem.
 // Every app's session starts share that record. A start closes a problem only on proof that it got to
 // that step itself and found it passed (lookedAt): a step it skipped, or one that was offline, busy or
-// threw, proves nothing, so an unsolved problem never opens a second report.
+// threw, proves nothing, so an unsolved problem never opens a second report. A failure that can sit in one app
+// alone (no network, no Git) is closed only by the apps that met it; one in Toolkit's own folder by either.
 
 const crypto = require('node:crypto');
 
@@ -109,44 +110,82 @@ const MORE = 'There is more than one problem; the details list them all.';
 const NOT_CHECKED = 'This start ran out of time before it could check that again.';
 const digest = (parts) => crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16);
 
-// One key per cause. A cause that covers several errors has one key per error, so a second failure there
-// is a new problem. An error's own words end where a name, number or path starts: those differ at every start.
-function updateKey(status, error) {
+// A key is [<app>:]<update|check|copy>:<cause>[:<kind>][:again]. One key per cause. A cause that covers several
+// errors has one key per error, and a failure that can have several reasons has one per reason, so a second
+// failure there is a new problem.
+function updateKey(status, error, reason = '') {
   const row = status !== 'skipped' ? CAUSES[ORDER.get(status)] : CAUSES.find((entry) => entry.errors?.includes(error)) || CAUSES[ORDER.get('repo-other')];
   const single = status !== 'skipped' || row.errors?.length === 1;
-  return { id: row.id, key: `update:${row.id}${single ? '' : `:${digest([error.split(/['"`\d\\/]/)[0].trim()])}`}` };
+  return { id: row.id, key: `update:${row.id}${single ? '' : `:${digest([row.errors ? error : ownWords(error)])}`}${reason && `:${reason}`}` };
+}
+// The words of a failure itself: its error line, without quoted names, paths and numbers, which can differ at
+// every start.
+function ownWords(text) {
+  const lines = String(text || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const [step = ''] = /^.*? failed: /.exec(lines[0] || '') || [];
+  const line = lines.find((entry) => /(?:^|: )(?:fatal|error): /.test(entry)) || lines[0] || '';
+  return `${step}${line}`.replace(/(['"`]).*?\1/g, ' ').split(/\s+/).filter((word) => word && !/[\d\\/]|\.\w/.test(word)).join(' ');
 }
 const againKey = (key) => `${key}:again`;
+const inStep = (key, step) => key === step || key.startsWith(`${step}:`);
 const UPDATE_STEPS = Object.freeze([...Object.values(REPO_ERRORS).filter((error) => error !== REPO_ERRORS.READERS_BUSY).map((error) => updateKey('skipped', error)),
-  ...[GIT_OUT_OF_TIME, ...LAST_STEPS].map((status) => updateKey(status, ''))].flatMap(({ id, key }) => (CAUSES[ORDER.get(id)].failure ? [key, againKey(key)] : [key])));
+  ...[GIT_OUT_OF_TIME, ...LAST_STEPS].map((status) => updateKey(status, ''))].map(({ key }) => key));
+// The steps that look only at Toolkit's own folder, which is the same folder for every app. Any other failure of
+// the update can come from the app itself: its network, its Git, its rights or its environment.
+const FOLDER_STEPS = Object.freeze([REPO_ERRORS.NOT_CONFIGURED, REPO_ERRORS.PATH_MISSING, REPO_ERRORS.NOT_GIT, REPO_ERRORS.REMOTE_MISSING, REPO_ERRORS.REMOTE_MISMATCH,
+  REPO_ERRORS.DIRTY, REPO_ERRORS.NOT_FAST_FORWARD].map((error) => updateKey('skipped', error).key));
+const perApp = (key) => key.startsWith('update:') && !FOLDER_STEPS.some((step) => inStep(key, step));
 const checkKey = (id, app) => `${CAUSES[ORDER.get(id)]?.shared ? '' : `${app}:`}check:${id}`;
 const copyKey = (id, app) => `${app}:copy:${id}`;
+
+function keyParts(key) {
+  const [, owner = '', type = '', id = '', rest = ''] = /^(?:([^:]+):)??(update|check|copy):([^:]+)(?::(.+))?$/.exec(key) || [];
+  return { owner, type, id, again: rest === againKey('').slice(1) };
+}
+// The step or check a problem's key belongs to, whatever its kind.
+function stepOf(key) {
+  const { owner, type, id } = keyParts(key);
+  if (type === 'update') return UPDATE_STEPS.find((step) => inStep(key, step)) || 'update';
+  return type ? `${owner}:${type}:${id}` : key;
+}
 
 function repoProblem(repo = {}) {
   const error = String(repo.error || '');
   if (!FAILED_REPO_STATUSES.includes(repo.status)) return null;
   if (repo.status === 'skipped' && (!error || error === REPO_ERRORS.READERS_BUSY)) return null;
+  const words = repo.reason ? digest([ownWords(repo.reason)]) : '';
+  // Which of Toolkit's own checks failed, or git's own words for a step that has only one error here. Every failed
+  // fetch is one problem: its words change with the network, so they only count as its facts.
+  const reason = repo.kind || (error === REPO_ERRORS.FETCH_FAILED ? '' : words);
   // The commit the run stopped at, not where it began: a second start begins where the first one ended.
-  return { ...updateKey(repo.status, error), facts: [repo.status, error, repo.toCommit || ''] };
+  return { ...updateKey(repo.status, error, reason), facts: [repo.status, error, repo.toCommit || '', words] };
 }
 
-function checkProblems(check, app) {
+// A check held for several reasons at once is one problem, and it stays that problem while any of them is left.
+function checkEntryKey(entry, app, open) {
+  const step = checkKey(entry.id || 'other', app);
+  if (!entry.kind) return step;
+  const reasons = (key) => key.slice(step.length + 1).split('+');
+  const key = `${step}:${entry.kind}`;
+  return open.keys().find((known) => inStep(known, step) && reasons(key).every((reason) => reasons(known).includes(reason))) || key;
+}
+
+function checkProblems(check, app, open) {
   if (check?.status !== 'action-required') return [];
   if (check.outOfTime) return [{ id: 'install-check-out-of-time', key: checkKey('install-check-out-of-time', app), facts: [] }];
   const failing = (check.checks || []).filter((entry) => entry.status === 'action-required');
   if (!failing.length) return [{ id: 'install-check', key: checkKey('install-check', app), facts: check.actions || [] }];
-  return failing.map((entry) => {
-    return { id: ORDER.has(entry.id) ? entry.id : 'other', key: checkKey(entry.id || 'other', app), facts: [entry.summary || '', entry.action || ''] };
-  });
+  return failing.map((entry) => ({ id: ORDER.has(entry.id) ? entry.id : 'other', key: checkEntryKey(entry, app, open), facts: [entry.summary || '', entry.action || ''] }));
 }
 
 // A start that only compared the copy meets a refresh failure that is still open again: it learned nothing
 // new about it (no facts), and "nothing now" would be wrong while a person has to act.
-function copyProblem(copy = {}, app, retries, isOpen) {
+function copyProblem(copy = {}, app, retries, open) {
   const failed = copyKey('copy-refresh-failed', app);
-  if (copy.status === 'stale' && retries && isOpen(failed)) return { id: 'copy-refresh-failed', key: failed, facts: null };
+  const known = copy.status === 'stale' && retries ? open.keys().filter((key) => inStep(key, failed)).at(-1) : '';
+  if (known) return { id: 'copy-refresh-failed', key: known, facts: null };
   const id = { stale: retries ? 'copy-stale-retry' : 'copy-stale', 'refresh-failed': 'copy-refresh-failed', 'refresh-out-of-time': 'copy-out-of-time' }[copy.status];
-  return id ? { id, key: copyKey(id, app), facts: copy.errors || [] } : null;
+  return id ? { id, key: `${copyKey(id, app)}${copy.kind ? `:${copy.kind}` : ''}`, facts: copy.errors || [] } : null;
 }
 
 // A check that ran out of time, as the problem it is now. Once PATIENCE is spent it is a problem of its own,
@@ -165,11 +204,10 @@ function heldProblems(found, context, app, open) {
   if (!found.some((problem) => CAUSES[ORDER.get(problem.id)].failure)) return [];
   const keys = new Set(found.map((problem) => problem.key));
   const looked = lookedAt(context, app);
-  return open.keys().filter((key) => !keys.has(key) && !looked(key)).map((key) => {
-    const [, owner = '', kind, name, rest] = /^(?:([^:]+):)??(update|check|copy):([^:]+)(?::(.+))?$/.exec(key) || [];
+  return open.keys().filter((key) => !keys.has(key) && !looked(key) && open.concerns(key)).map((key) => {
+    const { owner, type, id: name, again } = keyParts(key);
     const id = ORDER.has(name) ? name : 'other';
-    const again = kind && againKey('') === `:${rest}`;
-    const needsPerson = kind && (!owner || owner === app) && !CAUSES[ORDER.get(id)].quiet && (again || !CAUSES[ORDER.get(id)].failure);
+    const needsPerson = type && (!owner || owner === app) && !CAUSES[ORDER.get(id)].quiet && (again || !CAUSES[ORDER.get(id)].failure);
     return needsPerson ? { id, key, facts: null, again, held: true } : null;
   }).filter(Boolean);
 }
@@ -182,7 +220,7 @@ function heldProblems(found, context, app, open) {
 // `exists` says whether a report file is still on disk.
 function problemsIn({ repo, nativePluginCache, installCheck }, { app = '', appName = 'your AI app', retries = false, folder = '', open = new OpenProblems(), now = '', exists = () => true } = {}) {
   const fill = (text) => text.replaceAll('{app}', () => appName).replaceAll('{folder}', () => folder);
-  const found = [...checkProblems(installCheck, app), repoProblem(repo), copyProblem(nativePluginCache, app, retries, (key) => open.has(key))].filter(Boolean)
+  const found = [...checkProblems(installCheck, app, open), repoProblem(repo), copyProblem(nativePluginCache, app, retries, open)].filter(Boolean)
     .map((problem) => outOfTimeProblem(problem, open, now));
   return [...found, ...heldProblems(found, { repo, nativePluginCache, installCheck }, app, open)]
     .sort((left, right) => ORDER.get(left.id) - ORDER.get(right.id))
@@ -205,11 +243,13 @@ function heldDetails(open, key, exists) {
 // One session start's own checks, in the install check's result shape. A check is added only once it
 // really looked: its entry, or null when there is nothing to say. One that was skipped, busy or threw is
 // not added, so it closes nothing. `looked` names them, because a check with nothing to say has no entry.
+// One that could not read all it checks is added with `unread`: it says what it found and closes nothing.
+// An entry's `kind` names which of the check's failures it is, so a second one is a problem of its own.
 class InstallChecks {
   #checks = []; #looked = ['install-check'];
 
-  add(id, entry = null) {
-    this.#looked.push(id);
+  add(id, entry = null, { unread = false } = {}) {
+    if (!unread) this.#looked.push(id);
     if (entry) this.#checks.push(entry);
     return this;
   }
@@ -226,32 +266,43 @@ class InstallChecks {
 //           list, a git step out of time (it may be any of them), or another session reading the files, proves none
 //   copy    the app runs a current copy; comparing an old one proves nothing about its refresh
 //   checks  the ones that say they looked
-// A problem the run found again is never asked about (OpenProblems.solved).
+// A step or check that failed again, in whatever way, proves nothing about its other failures
+// (OpenProblems.settle).
 function lookedAt({ repo, nativePluginCache, installCheck }, app) {
   const stop = repoProblem(repo);
-  const stopped = CAUSES[ORDER.get(stop?.id)]?.anyStep ? 0 : UPDATE_STEPS.indexOf(stop?.key);
-  // A check that looked also finished in time.
-  const finishedIds = (id) => [id, ...CAUSES.filter((row) => row.failure === id).flatMap((row) => [row.id, againKey(row.id)])];
-  const passed = new Set([...UPDATE_STEPS.slice(0, Math.max(stopped, 0)), ...(installCheck?.looked || []).flatMap(finishedIds).map((id) => checkKey(id, app))]);
+  const stopped = !stop || CAUSES[ORDER.get(stop.id)].anyStep ? 0 : UPDATE_STEPS.indexOf(stepOf(stop.key));
+  const passedSteps = new Set(UPDATE_STEPS.slice(0, Math.max(stopped, 0)));
   const finished = FINISHED_REPO_STATUSES.includes(repo?.status);
   const copyCurrent = ['fresh', 'refreshed'].includes(nativePluginCache?.status);
-  return (key) => passed.has(key) || (finished && key.startsWith('update:')) || (copyCurrent && key.startsWith(copyKey('', app)));
+  const looked = new Set(installCheck?.looked || []);
+  return (key) => {
+    const { owner, type, id } = keyParts(key);
+    if (type === 'update') return finished || passedSteps.has(stepOf(key));
+    if (type === 'copy') return copyCurrent && owner === app;
+    // A check that looked also finished in time.
+    return type === 'check' && (!owner || owner === app) && (looked.has(id) || looked.has(CAUSES[ORDER.get(id)]?.failure));
+  };
 }
 
-// The problems still open, by key: { facts, path, since, sessions }, where path is the newest report that
-// holds the problem's present facts. Stored in the hub state as `open_action_report`.
+// The problems still open, by key: { facts, path, since, sessions, apps, passed }, where path is the newest report
+// that holds the problem's present facts. For a failure that can sit in one app alone, `apps` are the ones that met
+// it and have not passed that step since, and `passed` the others that did: for those it is new when they meet it.
+// Stored in the hub state as `open_action_report`. `app` is the one whose session start runs, '' for a run by hand.
 class OpenProblems {
-  #open = new Map();
+  #open = new Map(); #app;
 
-  constructor(stored) {
+  constructor(stored, app = '') {
+    this.#app = app;
     if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return;
+    const names = (list) => (Array.isArray(list) ? list.filter((name) => typeof name === 'string' && name) : []);
     for (const [key, value] of Object.entries(stored)) {
       if (!value || typeof value !== 'object' || typeof value.path !== 'string' || !value.path) continue;
       this.#open.set(key, {
         facts: String(value.facts || ''),
         path: value.path,
         since: typeof value.since === 'string' && Number.isFinite(Date.parse(value.since)) ? value.since : '',
-        sessions: Number.isSafeInteger(value.sessions) && value.sessions > 0 ? value.sessions : 1
+        sessions: Number.isSafeInteger(value.sessions) && value.sessions > 0 ? value.sessions : 1,
+        ...(perApp(key) ? { apps: names(value.apps), passed: names(value.passed) } : {})
       });
     }
   }
@@ -260,37 +311,56 @@ class OpenProblems {
   value() { return this.#open.size ? Object.fromEntries(this.#open) : null; }
   paths() { return [...new Set([...this.#open.values()].map((entry) => entry.path))]; }
 
-  has(key) { return this.#open.has(key); }
-  keys() { return [...this.#open.keys()]; }
-  reportPath(key) { return this.#open.get(key).path; }
-  reportName(key) { return this.reportPath(key).split(/[\\/]/).at(-1); }
-  anyUpdate() { return [...this.#open.keys()].some((key) => key.startsWith('update:')); }
-
-  // The open problems a run looked at and did not find again.
-  solved(problems, looked) {
-    const found = new Set(problems.map((problem) => problem.key));
-    return [...this.#open.keys()].filter((key) => looked(key) && !found.has(key));
+  // The problem as this app knows it: none when it passed that step since it last met it.
+  #known(key) {
+    const entry = this.#open.get(key);
+    return entry?.passed?.includes(this.#app) ? undefined : entry;
   }
 
-  close(keys) { for (const key of keys) this.#open.delete(key); }
+  has(key) { return Boolean(this.#known(key)); }
+  keys() { return [...this.#open.keys()]; }
+  // Whether an open problem is this app's too: not one that only another app met.
+  concerns(key) {
+    const { apps = [] } = this.#open.get(key);
+    return !apps.length || apps.includes(this.#app);
+  }
+  reportPath(key) { return this.#open.get(key).path; }
+  reportName(key) { return this.reportPath(key).split(/[\\/]/).at(-1); }
+  anyUpdate() { return this.keys().some((key) => key.startsWith('update:') && this.concerns(key)); }
+
+  // Closes the open problems a run looked at and did not find again, or notes that this app passed the step while
+  // another app still has the failure. True when that changed the record.
+  settle(problems, looked) {
+    const failing = new Set(problems.map((problem) => stepOf(problem.key)));
+    let changed = false;
+    for (const [key, entry] of [...this.#open]) {
+      if (!looked(key) || failing.has(stepOf(key))) continue;
+      const apps = (entry.apps || []).filter((name) => name !== this.#app);
+      if (!apps.length) this.#open.delete(key);
+      else if (!this.#app || entry.passed.includes(this.#app)) continue;
+      else this.#open.set(key, { ...entry, apps, passed: [...entry.passed, this.#app] });
+      changed = true;
+    }
+    return changed;
+  }
 
   // Whether one more start that meets this problem spends PATIENCE.
   patienceSpent(key, now) {
-    const entry = this.#open.get(key);
+    const entry = this.#known(key);
     return Boolean(entry) && entry.sessions + 1 >= PATIENCE.starts && Date.parse(now) - (Date.parse(entry.since) || 0) >= PATIENCE.ms;
   }
 
   // A report opens for a problem nobody was shown yet, unless all that is new retries by itself. While a check
   // that ran out of time waits for its retry, nothing else that retries by itself opens one either.
   opensFor(problems) {
-    const fresh = problems.filter((problem) => !this.#open.has(problem.key));
+    const fresh = problems.filter((problem) => !this.has(problem.key));
     return fresh.some((problem) => !problem.quiet) || (fresh.length > 0 && problems.every((problem) => problem.quiet && !problem.waits));
   }
 
   // The problems whose present facts are in no report on disk.
   unwritten(problems, exists) {
     return problems.filter((problem) => {
-      const entry = this.#open.get(problem.key);
+      const entry = this.#known(problem.key);
       return !entry || (problem.facts !== null && entry.facts !== problem.facts) || !exists(entry.path);
     });
   }
@@ -298,32 +368,36 @@ class OpenProblems {
   // The order they lead in: what needs a person, a check that waits for its retry, then what else retries by
   // itself; in each the newest problem, so a second report never opens with the first one's words, then table order.
   ranked(problems, now) {
-    const since = (problem) => Date.parse(this.#open.get(problem.key)?.since || now) || 0;
+    const since = (problem) => Date.parse(this.#known(problem.key)?.since || now) || 0;
     const turn = (problem) => (problem.waits ? 1 : problem.quiet ? 2 : 0);
     return [...problems].sort((left, right) => turn(left) - turn(right) || since(right) - since(left));
   }
 
   // One more session start that met these problems; `written` are the ones in the report at `path`. A problem this
   // run has no facts of its own for (it did not look at it again) keeps the report that holds its details, also
-  // when that file is gone, so the next start that looks writes them again.
+  // when that file is gone, so the next start that looks writes them again. Without a report on disk a new problem
+  // is not on record: the start that can write its report is the one that shows it.
   meet(problems, { now, written = [], path = '' }) {
     for (const problem of problems) {
-      const entry = this.#open.get(problem.key) || this.#open.get(problem.follows);
+      const entry = this.#known(problem.key) || this.#known(problem.follows);
+      const inReport = path && written.includes(problem) && problem.facts !== null;
+      if (!inReport && !entry) continue;
+      const { apps = [], passed = [] } = this.#open.get(problem.key) || this.#open.get(problem.follows) || {};
       this.#open.delete(problem.follows);
-      this.#open.set(problem.key, { facts: problem.facts ?? entry.facts, path: written.includes(problem) && problem.facts !== null ? path : entry.path,
-        since: entry?.since || now, sessions: (entry?.sessions || 0) + 1 });
+      this.#open.set(problem.key, { facts: inReport ? problem.facts : entry.facts, path: inReport ? path : entry.path,
+        since: entry?.since || now, sessions: (entry?.sessions || 0) + 1,
+        ...(perApp(problem.key) ? { apps: [...new Set([...apps, this.#app].filter(Boolean))], passed: passed.filter((name) => name !== this.#app) } : {}) });
     }
   }
 
   // What the session line says about the leading problem. One this start did not look at again comes first, so a
   // check that ran out of time never takes its place; the line then names its own report and the others in words.
   // While that report is gone (deleted by hand) the line names `written`, the report this start wrote; the record
-  // keeps the old path.
-  notice(problems, { written = '', exists = () => true } = {}) {
+  // keeps the old path. A problem not on record has no report to name.
+  notice(problems, { written = '', exists = () => true, now = '' } = {}) {
     const held = problems.find((problem) => problem.held);
     const lead = held || problems[0];
-    const { since, sessions } = this.#open.get(lead.key);
-    const stored = this.reportPath(lead.key);
+    const { since, sessions, path: stored } = this.#known(lead.key) || { since: now, sessions: 1, path: '' };
     const path = written && !exists(stored) ? written : stored;
     const rest = held ? [NOT_CHECKED, ...problems.filter((problem) => problem !== held && !problem.quiet).map((problem) => problem.happened)]
       : problems.slice(1, 2).map(() => MORE);

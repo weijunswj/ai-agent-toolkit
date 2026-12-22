@@ -349,12 +349,57 @@ test('session start refreshes only Toolkit\'s recorded Antigravity copies, from 
   for (const [name, check, options] of rows) await t.test(name, (st) => check(opted(st, options)));
 });
 
+// A record that cannot be read counted as "no copies", so the start said it had looked and closed an open problem.
+const DAMAGES = [
+  ['a folder in its place', (file) => { fs.rmSync(file); fs.mkdirSync(file); }],
+  ['cut off half way', (file) => { const bytes = fs.readFileSync(file); fs.writeFileSync(file, bytes.subarray(0, bytes.length >> 1)); }],
+  ['another format', (file) => fs.writeFileSync(file, '{"schema":"other","targets":{}}\n')],
+];
+for (const [how, damage] of DAMAGES) {
+  test(`a record of Toolkit's Antigravity copies that cannot be read is not "no record": ${how}`, (t) => {
+    const f = opted(t);
+    writeIn(path.join(f.checkout, 'skills', 'alpha', 'SKILL.md'), 'alpha v2\n');
+    writeIn(path.join(f.checkout, ...N8N_REL, 'n8n-one-official', 'SKILL.md'), 'n8n v2\n');
+    f.commit('two');
+    const [portable, n8n] = ['antigravity-toolkit-skills.json', 'n8n-official-skills.json'].map((name) => path.join(f.homeDir, '.ai-agent-toolkit', name));
+    const [portableBytes, n8nBytes] = [portable, n8n].map((file) => fs.readFileSync(file));
+    const restore = (file, bytes) => { fs.rmSync(file, { recursive: true }); fs.writeFileSync(file, bytes); };
+
+    damage(portable);
+    const before = snapshot(f.target);
+    const unread = f.refresh();
+    assert.equal(unread.status, 'unread');
+    assert.equal(sessionRefreshLooked(unread), false);
+    assert.equal(sessionRefreshCheck(unread), null);
+    assert.deepEqual(snapshot(f.target), before, 'nothing written');
+    assert.equal(fs.existsSync(f.stampPath), false);
+    restore(portable, portableBytes);
+
+    // The record of the n8n copies beside it: what can be read is refreshed, and the rest stays open.
+    damage(n8n);
+    const damaged = fs.statSync(n8n).isFile() && fs.readFileSync(n8n, 'utf8');
+    const half = f.refresh();
+    assert.equal(half.status, 'updated');
+    assert.equal(f.read('alpha', 'SKILL.md'), 'alpha v2\n');
+    assert.equal(f.read('n8n-one-official', 'SKILL.md'), 'n8n v1\n');
+    assert.equal(sessionRefreshLooked(half), false, 'half a look proves nothing');
+    assert.equal(sessionRefreshCheck(half).updated, true, 'and what it did is still told');
+    assert.equal(f.refresh().status, 'unread', 'with nothing left to do but the record it cannot read');
+    assert.equal(fs.existsSync(f.stampPath), false, 'no stamp, so the next start looks again');
+    assert.equal(fs.statSync(n8n).isFile() && fs.readFileSync(n8n, 'utf8'), damaged, 'the damaged record is not written over');
+    restore(n8n, n8nBytes);
+    const whole = f.refresh();
+    assert.deepEqual([whole.status, sessionRefreshLooked(whole)], ['updated', true]);
+    assert.equal(f.read('n8n-one-official', 'SKILL.md'), 'n8n v2\n');
+  });
+}
+
 test('the session-start check reports only a change or a failure', () => {
   assert.equal(sessionRefreshCheck({ status: 'not-opted-in' }), null);
-  for (const status of ['current', 'not-installed', 'busy', 'no-source']) assert.equal(sessionRefreshCheck({ status }), null, status);
+  for (const status of ['current', 'not-installed', 'busy', 'no-source', 'unread']) assert.equal(sessionRefreshCheck({ status }), null, status);
   // Silence is not the same as a look: a busy refresh, or one with nothing to compare with, settles nothing.
   for (const status of ['not-opted-in', 'current', 'not-installed', 'updated', 'failed']) assert.equal(sessionRefreshLooked({ status }), true, status);
-  for (const status of ['busy', 'no-source']) assert.equal(sessionRefreshLooked({ status }), false, status);
+  for (const status of ['busy', 'no-source', 'unread']) assert.equal(sessionRefreshLooked({ status }), false, status);
   const updated = sessionRefreshCheck({ status: 'updated', copied: 2, pruned: 1, source: 'abc1234def567' });
   assert.equal(updated.status, 'passed');
   assert.equal(updated.updated, true);

@@ -510,8 +510,11 @@ class GlobalRules {
     const backups = [...new Set([...files, ...(docLimit ? [docLimit] : [])].map(file => file.backup).filter(Boolean).map(file => path.dirname(file)))];
     const covered = files.flatMap(file => file.covered.map(title => ({ file: file.file, display: this.#display(file.file), title })));
     const shown = files.map(file => ({ ...file, display: this.#display(file.file) }));
+    // held_kind names what holds this run, so a second reason is told as a problem of its own; `unread` says Codex's
+    // config.toml could not be read this time, so whether it still holds is unknown.
+    const heldKind = [...held.map(file => `${file.harness}-${file.state}`), ...(limitHeld ? [`limit-${docLimit.state}`] : [])].join('+');
     // run_id names this run (its backup folder), so every write gets its own update-report entry.
-    return { status, run_id: path.basename(this.#backupDir), files: shown, backup_dir: backups[0] || null,
+    return { status, held_kind: heldKind, unread: docLimit?.state === 'unverified', run_id: path.basename(this.#backupDir), files: shown, backup_dir: backups[0] || null,
       backup_display: backups[0] ? this.#display(backups[0]) : null, covered,
       doc_limit: docLimit ? { ...docLimit, display: this.#display(this.#docLimit.file) } : null, codex_budget: this.#codexBudget(docLimit),
       detail: [...held.map(file => `${this.#display(file.file)}: ${file.detail}`), ...(limitHeld ? [`${this.#display(this.#docLimit.file)}: ${docLimit.detail || docLimit.state}`] : [])].join('; ') };
