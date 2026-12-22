@@ -13,6 +13,8 @@
 //   - A Toolkit copy is brought to the wanted text; a hand-edited one is named.
 //
 // Every kept or replaced file is named, so the pull request and the turn-on's summary show it.
+const path = require('node:path');
+
 const copied = require('./toolkit-cloud-workflows-copied.cjs');
 const { CONFIG_PATH, VENDORED_PATH, WORKFLOW_PATH, vendoredState } = require('../../skills/secure-ci-cd/scripts/install-plain-text-check.cjs');
 
@@ -21,6 +23,20 @@ const UNREADABLE = Symbol('unreadable');
 const slash = file => file.split('\\').join('/');
 const PLAIN_TEXT = Object.freeze({ settings: slash(CONFIG_PATH), baseline: '.github/plain-text-baseline.json', script: slash(VENDORED_PATH), workflow: slash(WORKFLOW_PATH) });
 const lf = text => text.replace(/\r\n/g, '\n');
+
+// The baseline path the plain-text settings `text` name, as the check itself reads it: inside the
+// repository, with forward slashes. Settings the check cannot read name the default one; the check's own
+// run then fails on those settings and says why. The failure this prevents: settings that named their
+// own baseline path got a turn-on without that baseline, so its first check failed on old wording.
+function plainTextBaseline(text) {
+  const { CheckError, resolveConfig } = require('../../skills/secure-ci-cd/scripts/plain-text-check.cjs');
+  try {
+    return path.posix.normalize(resolveConfig(JSON.parse(String(text).replace(/^\uFEFF/, '')), PLAIN_TEXT.settings).baseline.replace(/\\/g, '/'));
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof CheckError) return PLAIN_TEXT.baseline;
+    throw error;
+  }
+}
 
 class OwnerFiles {
   #wanted; #held; #onBase; #write; #notes = []; #texts = new Map();
@@ -87,9 +103,10 @@ class OwnerFiles {
   }
 
   #plainText() {
-    const { settings, baseline, script, workflow } = PLAIN_TEXT;
+    const { settings, script, workflow } = PLAIN_TEXT;
+    const baseline = plainTextBaseline(this.#wanted[settings]);
     if (this.#wants(script) && this.#onBase(script) && this.#state(script, text => vendoredState(text).state) === 'unmanaged') {
-      for (const file of Object.values(PLAIN_TEXT)) this.#leave(file);
+      for (const file of [settings, baseline, script, workflow]) this.#leave(file);
       this.#notes.push(`${script} is not a Toolkit copy, so it is left as it is and the plain-text check is not added around it; move it aside in a pull request first.`);
       return;
     }
@@ -139,4 +156,4 @@ class OwnerFiles {
   }
 }
 
-module.exports = Object.freeze({ OwnerFiles, UNREADABLE });
+module.exports = Object.freeze({ OwnerFiles, UNREADABLE, plainTextBaseline });

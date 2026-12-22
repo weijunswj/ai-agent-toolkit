@@ -51,7 +51,7 @@ test('protection maintenance keeps its own approval/readback and never reads lap
   let created = false, reads = 0;
   const make = answer => new runtime.GovernanceMaintenance({ stdout: { write() {} }, interactive: true, registryOptions: options, entered: entered(options),
     confirm: async () => answer,
-    rulesetReader() { reads++; return { ok: true, rulesets: created ? [require('../scripts/toolkit-governance-ruleset.cjs').noForcePushRulesetBody()] : [] }; },
+    rulesetReader() { reads++; return { ok: true, dependabotRules: [], rulesets: created ? [require('../scripts/toolkit-governance-ruleset.cjs').noForcePushRulesetBody()] : [] }; },
     rulesetCreator() { created = true; return { ok: true }; },
     protectionReader: () => ({ ok: false, reason: 'offline' }), securityReader: () => ({ ok: false, reason: 'offline' }),
     protectionWriter() { throw Error('unreadable protection cannot be changed'); }, securityWriter() { throw Error('unreadable security cannot be changed'); },
@@ -106,7 +106,7 @@ async function maintenanceRun(t, { state = true, protection = 'drifted', answer 
   const code = await new runtime.GovernanceMaintenance({
     stdout: { write: text => { out.push(String(text)); return true; } }, interactive: true, registryOptions, entered: entered(registryOptions),
     confirm: async question => { asked.push(question); return answer; },
-    rulesetReader: () => ({ ok: true, rulesets: github.rulesets }),
+    rulesetReader: () => ({ ok: true, dependabotRules: [], rulesets: github.rulesets }),
     rulesetCreator: () => { github.rulesets.push(ruleset.noForcePushRulesetBody()); github.writes.push('no-force-push'); return { ok: true, id: 1 }; },
     stateRulesetCreator: () => { github.rulesets.push(ruleset.keepStateRulesetBody()); github.writes.push('keep-state'); return { ok: true, id: 2 }; },
     protectionReader: () => github.protection,
@@ -169,7 +169,7 @@ test('migrate repairs the ruleset that stops Dependabot under its one question, 
     assert.match(asked[0], /"Toolkit: no force pushes", "protect all branches"/);
     assert.match(out.join(''), /^- Leave Dependabot's own branches out of the ruleset that blocks force pushes, [^\n]+\n {2}- example-owner\/example-repo \([^\n]+\): "Toolkit: no force pushes", "protect all branches"$/m);
     assert.deepEqual(github.writes.map(([method, endpoint]) => `${method} ${endpoint.split('/').pop()}`), answer ? ['PUT 5', 'PUT 6'] : []);
-    assert.equal(ruleset.rulesetVerdict(github.rulesets).status, answer ? 'present' : 'old-shape');
+    assert.equal(ruleset.rulesetVerdict(github.rulesets, []).status, answer ? 'present' : 'old-shape');
   }
 });
 

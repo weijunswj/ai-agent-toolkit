@@ -36,7 +36,7 @@ function projects(t) {
     const cli = new ToolkitGovernanceCli({
       stdout: { write: text => { out += text; return true; } }, stderr: { write: () => true }, interactive: true, cwd: folder, environment: {}, registryOptions: ctx.registryOptions,
       confirm: async effect => { asked.push(effect); asking(asked.length); return answers.shift() ?? false; },
-      rulesetReader: slug => ({ ok: true, rulesets: rulesets[slug] || [] }),
+      rulesetReader: slug => ({ ok: true, dependabotRules: [], rulesets: rulesets[slug] || [] }),
       rulesetCreator: slug => { written.push(slug); during(slug); rulesets[slug] = [ruleset.noForcePushRulesetBody()]; return { ok: true, id: 1 }; },
       protectionReader: () => ({ ok: false, reason: 'gh-unavailable' }),
       securityReader: () => (drift ? { ok: true, visibility: 'public', alerts: 'disabled', binding: { status: 'ok', text: fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8') } } : { ok: false, reason: 'gh-unavailable' }),

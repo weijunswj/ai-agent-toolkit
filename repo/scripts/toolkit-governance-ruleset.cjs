@@ -2,17 +2,19 @@
 
 // The no-force-push branch ruleset a Toolkit-governed (ENABLED) GitHub repository must carry:
 // an active repository or organisation ruleset that targets branches, includes `~ALL`, excludes
-// exactly Dependabot's own branches, and has a `non_fast_forward` rule. Only github.com
+// exactly Dependabot's own branches, and has a `non_fast_forward` rule. The check also names every
+// other ruleset that still blocks force pushes on Dependabot's branches. Only github.com
 // repositories can carry one; any other host reports `not-applicable`. A private repository on
 // GitHub Free cannot have rulesets at all (GitHub answers 403 "Upgrade to GitHub Pro"): that is
 // `not-enforceable`, never `present`, and the local guard is the only protection there.
 //
 // Read-only. The default reader asks the GitHub REST API through the signed-in `gh` CLI
-// (GET /repos/{owner}/{repo}/rulesets, then each ruleset by id); when `gh` is missing, signed out
-// or refused, the result is `unverified`, never `present`. Adding the ruleset is a GitHub write
-// that only `ghRulesetCreator` makes, and repairing an older one is a write only
-// `ghDependabotExclusionWriter` makes; only toolkit-governance-migration.cjs calls them, under the
-// owner's yes there; they need a local session signed in to GitHub. The same holds for the
+// (GET /repos/{owner}/{repo}/rulesets, then each ruleset by id, then the rules for Dependabot's sample
+// branch); when `gh` is missing, signed out or refused, the result is `unverified`, never `present`.
+// Adding the ruleset is a GitHub write that only `ghRulesetCreator` makes, and repairing an older one
+// is a write only `ghDependabotExclusionWriter` makes; only toolkit-governance-migration.cjs calls
+// them: under the owner's yes there, or, for Toolkit's own rulesets only, in the post-merge finish a
+// visibility change runs. They need a local session signed in to GitHub. The same holds for the
 // keep-programme-state ruleset below.
 
 const childProcess = require('node:child_process');
@@ -31,6 +33,10 @@ const RULESET_NAME = 'Toolkit: no force pushes';
 // dependabot/npm_and_yarn/lib-1.2, while `dependabot/**/*` covers every depth (both read back from
 // GitHub's own rules/branches endpoint, 15 December 2026).
 const DEPENDABOT_BRANCHES = 'refs/heads/dependabot/**/*';
+// A branch named as Dependabot names its own. GitHub's rules for a branch answer for any name, existing
+// or not, from every ruleset that applies (the organisation's too), so the check asks for this one
+// rather than matching each ruleset's patterns itself.
+const DEPENDABOT_SAMPLE_BRANCH = 'dependabot/npm_and_yarn/example-package-1.2.3';
 
 const excluded = ruleset => ruleset.conditions.ref_name.exclude;
 const excludesNothing = ruleset => excluded(ruleset).length === 0;
@@ -52,20 +58,55 @@ const blocksForcePushes = ruleset => activeBranchRule(ruleset, 'non_fast_forward
 const oldShape = ruleset => blocksForcePushes(ruleset) && excludesNothing(ruleset)
   && ruleset.source_type === 'Repository' && Number.isInteger(ruleset.id) && typeof ruleset.name === 'string';
 
-// The verdict over fully read rulesets (each as GET /repos/{owner}/{repo}/rulesets/{id} returns it).
-// `old-shape` carries each ruleset to repair as `old`: { id, name, toolkit } where toolkit says it is
-// Toolkit's own by name, and any other is the repository's own, changed only as shown to the owner.
-// GitHub applies every ruleset at once, so one old shape still stops Dependabot beside a new one.
-function rulesetVerdict(rulesets) {
+// Each ruleset, other than one in `old`, whose rules for Dependabot's sample branch (`dependabotRules`, as
+// GET /repos/{owner}/{repo}/rules/branches/{branch} returns them) block force pushes there: { id, name,
+// source_type, source }, with the name from the read rulesets (null when not among them). The failure this
+// prevents: the check read `present` beside an organisation's ruleset of the old shape, or the
+// repository's own every-branch ruleset that leaves out other branches, while either still stopped
+// Dependabot updating its pull requests, and named neither.
+function dependabotBlockers(rulesets, dependabotRules, old) {
+  const blockers = new Map();
+  for (const rule of dependabotRules) {
+    if (!rule || rule.type !== 'non_fast_forward' || !Number.isInteger(rule.ruleset_id) || old.some(entry => entry.id === rule.ruleset_id) || blockers.has(rule.ruleset_id)) continue;
+    const read = rulesets.find(ruleset => ruleset && ruleset.id === rule.ruleset_id);
+    blockers.set(rule.ruleset_id, Object.freeze({
+      id: rule.ruleset_id,
+      name: read && typeof read.name === 'string' ? read.name : null,
+      source_type: typeof rule.ruleset_source_type === 'string' ? rule.ruleset_source_type : null,
+      source: typeof rule.ruleset_source === 'string' ? rule.ruleset_source : null,
+    }));
+  }
+  return Object.freeze([...blockers.values()]);
+}
+
+// How a blocking ruleset is named to the owner: its name and whose it is.
+function blockerName(entry) {
+  const named = entry.name ? `the "${entry.name}" ruleset` : `ruleset ${entry.id}`;
+  const whose = entry.source_type === 'Organization' ? ` of the ${entry.source || 'organisation'} organisation`
+    : entry.source_type === 'Enterprise' ? ` of the ${entry.source || 'enterprise'} enterprise` : '';
+  return `${named}${whose}`;
+}
+
+// The verdict over fully read rulesets (each as GET /repos/{owner}/{repo}/rulesets/{id} returns it) and
+// the rules GitHub applies to Dependabot's sample branch (`dependabotRules`); without those rules the
+// verdict is `unverified`, never `present`. `old-shape` carries each ruleset to repair as `old`:
+// { id, name, toolkit } where toolkit says it is Toolkit's own by name, and any other is the
+// repository's own, changed only as shown to the owner. GitHub applies every ruleset at once, so one old
+// shape still stops Dependabot beside a new one. `present`, `missing` and `old-shape` also carry
+// `blocked_by`: every other ruleset that still blocks force pushes on Dependabot's branches
+// (dependabotBlockers), which Toolkit never changes.
+function rulesetVerdict(rulesets, dependabotRules) {
+  if (!Array.isArray(dependabotRules)) return Object.freeze({ status: 'unverified', reason: 'dependabot-branch-rules-unread', bypass: null });
   const all = Array.isArray(rulesets) ? rulesets : [];
   const old = all.filter(oldShape).map(ruleset => Object.freeze({ id: ruleset.id, name: ruleset.name, toolkit: ruleset.name === RULESET_NAME }));
-  if (old.length) return Object.freeze({ status: 'old-shape', reason: 'ruleset-blocks-dependabot', bypass: null, old: Object.freeze(old) });
+  const blocked_by = dependabotBlockers(all, dependabotRules, old);
+  if (old.length) return Object.freeze({ status: 'old-shape', reason: 'ruleset-blocks-dependabot', bypass: null, old: Object.freeze(old), blocked_by });
   const qualifying = all.filter(ruleset => blocksForcePushes(ruleset) && excludesOnlyDependabot(ruleset));
-  if (qualifying.length === 0) return Object.freeze({ status: 'missing', reason: 'no-active-all-branch-non-fast-forward-ruleset', bypass: null });
+  if (qualifying.length === 0) return Object.freeze({ status: 'missing', reason: 'no-active-all-branch-non-fast-forward-ruleset', bypass: null, blocked_by });
   // bypass_actors is returned only to callers with write access to the ruleset.
   const bypassKnown = qualifying.every(ruleset => Array.isArray(ruleset.bypass_actors));
   const noBypass = qualifying.some(ruleset => Array.isArray(ruleset.bypass_actors) && ruleset.bypass_actors.length === 0);
-  return Object.freeze({ status: 'present', reason: null, bypass: noBypass ? 'none' : bypassKnown ? 'allowed' : 'not-visible' });
+  return Object.freeze({ status: 'present', reason: null, bypass: noBypass ? 'none' : bypassKnown ? 'allowed' : 'not-visible', blocked_by });
 }
 
 // The ruleset Toolkit adds: active, every branch but Dependabot's own, no bypass, non_fast_forward only.
@@ -101,7 +142,8 @@ function ghJson(args, spawn, input = null) {
   try { return { ok: true, value: JSON.parse(result.stdout) }; } catch { return { ok: false, reason: 'gh-output-invalid' }; }
 }
 
-// Reads every branch ruleset that applies to `slug` ("owner/name"). { ok, rulesets } or { ok: false, reason }.
+// Reads every branch ruleset that applies to `slug` ("owner/name"), and the rules GitHub applies to
+// Dependabot's sample branch. { ok, rulesets, dependabotRules } or { ok: false, reason }.
 function ghRulesetReader(slug, { spawn = childProcess.spawnSync } = {}) {
   const list = ghJson([`repos/${slug}/rulesets?includes_parents=true&targets=branch&per_page=100`], spawn);
   if (!list.ok) return list;
@@ -113,7 +155,10 @@ function ghRulesetReader(slug, { spawn = childProcess.spawnSync } = {}) {
     if (!detail.ok) return detail;
     rulesets.push(detail.value);
   }
-  return { ok: true, rulesets };
+  const branchRules = ghJson([`repos/${slug}/rules/branches/${DEPENDABOT_SAMPLE_BRANCH}?per_page=100`], spawn);
+  if (!branchRules.ok) return branchRules;
+  if (!Array.isArray(branchRules.value)) return { ok: false, reason: 'gh-output-invalid' };
+  return { ok: true, rulesets, dependabotRules: branchRules.value };
 }
 
 // Creates the ruleset on `slug` ("owner/name"). { ok: true, id } or { ok: false, reason }.
@@ -146,9 +191,9 @@ function ghDependabotExclusionWriter(slug, entry, { spawn = childProcess.spawnSy
 }
 
 // { status: present | old-shape | missing | not-enforceable | unverified | not-applicable, reason, bypass } for the repository
-// at `root`. `reader(slug)` is injectable for tests.
+// at `root`, with `old` and `blocked_by` as rulesetVerdict says. `reader(slug)` is injectable for tests.
 function noForcePushRuleset(root, { reader = ghRulesetReader } = {}) {
-  return readVerdict(root, reader, rulesetVerdict);
+  return readVerdict(root, reader, read => rulesetVerdict(read.rulesets, read.dependabotRules));
 }
 
 function readVerdict(root, reader, verdict) {
@@ -163,7 +208,7 @@ function readVerdict(root, reader, verdict) {
   try { read = reader(slug); } catch { read = { ok: false, reason: 'reader-failed' }; }
   if (read && read.ok === false && read.reason === 'plan-has-no-rulesets') return Object.freeze({ status: 'not-enforceable', reason: 'plan-has-no-rulesets', bypass: null });
   if (!read || read.ok !== true) return Object.freeze({ status: 'unverified', reason: (read && read.reason) || 'reader-failed', bypass: null });
-  return verdict(read.rulesets);
+  return verdict(read);
 }
 
 // The second ruleset, for a repository whose merged binding keeps its programme state on the public
@@ -197,7 +242,7 @@ function keepStateVerdict(rulesets) {
 }
 
 function keepStateRuleset(root, { reader = ghRulesetReader } = {}) {
-  return readVerdict(root, reader, keepStateVerdict);
+  return readVerdict(root, reader, read => keepStateVerdict(read.rulesets));
 }
 
 function ghKeepStateRulesetCreator(slug, { spawn = childProcess.spawnSync } = {}) {
@@ -206,5 +251,5 @@ function ghKeepStateRulesetCreator(slug, { spawn = childProcess.spawnSync } = {}
   return created.value && Number.isInteger(created.value.id) ? { ok: true, id: created.value.id } : { ok: false, reason: 'gh-output-invalid' };
 }
 
-module.exports = Object.freeze({ RULESET_NAME, DEPENDABOT_BRANCHES, ghJson, ghDependabotExclusionWriter, rulesetVerdict, noForcePushRulesetBody, ghRulesetReader, ghRulesetCreator, noForcePushRuleset,
+module.exports = Object.freeze({ RULESET_NAME, DEPENDABOT_BRANCHES, DEPENDABOT_SAMPLE_BRANCH, blockerName, ghJson, ghDependabotExclusionWriter, rulesetVerdict, noForcePushRulesetBody, ghRulesetReader, ghRulesetCreator, noForcePushRuleset,
   KEEP_STATE_RULESET_NAME, STATE_BRANCH, keepStateRulesetBody, keepStateVerdict, keepStateRuleset, ghKeepStateRulesetCreator });
