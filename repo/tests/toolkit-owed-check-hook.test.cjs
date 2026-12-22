@@ -2026,7 +2026,7 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
   assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', '3', '--owner-said', 'three lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
   const first = fx.run();
   assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
-  assert.match(first.output.reason, /Free lanes while a merge waits for the owner \(1\):\n- 1 of 3 lanes free \(2 in use\) while PR #60 waits only for the owner's merge card: start #9, the lowest queue number that can start \(a task that waits or is a controller chore is skipped\), in a free lane; the controller's to-do now, never a lane's: #3 returned gate to act on, #4 quiet gate to confirm, and 9 more\n/);
+  assert.match(first.output.reason, /Free lanes while a merge waits for the owner \(1\):\n- 2 lanes in use, cap 3, so 1 free, while PR #60 waits only for the owner's merge card: start #9, the lowest queue number that can start \(a task that waits or is a controller chore is skipped\), in a free lane; the controller's to-do now, never a lane's: #3 returned gate to act on, #4 quiet gate to confirm, and 9 more\n/);
   assert.match(first.output.reason, /A lane is free while a merge waits for the owner: start the named task's gate this turn \(.*show --queue.*\)/);
   assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'the same lane and pick stop once');
   // A task the sweep names to start stacked is left to its finding: the next pick is named instead.
@@ -2037,7 +2037,7 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
   const full = fx.run();
   assert.equal(full.outcome, 'BLOCK');
   assert.doesNotMatch(full.output.reason, /Free lanes/);
-  assert.match(full.output.reason, /- MERGE_WAIT_IDLE on #10 \(aaaaaaaaaaaa\), new for 5 h; every lane is in use \(3 of 3 pull request cycles running\), so start it stacked when a lane frees/);
+  assert.match(full.output.reason, /- MERGE_WAIT_IDLE on #10 \(aaaaaaaaaaaa\), new for 5 h; every lane is in use \(3 lanes in use, cap 3\), so start it stacked when a lane frees/);
   // A cache an older Toolkit wrote holds no lanes: said so.
   const file = cache.cacheFile(fx.repository, { home: fx.home });
   const { lanes, lanes_unknown: unknown, lanes_as_of: asOf, ...older } = JSON.parse(fs.readFileSync(file, 'utf8'));

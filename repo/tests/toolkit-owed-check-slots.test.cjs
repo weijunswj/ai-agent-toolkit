@@ -119,7 +119,7 @@ test('S-4 picks skip a stacked start and never pass the free lanes', t => {
   // A lane cap with two lanes free: two picks, and the reason the rest wait.
   const capped = slotsCase(t, { prs: [21, 22], builds: [] });
   capped.deps.liveLanes = () => 4;
-  assert.match(slotsOf(capped.run()), /7 build slots free: fill from the lowest queue number that can start: #6, then #9 .*; only 2 lanes free \(2 of 4 in use\)/);
+  assert.match(slotsOf(capped.run()), /7 build slots free: fill from the lowest queue number that can start: #6, then #9 .*; only 2 lanes free \(2 lanes in use, cap 4\)/);
 });
 
 test('S-5 a cache with no builds (an older Toolkit wrote it) is a read to repair, and no slot is listed', t => {
@@ -265,7 +265,7 @@ test('red-first: S-gov-2 with every lane in use, the lane with the highest queue
   const result = fx.run();
   assert.equal(result.outcome, 'BLOCK', JSON.stringify(result));
   const pause = sectionOf(result, 'Governance work waits for a lane');
-  assert.match(pause, /^Governance work waits for a lane \(1\):\n- every lane is in use \(2 of 2\) while governance waits on #41: pause #9's chat, the working lane with the highest queue number \(7\), start #41's gate in its lane, and resume the paused chat once #41's gate is done\n/);
+  assert.match(pause, /^Governance work waits for a lane \(1\):\n- every lane is in use \(2 lanes in use, cap 2\) while governance waits on #41: pause #9's chat, the working lane with the highest queue number \(7\), start #41's gate in its lane, and resume the paused chat once #41's gate is done\n/);
   assert.match(pause, /stop the turn of the chat named \(it keeps its context; never archive or close it\)/);
   assert.equal(slotsOf(result), '', 'no lane is free for a new start');
   // A working lane with no queue number here: the highest is not guessed.

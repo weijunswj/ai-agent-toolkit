@@ -3172,7 +3172,8 @@ function controllerChore(outcome, child, facts) {
 // `waits` (blocked, awaiting sign-off, on hold, waiting on its own pull request, or queued with a blocker or an unfinished
 // `after`) or `chore` (its next step is the controller's, controllerChore). A working task stays in its place as a pick for
 // another conflict-free slice (`more`, INT-TK1808-9) unless it waits or has a controller chore (a return waiting on the
-// controller); other live work (`live`: a quiet gate) is neither picked nor ahead. `after` loops (`cycles`) are set aside. Returns { rows: [{ outcome, number,
+// controller); a quiet gate (`live`: assigned or active with no sign of work for a day, at work with a controller chore to
+// confirm it) is neither picked nor ahead. `after` loops (`cycles`) are set aside. Returns { rows: [{ outcome, number,
 // band, waits, chore, working, live, more }], cycles }; a task with no number has `number` null, sorts last and is never
 // picked (lanePick).
 function pickOrder(parent, children, facts) {

@@ -90,7 +90,7 @@ function checkQueueSkip(command, args, needs) {
 }
 
 // The queue order check (owner, 21 Dec 2026, INT-TK1808-9, -10; #1808 row 198): lanes fill the lowest queue number
-// first, so a new plan or build (`newWork`: a G0, or a G1 with no --for-pr that succeeds or replaces no live gate) is
+// first, so a new plan or build (`newWork`: a G0, or a G1 with no --for-pr that succeeds or replaces no gate of its own role still ASSIGNED or ACTIVE) is
 // refused (QUEUE_ORDER) while a task ahead of it in the queue can start with nothing at work on it. A review, a fix
 // round, a successor or a repeated order never is, and a task ahead with live work never refuses: its next slice is
 // the controller's judgement. `aheadOf()` reads { ahead: { issue, number } | null, own } (programme.cjs, from
