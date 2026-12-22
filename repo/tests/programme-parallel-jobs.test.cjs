@@ -697,3 +697,181 @@ test('the queue page, the start check and the attention cache count one lane per
   const due = sweep(fx).findings.filter(entry => entry.code === 'REVIEW_DUE').map(entry => entry.detail);
   assert.ok(due.some(text => text.includes(`PR #${TASK_PR}, slice main`)) && due.some(text => text.includes(`PR #${SECOND_PR}, slice docs`)), due.join(' | ') || 'no REVIEW_DUE');
 });
+
+// #1808 row 238: on 22 December 2026 pull requests 2268 and 2269 were opened, reviewed and landed with train 2280
+// between two passes, and 2275, 2277, 2279 and 2282 with train 2287 while every pass was held, each on its own slice.
+// No job of the task listed any of them, so each passed review was refused EVIDENCE_MISSING, and the jobs went on
+// counting as builds at work. GitHub lists only the train for a member's head once the train landed.
+const landedBy = (fx, train, members, trainHead = TRAIN_HEAD) => {
+  const at = new Date(fx.github.clock).toISOString();
+  fx.github.addPr(train, { head: trainHead, merged: true, state: 'MERGED', mergedAt: at, contexts: GREEN, branch: `toolkit/train-${train}`, body: trainBody(members) });
+  fx.github.commitPulls.set(trainHead, [train]);
+  for (const [number, head] of members) {
+    Object.assign(fx.github.prs.get(number), { merged: true, state: 'MERGED', mergedAt: new Date(Date.parse(at) + 1000).toISOString() });
+    fx.github.commitPulls.set(head, [train]);
+  }
+};
+const reads = (fx, path) => fx.github.calls.filter(call => path.test(call.path)).length;
+// The task's own job and a slice, each built and reviewed on a pull request no pass has listed: `words` are the two
+// verdicts. `noted` false leaves the task as a return captured from its session's checkpoint does, and as every return
+// did on 22 December: with the head and nothing about the pull request.
+function reviewedUnseen(words = ['PASS', 'PASS'], bodies = [undefined, undefined], { noted = false } = {}) {
+  const fx = fixture(); twoBuilders(fx);
+  fx.pr(TASK_PR, TASK_HEAD, { verdict: words[0], ...(bodies[0] === undefined ? {} : { body: bodies[0] }) });
+  fx.pr(SECOND_PR, SECOND_HEAD, { verdict: words[1], ...(bodies[1] === undefined ? {} : { body: bodies[1] }) });
+  for (const [id, slice, head] of [['a', 'main', TASK_HEAD], ['b', 'docs', SECOND_HEAD]]) {
+    fx.ok(`return --issue ${TASK} --record g1-${id}1-r1 --assignment g1-${id}1 --at-head ${head}`);
+    fx.ok(assign(`g2-${id}1`, 'G2', slice), '--supersede', '--reason', 'review');
+    fx.ok(`return --issue ${TASK} --record g2-${id}1-r1 --assignment g2-${id}1 --at-head ${head}`);
+  }
+  if (!noted) {
+    fx.store.mutate('child', TASK, { writer: controller, parentDoc: fx.parent(), change: doc => {
+      const { pr_heads: _heads, ...rest } = doc.private;
+      return { ...doc, prs: [], private: rest };
+    } });
+  }
+  return fx;
+}
+const consume = (id, word = 'ACCEPT') => `return --issue ${TASK} --consume ${id} --verdict ${word}`;
+const gates = fx => state.jobsOf(fx.child()).views().map(({ name, doc }) => [name, doc.gate.state, doc.review.verdicts.map(entry => [entry.head, entry.verdict])]);
+
+test('red-first (row 238): two slices whose pull requests a train landed before any pass listed them: each passed review is accepted and frees its lane', () => {
+  for (const noted of [false, true]) {
+    const fx = reviewedUnseen(undefined, undefined, { noted });
+    landedBy(fx, TRAIN, [[TASK_PR, TASK_HEAD], [SECOND_PR, SECOND_HEAD]]);
+    assert.deepEqual(fx.child().prs.map(pr => pr.number), noted ? [TASK_PR, SECOND_PR] : [], 'no pass ran');
+    fx.ok(consume('g2-a1-r1'));
+    fx.ok(consume('g2-b1-r1'));
+    assert.deepEqual(gates(fx), [['main', 'RETIRED', [[TASK_HEAD, 'PASSED']]], ['docs', 'RETIRED', [[SECOND_HEAD, 'PASSED']]]]);
+    // The pull request each job named stays on the task.
+    if (!noted) assert.deepEqual(fx.child().prs.map(({ number, state: is }) => [number, is]).sort((a, b) => a[0] - b[0]), [[TASK_PR, 'MERGED'], [SECOND_PR, 'MERGED']]);
+    assert.deepEqual(state.validateChild(fx.child()), []);
+    // A pass, or the start check's own read, sees them merged: no lane is held.
+    fx.lanes(1);
+    assert.equal(run(fx, `assign --issue ${OTHER} --role G0 --assignment g0-o1`, '--queue-skip', 'INT-TEST-1').error, null);
+  }
+});
+
+test('red-first (row 238): the same while the pull requests are still open, and for one merged on its own', () => {
+  const fx = reviewedUnseen();
+  fx.ok(consume('g2-a1-r1'));
+  assert.deepEqual(fx.child().prs.find(pr => pr.number === TASK_PR), { number: TASK_PR, state: 'OPEN', merge_sha: null }, 'GitHub\'s test merge of an open pull request is no merge');
+  Object.assign(fx.github.prs.get(SECOND_PR), { merged: true, state: 'MERGED', mergedAt: new Date(fx.github.clock).toISOString() });
+  fx.ok(consume('g2-b1-r1'));
+  assert.deepEqual(gates(fx).map(([, is]) => is), ['RETIRED', 'RETIRED']);
+  fx.lanes(1);
+  assert.match(run(fx, `assign --issue ${OTHER} --role G0 --assignment g0-o1`, '--queue-skip', 'INT-TEST-1').error?.message || '', /every lane is in use \(1 of 1: #424 slice main PR #1852\)/, 'the open one still holds its lane, the merged one none');
+});
+
+test('row 238: a member reviewed at a head it was brought up to date from is found by its own commits', () => {
+  const fx = reviewedUnseen();
+  const boarded = sha('77bdaf3');
+  Object.assign(fx.github.prs.get(SECOND_PR), { head: boarded, rollupOid: boarded });
+  landedBy(fx, TRAIN, [[TASK_PR, TASK_HEAD], [SECOND_PR, boarded]]);
+  fx.github.commitPulls.set(SECOND_HEAD, [TRAIN]);
+  // Its commits do not hold the head yet: nothing says the return was made on it.
+  assert.match(fx.refuses('EVIDENCE_MISSING', consume('g2-b1-r1')), new RegExp(`No G2 PASS for ${SECOND_HEAD.slice(0, 7)} `));
+  fx.github.pullCommits.set(SECOND_PR, [SECOND_HEAD, boarded]);
+  fx.ok(consume('g2-b1-r1'));
+  assert.deepEqual(gates(fx)[1], ['docs', 'RETIRED', [[SECOND_HEAD, 'PASSED']]]);
+});
+
+test('row 238: a pull request that is not the task\'s own never lends its verdict', () => {
+  // Its body names another task; another account opened it; the train did not carry it.
+  for (const [what, bodies, change] of [
+    ['another task\'s', [undefined, `Refs #${OTHER}`], () => {}],
+    ['another account\'s', [undefined, undefined], fx => { fx.github.prs.get(SECOND_PR).author = 'someone-else'; }],
+    ['one the train left behind', [undefined, undefined], fx => { fx.github.prs.get(SECOND_PR).mergedAt = new Date(fx.github.clock + 3600000).toISOString(); }],
+  ]) {
+    const fx = reviewedUnseen(['PASS', 'PASS'], bodies);
+    landedBy(fx, TRAIN, [[TASK_PR, TASK_HEAD], [SECOND_PR, SECOND_HEAD]]);
+    change(fx);
+    fx.refuses('EVIDENCE_MISSING', consume('g2-b1-r1'));
+    assert.equal(fx.child().prs.some(pr => pr.number === SECOND_PR), false, what);
+    // The other job's own review is not held by it.
+    fx.ok(consume('g2-a1-r1'));
+  }
+  // Its own newest verdict is a FAIL: refused as failed, never by the other job's PASS.
+  const failed = reviewedUnseen(['PASS', 'FAIL']);
+  landedBy(failed, TRAIN, [[TASK_PR, TASK_HEAD], [SECOND_PR, SECOND_HEAD]]);
+  failed.refuses('REVIEW_FAILED', consume('g2-b1-r1'));
+  failed.ok(consume('g2-b1-r1', 'REOPEN'));
+  assert.deepEqual(gates(failed)[1], ['docs', 'ACTIVE', [[SECOND_HEAD, 'NOT_PASSED']]]);
+});
+
+test('red-first (row 238): a train review is accepted on the task whose pull request the train carried, listed there or not', () => {
+  for (const [what, body, code] of [['the task\'s own', `Refs #${TASK}`, null], ['another task\'s', `Refs #${OTHER}`, 'EVIDENCE_MISSING']]) {
+    const fx = fixture();
+    // The task lists an older pull request of its own, as #1808 did.
+    fx.pr(1700, sha('1700abc'), {}); fx.tracks(1700);
+    fx.ok(assign('g1-a1'));
+    fx.pr(SECOND_PR, SECOND_HEAD, { verdict: 'PASS', body });
+    landedBy(fx, TRAIN, [[SECOND_PR, SECOND_HEAD]]);
+    fx.github.addComment(TRAIN, { body: verdict('PASS', TRAIN_HEAD), association: 'OWNER' });
+    fx.ok(assign('g2-train-1872', 'G2', 'train-1872'));
+    fx.ok(`return --issue ${TASK} --record t1 --assignment g2-train-1872 --at-head ${TRAIN_HEAD}`);
+    if (code) fx.refuses(code, consume('t1'));
+    else {
+      fx.ok(consume('t1'));
+      assert.deepEqual(gates(fx).at(-1), ['train-1872', 'RETIRED', [[TRAIN_HEAD, 'PASSED']]], what);
+    }
+  }
+});
+
+test('red-first (row 238): a task with one job is judged by the pull request its return names too, listed there or not', () => {
+  const fx = fixture();
+  fx.pr(TASK_PR, TASK_HEAD, { verdict: 'PASS' }); fx.tracks(TASK_PR);
+  fx.ok(assign('g2-b1', 'G2'));
+  fx.pr(SECOND_PR, SECOND_HEAD, { verdict: 'PASS' });
+  landedBy(fx, TRAIN, [[SECOND_PR, SECOND_HEAD]]);
+  fx.ok(`return --issue ${TASK} --record g2-b1-r1 --assignment g2-b1 --at-head ${SECOND_HEAD}`);
+  fx.ok(consume('g2-b1-r1'));
+  assert.deepEqual([fx.child().gate.state, fx.child().review.verdicts.map(entry => entry.head)], ['RETIRED', [SECOND_HEAD]]);
+  assert.equal(fx.child().private.gate_history.at(-1).pr, SECOND_PR, 'the trail names the pull request that holds the verdict');
+});
+
+// Why no pass listed them: every pass on 22 December 2026 from 02:21 to 08:10 UTC held the task's whole write as
+// PR_BACKFILL_STALE. The tracked pull request had merged with its slice's returns on it, so the pass moved the task to
+// the newest open one, read as nobody's, and its write then asked the stored task whether the old one was bound.
+test('red-first (row 238): a pass moves a task on from a merged pull request with returns and lists the open one of another slice', () => {
+  const fx = fixture();
+  fx.pr(TASK_PR, TASK_HEAD, { verdict: 'PASS' }); sweep(fx);
+  assert.equal(fx.child().candidate.head, TASK_HEAD, 'the pass recorded the first pull request with its head');
+  fx.ok(assign('g1-b1', 'G1', 'docs'), '--for-pr', String(TASK_PR));
+  fx.ok(`return --issue ${TASK} --record g1-b1-r1 --assignment g1-b1 --at-head ${TASK_HEAD}`);
+  Object.assign(fx.github.prs.get(TASK_PR), { merged: true, state: 'MERGED', mergedAt: new Date(fx.github.clock).toISOString() }); sweep(fx);
+  assert.equal(fx.child().pr.state, 'MERGED');
+  fx.ok(assign('g1-a1', 'G1', 'main'));
+  fx.pr(SECOND_PR, SECOND_HEAD);
+  const pass = sweep(fx);
+  assert.deepEqual(pass.results.filter(result => result.outcome === 'HELD').map(result => `${result.kind}: ${result.detail}`), []);
+  assert.deepEqual(fx.child().prs.map(pr => pr.number).sort(), [TASK_PR, SECOND_PR]);
+  assert.equal(fx.child().pr.number, SECOND_PR);
+});
+
+test('red-first (row 238): at a full cap a build whose pull request landed since the last pass holds no lane, listed or not', () => {
+  for (const noted of [false, true]) {
+    const fx = reviewedUnseen(undefined, undefined, { noted });
+    fx.lanes(2);
+    const start = () => run(fx, `assign --issue ${OTHER} --role G0 --assignment g0-o1`);
+    assert.match(start().error?.message || '', /every lane is in use \(2 of 2: #424 slice main PR #1852, #424 slice docs PR #1860\)/, 'both pull requests are open, and the refusal names them');
+    landedBy(fx, TRAIN, [[TASK_PR, TASK_HEAD], [SECOND_PR, SECOND_HEAD]]);
+    const before = reads(fx, /\/commits\/[0-9a-f]{40}\/pulls/);
+    assert.equal(start().error, null, 'both landed, so a lane is free');
+    assert.equal(reads(fx, /\/commits\/[0-9a-f]{40}\/pulls/) - before, noted ? 0 : 2, 'one read for each returned head no pull request is listed for');
+  }
+});
+
+test('row 238: at a full cap whose live read fails the start stays refused at the cap, and says what was not read', () => {
+  const fx = reviewedUnseen(undefined, undefined, { noted: true });
+  fx.lanes(2);
+  landedBy(fx, TRAIN, [[TASK_PR, TASK_HEAD], [SECOND_PR, SECOND_HEAD]]);
+  const request = fx.github.request.bind(fx.github);
+  fx.github.request = (method, path, body) => (/\/pulls\/\d+$/.test(path) ? { status: 502, json: null } : request(method, path, body));
+  const start = () => run(fx, `assign --issue ${OTHER} --role G0 --assignment g0-o1`).error;
+  const refused = start();
+  assert.equal(refused?.code, 'LANE_CAP', refused?.message);
+  assert.match(refused.message, /every lane is in use \(2 of 2: .* Whether one of them merged or closed since the last pass could not be read \(GH_FAILED\), so run it again if one did\. Nothing was written\.$/);
+  fx.github.request = request;
+  assert.equal(start(), null, 'a plain retry works');
+});

@@ -70,6 +70,25 @@ function workingGates(doc, facts) {
   });
 }
 
+// The chats with live work on a task, over its jobs' views ([{ name, doc }]), each session once: [{ session, frees }];
+// `gatesOf(view)` is workingGates with the programme's facts. `frees` is the slice whose interrupt frees a lane now, or
+// false: a plan at work, or a build at work that has no pull request yet. A lane is a pull request's cycle
+// (programme-state.cjs liveCycles), so interrupting a review, a fix round or a build whose pull request is open frees
+// none, and neither does stopping a chat's turn. The failure it prevents: the governance advice named a chat to pause
+// whose lane stayed held, so the governance gate was refused at the cap (#1808 row 218).
+function workingChats(views, gatesOf) {
+  const chats = new Map();
+  for (const { name, doc } of views) {
+    const { state, assignment, returns } = doc.gate || {};
+    const atWork = ['ASSIGNED', 'ACTIVE'].includes(state) ? assignment?.id : null;
+    const pending = ['OPEN', 'DRAFT'].includes(doc.pr?.state) || doc.private?.fix_round?.assignment === atWork
+      || (returns || []).some(entry => entry.assignment === atWork && isSha(entry.at_head));
+    const frees = assignment?.role === 'G0' || (assignment?.role === 'G1' && !pending) ? name : false;
+    for (const entry of gatesOf(doc)) chats.set(entry.session, chats.get(entry.session) || (atWork && entry.assignment === atWork ? frees : false));
+  }
+  return [...chats].map(([session, frees]) => ({ session, frees }));
+}
+
 // The returned heads no pass has seen, of the G1 entries with no live work known: [{ entry, head }]. Such a
 // head is either an old one, replaced before a pass, or on a pull request no pass has read yet, so a close asks
 // GitHub which (GateChatClose).
@@ -157,4 +176,4 @@ class GateChatClose {
   }
 }
 
-module.exports = Object.freeze({ GateChatClose, finishedGatesOf, unseenReturns, workingGates });
+module.exports = Object.freeze({ GateChatClose, finishedGatesOf, unseenReturns, workingChats, workingGates });

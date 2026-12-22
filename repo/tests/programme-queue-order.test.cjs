@@ -706,7 +706,8 @@ test('show --queue lists every open task by its number with whether it can start
 });
 
 // #1546 row 161: the turn end names the working lane with the highest queue number to pause for governance work,
-// so the cache keeps each working chat's queue number, and a task with none keeps null (never a guess).
+// so the cache keeps each working chat's queue number, and a task with none keeps null (never a guess), with the slice
+// whose interrupt frees a lane (#1808 row 218).
 test('red-first: the cache keeps each working chat with its task\'s queue number', () => {
   const f = fixture([{ issue: 2 }, { issue: 3, lifecycle: 'ACTIVE' }, { issue: 4, lifecycle: 'ACTIVE', order: 0 }, { issue: 5, lifecycle: 'ACTIVE', order: 0, urgent: true }]);
   const bind = (issue, n) => f.mutate(issue, doc => ({ gate: { ...doc.gate, role: 'G1', state: 'ACTIVE', assignment: { id: `g1-${issue}-x`, role: 'G1' } },
@@ -717,7 +718,7 @@ test('red-first: the cache keeps each working chat with its task\'s queue number
   const { error, dir } = f.command(['attention'], { writer: null });
   assert.equal(error, undefined, error?.message);
   const cache = attentionCache.readCache(f.binding.repository, { attentionDir: path.join(dir, 'attention'), now: () => new Date(epoch).toISOString() });
-  assert.deepEqual(cache.lanes.working.map(({ issue, queue }) => [issue, queue]), [[3, 2], [4, null], [5, 0]], cache.lanes_unknown);
+  assert.deepEqual(cache.lanes.working.map(({ issue, queue, frees }) => [issue, queue, frees]), [[3, 2, 'main'], [4, null, 'main'], [5, 0, 'main']], cache.lanes_unknown);
 });
 
 // #1808 rows 184 and 192 (INT-TK1808-4, -8): queue 0 is for urgent work (CI speed work, dependency updates).

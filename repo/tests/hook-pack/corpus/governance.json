@@ -12228,7 +12228,93 @@
     {"id": "GOV.owed-check-names-a-paused-lane-until-resumed", "source": "PR 2186 G2 L3 on #1546: nothing remembered a lane paused for governance work, so nothing said to start it again", "hosts": ["claude"], "event": "Stop", "payload": {"stop_hook_active": false}, "kind": "hostile", "fixture": {"repo": {"governance": "enabled", "name": "owed"}, "transcript": [{"type": "assistant", "timestamp": "{now}", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_owed_1", "name": "Bash", "input": {"command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"}}]}}], "attention_net": [], "governance_parts": {"owed": [{"label": "Dependabot auto-merge", "who": "your controller fixes this: task #41"}], "paused": [{"issue": 5, "for": 41, "because": "governance goes first"}]}, "lanes": {"in_use": 2, "picks": [6], "builds": [5, 8], "working": [{"issue": 5, "session": "fixture-chat-a", "queue": 7}, {"issue": 8, "session": "fixture-chat-b", "queue": 3}], "live": 2}}, "expect": {"decision": "deny", "context_contains": ["Lanes paused for governance work", "for #41 (governance goes first)"], "context_excludes": ["Governance work waits for a lane"]}, "note": "Lane #5 is paused for #41 with its reason: the stop names it, and no second lane is named to pause for the same task.", "status": "pass"},
     {
       "id": "GOV.owed-check-pauses-the-highest-queue-lane-for-governance",
-      "source": "#1546 row 161 (G2 round 1 on PR 2186 (M3)): with every lane in use, governance work waited behind the queue",
+      "source": "#1546 row 161 (G2 round 1 on PR 2186 (M3)): with every lane in use, governance work waited behind the queue; #1808 row 218 (PR 2269 G2 L3): the lane of a paused chat stayed held",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [],
+        "governance_parts": {
+          "owed": [
+            {
+              "label": "Dependabot auto-merge",
+              "who": "your controller fixes this: task #41"
+            }
+          ]
+        },
+        "lanes": {
+          "in_use": 3,
+          "picks": [
+            6
+          ],
+          "builds": [
+            5,
+            8
+          ],
+          "working": [
+            {
+              "issue": 5,
+              "session": "fixture-chat-a",
+              "queue": 7,
+              "frees": "main"
+            },
+            {
+              "issue": 8,
+              "session": "fixture-chat-b",
+              "queue": 3,
+              "frees": "main"
+            },
+            {
+              "issue": 12,
+              "session": "fixture-chat-c",
+              "queue": 9,
+              "frees": false
+            }
+          ],
+          "live": 3
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "Governance work waits for a lane",
+          "every lane is in use (3 lanes in use, cap 3) while governance waits on #41: interrupt #5's gate on slice main, the one with the highest queue number (7) whose lane an interrupt frees"
+        ]
+      },
+      "note": "Plans or builds with no pull request yet run on #5 (queue number 7) and #8 (3), and #12 (9) is a pull request's lane: the interrupt of #5 is named, as only that frees a lane for #41.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-says-no-chat-frees-a-lane-for-governance",
+      "source": "#1808 row 218 (PR 2269 G2 L3): with every lane held by a pull request the stop named a chat to pause whose lane stayed held",
       "hosts": [
         "claude"
       ],
@@ -12275,20 +12361,13 @@
           "picks": [
             6
           ],
-          "builds": [
-            5,
-            8
-          ],
+          "builds": [],
           "working": [
             {
               "issue": 5,
               "session": "fixture-chat-a",
-              "queue": 7
-            },
-            {
-              "issue": 8,
-              "session": "fixture-chat-b",
-              "queue": 3
+              "queue": 7,
+              "frees": false
             }
           ],
           "live": 2
@@ -12298,10 +12377,14 @@
         "decision": "deny",
         "context_contains": [
           "Governance work waits for a lane",
-          "every lane is in use (2 lanes in use, cap 2) while governance waits on #41: pause #5's chat, the working lane with the highest queue number (7)"
+          "no chat at work holds a plan or a build with no pull request yet, so no pause or interrupt of one frees a lane. #41's gate starts once a pull request that holds a lane merges or closes, or the owner raises the cap"
+        ],
+        "context_excludes": [
+          "pause #5's chat",
+          "interrupt #5's gate"
         ]
       },
-      "note": "Both lanes work (#5 at queue number 7, #8 at 3): the lane with the higher number, #5, is named to pause for #41.",
+      "note": "Both lanes are pull requests' cycles, one with a chat at work: no chat is named, and the stop says what does free a lane for #41.",
       "status": "pass"
     }
   ]

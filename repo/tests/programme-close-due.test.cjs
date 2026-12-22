@@ -623,7 +623,7 @@ test('red-first (#1808, INT-TK421-1727): closing the old assignment of a chat bo
   const working = () => attentionCache.readCache('acme/app', { attentionDir: b.fx.attentionDir }).lanes.working;
   assert.deepEqual(working(), []);
   b.bind('g1-30-b', chat);
-  assert.deepEqual(working(), [{ issue: 30, session: attentionCache.gateSessionHash(chat), queue: null }], 'the turn end knows at once that it works on');
+  assert.deepEqual(working(), [{ issue: 30, session: attentionCache.gateSessionHash(chat), queue: null, frees: 'main' }], 'the turn end knows at once that it works on');
   const out = b.close('g1-30-a');
   assert.equal(b.push(chat), null, 'the builder still pushes');
   assert.equal(out.gate_chats, 'released 0; 1 kept open (works on under g1-30-b)');
@@ -777,7 +777,7 @@ test('red-first (#1808 M1): a finished chat is asked for though its last returne
   // What this computer's turn end reads names the chats at work, and the answer to the close agrees.
   assert.equal(fx.run(['attention'], { writer: false }).error, null);
   const working = () => attentionCache.readCache('acme/app', { attentionDir: fx.attentionDir }).lanes?.working;
-  assert.deepEqual(working(), [3, 4].map(n => ({ issue: 29 + n, session: attentionCache.gateSessionHash(localId(n)), queue: null })));
+  assert.deepEqual(working(), [3, 4].map(n => ({ issue: 29 + n, session: attentionCache.gateSessionHash(localId(n)), queue: null, frees: false })));
   const closed = fx.run(['gate-session', '--issue', '30', '--assignment', 'g1-a', '--closed']);
   assert.equal(closed.error, null, closed.error?.message);
   assert.equal(closed.result.gate_chats, 'released 0');

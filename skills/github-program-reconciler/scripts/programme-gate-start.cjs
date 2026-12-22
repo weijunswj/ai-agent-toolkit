@@ -115,6 +115,29 @@ function noteQueueSkip(doc, assignment, queueSkip) {
   return { ...doc, private: { ...doc.private, gate_sessions: sessions.map(entry => (entry.assignment === assignment ? { ...entry, reason: `started ahead of the queue: ${queueSkip}` } : entry)) } };
 }
 
+// The lane count of a start that would run past the cap `live`, or null when it may start: { docs, board, cycles, unread }.
+// `next` turns task `issue`'s document into the one the start would write, `count(docs)` gives { board, cycles } and
+// `liveDocs(docs, cycles)` the documents with each cycle's pull request read live. That read comes before any refusal,
+// so one merged or closed since the last pass holds no lane (#1808 row 238); where it fails, the last pass's count
+// stands and `unread` says so.
+function pastLaneCap({ docs, issue, next, live, count, liveDocs }) {
+  const over = map => {
+    let after;
+    // A start its own write would refuse is left to that write, which names the real reason.
+    try { after = next(map.get(issue) || null); } catch (error) { if (error.code) return null; throw error; }
+    if (!after) return null;
+    const now = count(map);
+    const total = count(new Map(map).set(issue, after)).cycles.length;
+    return total <= now.cycles.length || total <= live ? null : { docs: map, ...now, unread: '' };
+  };
+  const full = over(docs);
+  if (!full) return null;
+  try { return over(liveDocs(docs, full.cycles)); } catch (error) {
+    if (!error.code) throw error;
+    return { ...full, unread: ` Whether one of them merged or closed since the last pass could not be read (${error.code}), so run it again if one did.` };
+  }
+}
+
 // Where the next free lane goes, as the LANE_CAP refusal says it: `row` is state.lanePickRow, the lowest queue
 // number that can start, by its number alone (INT-TK1808-10), or null.
 function nextLaneText(row) {
@@ -122,4 +145,4 @@ function nextLaneText(row) {
   return ` When a lane frees, it goes to ${row.more ? `another conflict-free slice of #${row.outcome.issue} beside its running one, if it has one` : `#${row.outcome.issue}`} (queue ${row.number}).`;
 }
 
-module.exports = Object.freeze({ SUCCESSOR_STATES, assignCommand, reopenCommand, refuseAssign, refuseNewBuild, checkQueueSkip, refuseOutOfOrder, noteQueueSkip, nextLaneText });
+module.exports = Object.freeze({ SUCCESSOR_STATES, assignCommand, reopenCommand, refuseAssign, refuseNewBuild, checkQueueSkip, refuseOutOfOrder, noteQueueSkip, pastLaneCap, nextLaneText });

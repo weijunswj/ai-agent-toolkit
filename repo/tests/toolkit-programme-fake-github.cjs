@@ -46,6 +46,8 @@ class FakeGitHub {
     this.storePulls = [];
     // GitHub's commit-to-PR list (`commits/<sha>/pulls`): commit SHA -> PR numbers, set by a test.
     this.commitPulls = new Map();
+    // A pull request's own commits (`pulls/<n>/commits`): PR number -> commit SHAs, its head alone unless a test sets more.
+    this.pullCommits = new Map();
     this.issuePrLinks = new Map();
     this.commits = 0;
     this.snapshots = new Map();
@@ -242,17 +244,23 @@ class FakeGitHub {
       return ok(200, rows.slice((page-1)*100,page*100));
     }
     if ((match = /^commits\/([0-9a-f]{40})\/pulls$/.exec(rest)) && method === 'GET') {
-      // On GitHub: the merged PR that brought the commit to the default branch, else the open PRs holding it.
+      // On GitHub: the merged PR that brought the commit to the default branch, else the open PRs holding it, each with
+      // GitHub's test merge as its merge commit while it is open.
       return ok(200, (this.commitPulls.get(match[1]) || []).map(number => {
         const pr = this.prs.get(number);
-        return { number, state: pr?.merged || pr?.state === 'CLOSED' ? 'closed' : 'open', ...(pr ? { body: pr.body, head: { ref: pr.branch || '', sha: pr.head }, base: { ref: pr.base || 'main' } } : {}) };
+        return { number, state: pr?.merged || pr?.state === 'CLOSED' ? 'closed' : 'open', ...(pr ? { body: pr.body, merged_at: pr.mergedAt || null, merge_commit_sha: pr.merged ? pr.head : 'f'.repeat(40), user: { login: pr.author || this.login },
+          head: { ref: pr.branch || '', sha: pr.head }, base: { ref: pr.base || 'main', repo: { full_name: this.repository } } } : {}) };
       }));
     }
     if ((match = /^pulls\/(\d+)$/.exec(rest)) && method === 'GET') {
       const pr=this.prs.get(Number(match[1]));
       return pr ? ok(200,{number:pr.number,title:pr.title || '',body:pr.body,state:pr.merged || pr.state==='CLOSED' ? 'closed':'open',
         closed_at:pr.closedAt || pr.mergedAt || null,merged_at:pr.mergedAt,merge_commit_sha:pr.merged ? pr.head:null,
-        user:{login:pr.author || this.login},head:{ref:pr.branch || '',repo:pr.headRepository===null ? null : {full_name:pr.headRepository || this.repository}}}) : ok(404,{});
+        user:{login:pr.author || this.login},head:{ref:pr.branch || '',sha:pr.head,repo:pr.headRepository===null ? null : {full_name:pr.headRepository || this.repository}},base:{ref:pr.base || 'main',repo:{full_name:this.repository}}}) : ok(404,{});
+    }
+    if ((match = /^pulls\/(\d+)\/commits$/.exec(rest)) && method === 'GET') {
+      const pr = this.prs.get(Number(match[1]));
+      return pr ? ok(200, (this.pullCommits.get(pr.number) || [pr.head]).map(sha => ({ sha }))) : ok(404, {});
     }
     if (rest === 'issues/comments' && method === 'GET') {
       const size = Number(params.get('per_page') || 30);

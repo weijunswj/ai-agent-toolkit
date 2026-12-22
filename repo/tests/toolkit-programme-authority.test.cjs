@@ -622,6 +622,8 @@ test('a G2 return made on a merge train PR is consumed on the task whose PR the 
     const pr = (number, { head, state = 'MERGED', mergedAt = CARRIED_AT, body = '' }) => github.addPr(number, { head, body, contexts: [green('validate')], branch: `feature-${number}`,
       ...(state === 'MERGED' ? { state: 'MERGED', merged: true, mergedAt } : { state }) });
     const lookups = () => github.calls.filter(call => /\/commits\/[0-9a-f]{40}\/pulls\b/.test(call.path)).length;
+    // Whether a train's comments, where its verdict is, were read.
+    const trainRead = () => github.calls.some(call => call.path.includes(`/issues/${TRAIN}/comments`));
     const record = (role, atHead) => {
       const assignment = role === 'G2' ? 'g2-train-1872' : 'g1-1466-r1';
       run(['assign', '--issue', '423', '--role', role, '--assignment', assignment]);
@@ -640,7 +642,7 @@ test('a G2 return made on a merge train PR is consumed on the task whose PR the 
       assert.throws(() => consume(), error => error.code === code && check(error.message), `refused ${code}`);
       assert.deepEqual([doc().revision, doc().gate.state], [revision, 'SUBMITTED'], 'nothing was written');
     };
-    return { github, run, pr, lookups, record, consume, doc, refused };
+    return { github, run, pr, lookups, trainRead, record, consume, doc, refused };
   };
   // The #1466 train: PR 1872 merged at b4cde26, its members merged a second after it, the owner's PASS on it.
   const merged1466 = (w, { memberAt = CARRIED_AT, memberState = 'MERGED', rows = MEMBERS, body = trainBody(rows), trainHead = TRAIN_HEAD, word = 'PASS', association = 'OWNER' } = {}) => {
@@ -815,7 +817,7 @@ test('a G2 return made on a merge train PR is consumed on the task whose PR the 
     assert.equal(w.lookups(), 0, 'no commit-to-PR read');
   });
 
-  await t.test('T10 a merged task PR holds the verdict for the head: accepted from it, the commit lookup is never read', () => {
+  await t.test('T10 a merged task PR holds the verdict for the head: accepted from it, no train\'s verdict is read', () => {
     const w = world({ prs: [[MEMBER, 'MERGED'], [SIBLING, 'MERGED']] });
     merged1466(w);
     w.pr(SIBLING, { head: sha('7e8f9a0'), mergedAt: '2026-12-01T00:00:00.000Z' });
@@ -823,7 +825,7 @@ test('a G2 return made on a merge train PR is consumed on the task whose PR the 
     w.record('G2', TRAIN_HEAD);
     assert.equal(w.consume().outcome, 'WRITTEN');
     assert.equal(w.doc().private.gate_history.at(-1).pr, SIBLING);
-    assert.equal(w.lookups(), 0);
+    assert.deepEqual([w.lookups(), w.trainRead()], [1, false], 'one read says which pull request the head is on');
   });
 
   await t.test('T11 the commit lookup fails: GH_FAILED, nothing written, no fallback', () => {
@@ -855,12 +857,12 @@ test('a G2 return made on a merge train PR is consumed on the task whose PR the 
     w.refused('GH_FAILED', message => message.includes('422'));
   });
 
-  await t.test('T15 a task with no PR at all never reads the commit lookup', () => {
+  await t.test('T15 a task with no PR at all: a train whose members are not its own is not counted', () => {
     const w = world({ tracked: null, prs: [] });
     merged1466(w);
     w.record('G2', TRAIN_HEAD);
     w.refused('EVIDENCE_MISSING');
-    assert.equal(w.lookups(), 0);
+    assert.deepEqual([w.lookups(), w.trainRead()], [1, false]);
   });
 
   await t.test('T16 the commit lookup also names a task PR already checked: it is not read again as a train, and the refusal names each PR once', () => {
@@ -879,7 +881,7 @@ test('a G2 return made on a merge train PR is consumed on the task whose PR the 
     const revision = w.doc().revision;
     assert.throws(() => w.consume(id), { code: 'EVIDENCE_STALE' });
     assert.equal(w.doc().revision, revision, 'nothing was written');
-    assert.equal(w.lookups(), 0);
+    assert.equal(w.trainRead(), false);
   });
 
   await t.test('T13 the member the train carried is stored CLOSED on the task: not counted', () => {

@@ -235,8 +235,8 @@ test('S-9 a held owner-wait landing: the slot picks name the free lane\'s task o
 // #1546 row 161 (owner, 18 December 2026, INT-TK421-1768): governance setup goes first. A task the governance
 // table filed for the controller has no queue number, so the pick order never reached it and SQAG's
 // governance row waited. It now takes the next lane and build slot before any queue pick, and with every
-// lane in use the lane with the highest queue number pauses for it. Red on main: the slots named #6, #9, #11
-// only, and nothing was said with every lane in use.
+// lane in use a plan, or a build with no pull request yet, gives its lane to it. Red on main: the slots named #6, #9,
+// #11 only, and nothing was said with every lane in use.
 const governanceOwes = (fx, who = 'your controller, task #41') => fx.net([]) && require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-parts.cjs'))
   .recordOwed({ userHome: fx.home, testOnly: true }, 'repo-id-owed', [{ label: '1.5 Branch protection and rulesets', who }], { repository: fx.repository, now: new Date(NOW - 2 * HOUR) });
 
@@ -257,23 +257,38 @@ test('red-first: S-gov-1 a task a governance row waits on takes the next build s
   }
 });
 
-test('red-first: S-gov-2 with every lane in use, the lane with the highest queue number pauses for the governance task', t => {
+// #1808 row 218 (PR 2269 G2 L3): a lane is a pull request's cycle, so stopping a chat frees none. Red before: it said
+// "pause #9's chat", whose lane stayed held, and nothing at all with no chat at work.
+test('red-first: S-gov-2 with every lane in use, the freeing gate with the highest queue number is named to interrupt for the governance task', t => {
   const fx = slotsCase(t, { prs: [21, 22], builds: [] });
   fx.deps.liveLanes = () => 2;
-  fx.lanes.working = [{ issue: 6, session: cache.gateSessionHash('a'), queue: 3 }, { issue: 9, session: cache.gateSessionHash('b'), queue: 7 }];
+  const chat = (issue, session, queue, frees) => ({ issue, session: cache.gateSessionHash(session), queue, ...(frees === undefined ? {} : { frees }) });
+  // #11 has the highest number, but its lane is an open pull request's.
+  fx.lanes.working = [chat(6, 'a', 3, 'main'), chat(9, 'b', 7, 'docs'), chat(11, 'c', 12, false)];
   governanceOwes(fx);
   const result = fx.run();
   assert.equal(result.outcome, 'BLOCK', JSON.stringify(result));
   const pause = sectionOf(result, 'Governance work waits for a lane');
-  assert.match(pause, /^Governance work waits for a lane \(1\):\n- every lane is in use \(2 lanes in use, cap 2\) while governance waits on #41: pause #9's chat, the working lane with the highest queue number \(7\), start #41's gate in its lane, and resume the paused chat once #41's gate is done\n/);
-  assert.match(pause, /stop the turn of the chat named \(it keeps its context; never archive or close it\)/);
+  assert.match(pause, /^Governance work waits for a lane \(1\):\n- every lane is in use \(2 lanes in use, cap 2\) while governance waits on #41: interrupt #9's gate on slice docs, the one with the highest queue number \(7\) whose lane an interrupt frees, start #41's gate in its lane, and assign the interrupted gate again once #41's gate is done\n/);
+  assert.match(pause, /stop its chat's turn \(it keeps its context; never archive or close it[^)]*\), then interrupt the gate, which is what frees its lane \(node "[^"]+programme\.cjs" interrupt --issue <n> --slice <name> --reason "governance goes first"\)/);
   assert.equal(slotsOf(result), '', 'no lane is free for a new start');
-  // A working lane with no queue number here: the highest is not guessed.
-  const unknown = slotsCase(t, { prs: [21, 22], builds: [] });
-  unknown.deps.liveLanes = () => 2;
-  unknown.lanes.working = [{ issue: 6, session: cache.gateSessionHash('a'), queue: 3 }, { issue: 9, session: cache.gateSessionHash('b'), queue: null }];
-  governanceOwes(unknown);
-  assert.match(sectionOf(unknown.run(), 'Governance work waits for a lane'), /pause the chat of the working lane with the highest queue number \(not every working lane has its queue number here, so show --queue names it\)/);
+  const adviceFor = working => {
+    const full = slotsCase(t, { prs: [21, 22], builds: [] });
+    full.deps.liveLanes = () => 2;
+    full.lanes.working = working;
+    governanceOwes(full);
+    return sectionOf(full.run(), 'Governance work waits for a lane');
+  };
+  // A freeing gate with no queue number here, or a chat an older cache says nothing more about: none is guessed.
+  for (const working of [[chat(6, 'a', 3, 'main'), chat(9, 'b', null, 'main')], [chat(6, 'a', 3, 'main'), chat(9, 'b', 7)]]) {
+    assert.match(adviceFor(working), /interrupt the plan, or build with no pull request yet, that has the highest queue number \(not every working gate's lane or queue number is known here, so show --queue names it\)/);
+  }
+  // Every lane is a pull request's, with chats at work on them or none: no pause is named, and what frees a lane is.
+  for (const working of [[chat(6, 'a', 3, false), chat(9, 'b', null, false)], []]) {
+    const none = adviceFor(working);
+    assert.match(none, /\n- every lane is in use \(2 lanes in use, cap 2\) while governance waits on #41: no chat at work holds a plan or a build with no pull request yet, so no pause or interrupt of one frees a lane\. #41's gate starts once a pull request that holds a lane merges or closes, or the owner raises the cap \(toolkit governance, Live lanes\)\n/);
+    assert.doesNotMatch(none, /#6|#9/);
+  }
   // Lanes free under the cap: no lane is full, so nothing pauses.
   const free = slotsCase(t, { prs: [21, 22], builds: [] });
   free.lanes.working = fx.lanes.working;
@@ -310,7 +325,7 @@ test('red-first: S-gov-3 a task closed since the last governance table is no lon
 test('red-first: S-gov-4 a paused lane is kept with its reason and named at turn end until it is resumed, and no second lane is paused for the same task', t => {
   const fx = slotsCase(t, { prs: [21, 22], builds: [] });
   fx.deps.liveLanes = () => 2;
-  fx.lanes.working = [{ issue: 6, session: cache.gateSessionHash('a'), queue: 3 }, { issue: 9, session: cache.gateSessionHash('b'), queue: 7 }];
+  fx.lanes.working = [{ issue: 6, session: cache.gateSessionHash('a'), queue: 3, frees: 'main' }, { issue: 9, session: cache.gateSessionHash('b'), queue: 7, frees: 'main' }];
   governanceOwes(fx);
   fx.github.addIssue(41);
   const said = { out: '', err: '' };
@@ -332,7 +347,7 @@ test('red-first: S-gov-4 a paused lane is kept with its reason and named at turn
   const named = fx.run();
   assert.equal(named.outcome, 'BLOCK');
   assert.match(sectionOf(named, 'Lanes paused for governance work'), /^Lanes paused for governance work \(1\):\n- #9 has been paused since 2026-11-23T11:00Z for #41 \(governance goes first\)\n/);
-  assert.match(sectionOf(named, 'Lanes paused for governance work'), /send each paused chat a message to carry on[^\n]* resume <issue>/);
+  assert.match(sectionOf(named, 'Lanes paused for governance work'), /assign each paused task's interrupted gate again under a new assignment, record it with the same chat, send each paused chat a message to carry on[^\n]* resume <issue>/);
   assert.equal(sectionOf(named, 'Governance work waits for a lane'), '', 'one lane is paused for it already');
   // Its governance task is done: a new stop says to resume it, and it stays until the resume is recorded.
   fx.github.issues.get(41).state = 'closed';

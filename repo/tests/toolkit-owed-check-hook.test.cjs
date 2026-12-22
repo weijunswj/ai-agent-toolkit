@@ -2068,17 +2068,18 @@ test('O-48b the cache lanes part holds numbers only and is refused whole when ma
   assert.deepEqual(write(held), [{ ...held, builds: null, blocked: null, working: null }, null]);
   assert.deepEqual(write({ ...good, held: null }), [{ ...good, held: null, builds: null, blocked: null, working: null }, null]);
   // The chats at work: a task and a session hash each, once, never a session's own ID, with the task's queue
-  // number (none written reads as null, not known).
+  // number and the slice whose interrupt frees a lane, false for none (neither written reads as null, not known).
   const chat = { issue: 3, session: cache.gateSessionHash('a') };
-  assert.deepEqual(write({ ...good, working: [chat] }), [{ ...good, held: null, builds: null, blocked: null, working: [{ ...chat, queue: null }] }, null]);
-  assert.deepEqual(write({ ...good, working: [{ ...chat, queue: 4 }] }), [{ ...good, held: null, builds: null, blocked: null, working: [{ ...chat, queue: 4 }] }, null]);
+  assert.deepEqual(write({ ...good, working: [chat] }), [{ ...good, held: null, builds: null, blocked: null, working: [{ ...chat, queue: null, frees: null }] }, null]);
+  for (const frees of ['main', 'slice-b', false]) assert.deepEqual(write({ ...good, working: [{ ...chat, frees }] }), [{ ...good, held: null, builds: null, blocked: null, working: [{ ...chat, queue: null, frees }] }, null]);
+  assert.deepEqual(write({ ...good, working: [{ ...chat, queue: 4 }] }), [{ ...good, held: null, builds: null, blocked: null, working: [{ ...chat, queue: 4, frees: null }] }, null]);
   // Queue 0 is urgent work (#1808 row 184), a number like any other.
-  assert.deepEqual(write({ ...good, working: [{ ...chat, queue: 0 }] }), [{ ...good, held: null, builds: null, blocked: null, working: [{ ...chat, queue: 0 }] }, null]);
+  assert.deepEqual(write({ ...good, working: [{ ...chat, queue: 0 }] }), [{ ...good, held: null, builds: null, blocked: null, working: [{ ...chat, queue: 0, frees: null }] }, null]);
   // The tasks another task blocks: issue and pull request numbers only, each task once, with what it waits for.
   const waits = { issue: 9, pr: 60, on: [6] };
   assert.deepEqual(write({ ...good, blocked: [waits] }), [{ ...good, held: null, builds: null, blocked: [waits], working: null }, null]);
   for (const bad of [waits, [waits, waits], [{ ...waits, issue: 'x' }], [{ ...waits, pr: '60' }], [{ ...waits, on: ['free text'] }], [{ ...waits, on: 6 }]]) assert.deepEqual(write({ ...good, blocked: bad }), [null, 'MALFORMED'], JSON.stringify(bad));
-  for (const bad of [chat, [chat, chat], [{ ...chat, session: CHILD(1) }], [{ session: chat.session }], [{ ...chat, queue: -1 }], [{ ...chat, queue: '4' }]]) assert.deepEqual(write({ ...good, working: bad }), [null, 'MALFORMED'], JSON.stringify(bad));
+  for (const bad of [chat, [chat, chat], [{ ...chat, session: CHILD(1) }], [{ session: chat.session }], [{ ...chat, queue: -1 }], [{ ...chat, queue: '4' }], [{ ...chat, frees: true }], [{ ...chat, frees: 'free text' }]]) assert.deepEqual(write({ ...good, working: bad }), [null, 'MALFORMED'], JSON.stringify(bad));
   // The held list is issue numbers only, lowest first, each once, at most LANES_HELD_LIMIT.
   for (const bad of [[9, 3], [3, 3], ['3'], [0], 3, Array.from({ length: cache.LANES_HELD_LIMIT + 1 }, (_, i) => i + 1)]) {
     assert.deepEqual(write({ ...good, held: bad }), [null, 'MALFORMED'], JSON.stringify(bad));

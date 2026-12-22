@@ -758,6 +758,84 @@ test('red-first (row 180): a returned build whose open pull request no pass reco
   assert.equal(fx.assign('G0', 'g0-last', { issue: BUILDS[0], extra: ['--queue-skip', 'INT-TEST-8'] }).error, null, 'a merged pull request frees its lane');
 });
 
+// #1808 row 225 (PR 2269 G2 M2): only a G1 or G2 return of the job's current assignment is a returned build. Red before
+// this fix: a plan that returned at a head held a lane as "#425 build at ddddddd" until its return was consumed, and a new
+// plan on a task whose last build had merged at a head no pass kept counted that old build again, so the start was refused
+// with "every lane is in use (1 of 2: #424 G0)".
+const cyclesOf = fx => {
+  const docs = new Map(fx.parent().outcomes.map(outcome => [outcome.issue, fx.child(outcome.issue)]));
+  return state.liveCycles(fx.parent(), docs, new state.BoardFactsReader({ store: fx.store, now: new Date(fx.github.clock).toISOString() }).facts(fx.parent(), docs)).map(state.cycleText);
+};
+const skipQueue = { extra: ['--queue-skip', 'INT-TEST-8'] };
+test('red-first (row 225): a plan that returned at a head holds no lane', () => {
+  const fx = fixture();
+  fx.lanes(2);
+  assert.equal(fx.assign('G0', 'g0-a').error, null);
+  assert.equal(fx.assign('G0', 'g0-plan', { issue: OTHER, ...skipQueue }).error, null);
+  assert.deepEqual(cyclesOf(fx), [`#${TASK} G0`, `#${OTHER} G0`], 'both plans at work');
+  fx.store.mutate('child', OTHER, { writer: controller, parentDoc: fx.parent(), change: doc => state.recordReturn(doc, { returnId: 'g0-plan-r1', assignment: 'g0-plan', atHead: 'd'.repeat(40) }) });
+  assert.deepEqual(cyclesOf(fx), [`#${TASK} G0`]);
+  assert.equal(fx.assign('G0', 'g0-new', { issue: BUILDS[0], ...skipQueue }).error, null, 'its lane takes the next plan');
+});
+
+test('red-first (row 225): a new plan on a task whose last build merged at a head no pass kept is one cycle', () => {
+  const fx = fixture();
+  fx.lanes(2);
+  fx.github.addPr(140, { head: HEAD, contexts: GREEN, branch: 'task/425', body: `Refs #${OTHER}` });
+  fx.setGate(OTHER, { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-done', role: 'G1' } });
+  fx.store.mutate('child', OTHER, { writer: controller, parentDoc: fx.parent(), change: doc => state.recordReturn(doc, { returnId: 'g1-done-r1', assignment: 'g1-done', atHead: HEAD }) });
+  assert.equal(fx.assign('G0', 'g0-a').error, null);
+  assert.equal(fx.assign('G2', 'g2-review', { issue: OTHER, extra: ['--supersede', '--reason', 'the build returned'] }).error, null);
+  fx.store.mutate('child', OTHER, { writer: controller, parentDoc: fx.parent(), change: doc => state.recordReturn(doc, { returnId: 'g2-review-r1', assignment: 'g2-review', atHead: HEAD }) });
+  assert.deepEqual(cyclesOf(fx), [`#${TASK} G0`, `#${OTHER} build at ccccccc`], 'the returned review keeps the build\'s lane');
+  // Merged at a head the merge-time bump made; the reviewed head is on no list the task keeps.
+  fx.setGate(OTHER, { state: 'RETIRED', returns: fx.child(OTHER).gate.returns.map(entry => ({ ...entry, consumed: true, verdict: 'ACCEPT' })) },
+    { pr: { ...fx.child(OTHER).pr, number: 140, state: 'MERGED', head: 'd'.repeat(40) }, prs: [{ number: 140, state: 'MERGED', merge_sha: null }] });
+  assert.deepEqual(cyclesOf(fx), [`#${TASK} G0`]);
+  assert.equal(fx.assign('G0', 'g0-next', { issue: OTHER, ...skipQueue }).error, null, 'one cycle in use of two');
+  assert.deepEqual(cyclesOf(fx), [`#${TASK} G0`, `#${OTHER} G0`]);
+});
+
+// #1808 row 218 (PR 2269 G2 L3): the gate the governance advice names (the cache's `frees`) is one whose interrupt lets
+// the next gate start at the cap, and no other gate's does. Red before this fix: the cache said nothing of it.
+test('red-first (row 218): at a full cap the interrupt of a gate marked as freeing a lane lets the next gate start; of one on an open pull request it does not', () => {
+  const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+  const chat = n => `local_00000000-0000-4000-8000-00000000000${n}`;
+  const fx = fixture();
+  fx.lanes(3);
+  const [governed, building] = BUILDS;
+  const launch = (role, issue, n) => {
+    const run = fx.assign(role, `gate-${n}`, { issue, ...skipQueue });
+    assert.equal(run.error, null, run.error?.message);
+    assert.equal(fx.run(['gate-session', '--issue', String(issue), '--assignment', `gate-${n}`, '--host', 'claude-code', '--host-session', chat(n)]).error, null);
+  };
+  assert.equal(fx.run(['attention'], { as: [] }).error, null);
+  launch('G0', TASK, 1);
+  launch('G1', OTHER, 2);
+  launch('G1', building, 3);
+  // The builder of #${OTHER} opened its pull request, and a pass has recorded it.
+  fx.github.addPr(140, { head: HEAD, contexts: GREEN, branch: 'task/425', body: `Refs #${OTHER}` });
+  fx.setGate(OTHER, {}, { pr: { ...fx.child(OTHER).pr, number: 140, state: 'OPEN', head: HEAD }, prs: [{ number: 140, state: 'OPEN', merge_sha: null }] });
+  assert.equal(fx.run(['attention'], { as: [] }).error, null);
+  const working = () => cache.readCache(REPOSITORY, { attentionDir: fx.attentionDir }).lanes.working.map(({ issue, frees }) => [issue, frees]).sort((a, b) => a[0] - b[0]);
+  assert.deepEqual(working(), [[TASK, 'main'], [OTHER, false], [building, 'main']]);
+  const start = id => fx.assign('G0', id, { issue: governed, ...skipQueue });
+  const stop = issue => assert.equal(fx.run(['interrupt', '--issue', String(issue), '--slice', 'main', '--reason', 'governance goes first']).error, null);
+  fx.refuses(start('g0-gov'), 'LANE_CAP', 'every lane is in use');
+  stop(OTHER);
+  fx.refuses(start('g0-gov'), 'LANE_CAP', 'its open pull request still holds the lane');
+  stop(building);
+  assert.deepEqual(working().map(([issue]) => issue), [TASK], 'the interrupt patches the cache at once');
+  assert.equal(start('g0-gov').error, null, 'the freed lane takes the governance gate');
+  // Later the same chat goes on under a new assignment.
+  stop(TASK);
+  const again = fx.assign('G1', 'gate-4', { issue: building, ...skipQueue });
+  assert.equal(again.error, null, again.error?.message);
+  const resumed = fx.run(['gate-session', '--issue', String(building), '--assignment', 'gate-4', '--host', 'claude-code', '--host-session', chat(3)]);
+  assert.equal(resumed.error, null, resumed.error?.message);
+  assert.deepEqual(working(), [[building, 'main']]);
+});
+
 // #1808 row 180: a pull request two tasks track is one cycle, and a plan beside a task's open pull request is a cycle of
 // its own. Red on main: no gate chat works, so nothing counted.
 test('red-first (row 180): a pull request two tasks track is one lane; a plan beside an open pull request is another', () => {
