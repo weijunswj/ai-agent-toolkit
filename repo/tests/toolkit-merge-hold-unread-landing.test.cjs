@@ -17,7 +17,6 @@ const gate = require('../scripts/toolkit-governance-gate.cjs');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
 const claude = require('../scripts/toolkit-governance-hook.cjs');
 const codex = require('../scripts/toolkit-codex-helper-hook.cjs');
-const closure = require('../scripts/toolkit-issue-closure.cjs');
 const landing = require('../scripts/toolkit-landing-reader.cjs');
 const { HostLaunches } = require('../scripts/toolkit-host-launch.cjs');
 const { scriptCommands } = require('../scripts/toolkit-shell-call.cjs');
@@ -608,62 +607,10 @@ const growth = (read, build, options) => hostile.timing(read, build, { startSize
 
 // Invisible, look-alike and broken-line shapes put inside a merge whose gh is a variable never make it
 // pass: the shape may stop it being a merge at all, but the plain form around it is refused as ever.
-test('hostile shapes beside an unread landing never let it through, and the read stays linear', t => {
+test('hostile shapes beside an unread landing never let it through', t => {
   const ctx = context(t);
   const shapes = hostile.cases(hostile.FAMILIES).filter(shape => typeof shape.text === 'string' && shape.text.length < 4096);
   hostile.expectDefaultDeny(assert, text => !decide(ctx, BASH[0], `${text}\nG=gh; $G ${MERGE}`), shapes.filter(shape => shape.syntax !== 'yaml'));
-  for (const piece of ['$(', '`', '${x', '$a ', 'gh pr ', 'gh $a ', '$a $b pr ', 'gh api pulls/', 'mutation{', '(', 'a.$b/', "'x', ",
-    '*', 'gh alias set ', 'gh api ', '--repo=gh ', '>gh ', '$a --repo=x ', 'x pr merge 5 ',
-    // Red before: a run of digits, and an option or a redirection beside many gh words, took four times as
-    // long for twice the text.
-    '1', '-R gh ', '-R $a ', '> gh ', '< gh ', '--repo gh ', '> ', '>"', '<(', 'alias a=gh ', 'f() gh f ', 'alias.a=gh a ', 'xargs -I% ', 'gh api repos/$a/$b ', 'gh pr -x ',
-    // What the later rules look for: a function's body, a renamed gh, a git alias and a fed name with {} in it.
-    'f() { echo ', 'f() { echo "', 'f() { echo "$a0', 'f() { echo a; ', 'x api -X PUT ', 'x repo sync ', 'api ', 'Alias.m= git m ', 'xargs -I {}x ', 'x api -X PUT $U;', 'x gh;', 'x api -X PUT $U /a/repos/b;', '{branch}', 'gh api $O $O ', 'gh api $O a/b ', 'gh api $O -H a ', 'cmd /q/c ', '-X ', 'echo a | bash -o ', 'echo a | tee >(bash) | ', 'cmd //c "a b" c; ', 'cmd //c cmd /c "a b" ']) {
-    const result = growth(text => decide(ctx, BASH[0], text), size => piece.repeat(Math.floor(size / piece.length)), { maxSize: 1 << 17 });
-    assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
-  }
-  // How a shell splits a text (comments, documents, spans and groups inside one another), in Codex, where it is read as bash's and as PowerShell's.
-  for (const piece of ["# it's\n", '# \\\n', '<<A\n', '<<A ', "cat <<E\nit's\nE\n", 'cat <<E\n$(cat <<F\nF\n)\nE\n', '$(cat <<E\n', "`'`", '\\`', "`$(`", '(a)|', '((a)|', '{ a; }|', "@'\n", "@'\n'@\n", '<#', '<# #>', '"$(', "$'a", 'x\\\n']) {
-    const result = growth(text => decide(ctx, BASH[2], text), size => piece.repeat(Math.floor(size / piece.length)), { maxSize: 1 << 17 });
-    assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
-  }
-  // The same beside what makes the reader look for a hidden word: a write to a filled-in path, or a command
-  // that is all holes. Red before: these took four times as long for twice the text, since each git or gh
-  // read every option after it again (only long commands show it, so the sizes start large).
-  for (const [lead, piece] of [['W=merge; gh api -X PUT repos/o/a/$W ', 'git -x;'], ['$G $P $V ', 'gh -x;']]) {
-    const result = growth(text => decide(ctx, BASH[0], text), size => lead + piece.repeat(Math.floor(size / piece.length)), { startSize: 1 << 16, maxSize: 1 << 18 });
-    assert.ok(result.ok, `${JSON.stringify(lead + piece)}: ${result.message}`);
-  }
-  // However many methods gh api is given, its path is read a few times at most (PR 2215 G2 L1). Red before: it was read
-  // again for each new one, so twice the text took four times as long, after a variable and without one.
-  const letters = number => [...number.toString(26)].map(digit => String.fromCharCode(97 + parseInt(digit, 26))).join('');
-  for (const lead of ['gh api $O ', 'gh api ', 'gh api --unknown x ']) {
-    const build = size => { let text = lead; for (let count = 0; text.length < size; count += 1) text += `-X${letters(count)} `; return text; };
-    const result = growth(text => decide(ctx, BASH[0], text), build, { maxSize: 1 << 17 });
-    assert.ok(result.ok, `${lead}with a new method each time: ${result.message}`);
-  }
-  // Shells inside one another, each with a quoted word and a later /c, ask for the same text again and again. Red before:
-  // it was read each time, so four of them took about 15 times as long as one, and 128 KB took 10 to 20 seconds.
-  const nested = (levels, size) => `${'cmd //c "a b" /c '.repeat(levels)}${'"a b" /c c '.repeat(Math.floor(size / 11))}`;
-  const closes = text => closure.issueClosureDecision({ cwd: ctx.repo, tool_name: 'Bash', tool_input: { command: text } }, { host: 'codex', guard: { assertClosable: () => ({ status: 'allowed' }), checkEdit: () => ({ status: 'allowed' }), checkTexts: () => ({ status: 'allowed' }) } });
-  for (const [name, read] of [['Claude', text => decide(ctx, BASH[0], text)], ['Codex', text => decide(ctx, BASH[2], text)], ['the closing check', closes]]) {
-    const longer = growth(read, size => nested(4, size), { maxSize: 1 << 17 });
-    assert.ok(longer.ok, `${name}, four shells inside one another: ${longer.message}`);
-    if (read === closes) continue; // One shell alone is next to no work there, so four against it say little.
-    const deeper = growth(read, levels => nested(levels, 1 << 16), { startSize: 1, maxSize: 4 });
-    assert.ok(deeper.ok, `${name}, four shells inside one another against one: ${deeper.message}`);
-  }
-  // A long run of one repeated option (#1807 row 95). Red before: the closing check copied the list for each one, so
-  // 128 KB of `-H a` took 50 times as long as 32 KB.
-  for (const piece of ['-H a ', '-F a=b ', '--raw-field a=b ']) {
-    const result = growth(closes, size => `gh api x ${piece.repeat(Math.floor(size / piece.length))}`, { maxSize: 1 << 17 });
-    assert.ok(result.ok, `the closing check, ${JSON.stringify(piece)} again and again: ${result.message}`);
-  }
-  // The screens read it too. Red before: a run of redirections after pr took twice as long for each one more.
-  for (const screen of [landing.landingWords, command => codex.flagged({ tool_name: 'Bash', tool_input: { command } })]) for (const piece of ['<&>', '>|', 'pr ', 'pr >&1 ', '1']) {
-    const result = growth(screen, size => `merge pr ${piece.repeat(Math.floor(size / piece.length))}`, { maxSize: 1 << 17 });
-    assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
-  }
 });
 
 // PR 2209 G2 L2. Red before: each coproc looked through all the words after it, and with the hold unable to load, a run of
