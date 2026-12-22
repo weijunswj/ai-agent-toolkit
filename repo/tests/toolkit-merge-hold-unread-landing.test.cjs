@@ -340,6 +340,60 @@ test('an API landing in a variable is refused whatever a quoted option value bes
   ]), []);
 });
 
+// #1807 row 115 (PR 2273 G2 M3): the shell takes no quote in a comment or a heredoc's body, so an apostrophe there pairs with
+// none of the command's. Red before: each of the first two lists passed.
+test('an API landing in a variable is refused whatever quote a comment or a heredoc before it holds', t => {
+  const ctx = context(t);
+  const bash = [BASH[0], BASH[2]];
+  const land = `gh api -X PUT --jq '.a | .b' "$P/5/merge"`;
+  const doc = (opener, body, end = 'EOF') => `cat <<${opener} > notes.md\n${body}\n${end}\n`;
+  assert.deepEqual(passing(ctx, bash, [
+    `# land the PR's head\n${land}`, `echo ready # it's ready\n${land}`, `echo a;# it's\n${land}`, `(# it's\n${land})`, `# say "\n${land}`, `# it's\r\n${land}`,
+    // A comment's last backslash joins no line.
+    `# land the PR's head \\\n${land}`, `echo a # it's \\\n${land}`,
+    `${doc('EOF', "it's here")}${land}`, `${doc("'EOF'", "it's here")}${land}`, `${doc('"E F"', "it's here", 'E F')}${land}`, `${doc('\\EOF', "it's here")}${land}`, `${doc('-EOF', "\tit's here", '\tEOF')}${land}`,
+    `cat <<A <<B\nit's\nA\nisn't "\nB\n${land}`, `${doc('EOF', 'say "')}${land}`,
+    // The document may stand in a substitution, its own text may hold one, and it may be a script itself.
+    `gh pr comment 5 --body "$(cat <<'EOF'\nit's :) here\nEOF\n)"; ${land}`, `cat <<EOF\nit's $(${land})\nEOF`, `bash <<'EOF'\n# it's\n${land}\nEOF`, `bash <<'EOF'\n${land}\nEOF`,
+    `x=$(echo "it's" # isn't\n); ${land}`,
+  ]), []);
+  // A backtick span ends at its own backtick whatever quote stands open in it, and a marker may hold a separator (refused before, too).
+  assert.deepEqual(passing(ctx, bash, [`\`'\`\n${land}`, `echo "\`'\\''\`"; ${land}`, `echo "\`$(\`"; ${land}`, `echo \`echo a # it's\`; ${land}`, `cat <<'a|b'\nit's\na|b\n${land}`, `echo \\<<<\\|; ${land}`]), []);
+  // PowerShell's comments and here-strings.
+  assert.deepEqual(passing(ctx, [POWERSHELL[0]], [
+    `# land the PR's head\n${land}`, `<# the PR's\nhead #>\n${land}`, `$body = @"\nit's here\n"@\n${land}`, `$body = @'\nsay "\n'@\n${land}`, `# land the PR's head \`\n${land}`,
+  ]), []);
+  // Reads beside the same comments and documents pass, and so does a # that starts no comment.
+  const read = `gh api --jq '.a | .b' "$P/5/comments"`;
+  assert.deepEqual(refused(ctx, [...bash, POWERSHELL[0]], [
+    `# land the PR's head\n${read}`, `# land the PR's head \\\n${read}`, `${doc("'EOF'", "it's here")}${read}`, `gh pr comment 5 --body "$(cat <<'EOF'\nit's :) merge | later\nEOF\n)"; ${read}`, `echo a#b 'c | d'; ${read}`,
+  ]), []);
+});
+
+// #1807 row 117 (PR 2273 G2 L3): two backslashes are one kept backslash, so the $'...' after them is a quote of its own, and
+// a backslash is plain text to PowerShell. Red before: the first three of the first list and the first of the second passed.
+test('an API landing in a variable is refused whatever backslashes stand before a quote', t => {
+  const ctx = context(t);
+  const land = value => `gh api -X PUT --jq ${value} "$P/5/merge"`;
+  assert.deepEqual(passing(ctx, [BASH[0], BASH[2]], [String.raw`\\$'.a\' | .b'`, String.raw`x\\$'.a\' | .b'`, String.raw`\\\\$'.a\' | .b'`, String.raw`$$'.a | .b'`].map(land)), []);
+  assert.deepEqual(passing(ctx, [POWERSHELL[0], BASH[2]], [
+    String.raw`gh api -X PUT -f "p=C:\x\" --jq ".a | .b" "$P/5/merge"`, String.raw`gh api -X PUT -f 'p=C:\x\' --jq '.a | .b' "$P/5/merge"`, 'gh api -X PUT -f "a=`"" --jq ".a | .b" "$P/5/merge"', 'gh api -X PUT -f "a="" b" --jq ".a | .b" "$P/5/merge"',
+  ]), []);
+  assert.deepEqual(refused(ctx, [POWERSHELL[0], BASH[0], BASH[2]], [String.raw`gh api -f "p=C:\x\" --jq ".a | .b" "$P/5/comments"`, String.raw`gh api --jq \\$'.a\' | .b' "$P/5/comments"`]), []);
+});
+
+// #1807 row 113 (PR 2273 G2 L2): a gh command with its repository before its subcommand is as plain as one with it after, so
+// its words do not make a landing of the fields an awk program prints. Red before: each read of awk's was refused.
+test('a read-only gh command piped into a text tool is no landing, wherever its repository stands', t => {
+  const ctx = context(t);
+  const programs = [`awk -F, '{print $1" | "$2}'`, `awk -F, '{print $1 $2}'`, `awk '{print $1, $2, $3}' | sort`, `perl -lane 'print $F[0], $F[1]'`];
+  assert.deepEqual(refused(ctx, [...BASH, POWERSHELL[0]], ['--repo o/r', '-R o/r', '--repo=o/r', '--hostname github.com -R o/r', '-R "$R"'].flatMap(option => programs.flatMap(program => [
+    `gh ${option} pr checks 5 | ${program}; echo merge`, `git merge x; gh ${option} pr list | ${program}`, `for n in 5 6; do gh ${option} pr checks $n | ${program}; done; echo merge`,
+  ]))), []);
+  // A hole beside gh's own words still counts.
+  assert.deepEqual(passing(ctx, BASH, ['A="gh --repo o/r pr"; $A merge 7', 'export A="gh --repo o/r pr" b; $A merge 7', 'gh --repo o/r pr $V 7', 'gh --repo o/r pr view 5; A="gh"; B="pr merge"; $A $B 7', 'A="-R o/r pr"; gh $A merge 7']), []);
+});
+
 // #1807 row 82 (PR 2209's re-review): gh fills in the name of the folder's own branch, which may be the default one. Red
 // before: each of the first list passed.
 test('a write to the branch gh itself fills in waits like one to a branch that may be main', t => {
@@ -537,6 +591,11 @@ test('hostile shapes beside an unread landing never let it through, and the read
     // What the later rules look for: a function's body, a renamed gh, a git alias and a fed name with {} in it.
     'f() { echo ', 'f() { echo "', 'f() { echo "$a0', 'f() { echo a; ', 'x api -X PUT ', 'x repo sync ', 'api ', 'Alias.m= git m ', 'xargs -I {}x ', 'x api -X PUT $U;', 'x gh;', 'x api -X PUT $U /a/repos/b;', '{branch}', 'gh api $O $O ', 'gh api $O a/b ', 'gh api $O -H a ', 'cmd /q/c ', '-X ', 'echo a | bash -o ', 'echo a | tee >(bash) | ', 'cmd //c "a b" c; ', 'cmd //c cmd /c "a b" ']) {
     const result = growth(text => decide(ctx, BASH[0], text), size => piece.repeat(Math.floor(size / piece.length)), { maxSize: 1 << 17 });
+    assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
+  }
+  // How a shell splits a text (comments, documents, spans and groups inside one another), in Codex, where it is read as bash's and as PowerShell's.
+  for (const piece of ["# it's\n", '# \\\n', '<<A\n', '<<A ', "cat <<E\nit's\nE\n", 'cat <<E\n$(cat <<F\nF\n)\nE\n', '$(cat <<E\n', "`'`", '\\`', "`$(`", '(a)|', '((a)|', '{ a; }|', "@'\n", "@'\n'@\n", '<#', '<# #>', '"$(', "$'a", 'x\\\n']) {
+    const result = growth(text => decide(ctx, BASH[2], text), size => piece.repeat(Math.floor(size / piece.length)), { maxSize: 1 << 17 });
     assert.ok(result.ok, `${JSON.stringify(piece)}: ${result.message}`);
   }
   // The same beside what makes the reader look for a hidden word: a write to a filled-in path, or a command

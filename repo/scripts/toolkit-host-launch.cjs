@@ -4,7 +4,7 @@
 // refuses one whose text holds the letters merge. The hold hands in how it reads a command (HostLaunches); the text
 // is only ever read, never run. What it does not read is in the hold's Not covered list.
 
-const { CMD_RUNS, SHELLS, WRAPPERS, spellingReadings } = require('./toolkit-shell-call.cjs');
+const { CMD_RUNS, SHELLS, WRAPPERS, spellingReadings, valueFollows } = require('./toolkit-shell-call.cjs');
 
 // A coding-agent host program: a word whose last path part is exactly claude, claude-code or codex,
 // with an optional @<version> and .exe, .cmd or .ps1 (C:/tools/codex.cmd, @openai/codex,
@@ -85,7 +85,7 @@ function startsHost(words, { titles, hosts, folders }, scripts) {
     if (!wraps && (hostProgram(word) || endsOf(words, at, hosts).length)) return true;
     if (name === 'find' && !found) { found = true; words.forEach((one, index) => { if (index > at && FIND_RUNS.test(one)) places.push(index + 1); }); }
     const packages = PACKAGE_RUNNER.exec(name)?.[1];
-    const past = (from, valued = []) => { let next = from; while (words[next]?.startsWith('-')) next += valued.includes(words[next]) ? 2 : 1; return next; };
+    const past = (from, valued = []) => { let next = from; while (words[next]?.startsWith('-')) next += valueFollows(valued, words[next]) ? 2 : 1; return next; };
     if (packages) {
       const first = past(at + 1);
       for (const next of PACKAGE_VALUE.includes(words[first - 1]) ? [first, past(first + 1)] : [first]) {

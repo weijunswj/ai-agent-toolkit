@@ -147,6 +147,148 @@ const WORD_RUN = /[^\s"'`\\$#;|&(){<>]+/y;
 const QUOTED_RUNS = { "'": /[^']+/y, '"': /[^"`\\$]+/y };
 const SCRIPT_RUN = /[^$`\\"'()<#{}&;|\n]+/y;
 
+// Where a command's text is not command text: its comments, the bodies of its heredocs and here-strings, and the separators a
+// closed quote or an escape keeps inside a word. One pass, split as the shell itself splits a text before it reads a word:
+//   - bash: a backslash outside quotes, in "..." and in $'...' keeps the next character (so two are one kept backslash), and
+//     single quotes take no escape. PowerShell: the backtick is the escape and a backslash is text, a quote doubled inside
+//     its own kind is one character, and <# #> is a comment too;
+//   - $(...), and bash's backtick span, have quotes of their own, inside double quotes and a heredoc's body too;
+//   - a comment starts where a word would and ends with its line; a body ends at its marker's own line, and one whose marker
+//     never comes is no body. A quote that never closes keeps nothing.
+// Gives `kept`, those separators' places; `cuts`, the comments and bodies in order ({ from, to, body, comment, fills }: a body
+// ends at `body`, where its marker's line starts, and `fills` says the shell fills in what stands in it); and `comments`, the
+// place each comment ends, those inside a body among them. `prose` reads a body as its text, whose quotes are no quotes.
+const KEPT_SEPARATOR = /[;|&\r\n()]/;
+const LAYOUT_RUN = { '': /[^\s"'`\\$#<@;&|(){}\u2018-\u201e]+/y, "'": /[^'`\u2018-\u201b;|&\r\n()]+/y, '"': /[^"`\\$;|&\r\n()\u201c-\u201e]+/y, $: /[^'`\\;|&\r\n()]+/y, prose: /[^`\\$]+/y };
+const HEREDOC = /<<(-?)[ \t]*((?:\\[^\r\n]|'[^'\r\n]*'|"[^"\r\n]*"|[^\s;&|()<>'"\\`])+)/y;
+const HERE_STRING = /@(['"])[ \t]*\r?\n/y;
+const MOST_NESTED_BODIES = 4;
+function shellLayout(text, { powershell = false, prose = false } = {}, nested = 0) {
+  const kept = []; const cuts = []; const comments = []; const waiting = []; const frames = [];
+  const singles = powershell ? /['\u2018-\u201b]/ : /'/; const doubles = powershell ? /["\u201c-\u201e]/ : /"/;
+  const escape = powershell ? '`' : '\\';
+  // The quote open here ('' for none) and where `kept` stood when it opened; how deep the parentheses of the $(...) around
+  // it are, or whether that is a backtick span; and whether a word is under way.
+  let quote = prose ? 'prose' : ''; let mark = 0; let depth = 0; let span = false; let glued = false;
+  // Where the backtick span under way ends: at its next unescaped backtick, whatever quote or $(...) stands open inside it.
+  // A heredoc opened inside it has no body after it.
+  let spanEnd = Infinity; let outside = 0;
+  const enter = asSpan => { frames.push({ quote, mark, depth, span }); quote = ''; depth = 1; span = asSpan; glued = false; };
+  const leave = () => { ({ quote, mark, depth, span } = frames.pop()); glued = true; };
+  // The last place each line and each here-string's end stands, so one that never comes is looked for once.
+  let lastLines = null; const lastEnds = {};
+  const bodyEnd = (from, marker, tabs) => {
+    if (!lastLines) {
+      lastLines = [new Map(), new Map()]; let at = 0;
+      for (const line of text.split('\n')) { const bare = line.replace(/\r$/, ''); lastLines[0].set(bare, at); lastLines[1].set(bare.replace(/^\t+/, ''), at); at += line.length + 1; }
+    }
+    if ((lastLines[tabs ? 1 : 0].get(marker) ?? -1) < from) return null;
+    for (let at = from; ;) {
+      const end = text.indexOf('\n', at); const line = text.slice(at, end < 0 ? text.length : end);
+      if ((tabs ? line.replace(/^\t+/, '') : line).replace(/\r$/, '') === marker) return { body: at, to: at + line.length };
+      at = end + 1;
+    }
+  };
+  const cutBody = (from, body, to, fills) => {
+    cuts.push({ from, to, body, comment: false, fills });
+    if (nested < MOST_NESTED_BODIES) for (const end of shellLayout(text.slice(from, body), { powershell }, nested + 1).comments) comments.push(from + end);
+  };
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text[at]; const next = text[at + 1];
+    if (at >= spanEnd) {
+      for (let inner = true; inner;) { if (quote) kept.length = mark; inner = !span; leave(); }
+      waiting.length = Math.min(waiting.length, outside); spanEnd = Infinity; continue;
+    }
+    const run = runAt(LAYOUT_RUN[quote], text, at);
+    if (run) { at += run.length - 1; glued = true; continue; }
+    if (quote === "'") {
+      if (!singles.test(char)) { if (KEPT_SEPARATOR.test(char)) kept.push(at); } else if (powershell && singles.test(next || '')) at += 1; else quote = '';
+      continue;
+    }
+    if (char === escape) {
+      const width = next === '\r' && text[at + 2] === '\n' ? 2 : 1;
+      if (quote !== 'prose' && KEPT_SEPARATOR.test(next || '')) for (let one = 1; one <= width; one += 1) kept.push(at + one);
+      // A line continuation neither starts a word nor ends one.
+      glued ||= next !== '\n' && width === 1; at += width; continue;
+    }
+    if (quote === '$') { if (char === "'") quote = ''; else if (KEPT_SEPARATOR.test(char)) kept.push(at); continue; }
+    if (char === '$' && next === '(') { enter(false); at += 1; continue; }
+    if (char === '`') {
+      let end = at + 1; while (end < text.length && text[end] !== '`') end += text[end] === '\\' ? 2 : 1;
+      if (end >= text.length) { glued = true; continue; }
+      spanEnd = end; outside = waiting.length; enter(true); continue;
+    }
+    if (quote === '"') {
+      if (!doubles.test(char)) { if (KEPT_SEPARATOR.test(char)) kept.push(at); } else if (powershell && doubles.test(next || '')) at += 1; else quote = '';
+      continue;
+    }
+    if (quote === 'prose') continue;
+    if (char === '$') { if (!powershell && next === "'") { quote = '$'; mark = kept.length; at += 1; } else if (next === '$' || next === '#') at += 1; glued = true; continue; }
+    const block = powershell && char === '<' && next === '#';
+    if ((char === '#' || block) && (!glued || (powershell && /[{}]/.test(text[at - 1])))) {
+      const end = text.indexOf(block ? '#>' : '\n', at + 1); const to = Math.min(spanEnd, end < 0 ? text.length : block ? end + 2 : end);
+      cuts.push({ from: at, to, body: to, comment: true, fills: false }); if (!block) comments.push(to);
+      at = to - 1; continue;
+    }
+    if (powershell && char === '@' && !glued) {
+      HERE_STRING.lastIndex = at; const mark = HERE_STRING.exec(text)?.[1];
+      if (mark) {
+        const from = HERE_STRING.lastIndex; const ending = `\n${mark}@`;
+        lastEnds[mark] ??= text.lastIndexOf(ending);
+        if (lastEnds[mark] >= from - 1) { const end = text.indexOf(ending, from - 1); cutBody(from, end + 1, end + 3, mark === '"'); at = end + 2; glued = true; continue; }
+      }
+    }
+    if (!powershell && char === '<' && next === '<') {
+      if (text[at + 2] === '<') { at += 2; glued = false; continue; }
+      HEREDOC.lastIndex = at; const opener = HEREDOC.exec(text);
+      if (opener && HEREDOC.lastIndex <= spanEnd) {
+        for (let one = HEREDOC.lastIndex - opener[2].length; one < HEREDOC.lastIndex; one += 1) if (KEPT_SEPARATOR.test(text[one])) kept.push(one);
+        waiting.push({ marker: opener[2].replace(/\\(.)|['"]/g, '$1'), tabs: opener[1] === '-', fills: !/['"\\]/.test(opener[2]) });
+        at = HEREDOC.lastIndex - 1; glued = true; continue;
+      }
+    }
+    if (singles.test(char) || doubles.test(char)) { quote = singles.test(char) ? "'" : '"'; mark = kept.length; glued = true; continue; }
+    if (char === '\n') for (const { marker, tabs, fills } of waiting.splice(0)) { const end = bodyEnd(at + 1, marker, tabs); if (end && end.to < spanEnd) { cutBody(at + 1, end.body, end.to, fills); at = end.to; } }
+    if (frames.length && !span) { if (char === '(') depth += 1; else if (char === ')' && --depth === 0) { leave(); continue; } }
+    glued = !/[\s;&|()<>]/.test(char);
+  }
+  const open = [...frames, { quote, mark }].find(frame => frame.quote && frame.quote !== 'prose');
+  if (open) kept.length = open.mark;
+  return { kept, cuts, comments };
+}
+
+// A text split as the shell splits it: each separator kept in a word is a blank, since to the program it is text and never
+// ends its command, and each comment and body stands on lines of its own after the commands, split the same way by itself.
+// A body the shell fills in is there as a script and as prose, since only what stands in its $(...) runs unless a shell is
+// given it.
+function splitAsShell(text, { powershell = false, prose = false } = {}, nested = 0) {
+  const { kept, cuts } = shellLayout(text, { powershell, prose }, MOST_NESTED_BODIES);
+  if (!kept.length && !cuts.length) return text;
+  const commands = []; const after = []; let from = 0; let next = 0;
+  const take = to => {
+    for (; next < kept.length && kept[next] < to; next += 1) { commands.push(text.slice(from, kept[next]), ' '); from = kept[next] + 1; }
+    commands.push(text.slice(from, to));
+  };
+  for (const { from: start, to, body, comment, fills } of cuts) {
+    take(start); from = to;
+    const piece = comment ? text.slice(start, body).replace(/^<?#+/, ' ') : text.slice(start, body);
+    after.push(nested < MOST_NESTED_BODIES ? splitAsShell(piece, { powershell }, nested + 1) : piece);
+    if (fills && nested === 0 && /[$`]/.test(piece)) after.push(splitAsShell(piece, { powershell, prose: true }, nested + 1));
+  }
+  take(text.length);
+  return [commands.join(''), ...after].join('\n');
+}
+
+// A text with each line continuation (a backslash, a PowerShell backtick or a cmd caret before a line end) joined by what
+// `between` gives for its mark. The shell joins none at a comment's end, nor at a mark that another one escapes (`a\\`), so the
+// line after either stays a command of its own.
+function joinedLines(text, between, { powershell = false } = {}) {
+  const given = String(text);
+  if (!/[\\`^]\r?\n/.test(given)) return given;
+  const ends = new Set(given.includes('#') ? shellLayout(given, { powershell }).comments : []);
+  return given.replace(/(\\+|`+|\^+)\r?\n/g, (whole, marks, at) => (ends.has(at + whole.length - 1) ? '\n' : marks.length % 2 === 0 ? `${marks}\n` : marks.slice(1) + between(marks[0])));
+}
+
 // A shell program at the start of an argument list, and the option that hands it a script.
 const POSIX_SHELL = /^(?:bash|sh|zsh|dash|ksh)$/;
 const POWERSHELL = /^(?:pwsh|powershell)$/;
@@ -172,7 +314,8 @@ const SHELLS = /(?:^|[\\/])(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|invo
 // in Windows paths stay.
 // A cmd script (`cmd: true`) has no backslash or backtick escapes, single quotes or # comments.
 // A command cut by an opening parenthesis is marked `opensGroup`: in PowerShell its next argument
-// is the group's value, which this reader does not see. One whose output a `|` hands on is marked `pipes`.
+// is the group's value, which this reader does not see. One whose output a `|` hands on is marked `pipes`, and so is each
+// command of a group in parentheses that a `|` follows, whatever redirections stand between (`(cat; true) 2>&1 | sh`).
 // By default a backtick escapes the next character, as PowerShell reads it, so one reading stands for
 // both shells. `backtickSpans` (a bash-only reading, never with `powershell`) reads a backtick span as
 // bash does: one command substitution kept whole in its word, spaces included, its value unknown
@@ -190,11 +333,16 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
     for (const piece of braced ? braceWords(word, braces) : [word]) { words.push(piece); offsets.push(offset); expanding.push(expands); }
     word = ''; started = false; expands = false; braced = false;
   };
-  // A `|` right after a group's end (`tee >(cat) | sh`, `{ cat; } | bash`) hands on what the group's last command writes.
+  // Where each open group's commands start, and those of the group that ended with nothing but words after it (-1 for none).
+  // `piped` gives where the marked commands before a place start, so groups inside one another are marked once.
+  const groups = []; let ended = -1; const piped = new Map();
   const finishCommand = (opensGroup = false, pipes = false) => {
     finishWord();
-    const last = commands[commands.length - 1];
-    if (pipes && last && (!words.length || (words.length === 1 && words[0] === '}'))) last.pipes = true;
+    if (pipes && ended >= 0 && commands.length) {
+      for (let at = commands.length - 1; at >= ended; at = (piped.get(at) ?? at) - 1) commands[at].pipes = true;
+      piped.set(commands.length - 1, ended);
+    }
+    ended = -1;
     if (words.length) commands.push({ words, offsets, expanding, ...(opensGroup ? { opensGroup } : {}), ...(pipes ? { pipes } : {}) });
     words = []; offsets = []; expanding = [];
   };
@@ -249,6 +397,8 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
     }
     if (char === ';' || char === '|' || char === '\n' || char === '(' || char === ')' || (char === '&' && next === '&')) {
       finishCommand(char === '(', char === '|' && next !== '|');
+      if (char === '(') groups.push(commands.length);
+      else if (char === ')' && groups.length) ended = groups.pop();
       if ((char === '|' || char === '&') && next === char) index += 1;
     } else if (/\s/.test(char)) finishWord();
     else {
@@ -823,7 +973,7 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
         if (end > 0) { emit(source.slice(i, end + 1)); i = end; continue; }
       }
       if (!prefix || keyword || blocks.at(-1) === 'switch') {
-        blocks.push(/^switch\b/i.test(prefix) ? 'switch' : 'block'); emit(';'); boundary(); continue;
+        blocks.push(/^switch\b/i.test(prefix) ? 'switch' : 'block'); emit('('); boundary(); continue;
       }
       if (!powershell) { if (i > bodyReadTo && !noBody) { const end = balanced(i, '{', '}'); if (end < 0) noBody = true; else { bodyReadTo = end; if (runsGh(prefix, source.slice(i + 1, end), i, end)) nested.push({ text: source.slice(i + 1, end), hidden: true }); } } emit(c); continue; }
       const end = balanced(i, '{', '}');
@@ -831,7 +981,8 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
       if (runsGh(prefix, source.slice(i + 1, end), i, end)) nested.push({ text: source.slice(i + 1, end), hidden: true });
       emit(" '__inert_block__' "); i = end; boundary(); continue;
     }
-    if (c === '}' && blocks.length) { blocks.pop(); emit(';'); boundary(); continue; }
+    // A block is a group in what this gives, so shellCommands reads both kinds alike.
+    if (c === '}' && blocks.length) { blocks.pop(); emit(')'); boundary(); continue; }
     // A lone `&` ends the statement, unless an unescaped `<` or `>` right before it makes it a redirection
     // (`2>&1`); an escaped `\>` is text, so the gh command after `echo \>&` still runs (#1467 row 115).
     if (c === '&' && source[i + 1] !== '&' && source[i - 1] !== '&' && (!/[<>]/.test(source[i - 1] || ' ') || escapedAt === i - 1) && source[i + 1] !== '>') { emit(';'); boundary(); continue; }
@@ -842,7 +993,17 @@ function readScript(text, { powershell = false, interpolation = false, cmd = fal
 }
 
 // The programs unwrap() reads through, with the options of each whose value is the next word.
-const WRAPPERS = { nohup: [], builtin: [], call: [], winpty: [], command: [], time: ['-f','-o','--format','--output'], sudo: ['-u','-g','-h','-p','-C','-T','-D','-R','-U','--user','--group','--host','--prompt','--close-from','--command-timeout','--chdir','--chroot','--other-user'], doas: ['-u'], nice: ['-n','--adjustment'], timeout: ['-k','-s','--kill-after','--signal'], env: ['-u','--unset','-C','--chdir'], xargs: ['-I','-L','-n','-P','-d','-E','-s','-a','--replace','--max-lines','--max-args','--max-procs','--delimiter','--eof','--max-chars','--arg-file'], exec: ['-a'] };
+const WRAPPERS = { nohup: [], builtin: [], call: [], winpty: [], command: [], time: ['-f','-o','--format','--output'], sudo: ['-u','-g','-h','-p','-C','-T','-D','-R','-U','-r','-t','-c','--user','--group','--host','--prompt','--close-from','--command-timeout','--chdir','--chroot','--other-user','--role','--type','--login-class'], doas: ['-u','-a'], nice: ['-n','--adjustment'], timeout: ['-k','-s','--kill-after','--signal'], env: ['-u','--unset','-C','--chdir'], xargs: ['-I','-L','-n','-P','-d','-E','-s','-a','--replace','--max-lines','--max-args','--max-procs','--delimiter','--eof','--max-chars','--arg-file'], exec: ['-a'] };
+// Whether `word` is `long`, written out or shortened as GNU programs take it (`--sig` is --signal), its value glued on or not.
+const shortens = (word, long) => { const name = word.split('=', 1)[0]; return name.length > 2 && long.startsWith(name); };
+// Whether a wrapper's option takes the next word as its value: one of `options`, a long one shortened, or a group of short ones
+// that ends in one (`-vs KILL`). A value glued on (`-sKILL`, `--signal=KILL`) leaves the next word alone, and so does sudo's
+// --login, which takes none although --login-class does.
+function valueFollows(options, word) {
+  if (word.startsWith('--')) return word !== '--login' && !word.includes('=') && options.some(option => shortens(word, option));
+  const at = [...word].findIndex((letter, index) => index > 0 && options.includes(`-${letter}`));
+  return at > 0 && at === word.length - 1;
+}
 // Strip only the documented wrapper subset, keeping expansion flags aligned with words.
 function unwrap(command) {
   let at = 0; let tight = null; let movesTarget = false; let hidden = false; let script; let scriptExpanding = false;
@@ -868,14 +1029,14 @@ function unwrap(command) {
       while ((command.words.length - at)) {
         if (/^[A-Za-z_]\w*=/.test(word(0))) { if (/^GH_REPO=/.test(word(0))) movesTarget = true; drop(1); continue; }
         if (word(0) === '--') { drop(1); break; }
-        const split = name === 'env' && /^(?:-[iv0]*S|--split-string(?==|$))=?(.*)$/s.exec(word(0));
+        const split = name === 'env' && (/^-[iv0]*S=?(.*)$/s.exec(word(0)) || (shortens(word(0), '--split-string') && /^[^=]*=?(.*)$/s.exec(word(0))));
         if (split) { script = split[1] || word(1); scriptExpanding = Boolean(command.expanding[at + (split[1] ? 0 : 1)]); drop(split[1] ? 1 : 2); break; }
         // The options that move the folder the program runs in, alone, glued or clustered (`env -iC x`, `sudo -uD x`).
-        if (name === 'env' && /^(?:-[A-Za-z]*C|--chdir(?:=|$))/.test(word(0))) movesTarget = true;
-        if (name === 'sudo' && /^(?:-[A-Za-z]*[DR]|--ch(?:dir|root)(?:=|$))/.test(word(0))) movesTarget = true;
+        if (name === 'env' && (/^-[A-Za-z]*C/.test(word(0)) || shortens(word(0), '--chdir'))) movesTarget = true;
+        if (name === 'sudo' && (/^-[A-Za-z]*[DR]/.test(word(0)) || shortens(word(0), '--chdir') || shortens(word(0), '--chroot'))) movesTarget = true;
         if (!word(0).startsWith('-')) break;
         const flag = word(0); drop(1);
-        if (WRAPPERS[name].includes(flag)) drop(1);
+        if (valueFollows(WRAPPERS[name], flag)) drop(1);
       }
       if (name === 'timeout' && (command.words.length - at)) drop(1);
     }
@@ -1339,4 +1500,4 @@ function githubSlug(url) {
   return match ? match[1].toLowerCase() : null;
 }
 
-module.exports = Object.freeze({ CMD_RUNS, GUARDED_SCREEN: GUARDED, WRAPPERS, WordsInOrder, braceBudget, commandWord, mentions, runsProgram, spellingReadings, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, runAt, shellCommands, shellOf, shellPath, shellReadings });
+module.exports = Object.freeze({ CMD_RUNS, GUARDED_SCREEN: GUARDED, WRAPPERS, WordsInOrder, braceBudget, commandWord, joinedLines, mentions, runsProgram, spellingReadings, splitAsShell, valueFollows, withoutSpellingMarks, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, runAt, shellCommands, shellOf, shellPath, shellReadings });
