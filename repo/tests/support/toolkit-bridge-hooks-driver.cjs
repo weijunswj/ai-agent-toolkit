@@ -19,7 +19,13 @@ const edit = (change) => {
 const MODES = {
   // A newer bridge of the same source records its version after this run's final report.
   'newer-same-source-after-report': {
-    afterFinalReportBuild: () => edit((state) => { state.bridge_versions_by_source = { ...state.bridge_versions_by_source, 'claude-plugin': '99.0.0' }; }),
+    afterFinalReport: () => edit((state) => { state.bridge_versions_by_source = { ...state.bridge_versions_by_source, 'claude-plugin': '99.0.0' }; }),
+  },
+  // The record can be written until it holds an open problem.
+  'open-problem-unsaved': {
+    beforeHubReplacement: ({ stagePath }) => {
+      if (JSON.parse(fs.readFileSync(path.join(stagePath, 'state.json'), 'utf8')).open_action_report) throw new Error('EPERM: the record is in use');
+    },
   },
   // Another session start's notice took the owed lines just before this run marks them.
   'said-before-mark': {

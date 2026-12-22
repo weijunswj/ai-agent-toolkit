@@ -1535,16 +1535,17 @@ class ToolkitEnv {
     // No key store on this computer (Toolkit supports Windows only): nothing to check.
     if (typeof this.#store.available === 'function' && !this.#store.available()) return { state: 'skipped', summary: 'no key store on this computer', actions: [] };
     const claude = this.#feeder(HARNESSES.CLAUDE);
-    let interim = [];
-    try { interim = claude ? claude.interimHelperEntries() : []; } catch {}
+    // An unreadable Claude Code settings file says nothing about its entries: `unread`, never "no old entries".
+    let interim = [], unread = false;
+    try { interim = claude ? claude.interimHelperEntries() : []; } catch { unread = true; }
     const actions = interim.map((server) => `Claude Code's ${server} entry still uses the old helper that reads ~/.codex/.env. Connect it with ${this.commandLine(`connect ${server} --name NAME`)}, then delete that helper file.`);
     if (!this.#manifest.exists) {
-      return interim.length ? { state: 'action', summary: 'An MCP entry still uses the old ~/.codex/.env helper.', actions } : { state: 'not-set-up', summary: 'not set up', actions: [] };
+      return interim.length ? { state: 'action', summary: 'An MCP entry still uses the old ~/.codex/.env helper.', actions } : { state: 'not-set-up', summary: 'not set up', actions: [], unread };
     }
     const record = this.#manifest.read();
     if (!record.bindings.length) {
       const count = Object.keys(record.names).filter((name) => record.names[name]?.placeholder !== true).length;
-      return { state: actions.length ? 'action' : 'passed', summary: `${this.#store.backend}, ${count} key${count === 1 ? '' : 's'} saved, no connected entries.`, actions };
+      return { state: actions.length ? 'action' : 'passed', summary: `${this.#store.backend}, ${count} key${count === 1 ? '' : 's'} saved, no connected entries.`, actions, unread };
     }
     let stored;
     try { stored = this.#store.list(); }
@@ -1566,7 +1567,7 @@ class ToolkitEnv {
       }
     }
     const summary = `${this.#store.backend}, ${stored.length} key${stored.length === 1 ? '' : 's'}, ${record.bindings.length} connected entr${record.bindings.length === 1 ? 'y' : 'ies'}`;
-    return { state: actions.length ? 'action' : 'passed', summary: actions.length ? `${summary}; needs attention.` : `${summary}, all current.`, actions };
+    return { state: actions.length ? 'action' : 'passed', summary: actions.length ? `${summary}; needs attention.` : `${summary}, all current.`, actions, unread };
   }
 
   // Copies each NAME=value of ~/.codex/.env into the store and checks each one by reading it back.

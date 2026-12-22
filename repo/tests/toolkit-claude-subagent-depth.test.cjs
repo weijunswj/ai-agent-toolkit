@@ -140,6 +140,15 @@ test('unreadable settings are held unchanged, and keep never writes', t => {
   assert.throws(() => f.setting().apply('maybe'), /Unsupported Claude subagent depth choice/);
 });
 
+test('settings or an ownership record that could not be read are marked unread, and missing ones are not', t => {
+  assert.equal(fixture(t).setting().inspect().unread, undefined, 'nothing there is an answer');
+  assert.equal(fixture(t, '{ not json').setting().inspect().unread, true);
+  const f = fixture(t, JSON.stringify({ env: { [SETTING]: '1' } }));
+  assert.equal(f.setting().inspect().unread, undefined);
+  fs.mkdirSync(f.recordPath, { recursive: true }); // a folder cannot be read as a file
+  assert.equal(f.setting().inspect().unread, true, 'whose value it is stays unknown');
+});
+
 // The plan's depth configuration matrix: what turning off does for each state of the settings file and record.
 const MATRIX = [
   {

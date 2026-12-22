@@ -130,7 +130,11 @@ class RetiredHelperPresets {
       const name = `${preset}${this.#spec.extension}`;
       const file = path.join(this.#directory, name);
       let stat;
-      try { stat = fs.lstatSync(file); } catch { continue; }
+      try { stat = fs.lstatSync(file); }
+      catch (error) {
+        if (!['ENOENT', 'ENOTDIR'].includes(error.code)) entries.push({ name, file, toolkit: false, why: 'unreadable' });
+        continue;
+      }
       if (!stat.isFile()) { entries.push({ name, file, toolkit: false, why: 'not-a-file' }); continue; }
       let bytes;
       try { bytes = fs.readFileSync(file); } catch { entries.push({ name, file, toolkit: false, why: 'unreadable' }); continue; }

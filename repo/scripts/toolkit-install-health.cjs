@@ -208,7 +208,7 @@ class ToolkitInstallHealthCheck {
     const label = 'Update record';
     let state;
     try { state = readJsonIfExists(path.join(this.#hubPath, 'state.json')); }
-    catch { return this.#check('update-record', label, STATUS.ACTION, 'The Toolkit update record could not be read.', 'Run `setup toolkit` to repair it.'); }
+    catch { return { ...this.#check('update-record', label, STATUS.ACTION, 'The Toolkit update record could not be read.', 'Run `setup toolkit` to repair it.'), unread: true }; }
     const recorded = state?.bridge_versions_by_source || {};
     const newer = RECORDED_SOURCES.filter((source) => /^\d+\.\d+\.\d+$/.test(String(recorded[source] || ''))
       && compareVersions(recorded[source], this.#expectedVersion) > 0);
@@ -232,9 +232,10 @@ class ToolkitInstallHealthCheck {
     }
     const projectCopies = projectDirectories.length ? this.#helpers.check({ projectDirectories }).project_copies : [];
     const summary = describeHelperPresets({ ...result, project_copies: projectCopies }).map((line) => line.replace(/^Claude Code: /, '')).join(' ');
+    const unread = (result.kept || []).some(({ why }) => why === 'unreadable');
     if (result.status === 'pending') return this.#check('helpers', label, STATUS.ACTION, summary, 'Run `setup toolkit` to remove the retired Toolkit helper files.');
-    if (result.status === 'removed') return { ...this.#check('helpers', label, STATUS.PASSED, summary), updated: true };
-    return this.#check('helpers', label, STATUS.PASSED, summary);
+    if (result.status === 'removed') return { ...this.#check('helpers', label, STATUS.PASSED, summary), updated: true, unread };
+    return { ...this.#check('helpers', label, STATUS.PASSED, summary), unread };
   }
 
   // The Toolkit global rules block in each harness's user-level file, refreshed when stale.
@@ -243,10 +244,10 @@ class ToolkitInstallHealthCheck {
     let result;
     try { result = this.#globalRules.refresh(); }
     catch (error) {
-      return this.#check('global-rules', label, STATUS.ACTION, `The Toolkit global rules could not be checked: ${error.message}`, 'Run `setup toolkit` again.');
+      return { ...this.#check('global-rules', label, STATUS.ACTION, `The Toolkit global rules could not be checked: ${error.message}`, 'Run `setup toolkit` again.'), kind: 'not-checked', unread: true };
     }
     const notes = describeGlobalRules(result).join(' ');
-    if (result.status === 'held') return this.#check('global-rules', label, STATUS.ACTION, `held: ${notes}`, notes);
+    if (result.status === 'held') return { ...this.#check('global-rules', label, STATUS.ACTION, `held: ${notes}`, notes), kind: result.held_kind || '' };
     // A write this run (created, added, refreshed or a hand edit restored) is recorded in the update report.
     if (result.status === 'updated') return { ...this.#check('global-rules', label, STATUS.PASSED, notes), updated: true, run: result.run_id || '' };
     return this.#check('global-rules', label, STATUS.PASSED, notes);
@@ -255,8 +256,12 @@ class ToolkitInstallHealthCheck {
   // Toolkit no longer sets Claude Code's subagent depth (#1466): setup removes the one-layer value Toolkit
   // recorded writing, and keeps a value the owner set. The check reports a leftover Toolkit value.
   #depthSetting() {
-    const label = 'Claude Code depth setting';
     const depth = this.#depth.inspect();
+    return { ...this.#depthEntry(depth), unread: depth.unread === true };
+  }
+
+  #depthEntry(depth) {
+    const label = 'Claude Code depth setting';
     if (depth.state === DEPTH.UNREADABLE) {
       return this.#check('depth', label, STATUS.ACTION, depth.detail, 'Fix the Claude Code user settings file, then run `setup toolkit` again.');
     }
@@ -274,10 +279,11 @@ class ToolkitInstallHealthCheck {
     const label = 'Toolkit env';
     let result;
     try { result = this.#env.health(); }
-    catch { return found.add('env', this.#check('env', label, STATUS.ACTION, 'The Toolkit env store and connected entries could not be checked.', 'Run `toolkit env status` to see why.')); }
+    catch { return found.add('env', this.#check('env', label, STATUS.ACTION, 'The Toolkit env store and connected entries could not be checked.', 'Run `toolkit env status` to see why.'), { unread: true }); }
     if (result.state === 'skipped') return found;
-    if (result.state === 'not-set-up') return found.add('env');
-    if (result.state === 'passed') return found.add('env', this.#check('env', label, STATUS.PASSED, result.summary));
+    const { unread } = result;
+    if (result.state === 'not-set-up') return found.add('env', null, { unread });
+    if (result.state === 'passed') return found.add('env', this.#check('env', label, STATUS.PASSED, result.summary), { unread });
     return found.add('env', this.#check('env', label, STATUS.ACTION, result.summary, result.actions.join(' ')));
   }
 
@@ -285,11 +291,13 @@ class ToolkitInstallHealthCheck {
   // 'broader-native' | null (null skips the depth check).
   run({ plugin = null, topology = null, refreshHelpers = true, projectDirectories = [] } = {}) {
     const found = new InstallChecks();
-    if (plugin) found.add('plugin', this.#plugin(plugin));
-    found.add('update-record', this.#updateRecord());
-    found.add('helpers', this.#helperPresets(refreshHelpers, projectDirectories));
-    found.add('global-rules', this.#globalRulesCheck());
-    if (topology === 'root-only' || topology === 'broader-native') found.add('depth', this.#depthSetting());
+    // A check that could not read what it checks says so (`unread`) and is not named among those that looked.
+    const add = (id, { unread, ...entry }) => found.add(id, entry, { unread: unread === true });
+    if (plugin) add('plugin', this.#plugin(plugin));
+    add('update-record', this.#updateRecord());
+    add('helpers', this.#helperPresets(refreshHelpers, projectDirectories));
+    add('global-rules', this.#globalRulesCheck());
+    if (topology === 'root-only' || topology === 'broader-native') add('depth', this.#depthSetting());
     if (this.#env) this.#envCheck(found);
     found.add('projects-skill', this.#projectsSkillCheck());
     found.add('account-plugin', this.#accountPluginCheck());

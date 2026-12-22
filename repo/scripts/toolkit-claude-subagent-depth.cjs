@@ -63,10 +63,13 @@ class ClaudeSubagentDepthSetting {
     return { text, settings };
   }
 
-  // The ownership record as { entries }. A record in any other schema reads as empty.
+  // The ownership record as { entries }. A record in any other schema reads as empty; `unread` says the file is
+  // there and could not be read.
   #readRecord() {
-    let parsed;
-    try { parsed = JSON.parse(fs.readFileSync(this.#recordPath, 'utf8')); }
+    let text, parsed;
+    try { text = fs.readFileSync(this.#recordPath, 'utf8'); }
+    catch (error) { return { entries: {}, unread: error.code !== 'ENOENT' }; }
+    try { parsed = JSON.parse(text); }
     catch { return { entries: {} }; }
     if (parsed?.schema === RECORD_SCHEMA) {
       const entries = parsed.entries && typeof parsed.entries === 'object' && !Array.isArray(parsed.entries) ? parsed.entries : {};
@@ -113,8 +116,11 @@ class ClaudeSubagentDepthSetting {
     return entry?.value === value ? { state: STATES.TOOLKIT, value } : { state: STATES.OWNER, value };
   }
 
+  // `unread`: the settings or the ownership record could not be read, so whether Toolkit's value is there is unknown.
   inspect() {
-    return this.#stateOf(this.#readSettings(), entryOf(this.#readRecord().entries, canonicalPath(this.#settingsPath)));
+    const read = this.#readSettings(), record = this.#readRecord();
+    const found = this.#stateOf(read, entryOf(record.entries, canonicalPath(this.#settingsPath)));
+    return read.error || record.unread ? { ...found, unread: true } : found;
   }
 
   // choice: disable | keep. Returns { status, changed, state, value?, detail? }.

@@ -10,6 +10,7 @@ require('./toolkit-test-temp-guard.cjs'); // private temp; a report open gets an
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const { acquireLock, releaseLock } = require('../scripts/toolkit-local-bridge.cjs');
 const {
@@ -25,12 +26,12 @@ function computer(root, repo, { origin = '', app = 'repo', settings = [], flags 
   const setup = run(['--hub', hub, '--repo-path', repo, ...(origin ? ['--repo-remote', origin] : []), '--enable-auto-sync', ...settings, '--write'], { env });
   assert.equal(setup.status, 0, setup.stderr);
   const record = () => readJson(path.join(hub, 'state.json')).open_action_report || {};
-  const start = () => {
-    const result = run(['--hub', hub, '--hook', '--sync-enabled', '--write', ...flags, '--sync-source', app], { env });
+  const start = (changed = {}) => {
+    const result = run(['--hub', hub, '--hook', '--sync-enabled', '--write', ...flags, '--sync-source', app], { env: { ...env, ...changed } });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout;
   };
-  return { hub, start, record, met: (key) => record()[key]?.sessions || 0 };
+  return { hub, env, start, record, met: (key) => record()[key]?.sessions || 0 };
 }
 
 function offline(origin, during) {
@@ -48,6 +49,11 @@ test('a folder that does not match the published version stays one problem throu
   const { hub, start, record, met } = computer(fixture.root, fixture.repo, { origin: fixture.origin });
   start();
   assert.equal(met('update:diverged'), 1);
+  const [own, published] = [fixture.repo, fixture.upstream].map((folder) => git(folder, ['rev-parse', 'HEAD']));
+  const report = fs.readFileSync(record()['update:diverged'].path, 'utf8');
+  assert.ok(report.includes(`- Toolkit's own folder is on commit: \`${own}\`; this start did not move it to a newer one`), report);
+  assert.ok(report.includes(`- Published commit, not applied: \`${published}\``), report);
+  assert.doesNotMatch(report, /updated to commit/);
   assert.match(offline(fixture.origin, start), /could not check for updates/);
   start();
   assert.equal(met('update:diverged'), 2, 'the offline start never compared the versions');
@@ -71,6 +77,31 @@ test('a folder that does not match the published version stays one problem throu
   assert.equal(met('update:diverged'), 0);
 });
 
+test('the session line names the problem when its report cannot be written or its record cannot be saved', () => {
+  const fixture = createRepoAutoUpdateFixture();
+  const { hub, env, start, met } = computer(fixture.root, fixture.repo, { origin: fixture.origin });
+  writeFile(path.join(fixture.repo, 'DIRTY.txt'), 'dirty\n');
+  const PROBLEM = /action needed \(this session start\): Toolkit did not update, because files in its own folder were changed/;
+  // A file where the report folder should be.
+  const temp = path.join(fixture.root, 'full-temp');
+  writeFile(path.join(temp, 'ai-agent-toolkit'), 'in the way\n');
+  const unwritten = start({ TEMP: temp, TMP: temp, TMPDIR: temp });
+  assert.match(unwritten, PROBLEM);
+  assert.match(unwritten, /Its update report could not be written\. Tell the owner/);
+  assert.match(unwritten, /hook skipped: /, 'and why');
+  assert.equal(met('update:dirty'), 0, 'nobody was shown a report yet');
+  const driver = path.join(__dirname, 'support', 'toolkit-bridge-hooks-driver.cjs');
+  const bridge = path.join(__dirname, '..', 'scripts', 'toolkit-local-bridge.cjs');
+  for (let turn = 0; turn < 2; turn += 1) {
+    const unsaved = spawnSync(process.execPath, [driver, bridge, 'open-problem-unsaved', '--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'repo'], { env, encoding: 'utf8' });
+    assert.match(unsaved.stdout, PROBLEM);
+    assert.match(unsaved.stderr, /EPERM: the record is in use/, 'and why the record is not there');
+    assert.equal(met('update:dirty'), 0);
+  }
+  assert.match(start(), PROBLEM);
+  assert.equal(met('update:dirty'), 1);
+});
+
 function codexCopyThatCannotRefresh() {
   const fixture = createRepoAutoUpdateFixture();
   writeFile(path.join(fixture.repo, 'repo', 'scripts', 'setup-codex-toolkit-plugin.cjs'), "console.error('EPERM: the copy is in use'); process.exit(1);\n");
@@ -80,7 +111,7 @@ function codexCopyThatCannotRefresh() {
   writeFile(path.join(stale, 'skills', 'alpha', 'SKILL.md'), 'old\n');
   return { fixture, ...computer(fixture.root, fixture.repo, { origin: fixture.origin, app: CODEX, settings: ['--enable-codex-plugin-auto-refresh'], extra: { PLUGIN_ROOT: stale } }) };
 }
-const REFRESH_FAILED = 'codex-plugin:copy:copy-refresh-failed';
+const REFRESH_FAILED = 'codex-plugin:copy:copy-refresh-failed:helper-failed';
 const RETRIES = 'codex-plugin:copy:copy-stale-retry';
 
 test('a Codex copy that cannot be refreshed stays one problem through offline and busy starts', () => {
@@ -106,13 +137,13 @@ test('a Codex copy that cannot be refreshed stays one problem through offline an
 });
 
 // Codex starts that do no repository update: only the checks under test run.
-function codexChecks() {
+function codexChecks({ settings = [] } = {}) {
   const root = tmpRoot();
   const source = createMinimalToolkitSource(root, { alpha: 'alpha v1\n' });
   writeFile(path.join(source, 'repo', 'contracts', 'toolkit-local-bridge', 'version.json'), '{"version":"1.0.0"}\n');
   writeFile(path.join(source, 'repo', 'contracts', 'third-party', 'n8n-io-skills', 'skills', 'n8n-one-official', 'SKILL.md'), 'n8n v1\n');
   commitAll(source, 'checkout files');
-  return { root, source, ...computer(root, source, { app: CODEX, flags: ['--skip-repo-auto-update'] }) };
+  return { root, source, ...computer(root, source, { app: CODEX, settings, flags: ['--skip-repo-auto-update'] }) };
 }
 
 test('Antigravity skills that cannot be refreshed stay one problem through a start that found the refresh busy', () => {
@@ -146,7 +177,7 @@ test('Codex rules Toolkit had to leave alone stay one problem through a start wh
   const end = good.lastIndexOf('<!-- AI-AGENT-TOOLKIT:');
   assert.ok(end > 0);
   const damaged = good.slice(0, end);
-  const KEY = 'codex-plugin:check:global-rules';
+  const KEY = 'codex-plugin:check:global-rules:codex-broken';
   writeFile(rules, damaged);
   start();
   assert.equal(met(KEY), 1);
@@ -162,4 +193,27 @@ test('Codex rules Toolkit had to leave alone stay one problem through a start wh
   writeFile(rules, good);
   start();
   assert.equal(met(KEY), 0, 'rules that are fine again close it');
+});
+
+test('a Codex config problem stays one problem through a start that found no Python to read the config', () => {
+  const { root, start, record } = codexChecks({ settings: ['--enable-codex-doc-limit'] });
+  const config = path.join(root, '.codex', 'config.toml');
+  const good = 'project_doc_max_bytes = 65536\n';
+  const met = () => Object.entries(record()).find(([key]) => key.startsWith('codex-plugin:check:global-rules'))?.[1].sessions || 0;
+  writeFile(config, good);
+  start();
+  assert.equal(met(), 0);
+  writeFile(config, 'not = = toml\n');
+  start();
+  assert.equal(met(), 1);
+  // Nothing on the path, so no Python: these starts update no repository and need no Git.
+  const nothing = path.join(root, 'nothing');
+  fs.mkdirSync(nothing);
+  assert.doesNotMatch(start({ PATH: nothing, Path: nothing }), /rules for Codex need a look/);
+  assert.equal(met(), 1, 'the config was not read, so nothing is known to be solved');
+  start();
+  assert.equal(met(), 2);
+  writeFile(config, good);
+  start();
+  assert.equal(met(), 0, 'a config that reads well closes it');
 });
