@@ -287,7 +287,10 @@ const lastTry = entry => entry.again?.at ?? entry.at;
 // agent UAT of task n at that head (or at no head); `review(pr, since)` a G2 for that pull request; `next(gate,
 // task, prs, since)` that gate for the task, on one of the pull requests when any are given. `since` (epoch ms)
 // counts only a start made after it (after the PASS or the return it answers), so an older refused start of an
-// earlier round covers nothing.
+// earlier round covers nothing. A start the app's safety check denied is the exception: it waits for the owner's next
+// message with its same brief whenever it was made, so it covers its gate at any age, and `next` also when its brief
+// names no pull request yet (a review parked beside its builder): a turn the owner did not open never asks for it
+// (#1808 row 214, PR 2268 G2 M1).
 // The held starts (`denied`: the owner said No to them) cover the same things, whenever they
 // were made, since a later start that went through has cleared them; `next` leaves them to `refused(gate, task, prs,
 // { since, served })`, which gives the held start or null. One whose Assignment line names no task is read by the
@@ -297,7 +300,7 @@ const lastTry = entry => entry.again?.at ?? entry.at;
 // with no start of its own (`served` false).
 function coverOf(entries, denied = []) {
   const { plainPrs, taskOf, launchPrs } = require('./toolkit-owed-ready-line.cjs');
-  const read = entry => ({ gate: entry.gate, task: taskOf(entry.assignment), prs: launchPrs(entry.brief), agentUat: entry.agentUat, at: entry.at });
+  const read = entry => ({ gate: entry.gate, task: taskOf(entry.assignment), prs: launchPrs(entry.brief), agentUat: entry.agentUat, at: entry.at, kind: entry.kind });
   const waits = (entries || []).map(read);
   const refused = denied.map(entry => {
     const words = `${entry.title}\n${entry.brief}`;
@@ -305,7 +308,8 @@ function coverOf(entries, denied = []) {
       named: [...[...words.matchAll(/#(\d+)\b/g)].map(match => Number(match[1])), ...plainPrs(words)] };
   });
   const list = [...waits, ...refused.filter(item => !item.passed)];
-  const after = (item, since) => !Number.isFinite(since) || item.at > since || HELD.has(item.kind);
+  const lasting = item => HELD.has(item.kind) || item.kind === 'denied';
+  const after = (item, since) => !Number.isFinite(since) || item.at > since || lasting(item);
   return Object.freeze({
     task: issue => list.some(item => item.task !== null && item.task === issue),
     build: issue => list.some(item => (item.gate === 'G0' || item.gate === 'G1') && (item.task === issue || (item.task === null && item.named?.includes(issue)))),
@@ -314,7 +318,8 @@ function coverOf(entries, denied = []) {
     refused: (gate, task, prs = [], { since = -Infinity, served = false, sole = () => true } = {}) => refused.find(item => item.gate === gate && !(item.passed && served)
       && (item.task !== null ? item.task === task && (!prs.length || !item.prs.length || item.prs.some(number => prs.includes(number)))
         : item.named.length ? item.named.some(number => number === task || prs.includes(number)) : item.at > since && !served && sole(item.at))) ?? null,
-    next: (gate, task, prs = [], since) => waits.some(item => item.gate === gate && item.task === task && (!prs.length || item.prs.some(number => prs.includes(number))) && after(item, since)),
+    next: (gate, task, prs = [], since) => waits.some(item => item.gate === gate && item.task === task
+      && (!prs.length || item.prs.some(number => prs.includes(number)) || (item.kind === 'denied' && !item.prs.length)) && after(item, since)),
   });
 }
 

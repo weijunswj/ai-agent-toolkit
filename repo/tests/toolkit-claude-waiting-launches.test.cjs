@@ -387,3 +387,19 @@ test('red-first (#1808 row 214): a start of the same gate, task and pull request
     assert.deepEqual(run([['Review 9', opening, 3, true, brief('G2', 'g2-7-pr9-1')], ['Review 10', started, 2, false, brief('G2', 'g2-7-pr10-1')]]), ['Review 9'], 'another pull request');
   }
 });
+
+// PR 2268 G2 M1: a denied start waits with its same brief whenever it was made, so it covers its gate at any age (the
+// landing route's `review`, the ready line's and parked gates' `next`), and `next` also when its brief names no pull
+// request yet. A start refused for its turn still covers only work that came before it. Red on 5d590c8.
+test('red-first (PR 2268 G2 M1): a waiting denied start covers its gate whatever its age, and with no pull request named', () => {
+  const brief = id => ({ prompt: `Gate: G2\nRoute: owner-claude REVIEWER fixture-model/xhigh\nAssignment: ${id}\nReview the work.` });
+  const cover = (opening, id) => waiting.coverOf(waiting.waitingLaunches({ ...starts([['Review 7', opening, 4, true, brief(id)]]), nowMs: NOW }).entries);
+  const since = NOW - HOUR;
+  const denied = cover(OPENINGS.denied[0], 'g2-7-pr9-1');
+  assert.deepEqual([denied.review(9, since), denied.next('G2', 7, [9], since), denied.next('G2', 7, [], since)], [true, true, true]);
+  assert.deepEqual([denied.review(10, since), denied.next('G2', 7, [10], since), denied.next('G2', 8, [9], since)], [false, false, false], 'another pull request or task');
+  const parked = cover(OPENINGS.denied[0], 'g2-7-1');
+  assert.deepEqual([parked.next('G2', 7, [9], since), parked.next('G1', 7, [9], since)], [true, false], 'a review parked before its pull request existed');
+  const go = cover(OPENINGS.go[0], 'g2-7-pr9-1');
+  assert.deepEqual([go.review(9, since), go.next('G2', 7, [9], since), go.next('G2', 7, [9], NOW - 5 * HOUR)], [false, false, true], 'a start refused for its turn, as before');
+});

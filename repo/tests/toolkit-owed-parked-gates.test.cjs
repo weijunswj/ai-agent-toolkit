@@ -500,15 +500,48 @@ const wakes = async fx => {
   return text;
 };
 
-test('red-first (#1808 row 214): the wake-up never tells the controller to ask for a yes for a denied review', { timeout: 60000 }, async t => {
-  const fx = parkCase(t, { then: fx2 => { deny(fx2, { hoursAgo: 4 }); return []; } });
+// A review denied before its builder returned waits with its same brief, so nothing asks for that review again: not in a
+// turn the owner did not open, and not in an owner turn, which owes the waiting start itself (PR 2268 G2 M1). Both
+// brief shapes: one that names the pull request, and one parked beside its builder before the pull request existed.
+const deniedThenReady = (t, { id = 'g2-11-pr21-1', by = 'owner', then = () => {} } = {}) => {
+  const fx = parkCase(t, { by, then: fx2 => { deny(fx2, { id, hoursAgo: 4 }); then(fx2); return []; } });
   fx.run();
   isReady(fx, 1);
   fx.desktop({}, [builder(1)]);
-  const woken = await wakes(fx);
-  assert.match(woken, /PR #21 \(#11\) is ready for review at ccccccc/);
-  assert.doesNotMatch(woken, ONLY_YES);
-  assert.doesNotMatch(woken, /safety check refused/);
+  return fx;
+};
+
+test('red-first (PR 2268 G2 M1): a review waiting after a denial covers its builder\'s later return, whatever its brief names', t => {
+  for (const id of ['g2-11-pr21-1', 'g2-11-1']) {
+    for (const by of ['event', 'task', 'peer']) {
+      const stop = deniedThenReady(t, { id, by }).run();
+      const all = JSON.stringify(stop.output);
+      assert.equal(sectionOf(stop, READY), '', `${id} in a ${by} turn`);
+      assert.doesNotMatch(all, /ready for review|Start each gate that has not started|review of PR #21/, `${id} in a ${by} turn`);
+    }
+    // The owner's own turn that ended without it owes the waiting start once (said at its first stop), and never asks
+    // for the review beside it.
+    const owner = parkCase(t, { then: fx2 => { deny(fx2, { id, hoursAgo: 4 }); return []; } });
+    assert.match(sectionOf(owner.run(), MISSED), /"Review 11", denied by the app's safety check at /, id);
+    isReady(owner, 1);
+    owner.desktop({}, [builder(1)]);
+    const after = owner.run();
+    assert.equal(sectionOf(after, READY), '', id);
+    assert.doesNotMatch(JSON.stringify(after.output), /ready for review|Start each gate that has not started/, id);
+  }
+});
+
+test('red-first (PR 2268 G2 M1): the wake-up never says to start a review whose denied start waits', { timeout: 60000 }, async t => {
+  // Another session that came back with it still gets the ordinary step, and the waiting review is not named in it.
+  for (const id of ['g2-11-pr21-1', 'g2-11-1']) {
+    const two = deniedThenReady(t, { id, by: 'event', then: fx2 => { gate(fx2, 60, 'G0', 'g0-12-a1'); fx2.record(60, 'g0-12-a1', { issue: 12 }); } });
+    writeSide(two, readyTurn({ n: 60, text: 'The map is stored.' }), { cli: builderCli(60), folder: 'g60' });
+    two.desktop({}, [builder(1), builder(60, { prs: [] })]);
+    const woken = await wakes(two);
+    assert.match(woken, /Gate 60/, id);
+    assert.doesNotMatch(woken, /PR #21|#11\)|ready for review/, id);
+    assert.doesNotMatch(woken, ONLY_YES, id);
+  }
 });
 
 test('red-first (#1808 row 214): at the refusal itself a gate the safety check denied before gets the ordinary advice', t => {
@@ -797,14 +830,16 @@ test('red-first (d): a Needs you item that asks the owner to say start for a gat
   // Real items of 4 to 19 Dec 2026, shortened: asks that were never the owner's to answer.
   for (const ask of ['1. **Start the recheck of PR 2208:** Reply "start the 2208 review". After it passes, the PR can land.', '1. **Start the review of PR 2209:** Reply "start the 2209 review". The fix stops an agent from merging without your OK.',
     '1. **Start 1 session:** Say go in the desktop app to start: G2 #1258: review PR 1801 (slice 4).', '1. **Send any message:** for example "go". The app only lets me start PR 2091\'s recheck in a turn your message opens. That review is the last step before PR 2091 lands.',
-    '1. **Start the next reviewers:** Send "go" as a new message. That starts the reviewers for PR 523 and PR 524.']) assert.equal(ownerFormat.replyNote(`**Needs you:**\n\n${ask}`)?.outcome, 'START_ASK', ask);
+    '1. **Start the next reviewers:** Send "go" as a new message. That starts the reviewers for PR 523 and PR 524.',
+    // A start the app's safety check refused waits for the owner's next message too: no yes to ask for (#1808 row 214).
+    ASK.split('\n\n')[1]]) assert.equal(ownerFormat.replyNote(`**Needs you:**\n\n${ask}`)?.outcome, 'START_ASK', ask);
   // And real or like items that only hold the words: a design question, a scope choice, a plan, another chat, an approval.
   for (const own of ['1. **Question: How should a review get going with no idle turn after it starts?**\n   - **A.** Toolkit\'s launch hook tells me to raise the effort and send the go-ahead in the same turn I start the review (my pick).\n   - **B.** First try a hook that calls the app\'s effort tool directly.',
     '1. **Multi-user controllers:** Answer my last question: file a new task and start its G0 now (A, my pick), add it as a row on #1808 (B), or leave it for later (C).',
     '1. **Confirm the #1467 plan (round cap, known limits, waiting starts):**\n   - Nothing counts review rounds.\n   - The "say go" line itself is the bug: the next message starts every waiting review session.',
     '1. **SQAG resume:** in the SQAG CONTROLLER chat, reply "yes, start SQAG\'s gate work now".', '1. **Live test of the reviewed build:** it restarts the n8n server. Reply "go" to approve it.',
     '1. **Paid review run:** starting the second review costs about $4 on the API key. Reply yes to go ahead.', '1. **Land PR 2219:** its review passed. Reply yes to go ahead with the landing.',
-    '1. **Test the new page:** type your name, press Start, then check the review page loads.', ASK.split('\n\n')[1]]) assert.equal(ownerFormat.replyNote(`**Needs you:**\n\n${own}`), null, own);
+    '1. **Test the new page:** type your name, press Start, then check the review page loads.']) assert.equal(ownerFormat.replyNote(`**Needs you:**\n\n${own}`), null, own);
   // Through the turn-end check: the stop says what to do instead.
   const fx = opens(fixture(t).controller(), 'peer', 1).writeTranscript().net([]).desktop();
   const { outcome, output } = fx.run({ last_assistant_message: '**Needs you:**\n\n1. **Start:** say "start" for the review of PR 21.' });
@@ -818,18 +853,22 @@ test('red-first (#1808 row 169): a step that is the owner\'s own passes though i
   // Real items of 4 to 12 Dec 2026 that were sent back, then the review's own cases (PR 2219 G2 L10).
   for (const own of ['**Standing OK for reviews:** if you want this, reply "start review chats when they\'re ready".',
     '**Fix for the frozen programme page:** Reply "yes" to let me open a short third lane for #1671 row 14, the bad answered-finding rule that has failed every sweep since 05:52 UTC. Waiting on you: say go in the desktop app to start 2 sessions: G2 PR 1787: #1546 row 31 S1 readers-first check; G2 PR 1788: #1467 row 31 S1 gate chat rule text.',
-    '**Start three review chats:** Claude Code\'s auto mode keeps blocking me from opening review chats on turns you didn\'t start. Three are waiting: PR 2039, PR 2042 and train PR 2045. Reply "go" and I\'ll start all three.',
-    '**Review chats:** reply "start the three review chats" so auto mode lets me open them.',
     '**Owner test (Toolkit 3.336.0):** type `setup toolkit`, then start a new chat and check the review card shows.',
     '**Test PR 2219:** in a new chat type "start the review of PR 5" and check the card shows.',
     '**PR 2218, third review round:** over the two-round cap, so it needs your OK. Reply "go" to start a third review.',
     '**Raise the lane cap:** every lane is in use. Reply "go" to start a sixth build beside the five.',
     '**Plan for #1900:** read it, then reply "go" if it is right. The build starts after that.',
     '**Sign in to Codex:** then reply "go" and I start the Codex review.',
+    // A start the owner said No to: only they bring it up again (#1808 row 214).
+    '**PR 21 review start:** you said no to this start on Monday. Reply "go" to start the review now.']) assert.equal(outcome(own), null, own);
+  // Asks that only wait for a turn the owner opens, or that name a lane, an update or a round and ask for nothing else. A
+  // start the app's safety check or auto mode refused is one of them: it waits for the owner's next message, which needs
+  // no yes (#1808 row 214, PR 2268 G2 M2).
+  for (const ask of ['**Start three review chats:** Claude Code\'s auto mode keeps blocking me from opening review chats on turns you didn\'t start. Three are waiting: PR 2039, PR 2042 and train PR 2045. Reply "go" and I\'ll start all three.',
+    '**Review chats:** reply "start the three review chats" so auto mode lets me open them.',
     '**PR 21 review start:** Claude Code denied permission for this start. Reply yes to go ahead with the review.',
-    '**PR 21 review start:** the permission check said no. Say yes and I start the review.']) assert.equal(outcome(own), null, own);
-  // Asks that only wait for a turn the owner opens, or that name a lane, an update or a round and ask for nothing else.
-  for (const ask of ['**PR 2009 follow-up review:** Auto mode blocked starting this chat because no message from you opened the turn. Send any message (for example "retry the 2009 review") and I\'ll start it.',
+    '**PR 21 review start:** the permission check said no. Say yes and I start the review.',
+    '**PR 21 review start:** the app\'s safety check refused it. Reply yes to start the review.','**PR 2009 follow-up review:** Auto mode blocked starting this chat because no message from you opened the turn. Send any message (for example "retry the 2009 review") and I\'ll start it.',
     '**Start the next build:** one of the 5 lanes is free, and #1808 is next. Reply "start the 1808 build".',
     '**Start the PR 607 review:** Send any message, for example "go". The app on Remote Control only lets me open a new chat on a turn your own message starts. This review would be the fifth of 6 lanes.',
     '**Start the waiting gate chats:** Send me any new message, for example "go". Three are waiting: the PR 602 fix round, and fresh reviews of PR 579 and PR 604 after their updates from main.',
@@ -844,13 +883,13 @@ test('red-first (PR 2225 G2 L1): a plain start ask that only mentions a cap, a p
     'Say "go" to start the G1 build of #1807 (the PR cap has one slot).',
     'Reply "start" to start the review of PR 2225 now, and I\'ll do the same from now on.',
     'Say "go" and I\'ll start the reviews whenever they\'re ready.',
-    'Reply "go" to start the G2 review of PR 2225: auto mode only lets me start sessions on your own words.']) assert.equal(outcome(ask), 'START_ASK', ask);
-  // The ask is the cap, the standing OK or the denial itself: the owner's own.
+    'Reply "go" to start the G2 review of PR 2225: auto mode only lets me start sessions on your own words.',
+    'Auto mode blocked the G2 review start for PR 2225. Reply yes to start it.']) assert.equal(outcome(ask), 'START_ASK', ask);
+  // The ask is the cap or the standing OK itself: the owner's own.
   for (const own of ['Raise the lane cap to 3? Reply yes and I\'ll start the third build.',
     'PR 2219 is past its review round cap. Reply "go" to start a third review round, or stop here.',
     'Reply "go" to raise the lane cap to 2 so I can start the next build.',
-    'Reply "yes, start reviews from now on" and I start each review once its build is ready.',
-    'Auto mode blocked the G2 review start for PR 2225. Reply yes to start it.']) assert.equal(outcome(own), null, own);
+    'Reply "yes, start reviews from now on" and I start each review once its build is ready.']) assert.equal(outcome(own), null, own);
 });
 
 // ---- (a) at the start itself ----
