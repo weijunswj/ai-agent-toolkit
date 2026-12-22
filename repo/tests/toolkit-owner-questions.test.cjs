@@ -704,3 +704,40 @@ test('red-first (PR 2275 G2 L1): plain steps under Needs you that name A and B i
   assert.equal(controller(t).end('**Needs you:**\n1. **Store:** which one do we keep? A, the old one; B, a new one.').outcome, 'QUESTION_NOT_KEPT');
   assert.equal(controller(t).end('**Needs you:**\n1. **Store:** pick one.\n   - A, the old one\n   - B, a new one').outcome, 'QUESTION_NOT_KEPT');
 });
+
+test('red-first (PR 2275 G2 M3): a question whose "?" comes after its lettered choices holds a bare letter', t => {
+  for (const reply of [
+    'Which store, A. the old one or B. a new one?',
+    'Which one: A. Near or B. Far?',
+    'Do we ship now (A. yes, today) or wait (B. next week)?',
+    'Which region do we use: A) Near, B) Far?',
+  ]) {
+    const fx = controller(t);
+    fx.end(STORE);
+    fx.end(reply);
+    assert.match(fx.prompt('A'), NONE, reply);
+  }
+});
+
+test('a letter never goes to another question, wherever the "?" sits around the choices', t => {
+  for (const reply of [
+    'Which store? A. the old one or B. a new one.',
+    'Which store, A. the old one or B. a new one?',
+    'Which store, A. the old one? Or B. a new one?',
+    '- Which store? A. the old one or B. a new one.',
+    '- Which store, A. the old one or B. a new one?',
+    '**Needs you:**\n1. **Store:** which one? A. the old one or B. a new one.',
+    '**Needs you:**\n1. **Store:** A. the old one or B. a new one?',
+    '**Needs you:**\n1. **Store:** keep A. the old one, or take B. a new one?',
+  ]) {
+    const fx = controller(t);
+    fx.end(STORE);
+    fx.end(reply);
+    assert.match(fx.prompt('A'), NONE, reply);
+  }
+  // Control: bold words with no choices ask nothing, so the letter still answers the one open question.
+  const fx = controller(t);
+  fx.end(STORE);
+  fx.end('**Which store is faster?** The old one, by far.');
+  assert.match(fx.prompt('A'), /one question is open, so this letter answers it/);
+});

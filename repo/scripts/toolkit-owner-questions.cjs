@@ -140,7 +140,7 @@ function labelsOf(choices) {
 // (toolkit-owner-format.cjs): a numbered, fully bold question with its lettered choices nested under it, the letters
 // in order from A. One near that format is given too, not whole, so it can still count as asked; its `choose` says
 // whether it asks for a choice: lettered choices with a question mark, a pick mark or "Reply A", or under a Needs you
-// heading. Fenced code asks nothing.
+// heading; its `lettered` whether it shows lettered choices at all. Fenced code asks nothing.
 function questionsIn(message) {
   if (typeof message !== 'string') return [];
   const { ATX_HEADING, fenceStep, needsYouRest, replyLines } = require('./toolkit-owner-format.cjs');
@@ -200,7 +200,7 @@ function questionsIn(message) {
     const asks = listed || plainly;
     const ask = shaped(asks ? text : earlier || text, labelsOf(choices), tail);
     const letters = (listed && !plainly ? LETTERED.listed : LETTERED.any).test(all);
-    return ask.whole ? ask : { ...ask, question: ask.question || 'a question with lettered choices', choose: (choices.length > 0 || letters) && (asks || Boolean(earlier)) };
+    return ask.whole ? ask : { ...ask, question: ask.question || 'a question with lettered choices', lettered: choices.length > 0 || letters, choose: (choices.length > 0 || letters) && (asks || Boolean(earlier)) };
   });
 }
 
@@ -485,13 +485,14 @@ const unreadContext = why => `Toolkit owner questions: ${why}, so which question
 // kept: the turn end did not run, could not save it, or cannot keep its shape. Each as { question, options, number:
 // null, asked_as, remind }: `remind` is false for one that only makes a letter unclear (Toolkit's own, one that is
 // not whole, or one from the middle of a turn). A listed one asked under another label gets that label too. Text that
-// shows no choices (bold words that end in "?") asks nothing; the app's box always asks.
+// shows no lettered choices (bold words that end in "?") asks nothing; one that shows them holds a letter wherever its "?"
+// is; the app's box always asks.
 function notKept(asks, { open, closed }) {
   const loose = [];
   // One whose choices were not read is the listed one with its words, unless it shows lettered choices of its own.
   const same = (entry, ask) => ownLabel(entry, ask) || (ask.whole ? sameQuestion(entry, ask)
     : textKey(entry.question) === textKey(ask.question) && (!A_IN_LINE.test(ask.tail) || showsChoices(wordsOf(ask.tail), entry)));
-  for (const ask of asks.filter(entry => entry.whole || entry.choose || 'box' in entry)) {
+  for (const ask of asks.filter(entry => entry.whole || entry.lettered || 'box' in entry)) {
     const listed = open.find(entry => same(entry, ask));
     if (listed) {
       if (ask.number && ask.number !== listed.number) listed.asked_as = [...(listed.asked_as || []), ask.number];
