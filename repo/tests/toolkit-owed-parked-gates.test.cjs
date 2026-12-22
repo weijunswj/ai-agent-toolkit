@@ -326,9 +326,9 @@ test('red-first (#1808 row 163): the line about waiting starts is there at the o
   fx.run();
   idle(fx);
   const whole = message(fx, 'thanks', { hook: at(60000) });
-  assert.match(whole, /^Toolkit waiting session starts: .*brief: G1 #30\. .*Toolkit gates to start: the last turn end named the review of PR #21 \(#11\)/s);
+  assert.match(whole, /^Toolkit waiting session starts: .*brief: G1 #30; G1 #31\. .*Toolkit gates to start: the last turn end named the review of PR #21 \(#11\)/s);
   assert.equal(message(fx, 'thanks', { hook: at(1000) }), whole, 'the same words');
-  assert.doesNotMatch(whole, /G1 #31/, 'a denied start is never asked for here');
+  assert.match(whole, /Start them first, .*: G1 #30; G1 #31\./, 'a denied start waits too (#1808 row 214)');
   // A message another session sent, or one that joins a running turn, is told nothing; nor is a chat with no turn end.
   assert.equal(message(fx, OPENERS.peer.text, { hook: at(1000) }), '');
   const started = parkCase(t);
@@ -357,9 +357,11 @@ test('red-first (PR 2225 G2 M1): a late hook never repeats a turn end that a lat
     fx.call({ name: START, hoursAgo: 0.25, error: true, result: DENIED, input: G1_30 });
     fx.call({ name: START, hoursAgo: 0.2, error: true, result: DENIED, input: REVIEW });
   });
-  assert.doesNotMatch(message(denied, 'thanks', { id: 'full', hook: at(60000) }), /G1 #30|the last turn end named/, 'with time for the full read');
+  const full = message(denied, 'thanks', { id: 'full', hook: at(60000) });
+  assert.match(full, /Start them first, .*: G1 #30; Review 11\./, 'with time for the full read, the denied starts wait under their own briefs (#1808 row 214)');
+  assert.doesNotMatch(full, /the last turn end named/, 'and are not asked for again as gates nobody tried');
   const late = saidLate(denied);
-  assert.doesNotMatch(late, /G1 #30/, 'a start denied since is never asked for again');
+  assert.doesNotMatch(late, /G1 #30/, 'the late line names nothing a later start overtook');
   assert.doesNotMatch(late, /the last turn end named/, 'nor is the rest of that turn end');
   const made = overtaken(fx => fx.call({ name: START, hoursAgo: 0.25, input: G1_30, result: `Started session "G1 #30" (session_id: ${CHILD(60)}, name: g1-30).` }));
   assert.doesNotMatch(saidLate(made), /G1 #30/, 'a start made since is not asked for twice');
@@ -410,120 +412,139 @@ test('red-first (e): a side-session event right after the owner\'s turn starts w
   assert.equal(message(idle(later), OPENERS.event.text), '');
 });
 
-// ---- a start the app's safety check denied (PR 2219 G2 H1) ----
+// ---- a start the app's safety check denied (#1808 row 214, INT-TK1808-19) ----
+// Until row 214 such a start was held for the owner's yes, and every later refusal of its gate was filed under it, so
+// #1005 and #2127 sat waiting on 21-22 Dec 2026. It now waits like the other refused starts, and only a turn the owner's
+// own message opens tries it again; the safety check judges each try afresh.
 
-const SAFETY = 'Gate starts the app\'s safety check refused';
 const deny = (fx, { id = 'g2-11-pr21-1', hoursAgo = 0.4, title = 'Review 11', result = DENIED } = {}) => fx.call({ name: START, hoursAgo, error: true, result, input: { title, prompt: `Gate: G2\nRoute: owner-claude REVIEWER fixture-model/xhigh\nAssignment: ${id}\n${HOLD}` } });
 const ASK = '**Needs you:**\n\n1. **PR 21 review start:** the app\'s safety check stopped me starting the review chat. Reply yes to go ahead.';
+const MISSED = 'Owner turn ended without the waiting session starts';
+const OLD_HOLD = /safety check refused|only the owner's yes|, denied at /;
 
-test('red-first: a start the safety check denied is named once as denied and never asked for again, and the owner may be asked for their yes', t => {
-  const fx = parkCase(t);
-  assert.match(items(parkOf(fx)), /the review of PR #21/);
-  deny(fx);
-  opens(idle(fx), 'peer', 0.3).writeTranscript();
+test('red-first (#1808 row 214): a start the safety check denied waits for the owner\'s next message and is never an ask for their yes', t => {
+  const fx = parkCase(t, { by: 'peer', then: fx2 => { deny(fx2, { hoursAgo: 2 }); return []; } });
   const stop = fx.run();
-  assert.equal(items(sectionOf(stop, SAFETY)), `- "Review 11" (G2, assignment g2-11-pr21-1), denied at ${iso(NOW - 0.4 * HOUR).slice(0, 16)}Z`);
-  assert.match(sectionOf(stop, SAFETY), /only the owner's yes allows it/);
-  // The question it asks for is let through, and the owner's line no longer promises that start.
-  const asked = fx.run({ last_assistant_message: ASK });
-  assert.notEqual(asked.outcome, 'START_ASK');
-  assert.doesNotMatch(JSON.stringify(asked.output), /your next message/);
-  assert.equal(message(idle(fx), 'thanks'), '');
-  opens(idle(fx), 'owner', 0.2).writeTranscript();
-  const later = fx.run();
-  assert.deepEqual([items(sectionOf(later, PARK)), sectionOf(later, SAFETY)], ['', '']);
-  // Work that comes to wait on one is said once too, as denied and never as a start to make.
-  const early = parkCase(t, { then: fx2 => { deny(fx2, { hoursAgo: 4 }); return []; } });
-  assert.match(items(sectionOf(early.run(), SAFETY)), /^- "Review 11" /);
-  isReady(early, 1);
-  early.desktop({}, [builder(1)]);
-  opens(idle(early), 'owner', 0.1).writeTranscript();
-  const ready = early.run();
-  assert.deepEqual([items(sectionOf(ready, SAFETY)), sectionOf(ready, READY)], ['- PR #21 (#11) is ready for review at ccccccc; the app\'s safety check refused its review', '']);
+  assert.doesNotMatch(JSON.stringify(stop.output), OLD_HOLD);
+  assert.equal(items(sectionOf(stop, PARK)), '', 'the waiting start covers its review');
+  assert.equal(fx.run().output.systemMessage, 'Starts on your next message: Review 11');
+  // The owner's next message starts it first, with its same title and brief.
+  opens(idle(fx), 'owner', 0.1);
+  const told = message(fx, 'thanks', { row: 'owner', id: 'p2' });
+  assert.match(told, /^Toolkit waiting session starts: the app refused this session start earlier, and they wait for a turn the owner's own message opens, which this message does\. Start it first, before any other tool call, each with its same title and brief: Review 11\./);
+  assert.doesNotMatch(told, /If another session or the app sent this message/);
+  // Another session's message or a task notification starts nothing.
+  for (const by of ['peer', 'task']) assert.equal(message(fx, OPENERS[by].text, { row: by, id: `p-${by}` }), '', by);
 });
 
-test('red-first: a denied start leaves the waiting ones, and one that goes through after it settles it', t => {
-  // Refused for the turn first, then denied at the retry: it waits for no message any more.
-  const fx = parkCase(t, { by: 'peer', then: fx2 => { deny(fx2, { hoursAgo: 2, result: REFUSED }); deny(fx2, { hoursAgo: 1 }); return []; } });
-  assert.notEqual(sectionOf(fx.run(), SAFETY), '');
-  assert.doesNotMatch(JSON.stringify(fx.run().output), /your next message/);
-  // The owner said yes and it started, under another title and id: the rounds go on as before.
-  const again = parkCase(t, { then: fx2 => {
+test('red-first (#1808 row 214): a side-session event right after the owner\'s turn never tries a denied start again', t => {
+  const fx = parkCase(t, { by: 'event', then: fx2 => { deny(fx2, { hoursAgo: 4 }); return []; } });
+  const stop = fx.run();
+  assert.equal(sectionOf(stop, MISSED), '', 'not owed in the event');
+  assert.doesNotMatch(JSON.stringify(stop.output), OLD_HOLD);
+  const told = message(idle(fx), OPENERS.event.text);
+  assert.doesNotMatch(told, /Review 11|review of PR #21/, told);
+  // A start refused for its turn still waits for that event, as before.
+  const both = parkCase(t, { by: 'event', then: fx2 => { deny(fx2, { hoursAgo: 4 }); deny(fx2, { hoursAgo: 3.9, title: 'G1 #30', id: 'g1-30-1', result: REFUSED }); return []; } });
+  assert.match(sectionOf(both.run(), MISSED), /"G1 #30", refused at /);
+  assert.doesNotMatch(sectionOf(both.run(), MISSED), /Review 11/);
+  const said = message(idle(both), OPENERS.event.text);
+  assert.match(said, /Start it first, before any other tool call, each with its same title and brief: G1 #30\./);
+  assert.doesNotMatch(said, /Review 11/);
+});
+
+test('red-first (#1808 row 214): an owner turn that ends without the denied start owes it once, and one denied again waits for the next owner turn', t => {
+  const missed = parkCase(t, { then: fx2 => { deny(fx2, { hoursAgo: 4 }); return []; } });
+  assert.match(sectionOf(missed.run(), MISSED), new RegExp(`^- "Review 11", denied by the app's safety check at ${iso(NOW - 4 * HOUR).slice(0, 16)}Z \\(G2, assignment g2-11-pr21-1\\)$`, 'm'));
+  // Tried in the owner's turn and denied again: that turn owes nothing more, and the next owner turn tries it once.
+  const again = parkCase(t, { by: 'peer', then: fx2 => { deny(fx2, { hoursAgo: 4 }); return []; } });
+  again.run();
+  opens(idle(again), 'owner', 0.3);
+  deny(again, { hoursAgo: 0.2 });
+  idle(again).writeTranscript();
+  const stop = again.run();
+  assert.equal(sectionOf(stop, MISSED), '', 'never retried in the turn that was just denied');
+  assert.doesNotMatch(JSON.stringify(stop.output), OLD_HOLD);
+  assert.match(message(again, 'thanks', { row: 'owner', id: 'p3' }), /Start it first, before any other tool call, each with its same title and brief: Review 11\./);
+});
+
+test('red-first (#1808 row 214): a later refusal of a denied gate waits as itself, and one that goes through clears it', t => {
+  for (const [why, later, waits] of [
+    ['the same start refused for its turn', { result: REFUSED }, 'Starts on your next message: Review 11'],
+    ['the same start over Remote Control, on the owner\'s turn', { result: REMOTE }, 'Starts on your next message: Review 11; if it is refused again, start it in the desktop app'],
+    ['the same start denied again', {}, 'Starts on your next message: Review 11'],
+    ['another title and id refused for its turn', { result: REFUSED, title: 'Review once more', id: 'g2-11-pr21-2' }, '2 sessions start on your next message: Review 11; Review once more'],
+  ]) {
+    const fx = parkCase(t, { by: 'peer', then: fx2 => { deny(fx2, { hoursAgo: 4 }); deny(fx2, { hoursAgo: 3, ...later }); return []; } });
+    const stop = fx.run();
+    assert.doesNotMatch(JSON.stringify(stop.output), OLD_HOLD, why);
+    assert.equal(fx.run().output.systemMessage, waits, why);
+  }
+  // The owner's next turn started it, under another title and id: the rounds go on as before.
+  const started = parkCase(t, { then: fx2 => {
     deny(fx2, { hoursAgo: 3 });
     gate(fx2, 51, 'G2', 'g2-11-pr21-2', { hoursAgo: 2.5 });
     fx2.record(51, 'g2-11-pr21-2', { issue: 11 });
     posted(fx2, 'FAIL');
     return [closed(fx2, 51, FAILED[0])];
   } });
-  const stop = again.run();
-  assert.equal(sectionOf(stop, SAFETY), '');
+  const stop = started.run();
+  assert.doesNotMatch(JSON.stringify(stop.output), /Review 11/);
   assert.match(items(sectionOf(stop, PARK)), /^- the recheck of PR #21 \(#11\) \(assignment id [\w-]+\): its review failed and nobody is parked for the next round$/);
 });
 
-const ONLY_YES = /Never start one again on your own, under this or another name: only the owner's yes allows it/;
+const ONLY_YES = /only the owner's yes allows it|Never start one again on your own/;
 const wakes = async fx => {
   let text = '';
   await main({ env: env(fx), cwd: fx.work, deps: fx.deps, stdout: { write: part => { text += part; } }, settleMs: 50, limitMs: 20000 });
   return text;
 };
-// The builder at work, its review's start denied and told; then it returns READY.
-const deniedThenReady = (t, then = () => {}) => {
-  const fx = parkCase(t, { then: fx2 => { deny(fx2, { hoursAgo: 4 }); then(fx2); return []; } });
+
+// A review denied before its builder returned waits with its same brief, so nothing asks for that review again: not in a
+// turn the owner did not open, and not in an owner turn, which owes the waiting start itself (PR 2268 G2 M1). Both
+// brief shapes: one that names the pull request, and one parked beside its builder before the pull request existed.
+const deniedThenReady = (t, { id = 'g2-11-pr21-1', by = 'owner', then = () => {} } = {}) => {
+  const fx = parkCase(t, { by, then: fx2 => { deny(fx2, { id, hoursAgo: 4 }); then(fx2); return []; } });
   fx.run();
   isReady(fx, 1);
   fx.desktop({}, [builder(1)]);
   return fx;
 };
 
-test('red-first (PR 2219 G2 M2): the wake-up gives the turn end\'s step for a denied review, and never says to start its gate', { timeout: 60000 }, async t => {
-  const fx = deniedThenReady(t);
-  const woken = await wakes(fx);
-  assert.match(woken, /PR #21 \(#11\) is ready for review at ccccccc; the app's safety check refused its review/);
-  assert.match(woken, ONLY_YES);
-  assert.doesNotMatch(woken, /start its next gate/);
-  // The same words as the turn end's own step.
-  opens(idle(fx), 'task', 0.1).writeTranscript();
-  const step = sectionOf(fx.run(), SAFETY).split('\n').at(-1);
-  assert.ok(step.length > 100 && woken.includes(step), step);
-  // Another session that came back with it still gets the ordinary step, first and apart.
-  const two = deniedThenReady(t, fx2 => { gate(fx2, 60, 'G0', 'g0-12-a1'); fx2.record(60, 'g0-12-a1', { issue: 12 }); });
-  writeSide(two, readyTurn({ n: 60, text: 'The map is stored.' }), { cli: builderCli(60), folder: 'g60' });
-  two.desktop({}, [builder(1), builder(60, { prs: [] })]);
-  const both = await wakes(two);
-  assert.ok(both.indexOf('Gate 60') < both.indexOf('start its next gate') && both.indexOf('start its next gate') < both.indexOf('refused its review'), both);
-  assert.match(both, ONLY_YES);
-});
-
-test('red-first (PR 2219 G2 M2): a denial outlives a later refusal of the same gate, under any name, and is told once more', t => {
-  for (const [why, again] of [
-    ['the same start', { result: REFUSED }], ['over Remote Control', { result: REMOTE }], ['no verdict', { result: NO_VERDICT[0] }],
-    ['another title and id', { result: REFUSED, title: 'Review once more', id: 'g2-11-pr21-2' }],
-    ['another id with no pull request', { result: REFUSED, title: 'Review spare', id: 'g2-11-7' }],
-  ]) {
-    const fx = parkCase(t, { then: fx2 => { deny(fx2, { hoursAgo: 4 }); return []; } });
-    assert.match(items(sectionOf(fx.run(), SAFETY)), /^- "Review 11" /, why);
-    opens(idle(fx), 'peer', 0.4);
-    deny(fx, { hoursAgo: 0.3, ...again });
-    idle(fx).writeTranscript();
-    const stop = fx.run();
-    const tried = `tried again at ${iso(NOW - 0.3 * HOUR).slice(0, 16)}Z and refused`;
-    assert.ok(items(sectionOf(stop, SAFETY)).includes(tried), `${why}: ${items(sectionOf(stop, SAFETY))}`);
-    assert.doesNotMatch(stop.output.reason, /Session starts waiting for the owner's next message/, why);
-    const told = message(idle(fx), 'thanks');
-    assert.equal(told, '', why);
-    const quiet = fx.run();
-    assert.deepEqual([sectionOf(quiet, SAFETY), /your next message/.test(JSON.stringify(quiet.output))], ['', false], why);
+test('red-first (PR 2268 G2 M1): a review waiting after a denial covers its builder\'s later return, whatever its brief names', t => {
+  for (const id of ['g2-11-pr21-1', 'g2-11-1']) {
+    for (const by of ['event', 'task', 'peer']) {
+      const stop = deniedThenReady(t, { id, by }).run();
+      const all = JSON.stringify(stop.output);
+      assert.equal(sectionOf(stop, READY), '', `${id} in a ${by} turn`);
+      assert.doesNotMatch(all, /ready for review|Start each gate that has not started|review of PR #21/, `${id} in a ${by} turn`);
+    }
+    // The owner's own turn that ended without it owes the waiting start once (said at its first stop), and never asks
+    // for the review beside it.
+    const owner = parkCase(t, { then: fx2 => { deny(fx2, { id, hoursAgo: 4 }); return []; } });
+    assert.match(sectionOf(owner.run(), MISSED), /"Review 11", denied by the app's safety check at /, id);
+    isReady(owner, 1);
+    owner.desktop({}, [builder(1)]);
+    const after = owner.run();
+    assert.equal(sectionOf(after, READY), '', id);
+    assert.doesNotMatch(JSON.stringify(after.output), /ready for review|Start each gate that has not started/, id);
   }
-  // Refused for the turn first under one name, then denied under another: neither waits for a message.
-  const turned = parkCase(t, { then: fx2 => { deny(fx2, { hoursAgo: 4, result: REFUSED }); deny(fx2, { hoursAgo: 3.9, title: 'Review again', id: 'g2-11-pr21-2' }); return []; } });
-  assert.match(items(sectionOf(turned.run(), SAFETY)), /"Review again" .*"Review 11"/);
-  assert.equal(message(idle(turned), 'thanks'), '');
-  // Another pull request's start that the app refused still waits as before.
-  const other = parkCase(t, { by: 'peer', then: fx2 => { deny(fx2, { hoursAgo: 4 }); deny(fx2, { hoursAgo: 3, title: 'Review 22', id: 'g2-12-pr22-1', result: REFUSED }); return []; } });
-  assert.match(message(idle(other), 'thanks'), /Start it first, .*: Review 22\./);
 });
 
-test('red-first (PR 2219 G2 M2): at the refusal itself a start the safety check denied before is never called one the owner owes nothing for', t => {
+test('red-first (PR 2268 G2 M1): the wake-up never says to start a review whose denied start waits', { timeout: 60000 }, async t => {
+  // Another session that came back with it still gets the ordinary step, and the waiting review is not named in it.
+  for (const id of ['g2-11-pr21-1', 'g2-11-1']) {
+    const two = deniedThenReady(t, { id, by: 'event', then: fx2 => { gate(fx2, 60, 'G0', 'g0-12-a1'); fx2.record(60, 'g0-12-a1', { issue: 12 }); } });
+    writeSide(two, readyTurn({ n: 60, text: 'The map is stored.' }), { cli: builderCli(60), folder: 'g60' });
+    two.desktop({}, [builder(1), builder(60, { prs: [] })]);
+    const woken = await wakes(two);
+    assert.match(woken, /Gate 60/, id);
+    assert.doesNotMatch(woken, /PR #21|#11\)|ready for review/, id);
+    assert.doesNotMatch(woken, ONLY_YES, id);
+  }
+});
+
+test('red-first (#1808 row 214): at the refusal itself a gate the safety check denied before gets the ordinary advice', t => {
   const advice = denied => {
     const fx = parkCase(t, { by: 'peer', then: fx2 => { if (denied) deny(fx2, { hoursAgo: 4 }); return []; } });
     const input = { cwd: fx.work, session_id: SESSION, transcript_path: fx.transcript, tool_name: START, error: REFUSED,
@@ -531,38 +552,35 @@ test('red-first (PR 2219 G2 M2): at the refusal itself a start the safety check 
     return waiting.refusalContext(input, { environment: {}, nowMs: NOW, governanceState: fx.deps.governanceState });
   };
   assert.match(advice(false), /it waits for a turn the owner's own message opens/);
-  const held = advice(true);
-  assert.match(held, ONLY_YES);
-  assert.doesNotMatch(held, /owes no go-ahead|it waits for a turn/);
+  assert.equal(advice(true), advice(false));
+  assert.doesNotMatch(advice(true), ONLY_YES);
 });
 
 test('red-first (#1808 row 165): a start the safety check could not judge waits, to be tried at the owner\'s next message', t => {
   for (const result of NO_VERDICT) {
     const fx = parkCase(t, { by: 'peer', then: fx2 => { deny(fx2, { hoursAgo: 2, result }); return []; } });
     const stop = fx.run();
-    assert.deepEqual([sectionOf(stop, SAFETY), /failed with an error this check does not know/.test(JSON.stringify(stop.output))], ['', false], result);
+    assert.equal(/failed with an error this check does not know/.test(JSON.stringify(stop.output)), false, result);
     assert.equal(fx.run().output.systemMessage, 'Starts on your next message: Review 11');
     assert.match(message(idle(fx), 'thanks'), /Start it first, before any other tool call, .*: Review 11\./);
   }
 });
 
-test('red-first (#1808 row 168): a denied spare with no pull request is named once though its sibling went through, and asked for by nobody', t => {
+// The held-start reads (#1808 row 168, PR 2225 G2 L2) now serve only a start the owner said No to.
+test('red-first (#1808 row 168): a start the owner said No to, a spare with no pull request, holds nothing once its sibling went through', t => {
   const fx = opens(fixture(t).controller(), 'owner', 5);
   for (const n of [1, 2]) { gate(fx, n, 'G1', `g1-11-a${n}`); fx.record(n, `g1-11-a${n}`, { issue: 11 }); isWorking(fx, n); }
   opens(fx.net([]), 'owner', 1);
-  deny(fx, { title: 'Review A', id: 'g2-11-1', hoursAgo: 0.9 });
+  deny(fx, { title: 'Review A', id: 'g2-11-1', hoursAgo: 0.9, result: OWNER_NO });
   gate(fx, 51, 'G2', 'g2-11-2', { held: true, hoursAgo: 0.8 });
   const docs = [1, 2].map(n => builder(n, { ...AT_WORK, prs: [] }));
   fx.desktop({}, [...docs, builder(51, { prs: [], completedTurns: 1 })]).writeTranscript();
   const stop = fx.run();
-  assert.match(items(sectionOf(stop, SAFETY)), /^- "Review A" .*, denied at .*; another start for #11 went through since$/);
   assert.equal(items(sectionOf(stop, PARK)), '');
-  opens(idle(fx), 'owner', 0.1).writeTranscript();
-  const later = fx.run();
-  assert.deepEqual([sectionOf(later, SAFETY), items(sectionOf(later, PARK))], ['', ''], 'once');
+  assert.doesNotMatch(JSON.stringify(stop.output), /Review A/);
   // With one builder the start that went through is its review, so its rounds go on.
   const one = parkCase(t, { then: fx2 => {
-    deny(fx2, { hoursAgo: 4, id: 'g2-11-1' });
+    deny(fx2, { hoursAgo: 4, id: 'g2-11-1', result: OWNER_NO });
     gate(fx2, 51, 'G2', 'g2-11-2', { held: true, hoursAgo: 3.8 });
     fx2.send({ to: CHILD(51), message: 'Go ahead.\nJob: PR 21' }, { hoursAgo: 3 }).record(51, 'g2-11-2', { issue: 11 });
     posted(fx2, 'FAIL');
@@ -571,39 +589,24 @@ test('red-first (#1808 row 168): a denied spare with no pull request is named on
   assert.match(items(parkOf(one)), /^- the recheck of PR #21 .*: its review failed and nobody is parked for the next round$/);
 });
 
-test('red-first (#1808 row 168): a denied start whose brief names no assignment is named and its gate is not asked for again', t => {
+test('red-first (#1808 row 168, PR 2225 G2 L2): a start the owner said No to whose brief names no task holds a gate only while one task is at work', t => {
   for (const id of ['none', '']) {
-    const fx = parkCase(t, { then: fx2 => { deny(fx2, { id }); return []; } });
-    const stop = fx.run();
-    assert.match(items(sectionOf(stop, SAFETY)), /^- "Review 11" /, `"${id}"`);
-    assert.equal(items(sectionOf(stop, PARK)), '', `"${id}"`);
+    const fx = parkCase(t, { then: fx2 => { deny(fx2, { id, result: OWNER_NO }); return []; } });
+    assert.equal(items(sectionOf(fx.run(), PARK)), '', `"${id}"`);
   }
   // One whose words name another task leaves this one's review to be parked, and a builder started later too.
-  const other = parkCase(t, { then: fx2 => { deny(fx2, { id: 'none', title: 'Review of #12' }); return []; } });
+  const other = parkCase(t, { then: fx2 => { deny(fx2, { id: 'none', title: 'Review of #12', result: OWNER_NO }); return []; } });
   assert.match(items(sectionOf(other.run(), PARK)), /the review of PR #21/);
-  const early = parkCase(t, { then: fx2 => { deny(fx2, { id: 'none', hoursAgo: 4.5 }); return []; } });
+  const early = parkCase(t, { then: fx2 => { deny(fx2, { id: 'none', hoursAgo: 4.5, result: OWNER_NO }); return []; } });
   assert.match(items(sectionOf(early.run(), PARK)), /the review of PR #21/);
-});
-
-test('red-first (PR 2225 G2 L2): a denied start that names no task and no number holds no review while two tasks are at work', t => {
-  // Builders of #11 and #12 at work, then a review start for some other work, its brief thin, that the safety check
-  // denied before #11's builder returned.
-  const fx = opens(fixture(t).controller(), 'owner', 5);
-  for (const n of [1, 2]) { gate(fx, n, 'G1', `g1-${10 + n}-a1`, { hoursAgo: 4 }); fx.record(n, `g1-${10 + n}-a1`, { issue: 10 + n }); isWorking(fx, n); }
-  deny(fx, { id: 'none', title: 'Merge-train review', hoursAgo: 3 });
-  opens(fx.net([]), 'owner', 0.3).desktop({}, [1, 2].map(n => builder(n, AT_WORK))).writeTranscript();
-  const stop = fx.run();
-  assert.match(items(sectionOf(stop, SAFETY)), /^- "Merge-train review" /, 'the denial is named');
-  const park = items(sectionOf(stop, PARK));
+  // Builders of #11 and #12 at work: it holds neither review.
+  const two = opens(fixture(t).controller(), 'owner', 5);
+  for (const n of [1, 2]) { gate(two, n, 'G1', `g1-${10 + n}-a1`, { hoursAgo: 4 }); two.record(n, `g1-${10 + n}-a1`, { issue: 10 + n }); isWorking(two, n); }
+  deny(two, { id: 'none', title: 'Merge-train review', hoursAgo: 3, result: OWNER_NO });
+  opens(two.net([]), 'owner', 0.3).desktop({}, [1, 2].map(n => builder(n, AT_WORK))).writeTranscript();
+  const park = items(sectionOf(two.run(), PARK));
   assert.match(park, /the review of PR #21 \(#11\)/, park);
   assert.match(park, /the review of PR #22 \(#12\)/, park);
-  // Once #11's builder returns, its ready line asks for its review, not the owner's yes.
-  isReady(fx, 1);
-  fx.desktop({}, [builder(1), builder(2, AT_WORK)]);
-  opens(idle(fx), 'owner', 0.1).writeTranscript();
-  const ready = fx.run();
-  assert.doesNotMatch(items(sectionOf(ready, SAFETY)), /PR #21 \(#11\)/);
-  assert.match(items(sectionOf(ready, READY)), /^- PR #21 \(#11\) is ready for review at ccccccc; its review has not started$/);
 });
 
 test('red-first (#1808 row 173): a start the owner pressed No on is asked for by nobody until one goes through', t => {
@@ -619,7 +622,7 @@ test('red-first (#1808 row 173): a start the owner pressed No on is asked for by
   deny(fx, { hoursAgo: 0.2, result: REFUSED });
   opens(idle(fx), 'owner', 0.1).writeTranscript();
   const ready = fx.run();
-  assert.deepEqual([sectionOf(ready, READY), sectionOf(ready, SAFETY)], ['', '']);
+  assert.equal(sectionOf(ready, READY), '');
   assert.equal(items(sectionOf(ready, SAID_NO)), '- PR #21 (#11) is ready for review at ccccccc; the owner said no to its review\'s start');
   assert.match(sectionOf(ready, SAID_NO), /Start it only once the owner says yes/);
   assert.equal(message(idle(fx), 'thanks'), '');
@@ -827,14 +830,16 @@ test('red-first (d): a Needs you item that asks the owner to say start for a gat
   // Real items of 4 to 19 Dec 2026, shortened: asks that were never the owner's to answer.
   for (const ask of ['1. **Start the recheck of PR 2208:** Reply "start the 2208 review". After it passes, the PR can land.', '1. **Start the review of PR 2209:** Reply "start the 2209 review". The fix stops an agent from merging without your OK.',
     '1. **Start 1 session:** Say go in the desktop app to start: G2 #1258: review PR 1801 (slice 4).', '1. **Send any message:** for example "go". The app only lets me start PR 2091\'s recheck in a turn your message opens. That review is the last step before PR 2091 lands.',
-    '1. **Start the next reviewers:** Send "go" as a new message. That starts the reviewers for PR 523 and PR 524.']) assert.equal(ownerFormat.replyNote(`**Needs you:**\n\n${ask}`)?.outcome, 'START_ASK', ask);
+    '1. **Start the next reviewers:** Send "go" as a new message. That starts the reviewers for PR 523 and PR 524.',
+    // A start the app's safety check refused waits for the owner's next message too: no yes to ask for (#1808 row 214).
+    ASK.split('\n\n')[1]]) assert.equal(ownerFormat.replyNote(`**Needs you:**\n\n${ask}`)?.outcome, 'START_ASK', ask);
   // And real or like items that only hold the words: a design question, a scope choice, a plan, another chat, an approval.
   for (const own of ['1. **Question: How should a review get going with no idle turn after it starts?**\n   - **A.** Toolkit\'s launch hook tells me to raise the effort and send the go-ahead in the same turn I start the review (my pick).\n   - **B.** First try a hook that calls the app\'s effort tool directly.',
     '1. **Multi-user controllers:** Answer my last question: file a new task and start its G0 now (A, my pick), add it as a row on #1808 (B), or leave it for later (C).',
     '1. **Confirm the #1467 plan (round cap, known limits, waiting starts):**\n   - Nothing counts review rounds.\n   - The "say go" line itself is the bug: the next message starts every waiting review session.',
     '1. **SQAG resume:** in the SQAG CONTROLLER chat, reply "yes, start SQAG\'s gate work now".', '1. **Live test of the reviewed build:** it restarts the n8n server. Reply "go" to approve it.',
     '1. **Paid review run:** starting the second review costs about $4 on the API key. Reply yes to go ahead.', '1. **Land PR 2219:** its review passed. Reply yes to go ahead with the landing.',
-    '1. **Test the new page:** type your name, press Start, then check the review page loads.', ASK.split('\n\n')[1]]) assert.equal(ownerFormat.replyNote(`**Needs you:**\n\n${own}`), null, own);
+    '1. **Test the new page:** type your name, press Start, then check the review page loads.']) assert.equal(ownerFormat.replyNote(`**Needs you:**\n\n${own}`), null, own);
   // Through the turn-end check: the stop says what to do instead.
   const fx = opens(fixture(t).controller(), 'peer', 1).writeTranscript().net([]).desktop();
   const { outcome, output } = fx.run({ last_assistant_message: '**Needs you:**\n\n1. **Start:** say "start" for the review of PR 21.' });
@@ -848,18 +853,22 @@ test('red-first (#1808 row 169): a step that is the owner\'s own passes though i
   // Real items of 4 to 12 Dec 2026 that were sent back, then the review's own cases (PR 2219 G2 L10).
   for (const own of ['**Standing OK for reviews:** if you want this, reply "start review chats when they\'re ready".',
     '**Fix for the frozen programme page:** Reply "yes" to let me open a short third lane for #1671 row 14, the bad answered-finding rule that has failed every sweep since 05:52 UTC. Waiting on you: say go in the desktop app to start 2 sessions: G2 PR 1787: #1546 row 31 S1 readers-first check; G2 PR 1788: #1467 row 31 S1 gate chat rule text.',
-    '**Start three review chats:** Claude Code\'s auto mode keeps blocking me from opening review chats on turns you didn\'t start. Three are waiting: PR 2039, PR 2042 and train PR 2045. Reply "go" and I\'ll start all three.',
-    '**Review chats:** reply "start the three review chats" so auto mode lets me open them.',
     '**Owner test (Toolkit 3.336.0):** type `setup toolkit`, then start a new chat and check the review card shows.',
     '**Test PR 2219:** in a new chat type "start the review of PR 5" and check the card shows.',
     '**PR 2218, third review round:** over the two-round cap, so it needs your OK. Reply "go" to start a third review.',
     '**Raise the lane cap:** every lane is in use. Reply "go" to start a sixth build beside the five.',
     '**Plan for #1900:** read it, then reply "go" if it is right. The build starts after that.',
     '**Sign in to Codex:** then reply "go" and I start the Codex review.',
+    // A start the owner said No to: only they bring it up again (#1808 row 214).
+    '**PR 21 review start:** you said no to this start on Monday. Reply "go" to start the review now.']) assert.equal(outcome(own), null, own);
+  // Asks that only wait for a turn the owner opens, or that name a lane, an update or a round and ask for nothing else. A
+  // start the app's safety check or auto mode refused is one of them: it waits for the owner's next message, which needs
+  // no yes (#1808 row 214, PR 2268 G2 M2).
+  for (const ask of ['**Start three review chats:** Claude Code\'s auto mode keeps blocking me from opening review chats on turns you didn\'t start. Three are waiting: PR 2039, PR 2042 and train PR 2045. Reply "go" and I\'ll start all three.',
+    '**Review chats:** reply "start the three review chats" so auto mode lets me open them.',
     '**PR 21 review start:** Claude Code denied permission for this start. Reply yes to go ahead with the review.',
-    '**PR 21 review start:** the permission check said no. Say yes and I start the review.']) assert.equal(outcome(own), null, own);
-  // Asks that only wait for a turn the owner opens, or that name a lane, an update or a round and ask for nothing else.
-  for (const ask of ['**PR 2009 follow-up review:** Auto mode blocked starting this chat because no message from you opened the turn. Send any message (for example "retry the 2009 review") and I\'ll start it.',
+    '**PR 21 review start:** the permission check said no. Say yes and I start the review.',
+    '**PR 21 review start:** the app\'s safety check refused it. Reply yes to start the review.','**PR 2009 follow-up review:** Auto mode blocked starting this chat because no message from you opened the turn. Send any message (for example "retry the 2009 review") and I\'ll start it.',
     '**Start the next build:** one of the 5 lanes is free, and #1808 is next. Reply "start the 1808 build".',
     '**Start the PR 607 review:** Send any message, for example "go". The app on Remote Control only lets me open a new chat on a turn your own message starts. This review would be the fifth of 6 lanes.',
     '**Start the waiting gate chats:** Send me any new message, for example "go". Three are waiting: the PR 602 fix round, and fresh reviews of PR 579 and PR 604 after their updates from main.',
@@ -874,13 +883,13 @@ test('red-first (PR 2225 G2 L1): a plain start ask that only mentions a cap, a p
     'Say "go" to start the G1 build of #1807 (the PR cap has one slot).',
     'Reply "start" to start the review of PR 2225 now, and I\'ll do the same from now on.',
     'Say "go" and I\'ll start the reviews whenever they\'re ready.',
-    'Reply "go" to start the G2 review of PR 2225: auto mode only lets me start sessions on your own words.']) assert.equal(outcome(ask), 'START_ASK', ask);
-  // The ask is the cap, the standing OK or the denial itself: the owner's own.
+    'Reply "go" to start the G2 review of PR 2225: auto mode only lets me start sessions on your own words.',
+    'Auto mode blocked the G2 review start for PR 2225. Reply yes to start it.']) assert.equal(outcome(ask), 'START_ASK', ask);
+  // The ask is the cap or the standing OK itself: the owner's own.
   for (const own of ['Raise the lane cap to 3? Reply yes and I\'ll start the third build.',
     'PR 2219 is past its review round cap. Reply "go" to start a third review round, or stop here.',
     'Reply "go" to raise the lane cap to 2 so I can start the next build.',
-    'Reply "yes, start reviews from now on" and I start each review once its build is ready.',
-    'Auto mode blocked the G2 review start for PR 2225. Reply yes to start it.']) assert.equal(outcome(own), null, own);
+    'Reply "yes, start reviews from now on" and I start each review once its build is ready.']) assert.equal(outcome(own), null, own);
 });
 
 // ---- (a) at the start itself ----

@@ -646,15 +646,14 @@ function slotsHere({ root, repository, cache, landing, ready, deps, cover, gover
   return freeSlots({ repository, cache, landing, loadReport, cover, governed, liveLanes: () => (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))() });
 }
 
-// The free-lane half of MERGE_WAIT_IDLE (INT-TK421-1445, -1526): a merge waiting for the owner's card
-// holds no lane. The live lanes are kept only on this computer (toolkit-controller-settings.cjs, one file
+// The free-lane half of MERGE_WAIT_IDLE (INT-TK421-1445, -1526): a merge waiting for the owner's card is its
+// pull request's cycle and holds that lane (#1808 row 180), but the other lanes stay free for new work. The live lanes are kept only on this computer (toolkit-controller-settings.cjs, one file
 // per repository), so the sweep cannot count them; this check does, at the controller's turn end. While the
-// live landing read finds a merge that waits only for the owner and fewer gate chats work than live_lanes
-// allows (the attention cache's `lanes`, programme-state.cjs lanesInUse; a waiting review takes its lane first), the lowest queue number that can start
+// live landing read finds a merge that waits only for the owner and fewer pull request cycles run than live_lanes
+// allows (the attention cache's `lanes`, programme-state.cjs lanesInUse), the lowest queue number that can start
 // (freeLanePick; a task whose own pull request is the one waiting, or that the sweep already names to start
 // stacked, is left out) is named to start in a free lane, by queue number alone (a task with a chat at work for another slice), with the controller's chores as its own to-do. With every lane in use, the sweep's stacked-wait findings read "start it when a lane
-// frees" (`full`). Lanes or settings that cannot be read are a note while it matters, never a guess. With no
-// lane cap (the settings say `uncapped`, INT-TK421-1673) every lane is free, so the next pick is named.
+// frees" (`full`). Lanes or settings that cannot be read are a note while it matters, never a guess.
 function freeLanes({ root, repository, cache, landing, deps, cover, governed = [] }) {
   const out = { items: [], notes: [], full: null };
   const stacked = new Set((cache?.net || []).filter(entry => entry.code === 'MERGE_WAIT_IDLE' && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue));
@@ -662,8 +661,7 @@ function freeLanes({ root, repository, cache, landing, deps, cover, governed = [
   if (!waits.length && !stacked.size) return out;
   let live = null;
   try { live = (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))(); } catch { live = null; }
-  const uncapped = live === 'uncapped';
-  if (!Number.isInteger(live) && !uncapped) {
+  if (!Number.isInteger(live)) {
     out.notes.push({ kind: 'settings', text: 'this computer\'s controller settings file for this repository cannot be used, so free lanes while a merge waits for the owner were not checked (toolkit-controller-settings.cjs show --here says what is wrong with it)' });
     return out;
   }
@@ -671,10 +669,9 @@ function freeLanes({ root, repository, cache, landing, deps, cover, governed = [
     out.notes.push({ kind: 'cache:lanes', text: `free lanes while a merge waits for the owner were not checked: the attention cache does not hold the lanes in use (${heldWhy(cache?.lanes_unknown)})` });
     return out;
   }
-  // A finished build's review takes a free lane before a new plan or build (programme-state.cjs reviewsDue).
-  const reviews = cache.lanes.reviews || [];
-  const free = uncapped ? Infinity : live - cache.lanes.in_use - reviews.length;
-  out.full = free <= 0 ? `every lane is in use (${cache.lanes.in_use} of ${live} gate chats working${reviews.length ? `; the review of ${reviews.map(issue => `#${issue}`).join(', ')} goes first` : ''})` : null;
+  const free = live - cache.lanes.in_use;
+  const inUse = `${cache.lanes.in_use} ${cache.lanes.in_use === 1 ? 'lane' : 'lanes'} in use, cap ${live}`;
+  out.full = free <= 0 ? `every lane is in use (${inUse})` : null;
   // A pick whose start already waits for the owner's next message is not asked for again (#2069 S2).
   const { startPicks } = require(path.join(SCRIPTS, 'programme-queue-numbers.cjs'));
   // Work a governance row waits on goes before any queue pick (#1546 row 161).
@@ -690,12 +687,12 @@ function freeLanes({ root, repository, cache, landing, deps, cover, governed = [
   const more = chores.count > chores.items.length ? `, and ${chores.count - chores.items.length} more` : '';
   const todo = chores.items.length ? `; the controller's to-do now, never a lane's: ${chores.items.map(entry => `#${entry.issue} ${CONTROLLER_CHORES[entry.kind]}`).join(', ')}${more}` : '';
   out.items.push({ key: `freelane:${pick}:${waits.join(',')}`, section: 'freelane', daily: true, live: true, name: `the next gate of #${pick}`,
-    text: `${uncapped ? 'no lane cap' : `${free} of ${live} lanes free`} (${cache.lanes.in_use} in use) while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: start ${running ? `another conflict-free slice of #${pick} beside its running one, if it has one, else the next task in queue order` : `#${pick}`}, ${first ? 'first, as governance waits on it (it goes before any queue pick)' : 'the lowest queue number that can start (a task that waits or is a controller chore is skipped)'}, in a free lane${todo}` });
+    text: `${inUse}, so ${free} free, while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: start ${running ? `another conflict-free slice of #${pick} beside its running one, if it has one, else the next task in queue order` : `#${pick}`}, ${first ? 'first, as governance waits on it (it goes before any queue pick)' : 'the lowest queue number that can start (a task that waits or is a controller chore is skipped)'}, in a free lane${todo}` });
   return out;
 }
 
-// This computer's lane cap for the repository at `root` ('uncapped' for no cap, the default), or null for a
-// settings file that cannot be used.
+// This computer's lane cap for the repository at `root` (1 to 9, 9 by default), or null for a settings file
+// that cannot be used.
 function liveLanesHere(root, repository, deps) {
   const registryOptions = deps.home ? { userHome: deps.home, testOnly: true } : {};
   const repositoryId = deps.repositoryId || require('./toolkit-governance-state.cjs').governanceState(root, registryOptions).repository_id;
@@ -933,7 +930,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const waitingStarts = waitingRead.entries;
   items.push(...waitingRead.items);
   unread.addAll(waitingRead.notes);
-  // So is one the app's safety check refused: only the owner's yes starts it (`denied`).
+  // So is one the owner said No to: only they bring it up again (`denied`, the held starts).
   const cover = require('./toolkit-claude-waiting-launches.cjs').coverOf(waitingStarts, waitingRead.denied);
   const refusedStarts = [...waitingStarts, ...waitingRead.denied];
   // Ready work nobody is on, and the gates parked for it: only here, in a Claude desktop controller chat (row 10).
@@ -1150,7 +1147,6 @@ const LIVE_WORK = 'If it refuses because the session still has live work, first 
 const UAT_EVIDENCE = 'Before naming an owner test (UAT), check whether evidence you can read settles it (an agent UAT that passed, the merged pull request\'s UAT: line, the checks at its head); if it does, record that instead of asking.';
 const SECTIONS = Object.freeze({
   waitmiss: { title: 'Owner turn ended without the waiting session starts', step: () => `Start each first at the owner's next message, before any other tool call, with its same title and brief (${require('./toolkit-claude-waiting-launches.cjs').listCommand()} prints them); the prompt hook lists them at the top of that turn. Never retry it in this turn: a start after this stop may be refused because of the stop. While starts wait keep chained background work short: an owner message sent into a running turn opens no turn. It is not the owner's step: keep it off the Needs you list: the owner owes no go-ahead for it.` },
-  denied: { title: 'Gate starts the app\'s safety check refused', step: () => require('./toolkit-claude-waiting-launches.cjs').HELD_STEPS.denied },
   declined: { title: 'Work that waits on a start the owner said no to', step: () => require('./toolkit-claude-waiting-launches.cjs').HELD_STEPS.declined },
   winddown: { title: 'This chat\'s transcript passed the owed check\'s read window', step: () => `Ask the owner once, in plain words, whether to wind this chat down and hand over to a fresh controller chat; this check never asks again in this chat. Record their answer: \`${windDownCommand('yes')}\` or \`${windDownCommand('no')}\`. On yes this chat starts no new gate or session, lets the ones in flight finish their turns and lands what is ready, and this check asks for the handover at the first quiet point (no landing in flight, no session this chat started still working). On no nothing more is asked.` },
   windstart: { title: 'Sessions started after the owner chose to wind down', step: () => 'The owner chose to wind this chat down: start no new gate or session here. Let each one listed finish its turn or stop it; new work waits for the next controller chat.' },

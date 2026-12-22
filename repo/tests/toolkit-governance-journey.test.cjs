@@ -464,7 +464,7 @@ test('step 5 stops at a setting only the owner can change, with where to change 
   const ctx = merged(t, { requiredChecks: ['validate'] });
   const unprotected = () => ({ ok: true, default_branch: 'main', repository: { allow_merge_commit: true, allow_squash_merge: true, allow_rebase_merge: true }, rules: [], classic: null, toolkit_ruleset: null });
   const rulesets = [];
-  const owner = await setupRun(ctx, { rulesetReader: () => ({ ok: true, rulesets }), rulesetCreator: () => { rulesets.push(require(path.join(scripts, 'toolkit-governance-ruleset.cjs')).noForcePushRulesetBody()); return { ok: true, id: 1 }; }, protectionReader: unprotected, protectionWriter: () => ({ ok: true, id: 9 }), securityReader: freeSecurity(ctx) });
+  const owner = await setupRun(ctx, { rulesetReader: () => ({ ok: true, dependabotRules: [], rulesets }), rulesetCreator: () => { rulesets.push(require(path.join(scripts, 'toolkit-governance-ruleset.cjs')).noForcePushRulesetBody()); return { ok: true, id: 1 }; }, protectionReader: unprotected, protectionWriter: () => ({ ok: true, id: 9 }), securityReader: freeSecurity(ctx) });
   assert.equal(owner.code, 2, owner.out);
   assert.match(owner.out, /^Stopped: default-branch protection\.\n\n\*\*Next: change by hand: [^\n]*Where on GitHub: the repository's Settings, then Rules, then Rulesets[^\n]* Then say toolkit governance\.\*\*$/m);
   assert.notEqual(kept(ctx).protection, 'done');

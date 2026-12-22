@@ -212,8 +212,7 @@ class TakeoverWork {
     const inUse = load.count + unreadable.length;
     const free = Math.max(0, cap - inUse);
     const lanesUsed = state.lanesInUse(parent, docs, board) + unreadable.length;
-    // A finished build's review takes a free lane before a new build does (assign refuses past it).
-    const lanesFree = Number.isInteger(lanes) ? Math.max(0, lanes - lanesUsed - state.reviewsDue(parent, docs, this.now).length) : null;
+    const lanesFree = Number.isInteger(lanes) ? Math.max(0, lanes - lanesUsed) : null;
     // A task's own pull request: the one its record tracks, or one that claims the task and no pass has
     // recorded yet. Another account's pull request claims none (own-account.cjs).
     const ready = new Set(open.filter(pr => !pr.draft).map(pr => pr.number));

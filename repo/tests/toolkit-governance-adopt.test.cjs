@@ -502,6 +502,22 @@ test('a checkout with the plain-text settings but no check script or workflow ge
   assert.ok(!fs.existsSync(path.join(ctx.repo, '.github', 'scripts')), 'the checkout is not written');
 });
 
+// Settings that name their own baseline path: the pull request carried the default path only, so its
+// own plain-text check failed on wording already in the repository.
+test('a turn-on carries the baseline at the path the checkout\'s plain-text settings name, made from the checkout', async t => {
+  const ctx = fixture(t, { agents: '# Rules\n\nSee https://github.com/example-owner/example-repo/issues/3 for the history.\n' });
+  const settings = `${JSON.stringify({ ...require('../../skills/secure-ci-cd/scripts/install-plain-text-check.cjs').STARTING_CONFIG, baseline: 'ci/plain-text-baseline.json' }, null, 2)}\n`;
+  fs.writeFileSync(path.join(ctx.repo, '.github', 'plain-text.json'), settings);
+  const result = await run(ctx, ['setup'], fakeGitHub(), { interactive: true, answers: ['1A', '2A', '3A'], realPlainText: true });
+  assert.equal(result.code, 0, result.err + result.out);
+  const { files } = result.published[0];
+  assert.equal(files['.github/plain-text.json'], settings);
+  assert.equal(files['.github/plain-text-baseline.json'], undefined, 'no baseline the settings do not name');
+  const baseline = JSON.parse(files['ci/plain-text-baseline.json']);
+  assert.deepEqual(baseline.allowed.map(entry => [entry.file, entry.rule]), [['AGENTS.md', 'github-link']], 'the baseline is made from the checkout\'s own text');
+  assert.ok(!fs.existsSync(path.join(ctx.repo, 'ci')), 'the checkout is not written');
+});
+
 test('the not-ready line names what stopped the turn-on and its own fix, and says running setup again before that stops the same way', async t => {
   const ctx = fixture(t);
   fs.mkdirSync(path.join(ctx.repo, '.github', 'plain-text-baseline.json'));

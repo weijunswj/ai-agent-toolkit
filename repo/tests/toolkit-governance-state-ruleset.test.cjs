@@ -36,7 +36,7 @@ test('the keep-state ruleset covers only the state branch, blocks deletion and h
   }
   assert.equal(ruleset.keepStateVerdict([{ ...body, conditions: { ref_name: { include: ['refs/heads/main'], exclude: [] } } }]).status, 'missing');
   assert.equal(ruleset.keepStateVerdict([ruleset.noForcePushRulesetBody()]).status, 'missing', 'the no-force-push ruleset does not stop a deletion');
-  assert.equal(ruleset.rulesetVerdict([body]).status, 'missing', 'and this one is not the no-force-push ruleset');
+  assert.equal(ruleset.rulesetVerdict([body], []).status, 'missing', 'and this one is not the no-force-push ruleset');
 });
 
 function governedRepo(t, { state }) {
@@ -66,7 +66,7 @@ async function migrate(ctx, { answer = true, rulesets, created, readerReason = n
     stdout: { write: text => { out.push(String(text)); return true; } }, stderr: { write: () => true }, interactive: true, cwd: ctx.projects,
     confirm: async effect => { asked.push(effect); return answer; },
     registryOptions: { registryPath: ctx.registryPath, testOnly: true },
-    rulesetReader: slug => (readerReason ? { ok: false, reason: readerReason } : { ok: true, rulesets: rulesets[slug] || [] }),
+    rulesetReader: slug => (readerReason ? { ok: false, reason: readerReason } : { ok: true, dependabotRules: [], rulesets: rulesets[slug] || [] }),
     rulesetCreator: slug => { (rulesets[slug] ||= []).push(ruleset.noForcePushRulesetBody()); return { ok: true, id: 1 }; },
     stateRulesetCreator: slug => { created.push(slug); (rulesets[slug] ||= []).push(ruleset.keepStateRulesetBody()); return { ok: true, id: 2 }; },
     protectionReader: () => ({ ok: false, reason: 'gh-unavailable' }),
