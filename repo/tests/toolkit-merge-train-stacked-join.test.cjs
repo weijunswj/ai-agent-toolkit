@@ -326,19 +326,25 @@ test('verify refuses a stacked train that owes no bump, and land names catchup, 
   assert.equal(done.ok, true, done.problems.join('\n'));
 });
 
-// PR 2272 G2 L1: a stacked train whose required checks are green takes no joiners, but it does not land next:
-// the train below lands first, then this one catches up. find said "lands next" for it. Red on e41af51.
-test('row 146 L1: find names the train below when a stacked train is green, not "lands next"', t => {
-  const f = fixture(t);
-  const { trains } = stackedTrains(f);
-  const three = f.branch('pr-3', { 'd.txt': 'd\n' });
-  const live = facts(f, 'stacked-green', { ready: [[3, three]], trains, main: running });
-  const value = read(live);
-  const at = checkFacts.live(trains[1].head, green);
-  for (const key of ['checks', 'workflow_runs', 'statuses']) value[key] = { ...value[key], ...at[key] };
-  fs.writeFileSync(live, JSON.stringify(value));
-  const found = find(f, live, 'found-stacked-green');
-  assert.equal(found.manifest.join, undefined);
-  assert.equal(found.manifest.onto.pr, 51);
-  assert.equal(found.result.next[0], `train #51's required checks are green at its head ${trains[1].head.slice(0, 12)}, so it takes no more joiners (each join would restart its CI); it waits for train #50 below it to land, then catches up: this starts the next train behind it`);
-});
+// INT-TK1030-5 (the owner, 22 Dec 2026, narrowing INT-TK1030-4 for row 146): a green train closes to new pull
+// requests only when it is next to merge, so only a train based on main. A train stacked behind another still
+// takes joiners, green or not, since its checks run again when it catches up, and find reads none of its checks
+// (PR 2272 G2 L2). Red on 973d6cb: the green stacked train was closed, and its unreadable checks made find throw.
+for (const [kind, hide] of [['green', false], ['unreadable', true]]) {
+  test(`a stacked train takes joiners when its checks are ${kind}, with main's checks running or done`, t => {
+    const f = fixture(t);
+    const { second, trains } = stackedTrains(f);
+    const three = f.branch('pr-3', { 'd.txt': 'd\n' });
+    for (const [label, main] of [['main running', running], ['main done', green]]) {
+      const live = facts(f, `stacked-${kind}-${label.replace(' ', '-')}`, { ready: [[3, three]], trains, main });
+      const value = read(live);
+      const at = checkFacts.live(second.head, green);
+      if (hide) at.workflow_runs[second.head] = [];
+      for (const key of ['checks', 'workflow_runs', 'statuses']) value[key] = { ...value[key], ...at[key] };
+      fs.writeFileSync(live, JSON.stringify(value));
+      const found = find(f, live, `found-stacked-${kind}-${label.replace(' ', '-')}`);
+      assert.deepEqual(found.manifest.join, { pr: 51, branch: 'toolkit-train/two', head: second.head }, label);
+      assert.match(found.result.next[0], /^join #3 to train #51 .*it waits behind another train/, label);
+    }
+  });
+}

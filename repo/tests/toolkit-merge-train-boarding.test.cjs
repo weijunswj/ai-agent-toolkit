@@ -146,7 +146,7 @@ test('row 146: find joins no train whose required checks are green at its head; 
   const green = find(f, withTrainChecks(checkFacts.GREEN));
   assert.equal(green.manifest.join, undefined, JSON.stringify(green.result));
   assert.deepEqual(green.manifest.onto, { pr: 50, branch: 'toolkit-train/one', head });
-  assert.equal(green.result.next[0], `train #50's required checks are green at its head ${head.slice(0, 12)}, so it takes no more joiners and lands next (each join would restart its CI): this starts the next train behind it`);
+  assert.equal(green.result.next[0], `train #50's required checks are green at its head ${head.slice(0, 12)} and it is next to merge, so it takes no more joiners (each join would restart its CI): this starts the next train behind it`);
 });
 
 // PR 2272 G2 L2: find read the last train's own checks whenever a pull request was ready, even for a front train

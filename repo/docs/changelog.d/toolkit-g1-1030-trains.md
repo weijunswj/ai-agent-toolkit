@@ -1,6 +1,6 @@
 ### Added
 
-- **A merge train whose required checks are green takes no new members:** `toolkit-merge-train.cjs find` no longer offers a join into the last open train once every required check has passed at its head, since a join would push a new head, restart its CI and move the owner's merge card back. The ready pull request starts the next train behind it instead, and find's next step says why. A train whose checks are still running keeps taking members as before.
+- **A merge train that is next to merge takes no new members once its required checks are green:** `toolkit-merge-train.cjs find` no longer offers a join into the train at the front of the queue (based on the default branch) once every required check has passed at its head, since a join would push a new head, restart its CI and move the owner's merge card back. The ready pull request starts the next train behind it instead, and find's next step says why. A train whose checks are still running, and a train stacked behind another (green or not, since its checks run again when it catches up), keep taking members as before.
 
 ### Fixed
 
