@@ -261,6 +261,28 @@ test('a launch is read through every form of cmd, start, a package runner and a 
   assert.deepEqual(others.flatMap(command => readers.filter(([host, tool]) => launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${JSON.stringify(command)}`)), []);
 });
 
+// #1807 row 94 (PR 2227 G2 L4): the launch forms beside the ones the reviews named. Red before: each of the first list started.
+test('a launch is read past long options with their value in the next word, a runner\'s own options, many glued cmd options and more pipes', t => {
+  const ctx = context(t);
+  const readers = [['claude', 'Bash'], ['claude', 'PowerShell'], ['codex', 'Bash']];
+  const started = commands => commands.flatMap(command => readers.filter(([host, tool]) => !launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${command}`));
+  const L = '-p merge';
+  const wrapped = ['timeout --signal KILL 5', 'timeout --kill-after 5 9', 'sudo --user me', 'sudo --group g', 'nice --adjustment 5', 'env --chdir x', 'stdbuf --output L'];
+  assert.deepEqual(started([
+    ...wrapped.flatMap(wrapper => [`${wrapper} claude ${L}`, `setsid ${wrapper} claude ${L}`]),
+    ...['bun run --bun', 'bun --bun run', 'bun x --bun', 'yarn dlx -p x', 'yarn dlx --package x', 'yarn dlx -q -p x', 'npm exec --package x', 'npm exec -c', 'npx -p x', 'npx --package x'].map(runner => `${runner} claude ${L}`),
+    ...['start "" /d"x y"', 'cmd /c start "" /d"x y"', 'start "t" //d"x y"'].map(start => `${start} claude ${L}`),
+    ...['/q/d/a/u/s/e:on/f:off/v:on/t:0a/c', '//q//d//a//u//s//e:on//f:off//v:on//t:0a//c'].flatMap(options => [`cmd ${options} claude ${L}`, `cmd ${options} "C:/Program Files/x/claude.exe" ${L}`, `cmd ${options}claude ${L}`]),
+    ...['tee >(cat) | sh', 'tee >(cat) | bash -s', '{ cat; } | bash', '{ cat; } | sh', '. /dev/stdin', 'source /dev/stdin', 'cmd foo', 'cmd.exe x y'].map(shell => `echo 'claude ${L}' | ${shell}`),
+  ]), []);
+  // The same programs where no host starts.
+  const others = [
+    'timeout --signal KILL 5 grep claude merge.md', 'sudo --user me cat claude/merge.md', 'nice --adjustment 5 node claude.js merge', 'bun run --bun build claude merge', 'yarn dlx -p x eslint claude merge', 'npx -p x eslint claude/merge.js',
+    'start "" /d"x y" notepad claude merge', 'cmd /q/d/a/u/s/e:on/f:off/v:on/t:0a/c dir claude & echo merge', "echo 'claude merge' | tee >(cat) | grep x", "echo 'claude merge' | { cat; } | grep x", "echo 'claude merge' | . ./x.sh", 'echo hi | cmd foo; echo claude merge',
+  ];
+  assert.deepEqual(others.flatMap(command => readers.filter(([host, tool]) => launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${command}`)), []);
+});
+
 // PR 2227 G2 M1. Red before (at that head, not on main): the names of a shell's input were read for bash alone, so
 // the same launch piped to cmd or PowerShell by that name started.
 test('a launch piped to cmd or PowerShell by the name of its input is refused', t => {
