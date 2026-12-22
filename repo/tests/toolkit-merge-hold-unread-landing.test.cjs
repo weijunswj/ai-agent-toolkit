@@ -2,7 +2,8 @@
 
 // The merge hold's rules for what it cannot read whole. A landing (toolkit-landing-reader.cjs, #1005) is
 // refused, whatever program runs the words and however the shell fills them in, and an approval line
-// the reader's length limit cuts (#1807) approves nothing. Every case uses a
+// the reader's length limit cuts (#1807) approves nothing. Where a command's lines join, and so which command a
+// merge or a push belongs to, is read as its shell reads it. Every case uses a
 // temporary user-state folder and a temporary git repository, and nothing here runs a command.
 
 const assert = require('node:assert/strict');
@@ -380,6 +381,34 @@ test('an API landing in a variable is refused whatever backslashes stand before 
     String.raw`gh api -X PUT -f "p=C:\x\" --jq ".a | .b" "$P/5/merge"`, String.raw`gh api -X PUT -f 'p=C:\x\' --jq '.a | .b' "$P/5/merge"`, 'gh api -X PUT -f "a=`"" --jq ".a | .b" "$P/5/merge"', 'gh api -X PUT -f "a="" b" --jq ".a | .b" "$P/5/merge"',
   ]), []);
   assert.deepEqual(refused(ctx, [POWERSHELL[0], BASH[0], BASH[2]], [String.raw`gh api -f "p=C:\x\" --jq ".a | .b" "$P/5/comments"`, String.raw`gh api --jq \\$'.a\' | .b' "$P/5/comments"`]), []);
+});
+
+// #1807 row 116 (PR 2273 G2 M4): the shell joins a line continuation inside a word, so the folder a merge runs in is read from the
+// joined words too. Red before: each merge landed, but for the shortened options, which were refused as unread.
+test('a merge that moves its folder by a word cut by a line continuation, or a shortened option, is refused', t => {
+  const ctx = context(t);
+  const merge = `gh pr merge 618 --merge --match-head-commit ${SHA}`;
+  const approve = () => new hold.MergeApprovals({ registryOptions: ctx.options.registryOptions }).add([{ repository: 'owner/a', pr: 618, sha: null, session: 'fixture' }]);
+  approve();
+  const moved = ['sudo --ch\\\ndir ../x', 'sudo --chdir\\\n=../x', 'sudo -\\\nD ../x', 'env --ch\\\ndir=../x', 'env -\\\nC ../x', 'c\\\nd ../x &&', 'pu\\\nshd ../x;', 'export GH_RE\\\nPO=o/r;', 'sudo --ch\\\r\ndir ../x', 'env --ch ../x', 'env --chd=../x', 'sudo --chd ../x', 'sudo --chr /x'];
+  assert.deepEqual(moved.flatMap(lead => [BASH[0], BASH[2]].filter(reader => !/changes folder or GH_REPO first/.test(decide(ctx, reader, `${lead} ${merge}`))).map(reader => `${reader.join('/')}: ${lead}`)), []);
+  // A continuation or a shortened option that moves nothing keeps the merge readable (each with its own approval, which a merge uses up).
+  assert.deepEqual(['sudo --us\\\ner me', 'timeout --sig KILL 5', 'sudo -u \\\n me'].filter(lead => { approve(); return decide(ctx, BASH[0], `${lead} ${merge}`); }), []);
+});
+
+// #1807 row 115: a comment ends at its line's end whatever character stands there, an escaped backslash joins no line, and a
+// backtick or a caret there joins lines in another shell only, so the next line is a command of its own. Red before: the line was
+// joined to the one before it, and each push in the first two lists was read as a comment's words or as words that echo prints.
+test('a push on the line after one its shell does not go on from is refused', t => {
+  const ctx = context(t);
+  const push = 'git push origin HEAD:main';
+  assert.deepEqual(passing(ctx, [BASH[0], BASH[2]], ['# land it \\\n"g"it push origin HEAD:main', 'echo ready # now \\\ngit push origin HEAD:ma"in"', `echo \`date\`\n${push}`, `echo C:\\\\x\\\\\n${push}`]), []);
+  assert.deepEqual(passing(ctx, [BASH[0]], [`echo ready ^\n${push}`]), []);
+  // Each shell's own mark still joins a push, and so does a script's of another shell.
+  assert.deepEqual(passing(ctx, [BASH[0]], ['git push \\\norigin HEAD:main', "pwsh -c 'git push origin `\nHEAD:main'"]), []);
+  assert.deepEqual(passing(ctx, [POWERSHELL[0]], ['git push origin `\nHEAD:main', "bash -c 'git push origin HEAD:ma\\\nin'"]), []);
+  assert.deepEqual(refused(ctx, [BASH[0], BASH[2]], ['# land it \\\ngit status', 'echo "a # b \\\nc"', 'echo `date`\ngit status', 'x=`date`\ngit push origin feature', 'git push \\\norigin feature']), []);
+  assert.deepEqual(refused(ctx, [POWERSHELL[0]], ['git push `\norigin feature', 'Set-Location C:\\x\\\ngit status']), []);
 });
 
 // #1807 row 113 (PR 2273 G2 L2): a gh command with its repository before its subcommand is as plain as one with it after, so

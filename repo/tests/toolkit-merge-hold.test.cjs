@@ -1659,39 +1659,6 @@ test('a merge behind a wrapper option that moves the folder is refused like one 
   assert.deepEqual(['sudo --user me', 'timeout --signal KILL 5', 'nice --adjustment 5', 'time --output f', 'env -u X'].filter(wrapper => { typed(ctx, 'merge 618'); return decide(ctx, bash(ctx.repo, `${wrapper} ${merge}`))?.deny; }), []);
 });
 
-// #1807 row 116 (PR 2273 G2 M4): the shell joins a line continuation inside a word, so the folder a merge runs in is read from the
-// joined words too. Red before: each merge landed, but for the shortened options, which were refused as unread.
-test('a merge that moves its folder by a word cut by a line continuation, or a shortened option, is refused', (t) => {
-  const ctx = context(t);
-  typed(ctx, 'merge 618');
-  const merge = `gh pr merge 618 --merge --match-head-commit ${SHA}`;
-  const moved = ['sudo --ch\\\ndir ../x', 'sudo --chdir\\\n=../x', 'sudo -\\\nD ../x', 'env --ch\\\ndir=../x', 'env -\\\nC ../x', 'c\\\nd ../x &&', 'pu\\\nshd ../x;', 'export GH_RE\\\nPO=o/r;', 'sudo --ch\\\r\ndir ../x', 'env --ch ../x', 'env --chd=../x', 'sudo --chd ../x', 'sudo --chr /x'];
-  assert.deepEqual(moved.filter(lead => !/changes folder or GH_REPO first/.test(decide(ctx, bash(ctx.repo, `${lead} ${merge}`))?.deny || '')), []);
-  // A continuation or a shortened option that moves nothing keeps the merge readable.
-  assert.deepEqual(['sudo --us\\\ner me', 'timeout --sig KILL 5', 'sudo -u \\\n me'].filter(lead => { typed(ctx, 'merge 618'); return decide(ctx, bash(ctx.repo, `${lead} ${merge}`))?.deny; }), []);
-});
-
-// #1807 row 115: a comment ends at its line's end whatever character stands there, so the next line is a command of its own.
-// Red before: the line was joined to the comment, and the push in it was not read.
-test('a push on the line after a comment that ends in a backslash is refused', (t) => {
-  const ctx = context(t);
-  for (const command of ['# land it \\\n"g"it push origin HEAD:main', 'echo ready # now \\\ngit push origin HEAD:ma"in"']) assert.ok(decide(ctx, bash(ctx.repo, command))?.deny, command);
-  for (const command of ['# land it \\\ngit status', 'echo "a # b \\\nc"']) assert.equal(decide(ctx, bash(ctx.repo, command)), null, command);
-});
-
-// The same for a mark that joins lines in another shell only: bash's line may end in a backtick span, and a caret is text to it.
-// So is an escaped backslash. Red before: the first four commands' pushes were read as words that echo prints.
-test('a push on the line after one that ends in another shell\'s line continuation is refused', (t) => {
-  const ctx = context(t);
-  const on = (host, command, tool = 'Bash') => hold.decide({ ...bash(ctx.repo, command), tool_name: tool }, { ...ctx.options, environment: {}, host });
-  const claude = (command, tool) => on('claude', command, tool);
-  for (const command of ['echo `date`\ngit push origin HEAD:main', 'echo ready ^\ngit push origin HEAD:main', 'echo C:\\\\x\\\\\ngit push origin HEAD:main']) assert.ok(claude(command)?.deny, command);
-  assert.ok(on('codex', 'echo `date`\ngit push origin HEAD:main')?.deny);
-  // Each shell's own mark still joins a push, and so does a script's of another shell.
-  for (const [command, tool] of [['git push \\\norigin HEAD:main'], ['git push origin `\nHEAD:main', 'PowerShell'], ["bash -c 'git push origin HEAD:ma\\\nin'", 'PowerShell'], ["pwsh -c 'git push origin `\nHEAD:main'"]]) assert.ok(claude(command, tool)?.deny, command);
-  for (const [command, tool] of [['echo `date`\ngit status'], ['x=`date`\ngit push origin feature'], ['git push \\\norigin feature'], ['git push `\norigin feature', 'PowerShell'], ['Set-Location C:\\x\\\ngit status', 'PowerShell']]) assert.equal(claude(command, tool), null, command);
-});
-
 test('shell argument lists allow plain feature pushes but refuse a shell nested in the script', (t) => {
   const ctx = context(t);
   const feature = repository(ctx.root, 'feature', { branch: 'work' });
