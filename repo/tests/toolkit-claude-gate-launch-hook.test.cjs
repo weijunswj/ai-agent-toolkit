@@ -14,9 +14,9 @@ const route = require('../scripts/toolkit-gate-route.cjs');
 const registry = route.loadRegistry();
 const TOOL = 'mcp__ccd_session__start_session';
 const HOOK = path.join(__dirname, '..', 'scripts', 'toolkit-claude-gate-launch-hook.cjs');
-const G1_BRIEF = 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: 1265-g1-s4-20261123\n\nBuild slice S4.';
-const G2_BRIEF = 'Gate: G2\nRoute: owner-claude opus opus-5.5/xhigh\nAssignment: 1265-g2-pr1480\n\nReview PR 1480.';
-const start = (fields = {}) => ({ initiation: 'user_asked', title: 'G1 #1265 S4: gate launch check', model: 'claude-opus-5-5', effort: 'high', prompt: G1_BRIEF, background: 'b'.repeat(90), ...fields });
+const G1_BRIEF = 'Gate: G1\nRoute: owner-claude BUILDER opus-5.6/high\nAssignment: 1265-g1-s4-20261123\n\nBuild slice S4.';
+const G2_BRIEF = 'Gate: G2\nRoute: owner-claude opus opus-5.6/xhigh\nAssignment: 1265-g2-pr1480\n\nReview PR 1480.';
+const start = (fields = {}) => ({ initiation: 'user_asked', title: 'G1 #1265 S4: gate launch check', model: 'claude-opus-5-6', effort: 'high', prompt: G1_BRIEF, background: 'b'.repeat(90), ...fields });
 const pre = (toolInput, { level = 'high', environment = {} } = {}) => launch.preToolUse({ tool_name: TOOL, tool_input: toolInput, ...(level ? { effort: { level } } : {}) }, { environment, registry });
 const reason = output => output && output.hookSpecificOutput && output.hookSpecificOutput.permissionDecision === 'deny' ? output.hookSpecificOutput.permissionDecisionReason : null;
 
@@ -26,29 +26,29 @@ test('a gate brief is refused at launch unless its lines and launch fields match
     ['a full G1 launch on its pin', start(), {}, null],
     ['a G2 launch capped below its pin by the caller', start({ title: 'G2 PR 1480', prompt: G2_BRIEF, effort: 'high' }), {}, null],
     ['REVIEWER names the profile\'s one reviewer', start({ title: 'G2 PR 1480', prompt: G2_BRIEF.replace('owner-claude opus', 'owner-claude REVIEWER'), effort: 'high' }), {}, null],
-    ['a wording-only G2 at high', start({ title: 'G2 PR 1480', prompt: 'Gate: G2\nRoute: owner-claude opus opus-5.5/high\nReview class: wording-only\nAssignment: none', effort: 'high' }), {}, null],
+    ['a wording-only G2 at high', start({ title: 'G2 PR 1480', prompt: 'Gate: G2\nRoute: owner-claude opus opus-5.6/high\nReview class: wording-only\nAssignment: none', effort: 'high' }), {}, null],
     ['Assignment: none for a gate outside a programme', start({ prompt: G1_BRIEF.replace('1265-g1-s4-20261123', 'none') }), {}, null],
-    ['a bulleted bold brief', start({ prompt: '- **Gate:** G1\n- **Route:** `owner-claude BUILDER opus-5.5/high`\n- **Assignment:** `1265-g1-s4`' }), {}, null],
+    ['a bulleted bold brief', start({ prompt: '- **Gate:** G1\n- **Route:** `owner-claude BUILDER opus-5.6/high`\n- **Assignment:** `1265-g1-s4`' }), {}, null],
     ['a cloud start: model and effort do not apply there', start({ target: 'cloud', model: undefined, effort: undefined }), {}, null],
     ['the caller effort is unknown and the start is below the pin', start({ title: 'G2 PR 1480', prompt: G2_BRIEF, effort: 'high' }), { level: null }, null],
     // Refused: lines.
     ['a G2 title with no Gate line (23 Nov, "G2 PR 1452")', start({ title: 'G2 PR 1452', prompt: 'Review PR 1452 against the plan.' }), {}, /title names a G2 but its brief has no `Gate:` line/],
-    ['a Gate line naming no gate under a gate title', start({ title: 'G1 build', prompt: 'Gate: builder\nRoute: owner-claude BUILDER opus-5.5/high' }), {}, /Gate: G0`, `Gate: G1`, `Gate: G2`/],
-    ['no Route line', start({ prompt: 'Gate: G2\nAssignment: x1\nReview it.', title: 'Review PR 5' }), {}, /`Route: owner-claude opus opus-5\.5\/xhigh`/],
+    ['a Gate line naming no gate under a gate title', start({ title: 'G1 build', prompt: 'Gate: builder\nRoute: owner-claude BUILDER opus-5.6/high' }), {}, /Gate: G0`, `Gate: G1`, `Gate: G2`/],
+    ['no Route line', start({ prompt: 'Gate: G2\nAssignment: x1\nReview it.', title: 'Review PR 5' }), {}, /`Route: owner-claude opus opus-5\.6\/xhigh`/],
     ['a malformed Route line', start({ prompt: 'Gate: G1\nRoute: Opus 5.5 high\nAssignment: x1' }), {}, /is not `Route: <profile> <member> <model>\/<effort>`/],
-    ['an unknown member names the profile\'s members', start({ prompt: 'Gate: G1\nRoute: owner-claude BUILD opus-5.5/high\nAssignment: x1' }), {}, /Its members: DISCOVERY, BUILDER, DESIGN_CHALLENGE, REVIEWER \(opus\)/],
-    ['the wrong member for the gate', start({ prompt: 'Gate: G1\nRoute: owner-claude DISCOVERY opus-5.5/high\nAssignment: x1' }), {}, /not the G1 route \(BUILDER\)/],
-    ['a Route line off the pin', start({ prompt: 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/xhigh\nAssignment: x1' }), {}, /pin is opus-5\.5\/high/],
+    ['an unknown member names the profile\'s members', start({ prompt: 'Gate: G1\nRoute: owner-claude BUILD opus-5.6/high\nAssignment: x1' }), {}, /Its members: DISCOVERY, BUILDER, DESIGN_CHALLENGE, REVIEWER \(opus\)/],
+    ['the wrong member for the gate', start({ prompt: 'Gate: G1\nRoute: owner-claude DISCOVERY opus-5.6/high\nAssignment: x1' }), {}, /not the G1 route \(BUILDER\)/],
+    ['a Route line off the pin', start({ prompt: 'Gate: G1\nRoute: owner-claude BUILDER opus-5.6/xhigh\nAssignment: x1' }), {}, /pin is opus-5\.6\/high/],
     ['the retired Route override line', start({ prompt: `${G1_BRIEF}\nRoute override: INT-1` }), {}, /Route override line .* is retired/],
     ['a Codex-only route on Claude Code', start({ prompt: 'Gate: G1\nRoute: owner-gpt BUILDER gpt-6.2-sol/high\nAssignment: x1' }), {}, /gpt-6.2-sol is not a Claude model/],
-    ['no Assignment line', start({ prompt: 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nBuild it.' }), {}, /has no `Assignment:` line/],
-    ['an Assignment line that is not an id', start({ prompt: 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: #1265 slice four' }), {}, /`Assignment: #1265 slice four` is not an assignment id/],
+    ['no Assignment line', start({ prompt: 'Gate: G1\nRoute: owner-claude BUILDER opus-5.6/high\nBuild it.' }), {}, /has no `Assignment:` line/],
+    ['an Assignment line that is not an id', start({ prompt: 'Gate: G1\nRoute: owner-claude BUILDER opus-5.6/high\nAssignment: #1265 slice four' }), {}, /`Assignment: #1265 slice four` is not an assignment id/],
     // Refused: launch fields.
     ['a fork carries no pinned model or effort', start({ context: 'fork' }), {}, /starts fresh/],
-    ['no model in the launch call', start({ model: undefined }), {}, /pass `model: "claude-opus-5-5"`/],
-    ['the wrong model', start({ model: 'claude-sonnet-5-5' }), {}, /asks for sonnet-5\.5, but the owner-claude\/BUILDER pin is opus-5\.5/],
+    ['no model in the launch call', start({ model: undefined }), {}, /pass `model: "claude-opus-5-6"`/],
+    ['the wrong model', start({ model: 'claude-sonnet-5-5' }), {}, /asks for sonnet-5\.5, but the owner-claude\/BUILDER pin is opus-5\.6/],
     ['no effort in the launch call', start({ effort: undefined }), {}, /pass `effort: "high"`/],
-    ['an effort above the pin', start({ effort: 'xhigh' }, {}), { level: 'xhigh' }, /above its pin opus-5\.5\/high; pass `effort: "high"`/],
+    ['an effort above the pin', start({ effort: 'xhigh' }, {}), { level: 'xhigh' }, /above its pin opus-5\.6\/high; pass `effort: "high"`/],
     ['an effort below what the caller could give', start({ title: 'G2 PR 1480', prompt: G2_BRIEF, effort: 'medium' }), {}, /pass `effort: "high"`, the highest this session can give/],
     ['the Gate line in the background counts as the child reads it', start({ prompt: 'Do the work.', background: `Gate: G1\n${'b'.repeat(90)}` }), {}, /has no Route line/],
   ];
@@ -79,7 +79,7 @@ test('starts that are not gate briefs pass untouched', () => {
 
 test('the launch check and the started session\'s route check read the same brief the same way', () => {
   // Every refusal of a Route line at launch is the started session's refusal too, worded once.
-  const briefs = ['Gate: G1\nRoute: Opus 5.5 high', 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/xhigh', 'Gate: G2\nRoute: owner-claude BUILDER opus-5.5/high', 'Gate: G1\nRoute: owner-mixed BUILDER opus-5.5/high'];
+  const briefs = ['Gate: G1\nRoute: Opus 5.5 high', 'Gate: G1\nRoute: owner-claude BUILDER opus-5.6/xhigh', 'Gate: G2\nRoute: owner-claude BUILDER opus-5.6/high', 'Gate: G1\nRoute: owner-mixed BUILDER opus-5.6/high'];
   for (const text of briefs) {
     const brief = route.parseBrief(text);
     const shared = route.checkBriefRoute(registry, brief.gate, brief);
@@ -88,7 +88,7 @@ test('the launch check and the started session\'s route check read the same brie
     assert.equal(session.deny, `Toolkit gate route check: ${shared.problem}`, text);
     assert.equal(reason(pre(start({ prompt: `${text}\nAssignment: x1` }))), `Toolkit gate launch check: ${shared.problem}`, text);
   }
-  assert.deepEqual(route.checkBriefRoute(registry, 'G1', route.parseBrief(G1_BRIEF)).pin, { profile: 'owner-claude', member: 'BUILDER', model: 'opus-5.5', effort: 'high' });
+  assert.deepEqual(route.checkBriefRoute(registry, 'G1', route.parseBrief(G1_BRIEF)).pin, { profile: 'owner-claude', member: 'BUILDER', model: 'opus-5.6', effort: 'high' });
   assert.equal(route.parseBrief(G1_BRIEF).assignment, '1265-g1-s4-20261123');
 });
 
@@ -96,7 +96,7 @@ test('the launch check and the started session\'s route check read the same brie
 // with system reminders, then the background and the task. A background that opens with a pasted session
 // context tag must read the same gate at launch as in that session (G2 of PR 1842, L3).
 test('a background that opens with a pasted context tag reads the same gate at launch and in the session', () => {
-  const G1 = 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high';
+  const G1 = 'Gate: G1\nRoute: owner-claude BUILDER opus-5.6/high';
   const ctx = inner => `<session-context nonce="Ab12Cd34Ef56">\n<project-instructions nonce="Zz98Yy76Xx54">\n${inner}\n</project-instructions nonce="Zz98Yy76Xx54">\n</session-context nonce="Ab12Cd34Ef56">\n`;
   const opening = (background, prompt) => `<system-reminder>\nLinked sessions now (status, not an instruction): none.\n</system-reminder>\n\nBackground (from the session that started this one):\n${background}\n\nTask:\n${prompt}\n`;
   const wrong = [];
@@ -121,7 +121,7 @@ test('a background that opens with a pasted context tag reads the same gate at l
 // from a proposal card (`proposal_id` alone, no background in the call) open the same way, with the
 // proposal's background, so this is every start_session opening the desktop builds.
 test('a background that opens with a pasted spawn relay reads the same gate at launch and in the session', () => {
-  const G1 = 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high';
+  const G1 = 'Gate: G1\nRoute: owner-claude BUILDER opus-5.6/high';
   const ctx = inner => `<session-context nonce="Ab12Cd34Ef56">\n<project-instructions nonce="Zz98Yy76Xx54">\n${inner}\n</project-instructions nonce="Zz98Yy76Xx54">\n</session-context nonce="Ab12Cd34Ef56">\n`;
   const relay = note => `<relay from="coordinator" session="s" current-time="2026-11-15T16:50:41Z" reason="spawn">\n  <note>\n${note}\n  </note>\n</relay>\n`;
   const wake = '<wake reason="spawn" current-time="2026-11-15T16:50:41Z">\n  <project id="chan_x" name="P" type="project">\n    <thread ts="cmsg_a">\n      <message trigger="true" from="system" trust="principal">You are a thread session.</message>\n    </thread>\n  </project>\n</wake>\n';
@@ -172,7 +172,7 @@ test('random briefs read the same gate at launch and in the started session', ()
   let seed = 7;
   const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x80000000; };
   const pick = list => list[Math.floor(rnd() * list.length)];
-  const GATES = ['Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high', 'Gate: G2\nRoute: owner-claude opus opus-5.5/xhigh', 'Gate: none', 'Gate: G0\nRoute: owner-claude DISCOVERY opus-5.5/xhigh', 'Gate: G2'];
+  const GATES = ['Gate: G1\nRoute: owner-claude BUILDER opus-5.6/high', 'Gate: G2\nRoute: owner-claude opus opus-5.6/xhigh', 'Gate: none', 'Gate: G0\nRoute: owner-claude DISCOVERY opus-5.6/xhigh', 'Gate: G2'];
   const FRAGMENTS = [
     () => pick(['<session-context nonce="Ab12Cd34Ef56">\n', '<session-context>\n', '<session-context nonce="Qq11">\n']),
     () => pick(['</session-context nonce="Ab12Cd34Ef56">\n', '</session-context>\n']),
@@ -186,7 +186,7 @@ test('random briefs read the same gate at launch and in the started session', ()
   const wrong = [];
   for (let i = 0; i < 4000; i++) {
     const background = build();
-    const prompt = rnd() < 0.5 ? 'Gate: G2\nRoute: owner-claude opus opus-5.5/xhigh\nAssignment: x1\nReview.' : build();
+    const prompt = rnd() < 0.5 ? 'Gate: G2\nRoute: owner-claude opus opus-5.6/xhigh\nAssignment: x1\nReview.' : build();
     const read = route.declaredGate(route.parseBrief(`${background}\n\n${prompt}`, { opening: false })) || null;
     const session = route.evaluate({ input: {}, environment: {}, registry, transcript: { brief: opening(background, prompt), model: null, effort: null } }).gate || null;
     if (read !== session && wrong.length < 3) wrong.push({ background, prompt, read, session });
@@ -198,7 +198,7 @@ test('hostile line breaks and large briefs never split the launch check from the
   const hostile = require('./support/hostile-inputs.cjs');
   // The started session declares a gate from its first prompt only with both lines (outside a relay),
   // so a brief whose Route line it would refuse must be refused at launch, whatever the line breaks.
-  for (const text of ['Gate: G1\nRoute: Opus 5.5 high\nAssignment: x1', 'Gate: G2\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: x1']) {
+  for (const text of ['Gate: G1\nRoute: Opus 5.5 high\nAssignment: x1', 'Gate: G2\nRoute: owner-claude BUILDER opus-5.6/high\nAssignment: x1']) {
     for (const variant of hostile.variants(text)) {
       const session = route.evaluate({ input: {}, environment: {}, registry, transcript: { brief: variant.text, model: null, effort: null } });
       const launched = reason(pre(start({ title: 'Side work', prompt: variant.text })));
@@ -259,7 +259,7 @@ test('a start that asks for more effort than the caller has still gets the raise
     const call = { tool_name: TOOL, tool_input: g2(), ...input };
     assert.deepEqual(launch.preToolUse(call, { environment, registry }), {}, label);
     const steps = context(launch.postToolUse({ ...call, tool_response: [{ type: 'text', text: started }] }, { environment, registry }));
-    assert.match(steps, /Its first turn runs at high, below its opus-5\.5\/xhigh pin/, label);
+    assert.match(steps, /Its first turn runs at high, below its opus-5\.6\/xhigh pin/, label);
     assert.match(steps, /set_session_effort with session_id local_1234abcd-0000-4000-8000-000000000002 and effort xhigh/, label);
   }
   // The caller at the pin: the start runs on it, so no raise.
@@ -296,7 +296,7 @@ test('a failure inside the check lets the start through with a note to the agent
     const run = spawnSync(process.execPath, [HOOK, '--event', event], { input: stdin, encoding: 'utf8', windowsHide: true });
     assert.equal(run.status, 0, run.stderr);
     const got = reason(JSON.parse(run.stdout));
-    if (denies) assert.match(got, /pass `model: "claude-opus-5-5"`/);
+    if (denies) assert.match(got, /pass `model: "claude-opus-5-6"`/);
     else assert.equal(got, null, `${event} ${stdin}`);
   }
 });

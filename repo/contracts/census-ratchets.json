@@ -118,7 +118,7 @@
     "allowlist": [
       {
         "path": "repo/contracts/claude-projects/web-controller-projects/SKILL.md",
-        "count": 2
+        "count": 1
       },
       {
         "path": "repo/contracts/controller-kernel/qualification-overrides-v1.json",
@@ -134,7 +134,7 @@
       },
       {
         "path": "repo/scripts/toolkit-claude-task-session.cjs",
-        "count": 3
+        "count": 2
       },
       {
         "path": "repo/scripts/toolkit-gate-route.cjs",
@@ -154,15 +154,11 @@
       },
       {
         "path": "repo/tests/hook-pack/corpus/fault.json",
-        "count": 32
-      },
-      {
-        "path": "repo/tests/hook-pack/corpus/gate-chat.json",
-        "count": 76
+        "count": 1
       },
       {
         "path": "repo/tests/hook-pack/corpus/governance.json",
-        "count": 284
+        "count": 21
       },
       {
         "path": "repo/tests/programme-board-due.test.cjs",
@@ -222,19 +218,15 @@
       },
       {
         "path": "repo/tests/toolkit-claude-gate-launch-hook.test.cjs",
-        "count": 27
+        "count": 24
       },
       {
         "path": "repo/tests/toolkit-claude-haiku-context.test.cjs",
-        "count": 5
+        "count": 2
       },
       {
         "path": "repo/tests/toolkit-claude-helper-policy.test.cjs",
         "count": 22
-      },
-      {
-        "path": "repo/tests/toolkit-claude-task-session.test.cjs",
-        "count": 3
       },
       {
         "path": "repo/tests/toolkit-claude-waiting-launches.test.cjs",
@@ -254,11 +246,11 @@
       },
       {
         "path": "repo/tests/toolkit-gate-chats.test.cjs",
-        "count": 7
+        "count": 6
       },
       {
         "path": "repo/tests/toolkit-gate-route.test.cjs",
-        "count": 107
+        "count": 104
       },
       {
         "path": "repo/tests/toolkit-helper-preset-retirement.test.cjs",
@@ -315,10 +307,6 @@
       {
         "path": "repo/tests/toolkit-usage-report.test.cjs",
         "count": 5
-      },
-      {
-        "path": "repo/tests/toolkit-v3-current-procedure-consistency.test.cjs",
-        "count": 2
       },
       {
         "path": "repo/tests/toolkit-v3-launch-ownership.test.cjs",

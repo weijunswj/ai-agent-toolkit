@@ -54,16 +54,16 @@ test('(d) the installed root entrypoints load no model or effort lock', () => {
 test('synthetic captured sources resolve every role while documented host limits stay policy-only', () => {
   const expected = {
     'owner-gpt': {
-      DISCOVERY: { provider: 'openai', model: 'gpt-6.2-sol', reasoning: 'high' },
+      DISCOVERY: { provider: 'openai', model: 'gpt-6.3-astra', reasoning: 'xhigh' },
       BUILDER: { provider: 'openai', model: 'gpt-6.2-sol', reasoning: 'high' },
       DESIGN_CHALLENGE: { provider: 'openai', model: 'gpt-6.2-sol', reasoning: 'xhigh' },
       G2: { reviewer_id: 'sol', provider: 'openai', model: 'gpt-6.2-sol', reasoning: 'xhigh' },
     },
     'owner-claude': {
-      DISCOVERY: { provider: 'anthropic', model: 'opus-5.5', reasoning: 'high' },
-      BUILDER: { provider: 'anthropic', model: 'opus-5.5', reasoning: 'high' },
-      DESIGN_CHALLENGE: { provider: 'anthropic', model: 'opus-5.5', reasoning: 'xhigh' },
-      G2: { reviewer_id: 'opus', provider: 'anthropic', model: 'opus-5.5', reasoning: 'xhigh' },
+      DISCOVERY: { provider: 'anthropic', model: 'opus-5.6', reasoning: 'xhigh' },
+      BUILDER: { provider: 'anthropic', model: 'opus-5.6', reasoning: 'high' },
+      DESIGN_CHALLENGE: { provider: 'anthropic', model: 'opus-5.6', reasoning: 'xhigh' },
+      G2: { reviewer_id: 'opus', provider: 'anthropic', model: 'opus-5.6', reasoning: 'xhigh' },
     },
   };
   const roles = ['DISCOVERY', 'BUILDER', 'DESIGN_CHALLENGE', 'G2'];

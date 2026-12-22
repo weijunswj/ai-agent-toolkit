@@ -19,8 +19,8 @@ const checkFacts = require('./support/check-facts.cjs');
 const TRAIN = new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().script('toolkit-merge-train.cjs');
 
 const at = minutes => new Date(Date.UTC(2026, 10, 27, 0, minutes)).toISOString();
-const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
-const G1_STAMP = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
+const G2_STAMP = 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus';
+const G1_STAMP = 'Route: host-verified opus-5.6/high pin=owner-claude/BUILDER';
 const green = [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }];
 const running = [{ id: 9, name: 'validate', status: 'in_progress', conclusion: null }];
 

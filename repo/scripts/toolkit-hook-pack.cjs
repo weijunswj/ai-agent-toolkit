@@ -39,7 +39,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const { GitBash } = require('./toolkit-git-bash.cjs');
 const { removeHeld } = require('./toolkit-held-remove.cjs');
 const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue, knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
-const { contextProblems, expectErrors, ownerMessageProblems, expectationChanges, explainedRows } = require('./toolkit-hook-pack-expectations.cjs');
+const { contextProblems, expectErrors, ownerMessageProblems, expectationChanges, explainedRows, fillPins, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -93,17 +93,9 @@ function hookTimeoutMs(host, event, hook) {
 const DEFAULT_CONCURRENCY = Math.max(1, Math.min(6, Math.floor(os.availableParallelism() / 2)));
 // Built from pieces at run time, so no credential-shaped text sits in the repository.
 const fakeCredential = () => ['gh', 'p_', 'A1b2C3d4E5f6G7h8'.repeat(2), 'Q9r0'].join('');
-// The model a stack-registry route pins (`{pin-model:<profile>/<member>}`), in the registry's spelling, for a
-// brief's Route line and a transcript's served model alike (the gate route check reads both back through
-// registryModel), so a gate row reads the registry instead of copying a model id that a rename would leave
-// stale. An unknown route throws rather than writing a wrong model.
-function pinnedModel(profile, member) {
-  const gateRoute = require('./toolkit-gate-route.cjs');
-  const pin = require('./toolkit-controller-settings.cjs').gatePin({ registry: gateRoute.loadRegistry(), profile, member });
-  if (!pin) throw new Error(`the stack registry has no route ${profile}/${member}`);
-  if (gateRoute.registryModel(pin.model) !== pin.model) throw new Error(`the pinned model ${pin.model} does not read back as itself`);
-  return pin.model;
-}
+// The model a stack-registry route pins, in the registry's spelling (`{pin-model:...}`; the placeholders are
+// filled by fillPins in toolkit-hook-pack-expectations.cjs). An unknown route throws.
+const pinnedModel = (profile, member) => pinValue(require('./toolkit-gate-route.cjs').loadRegistry(), profile, member);
 
 class UsageError extends Error {}
 
@@ -336,6 +328,11 @@ function corpusAt(commit, root = ROOT) {
   }
   const names = list.stdout.split('\n').filter(name => name.endsWith('.json'));
   return loadCorpus({ readFiles: () => names.map(name => ({ name, text: git(root, ['show', `${commit}:${CORPUS_REL}/${name}`]) })) });
+}
+// The stack registry at a commit, for reading its rows' pin placeholders, or null where it has none.
+function registryAt(commit, root = ROOT) {
+  const shown = spawnSync('git', ['-C', root, 'show', `${commit}:repo/contracts/controller-kernel/stack-registry-v3.json`], { encoding: 'utf8', windowsHide: true });
+  return shown.status === 0 ? JSON.parse(shown.stdout) : null;
 }
 
 // ---- Hook selection ----
@@ -1039,7 +1036,7 @@ class Fixture {
       graphql: { data: { repository: { defaultWorkflows,
         defaultBranchRef: { name: 'main', target: { oid: 'f'.repeat(40), committedDate: this.#now(24 * 3600000).toISOString(), statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: spec.landing === 'ready_main_red' ? [{ ...green[0], conclusion: 'FAILURE' }] : green } } } },
         p2: { number: 2, isDraft: false, headRefOid: head, headRefName: 'fixture-change', baseRefName: 'main', files: { pageInfo: { hasNextPage: false }, nodes: [{ path: spec.landing === 'ready_owner' ? 'repo/scripts/change.cjs' : 'src/change.js' }] },
-          comments: { nodes: [{ body: `Toolkit-G2: ${spec.landing === 'fail' ? 'FAIL' : 'PASS'} ${reviewed} tier=${spec.landing === 'ready_owner' ? 'RISKY' : 'NORMAL'}\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus${extra}`, author: { login: 'fixture-owner' }, authorAssociation: 'OWNER', createdAt: this.#now(1800000).toISOString(), updatedAt: this.#now(1800000).toISOString() }] },
+          comments: { nodes: [{ body: `Toolkit-G2: ${spec.landing === 'fail' ? 'FAIL' : 'PASS'} ${reviewed} tier=${spec.landing === 'ready_owner' ? 'RISKY' : 'NORMAL'}\nRoute: host-verified opus-5.6/xhigh pin=owner-claude/opus${extra}`, author: { login: 'fixture-owner' }, authorAssociation: 'OWNER', createdAt: this.#now(1800000).toISOString(), updatedAt: this.#now(1800000).toISOString() }] },
           commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: green } } } }] } },
       } } },
       // The finder's carry read (programme-owner-steps.cjs carryReader): one commit since the reviewed head.
@@ -1216,7 +1213,7 @@ cp.spawnSync = function(file, args, options) {
     if (!noted) throw new Error('the fixture bank could not be noted');
   }
 
-  // Writes the fixture's paths and pinned models (pinnedModel) into a payload or transcript value. A
+  // Writes the fixture's paths and stack-registry pins (fillPins) into a payload or transcript value. A
   // payload also gets {plugin}, the plugin copy its hooks run from, so a row can name Toolkit's own script
   // as the hooks see it.
   expand(value, plugin) {
@@ -1224,7 +1221,7 @@ cp.spawnSync = function(file, args, options) {
       if (plugin !== undefined) value = value.replaceAll('{plugin}', plugin);
       // The repeated text writes a brace as \{ or \} (in JSON: \\{ and \\}).
       value = value.replace(/\{repeat:(\d{1,7}):((?:\\[{}]|[^{}])*)\}/g, (_, count, text) => text.replace(/\\([{}])/g, '$1').repeat(Number(count)));
-      value = value.replace(/\{pin-model:([a-z0-9-]+)\/([A-Za-z0-9_-]+)\}/g, (_, profile, member) => pinnedModel(profile, member));
+      if (value.includes('{pin-')) value = fillPins(value, require('./toolkit-gate-route.cjs').loadRegistry());
       return value.replaceAll('{work}', this.work).replaceAll('{home}', this.home).replaceAll('{dir}', this.dir)
         .replaceAll('{trees}', this.trees).replaceAll('{transcript}', this.transcript).replaceAll('{credential}', fakeCredential())
         .replaceAll('{head7}', (this.head || '').slice(0,7)).replaceAll('{headUpper}', (this.head || '').toUpperCase()).replaceAll('{head}', this.head || '').replaceAll('{now}', this.#now().toISOString());
@@ -1530,7 +1527,7 @@ function checkExpectations(options, out = process.stdout) {
   if (head.errors.length) { out.write(`Hook pack corpus problems:\n${head.errors.map(error => `  ${error}`).join('\n')}\n`); return 1; }
   const base = options.base || process.env.DIFF_BASE || git(ROOT, ['merge-base', 'HEAD', 'origin/main']).trim();
   if (/^0+$/.test(base)) { out.write('No base commit to compare the hook pack with (a new branch); nothing to check.\n'); return 0; }
-  const changes = expectationChanges(corpusAt(base).rows, head.rows);
+  const changes = expectationChanges(corpusAt(base).rows, head.rows, registryAt(base));
   if (!changes.length) { out.write(`Hook pack: no row was removed, lowered or changed since ${base.slice(0, 7)}.\n`); return 0; }
   const enforce = options.bodyFile !== undefined || process.env.GITHUB_EVENT_NAME === 'pull_request';
   const body = options.bodyFile !== undefined ? fs.readFileSync(options.bodyFile, 'utf8') : process.env.PR_BODY || '';

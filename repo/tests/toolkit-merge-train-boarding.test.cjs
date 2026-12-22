@@ -14,8 +14,8 @@ const { failedBoardings } = require('../../skills/github-program-reconciler/scri
 const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 const { userStateDirectory } = require('../scripts/toolkit-user-state.cjs');
 
-const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
-const G1_STAMP = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
+const G2_STAMP = 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus';
+const G1_STAMP = 'Route: host-verified opus-5.6/high pin=owner-claude/BUILDER';
 const green = [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }];
 const running = [{ id: 9, name: 'validate', status: 'in_progress', conclusion: null }];
 const sha = n => n.toString(16).padStart(40, 'a');

@@ -29,8 +29,8 @@ const { fixture, built, MEMBER_BODY, routeFacts } = require('./support/merge-tra
 const { buildTrain, commitOn, onMain, openPulls, read, run } = require('./support/merge-train-carried.cjs');
 const TRAIN = new (require('../scripts/toolkit-landing-commands.cjs').LandingCommands)().script('toolkit-merge-train.cjs');
 
-const G1_STAMP = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
-const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
+const G1_STAMP = 'Route: host-verified opus-5.6/high pin=owner-claude/BUILDER';
+const G2_STAMP = 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus';
 const RUNNING = [{ id: 9, name: 'validate', status: 'in_progress', conclusion: null }];
 
 // find's --live facts: `ready` pull requests ([number, head]) with a G2 PASS and green checks, and open
