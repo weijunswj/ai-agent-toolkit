@@ -1,5 +1,20 @@
 # Toolkit Changelog
 
+## 3.340.3
+
+### Fixed
+
+- **Old session starts stop coming back:** a session start the app refused is no longer asked for once a later build or review of the same task has started, its task is closed, or the pull request it was to review is merged or closed. Before, the end of a turn could ask for a start denied a day earlier although its work was done.
+- **The late reminder keeps to one day:** on a busy computer, the line at the top of your message no longer names a refused start that is over a day old.
+- **A start you said No to is never asked for again:** a list item that asks you to say "go" for it is sent back to the controller, which names the waiting work in one plain line instead.
+
+## 3.340.2
+
+### Changed
+
+- **The startup text check measures what a chat really gets:** the session text it checks is now built by the hooks themselves on stubbed state, not put together in the test: the Claude Code session start after a compaction and of a new chat, the first message that brings the governed rules, the message after Toolkit moved during a chat, the cloud session start and the whole Codex session start. The stale-copy, catch-up, slow-CI and Codex permissions lines are driven at their longest wording, and the paths they print are fixed, so the size is the same on every computer. A text over its limit fails CI with the size of each line it knows and, as other text, the rest, so a line it does not know of shows there.
+- **The "not checked" notes name every line left out:** per app, each line a start or message can send that the check does not drive. The functions that word the session lines and the bridge's output are listed line by line, and a test reads their code and fails when a line has no entry, so a new line there is named before it ships. The bridge note names what the installed plugin's bridge prints and when, the sync complete line included. The Codex skill list note says a configured context size replaces the context window in its 2% budget.
+
 ## 3.340.1
 
 ### Changed

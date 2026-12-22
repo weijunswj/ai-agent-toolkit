@@ -388,6 +388,50 @@ test('red-first (#1808 row 214): a start of the same gate, task and pull request
   }
 });
 
+// #1808 row 232: on 22 Dec 2026 the turn end asked again for starts the safety check had denied a day before, two of
+// them for tasks whose newer builders were already at work under other titles and ids, with no pull request named. Red
+// on defe178.
+test('red-first (#1808 row 232): a waiting start ends once a later assignment of its task and gate has started', () => {
+  const [denied, go, remote] = [OPENINGS.denied[0], OPENINGS.go[0], OPENINGS.desktop[0]];
+  // Each start is [title, how the app refused it (null: it started), its turn, its assignment id, its gate].
+  const left = list => {
+    const given = starts(list.map(([title, refusal, turn, id, gate = 'G1']) => [title, refusal || started, 12 - turn, Boolean(refusal),
+      { prompt: `Gate: ${gate}\nRoute: owner-claude BUILDER fixture-model/high\nAssignment: ${id}\n${title}` }]));
+    given.calls.forEach((call, index) => { call.turn = list[index][2]; });
+    return waiting.waitingLaunches({ ...given, nowMs: NOW }).entries.map(entry => entry.title);
+  };
+  // The real ones: #1807's build, and #1005's, whose newer build was refused once itself before it started.
+  assert.deepEqual(left([['G1 #1807 next build (parked)', denied, 1, 'g1-1807-1'], ['G1 #1807: merge hold for held dependencies, row 101 (parked)', null, 2, 'g1-1807-2']]), []);
+  assert.deepEqual(left([['G1 #1005 next slice (parked)', denied, 1, 'g1-1005-next'], ['G1 #1005 next slice (parked)', remote, 2, 'g1-1005-next'],
+    ['G1 #1005 rows 65-66 (parked)', remote, 3, 'g1-1005-4'], ['G1 #1005 rows 65-66 (parked)', null, 4, 'g1-1005-4']]), []);
+  assert.deepEqual(left([['Review', go, 1, 'g2-7-1', 'G2'], ['Review of PR 9', null, 2, 'g2-7-pr9-1', 'G2']]), [], 'a review parked before its pull request existed');
+  // What still needs its start keeps waiting.
+  for (const [why, list] of Object.entries({
+    'another task': [['A', denied, 1, 'g1-7-a'], ['B', null, 2, 'g1-8-b']],
+    'another gate': [['A', denied, 1, 'g1-7-a'], ['B', null, 2, 'g2-7-b', 'G2']],
+    'a start before the refusal': [['B', null, 1, 'g1-7-b'], ['A', denied, 2, 'g1-7-a']],
+    'one started beside it in the same turn': [['A', denied, 1, 'g1-7-a'], ['B', null, 1, 'g1-7-b']],
+    'a review of a pull request the later start does not name': [['A', denied, 1, 'g2-7-pr9-2', 'G2'], ['B', null, 2, 'g2-7-3', 'G2']],
+    // Two builds of #1808 were refused together at 02:33 UTC on 22 Dec 2026 and tried again at 03:11: the first one
+    // that starts must not end the other.
+    'two refused in one turn': [['A', remote, 1, 'g1-1808-gatechats'], ['B', remote, 1, 'g1-1808-blockers'], ['B', null, 2, 'g1-1808-blockers']],
+    // PR 2292 G2 M1: B's retries replaced the turn it was first tried in, so A read as the older start. Red on da6a928.
+    'two refused in one turn, B refused again before it starts': [['A', remote, 1, 'g1-7-a'], ['B', remote, 1, 'g1-7-b'], ['B', go, 2, 'g1-7-b'], ['B', null, 3, 'g1-7-b']],
+    'the same by the safety check, B renamed on its retries': [['A', denied, 1, 'g1-7-a'], ['B', denied, 1, 'g1-7-b'], ['B at new head', denied, 2, 'g1-7-b (round 2)'], ['B at new head', null, 3, 'g1-7-b']],
+    'three refused in one turn, one started per turn': [['A', remote, 1, 'g1-7-a'], ['B', remote, 1, 'g1-7-b'], ['C', remote, 1, 'g1-7-c'], ['B', null, 2, 'g1-7-b'], ['C', remote, 2, 'g1-7-c'], ['C', null, 3, 'g1-7-c']],
+    'B first refused by a launch check': [['A', denied, 1, 'g1-7-a'], ['B', OPENINGS.known[0], 1, 'g1-7-b'], ['B', null, 2, 'g1-7-b']],
+    'both first refused over a day ago': [['A', denied, -20, 'g1-7-a'], ['B', denied, -20, 'g1-7-b'], ['A', denied, 2, 'g1-7-a'], ['B', denied, 3, 'g1-7-b'], ['B', null, 4, 'g1-7-b']],
+    // Tried again after B was first tried, so still wanted beside it, though its own first try is the older one.
+    'A tried again after B': [['A', denied, 1, 'g1-7-a'], ['B', remote, 2, 'g1-7-b'], ['A', denied, 3, 'g1-7-a'], ['B', null, 4, 'g1-7-b']],
+    'the same, that try refused by a launch check': [['A', denied, 1, 'g1-7-a'], ['B', remote, 2, 'g1-7-b'], ['A', OPENINGS.known[0], 3, 'g1-7-a'], ['B', null, 4, 'g1-7-b']],
+    // PR 2292 G2 L1: a fix round is no newer version of the next build. Red on da6a928.
+    'a fix round of a pull request, beside the next build': [['A', denied, 1, 'g1-7-next'], ['B', null, 2, 'g1-7-pr9-2']],
+    'a plan for a pull request, beside the next plan': [['A', denied, 1, 'g0-7-next', 'G0'], ['B', null, 2, 'g0-7-x (issue #7, PR 9)', 'G0']],
+  })) assert.deepEqual(left(list), ['A'], why);
+  // A title used again after its start went through is a new start, so its first try is its own.
+  assert.deepEqual(left([['Next build', null, 1, 'g1-7-1'], ['A', denied, 2, 'g1-7-a'], ['Next build', remote, 3, 'g1-7-3'], ['Next build', null, 4, 'g1-7-3']]), []);
+});
+
 // PR 2268 G2 M1: a denied start waits with its same brief whenever it was made, so it covers its gate at any age (the
 // landing route's `review`, the ready line's and parked gates' `next`), and `next` also when its brief names no pull
 // request yet. A start refused for its turn still covers only work that came before it. Red on 5d590c8.
