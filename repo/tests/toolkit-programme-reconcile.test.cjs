@@ -1050,7 +1050,7 @@ test('apply shows state writes from the same pass on the parent without a second
   const doc = store.read('child', 423).doc;
   const expected = new Date(Date.parse(doc.private.worked_at) + 8 * 60 * 60 * 1000).toISOString().slice(0, 16).replace('T', ' ');
   const parent = github.issues.get(421).body;
-  assert.ok(parent.includes(`|Issue 423|#423|WORKING · IN PROGRESS · 1 lane|PR #540 open: checks or review|${expected}|`), 'the parent shows the task\'s last real work (its lifecycle and PR), whatever bookkeeping the pass wrote');
+  assert.ok(parent.includes(`|Issue 423|#423|WORKING · IN PROGRESS · 1 lane|PR #540 open: checks or review; quiet since ${expected} SGT|${expected}|`), 'the parent shows the task\'s last real work (its lifecycle and PR), whatever bookkeeping the pass wrote');
   assert.equal(patchCount(github, 421) - before, 1, 'the parent is edited once in this pass');
   const writes = { commits: github.commits, mutations: github.mutations() };
   assert.equal(reconciler().run({ apply: true }).summary, 'No changes');
@@ -1180,7 +1180,7 @@ test('recovering a parent-owned PR link intent preserves the NOW task time', () 
   assert.deepEqual(doc.pending_effects, []);
   const expected = new Date(Date.parse(doc.private.worked_at) + 8 * 60 * 60 * 1000).toISOString().slice(0, 16).replace('T', ' ');
   const parent = github.issues.get(421).body;
-  assert.ok(parent.includes(`|Issue 423|#423|WORKING · IN PROGRESS · 1 lane|PR #540 open: checks or review|${expected}|`));
+  assert.ok(parent.includes(`|Issue 423|#423|WORKING · IN PROGRESS · 1 lane|PR #540 open: checks or review; quiet since ${expected} SGT|${expected}|`));
   assert.equal(patchCount(github, 421) - before, 0, 'recovery needs no unchanged parent edit');
   assert.deepEqual(store.read('parent', 421).doc.pending_effects, []);
   assert.equal(patchCount(github, 540), prPatches + 1, 'the landed PR link write is not replayed');
