@@ -80,6 +80,6 @@ function pausedItems(paused, waitsOn) {
   });
 }
 
-const pausedStep = () => `Once its governance task's gate is done, send each paused chat a message to carry on, then take it off this list: ${command('resume <issue>')}. Until then it stays named here.`;
+const pausedStep = () => `Once its governance task's gate is done, assign each paused task's interrupted gate again under a new assignment, record it with the same chat, send each paused chat a message to carry on, then take it off this list: ${command('resume <issue>')}. Until then it stays named here.`;
 
 module.exports = Object.freeze({ PausedLanes, pausedItems, pausedStep, pauseCommand: () => command('pause <issue> --for <governance task> --because "<reason>"') });

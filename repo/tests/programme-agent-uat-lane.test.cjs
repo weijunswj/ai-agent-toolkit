@@ -161,7 +161,7 @@ test('row 5: a finding disposed with a reason no longer blocks, and attention ke
 
 test('a repeated assign of an assignment already issued is not a new gate start', () => {
   const fx = fixture({ agent: record('STARTED') });
-  assert.equal(fx.assign('G1', 'g1-a1').error, null);
+  assert.equal(fx.run(['assign', '--issue', String(TASK), '--role', 'G1', '--assignment', 'g1-a1', '--queue-skip', 'INT-TEST-1']).error, null);
   fx.store.mutate('child', LANDED, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, private: { ...doc.private, agent_uat: undefined } }) });
   fx.sweep();
   assert.equal(fx.open(), true);

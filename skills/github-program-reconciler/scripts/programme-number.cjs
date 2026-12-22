@@ -10,6 +10,7 @@
 
 const state = require('./programme-state.cjs');
 const queueNumbers = require('./programme-queue-numbers.cjs');
+const { queueAnswers } = require('./programme-gate-start.cjs');
 const { ProgrammeError } = state;
 
 // The numbers against the LIVE task list: the repository's open issues under the parent, read now in one
@@ -95,10 +96,11 @@ class NumberCommand {
 
 // The queue with what can start in the lanes left (programme-state.cjs explainQueue), and those lanes: the live pull
 // request cycles (programme-state.cjs liveCycles), the lane cap `live` (1 to 9, or null for a settings file that cannot be
-// used; `cloud` where no settings are kept, so Toolkit's default) and `unseen`, what the count cannot see
-// (programme-takeover-work.cjs unseenNote).
+// used; `cloud` where no settings are kept, so Toolkit's default), `unseen`, what the count cannot see
+// (programme-takeover-work.cjs unseenNote), and `passed`, why each open start went past the tasks ahead of it
+// (programme-gate-start.cjs queueAnswers).
 function queueLanes(parentDoc, children, facts, { live, cloud = false, unseen }) {
-  const lanes = { cycles: state.liveCycles(parentDoc, children, facts), live, cloud, unseen };
+  const lanes = { cycles: state.liveCycles(parentDoc, children, facts), live, cloud, unseen, passed: queueAnswers(children) };
   const lanesFree = Number.isSafeInteger(live) ? Math.max(0, live - lanes.cycles.length) : Infinity;
   return { queue: state.explainQueue(parentDoc, children, facts, { lanesFree }), lanes };
 }
@@ -127,7 +129,8 @@ function laneLines(lanes) {
   const used = lanes.cycles.length;
   const cap = lanes.live === null ? 'cap not known (the controller settings file on this computer cannot be used)' : `cap ${lanes.live}${lanes.cloud ? " (Toolkit's default: no controller settings are kept where this runs)" : ''}`;
   const over = Number.isSafeInteger(lanes.live) && used > lanes.live ? ` Over the cap: every running cycle goes on, and no new one starts until fewer than ${lanes.live} run.` : '';
-  return [`${used} ${used === 1 ? 'lane' : 'lanes'} in use, ${cap}: ${lanes.cycles.map(state.cycleText).join(', ') || 'none'}.${over}`, ...(lanes.unseen ? [lanes.unseen] : [])];
+  return [`${used} ${used === 1 ? 'lane' : 'lanes'} in use, ${cap}: ${lanes.cycles.map(state.cycleText).join(', ') || 'none'}.${over}`, ...(lanes.unseen ? [lanes.unseen] : []),
+    ...lanes.passed.map(({ issue, assignment, answer }) => `#${issue} ${assignment}: ${answer}`)];
 }
 
 module.exports = Object.freeze({ NumberCommand, QueueNumberReader, argsProblem, formatQueue, queueLanes });
