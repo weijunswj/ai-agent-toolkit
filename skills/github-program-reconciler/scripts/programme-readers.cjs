@@ -55,7 +55,7 @@ const PARALLEL_JOBS_READERS_SINCE = '3.337.0';
 // The first release whose readers know queue 0 (programme-queue-numbers.cjs QUEUE_ZERO: `urgent` on a catalogue entry,
 // #1808 row 184); an older copy refuses the whole parent document. number --set <task>=0 writes it only once the
 // binding's min_toolkit is at or above it; the merge bump sets it to the release that ships those readers.
-const QUEUE_ZERO_READERS_SINCE = '3.339.0';
+const QUEUE_ZERO_READERS_SINCE = '3.340.0';
 
 // True when every Toolkit copy the binding lets run here reads what `since` added: the binding's
 // min_toolkit is at or above it.
