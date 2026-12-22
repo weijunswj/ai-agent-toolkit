@@ -1,7 +1,11 @@
 'use strict';
 
 // The queue numbers: one fixed number on every open task, and the only order work is taken in. A number is
-// a plain whole number, 1 or more, on the task's catalogue entry (`order`), 1 first. Only the controller
+// a plain whole number on the task's catalogue entry (`order`), lowest first. Queue 0 is for urgent work
+// (#1808 rows 184 and 192: CI speed work, dependency updates): several tasks may hold it, it goes ahead of every other
+// number, and tasks sharing it are taken oldest filed (lowest issue number) first. It is stored as `order` 0 with
+// `urgent: true`, since `order` 0 alone is a task with no number. Every other number is 1 or more, held by one open
+// task. Only the controller
 // gives or changes one, with the one command below, which records when and why beside it (the parent's
 // private `queue_numbers`). No sweep, refresh, setup or takeover ever does: a task they add has none, so it
 // shows none, is never picked and is named by the finding QUEUE_NUMBER_DUE until the controller places it.
@@ -19,12 +23,15 @@
 
 // The stored value of a task nobody has placed yet.
 const NO_NUMBER = 0;
-const numbered = outcome => Number.isSafeInteger(outcome?.order) && outcome.order > NO_NUMBER;
+// Queue 0: the same stored `order` as no number, told apart by `urgent: true` (the validator allows it with order 0 only).
+const QUEUE_ZERO = 0;
+const urgent = outcome => outcome?.urgent === true;
+const numbered = outcome => urgent(outcome) || (Number.isSafeInteger(outcome?.order) && outcome.order > NO_NUMBER);
 // A task's queue number in the parent document, or null where it has none (the attention cache's working chats, #1546 row 161).
 const numberOf = (doc, issue) => { const outcome = (doc.outcomes || []).find(entry => entry.issue === issue); return numbered(outcome) ? outcome.order : null; };
 
-// Two catalogue entries in queue order: the lowest number first, then those with none; the issue number
-// settles two that share one until the controller does.
+// Two catalogue entries in queue order: the lowest number first (queue 0 before 1), then those with none; the
+// issue number settles two that share one: queue 0 always, any other until the controller does.
 function byNumber(a, b) {
   if (numbered(a) !== numbered(b)) return numbered(a) ? -1 : 1;
   return (numbered(a) ? a.order - b.order : 0) || a.issue - b.issue;
@@ -32,10 +39,11 @@ function byNumber(a, b) {
 
 // What is wrong with the numbers of the open tasks (catalogue entries, or { issue, order: NO_NUMBER } for one
 // the catalogue does not hold yet): { missing: [issue], shared: [{ number, issues }] }, or null when every one
-// has its own. The sweep, the once-a-day check, the takeover and the command all decide with this.
+// has its own. Queue 0 is shared by design and never a problem. The sweep, the once-a-day check, the takeover and
+// the command all decide with this.
 function numberProblems(open) {
   const at = new Map();
-  for (const outcome of open.filter(numbered)) at.set(outcome.order, [...(at.get(outcome.order) || []), outcome.issue]);
+  for (const outcome of open.filter(outcome => numbered(outcome) && !urgent(outcome))) at.set(outcome.order, [...(at.get(outcome.order) || []), outcome.issue]);
   const missing = open.filter(outcome => !numbered(outcome)).map(outcome => outcome.issue).sort((a, b) => a - b);
   const shared = [...at].filter(([, issues]) => issues.length > 1).sort(([a], [b]) => a - b).map(([number, issues]) => ({ number, issues: issues.sort((a, b) => a - b) }));
   return missing.length || shared.length ? { missing, shared } : null;
@@ -85,19 +93,22 @@ function startPicks(picks, { lanesFree = Infinity, limit = Infinity } = {}) {
 }
 
 // The command's `--set` value as [[issue, number], ...], or the reason it does not read. Each task once,
-// each number once.
+// each number once but 0, which several tasks may hold.
 function readPairs(text) {
-  const pairs = String(text ?? '').split(',').map(part => /^\s*#?([1-9][0-9]{0,8})\s*=\s*([1-9][0-9]{0,5})\s*$/.exec(part)?.slice(1).map(Number) || null);
-  if (pairs.includes(null)) return { error: 'each entry is <task>=<number>, both whole numbers of 1 or more, comma-separated (1467=1,1546=2)' };
+  const pairs = String(text ?? '').split(',').map(part => /^\s*#?([1-9][0-9]{0,8})\s*=\s*(0|[1-9][0-9]{0,5})\s*$/.exec(part)?.slice(1).map(Number) || null);
+  if (pairs.includes(null)) return { error: 'each entry is <task>=<number>, the task 1 or more and the number a whole number, 0 for urgent work, comma-separated (1467=1,1546=2,1451=0)' };
   if (new Set(pairs.map(([issue]) => issue)).size !== pairs.length) return { error: 'a task is named twice' };
-  if (new Set(pairs.map(([, number]) => number)).size !== pairs.length) return { error: 'a number is given to two tasks' };
+  const numbers = pairs.map(([, number]) => number).filter(number => number !== QUEUE_ZERO);
+  if (new Set(numbers).size !== numbers.length) return { error: 'a number other than 0 is given to two tasks' };
   return { pairs };
 }
 
-// The catalogue with `pairs` given: { outcomes, changed: [{ issue, from, to }] } or { refused }. `open` is the
-// set of open tasks, read live. No open task is left sharing a number with a named one: it is refused, or
-// with `shift` each task in the way moves to the next number free, keeping the order among them. A closed
-// task holding a number that is given again loses it.
+// The catalogue with `pairs` given: { outcomes, changed: [{ issue, from, to, urgent? }] } or { refused }. `open` is
+// the set of open tasks, read live. No open task is left sharing a number of 1 or more with a named one: it is
+// refused, or with `shift` each task in the way moves to the next number free, keeping the order among them. A
+// closed task holding such a number that is given again loses it. Queue 0 is shared, so it never clashes and
+// moves nobody: a task given 0 gains `urgent`, and one given any other number loses it (`urgent` in a changed
+// entry says which, `from` and `to` being the stored orders).
 function setNumbers(outcomes, pairs, { open, shift = false }) {
   const known = new Set(outcomes.map(outcome => outcome.issue));
   const unknown = pairs.map(([issue]) => issue).filter(issue => !known.has(issue));
@@ -105,8 +116,8 @@ function setNumbers(outcomes, pairs, { open, shift = false }) {
   const closed = pairs.map(([issue]) => issue).filter(issue => !open.has(issue));
   if (closed.length) return { refused: `${refs(closed)} ${closed.length === 1 ? 'is' : 'are'} not open, and only an open task has a queue number` };
   const next = new Map(pairs);
-  const rest = outcomes.filter(outcome => open.has(outcome.issue) && !next.has(outcome.issue) && numbered(outcome)).sort(byNumber);
-  const taken = new Set(next.values());
+  const rest = outcomes.filter(outcome => open.has(outcome.issue) && !next.has(outcome.issue) && numbered(outcome) && !urgent(outcome)).sort(byNumber);
+  const taken = new Set([...next.values()].filter(number => number !== QUEUE_ZERO));
   if (shift) {
     for (const outcome of rest) {
       let number = outcome.order;
@@ -121,10 +132,13 @@ function setNumbers(outcomes, pairs, { open, shift = false }) {
   const given = new Set(next.values());
   const changed = [];
   const set = outcomes.map(outcome => {
-    const to = next.has(outcome.issue) ? next.get(outcome.issue) : !open.has(outcome.issue) && given.has(outcome.order) ? NO_NUMBER : outcome.order;
-    if (to === outcome.order) return outcome;
-    changed.push({ issue: outcome.issue, from: outcome.order, to });
-    return { ...outcome, order: to };
+    const named = next.has(outcome.issue);
+    const to = named ? next.get(outcome.issue) : !open.has(outcome.issue) && outcome.order !== NO_NUMBER && given.has(outcome.order) ? NO_NUMBER : outcome.order;
+    const zero = named ? to === QUEUE_ZERO : urgent(outcome);
+    if (to === outcome.order && zero === urgent(outcome)) return outcome;
+    changed.push({ issue: outcome.issue, from: outcome.order, to, ...(zero === urgent(outcome) ? {} : { urgent: zero }) });
+    const { urgent: _was, ...kept } = outcome;
+    return { ...kept, order: to, ...(zero ? { urgent: true } : {}) };
   });
   return { outcomes: set, changed };
 }
@@ -134,7 +148,8 @@ function giveNumbers(doc, pairs, { open, shift, why, at }) {
   const result = setNumbers(doc.outcomes, pairs, { open, shift });
   if (result.refused) return result;
   const records = { ...(doc.private?.queue_numbers || {}) };
-  for (const { issue, to } of result.changed) { if (to === NO_NUMBER) delete records[issue]; else records[issue] = { at, why }; }
+  const now = new Map(result.outcomes.map(outcome => [outcome.issue, outcome]));
+  for (const { issue } of result.changed) { if (numbered(now.get(issue))) records[issue] = { at, why }; else delete records[issue]; }
   // A task given the number it already had is placed by this command too, so it is recorded as such.
   for (const [issue] of pairs) if (!records[issue]) records[issue] = { at, why };
   return { changed: result.changed, doc: { ...doc, outcomes: result.outcomes, private: { ...doc.private, queue_numbers: records } } };
@@ -155,25 +170,30 @@ function recordProblems(records) {
 // governed store holds one.
 const RETIRED_FIELDS = Object.freeze(['last', 'priority', 'size']);
 const givenByHand = (doc, outcome) => Object.hasOwn(doc.private?.queue_numbers || {}, outcome.issue);
-const stale = doc => outcome => RETIRED_FIELDS.some(key => Object.hasOwn(outcome, key)) || (outcome.order !== NO_NUMBER && !givenByHand(doc, outcome));
+const stale = doc => outcome => RETIRED_FIELDS.some(key => Object.hasOwn(outcome, key)) || ((outcome.order !== NO_NUMBER || urgent(outcome)) && !givenByHand(doc, outcome));
 const needsClearing = doc => (doc.outcomes || []).some(stale(doc));
 function clearAutomatic(doc) {
   return { ...doc, outcomes: doc.outcomes.map(outcome => {
-    const kept = Object.fromEntries(Object.entries(outcome).filter(([key]) => !RETIRED_FIELDS.includes(key)));
-    return { ...kept, order: givenByHand(doc, outcome) ? outcome.order : NO_NUMBER };
+    const byHand = givenByHand(doc, outcome);
+    const kept = Object.fromEntries(Object.entries(outcome).filter(([key]) => !RETIRED_FIELDS.includes(key) && (byHand || key !== 'urgent')));
+    return { ...kept, order: byHand ? outcome.order : NO_NUMBER };
   }) };
 }
 
-// The whole catalogue as a patch may set it: every entry keeps its number (a new one has none), and no
-// retired field comes back. Returns { outcomes } or { refused }.
+// The whole catalogue as a patch may set it: every entry keeps its number and its queue 0 mark (a new one has
+// neither), and no retired field comes back. Returns { outcomes } or { refused }.
 function keepNumbers(previous, outcomes) {
   const had = new Map((previous || []).map(outcome => [outcome.issue, outcome]));
   const numberOf = outcome => had.get(outcome?.issue)?.order ?? NO_NUMBER;
   const moved = outcomes.filter(outcome => outcome?.order !== undefined && outcome.order !== numberOf(outcome));
   if (moved.length) return { refused: `${refs(moved.map(outcome => outcome.issue))}: a queue number (order) is set only with the number command` };
+  const zeroOf = outcome => urgent(had.get(outcome?.issue));
+  const marked = outcomes.filter(outcome => outcome?.urgent !== undefined && outcome.urgent !== zeroOf(outcome));
+  if (marked.length) return { refused: `${refs(marked.map(outcome => outcome.issue))}: queue 0 (urgent) is set only with the number command (number --set <task>=0)` };
   const old = outcomes.filter(outcome => RETIRED_FIELDS.some(key => outcome?.[key] !== undefined && had.get(outcome.issue)?.[key] === undefined));
   if (old.length) return { refused: `${refs(old.map(outcome => outcome.issue))}: ${RETIRED_FIELDS.join(', ')} are gone; the queue number is the only order (the number command)` };
-  return { outcomes: outcomes.map(outcome => (outcome && typeof outcome === 'object' ? { ...outcome, order: numberOf(outcome) } : outcome)) };
+  const keep = outcome => { const { urgent: _mark, ...rest } = outcome; return { ...rest, order: numberOf(outcome), ...(zeroOf(outcome) ? { urgent: true } : {}) }; };
+  return { outcomes: outcomes.map(outcome => (outcome && typeof outcome === 'object' ? keep(outcome) : outcome)) };
 }
 
-module.exports = Object.freeze({ SHIFT_AGREED, NO_NUMBER, RETIRED_FIELDS, WHY_LIMIT, byNumber, numberOf, clearAutomatic, dueText, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, setArgs, startPicks });
+module.exports = Object.freeze({ SHIFT_AGREED, NO_NUMBER, QUEUE_ZERO, RETIRED_FIELDS, WHY_LIMIT, byNumber, numberOf, clearAutomatic, dueText, giveNumbers, keepNumbers, needsClearing, numberProblems, numbered, openProblems, problemText, problemsValid, readPairs, recordProblems, setArgs, startPicks });
